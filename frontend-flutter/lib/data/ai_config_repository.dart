@@ -86,6 +86,22 @@ class AiConfigRepository extends BaseRepository {
         dtoInvalidCode: 'ai_config.dto_invalid',
       );
 
+  /// `GET /v1/ai-import/providers/{provider}/vision-models` — the per-provider
+  /// curated VISION (page-image) model catalog (issue #1013, consumed by the
+  /// client since issue #1014).
+  ///
+  /// Deliberately a separate route from [listModels] / [listDecisionModels] /
+  /// [listImageModels]: the page-image catalog is its own server-side set, and
+  /// a provider whose vision catalogue this workspace cannot verify serves an
+  /// EMPTY 200 list — never the text catalogue, which would offer a model that
+  /// cannot see. That is exactly the #732 bug class the client must not
+  /// reintroduce by falling back to the assistant list.
+  Future<Result<List<ModelInfo>>> listVisionModels(String providerKey) =>
+      runList(
+        () => api.getHandlersApi().listAiVisionModels(provider: providerKey),
+        dtoInvalidCode: 'ai_config.dto_invalid',
+      );
+
   /// `GET /v1/ai-import/providers/{provider}/health` — the caller's **own**
   /// account usability, remaining budget and the `(provider, model)` breaker
   /// rows (issue #942 W4).

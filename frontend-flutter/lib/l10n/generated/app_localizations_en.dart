@@ -551,6 +551,22 @@ class AppLocalizationsEn extends AppLocalizations {
       'This provider cannot score with a decision model. Choose another provider or disable the decision model.';
 
   @override
+  String get aiConfigErrorVisionIncomplete =>
+      'The vision configuration is incomplete. Provider, model and key belong together — or choose “— same as assistant —”.';
+
+  @override
+  String get aiConfigErrorVisionProviderUnsupported =>
+      'This provider may not process page images. Choose a different vision provider or “— same as assistant —”.';
+
+  @override
+  String get aiConfigErrorVisionModelUnknown =>
+      'This model is not released for the selected vision provider. Choose a different vision model.';
+
+  @override
+  String get aiConfigErrorVisionVaultKeyMismatch =>
+      'The extraction key can only be reused when the vision provider is the same one. Store a separate key.';
+
+  @override
   String get aiConfigProvidersUnavailable => 'Providers could not be loaded.';
 
   @override
@@ -587,7 +603,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String get aiConfigAssistantModelLabel => 'Assistant model';
 
   @override
-  String get aiConfigImageModelLabel => 'Image model (optional)';
+  String get aiConfigImageModelLabel => 'Image generation (optional)';
+
+  @override
+  String get aiConfigImageGenerationHint =>
+      'Generates images (character suggestions). Not used for the Drehplan import.';
+
+  @override
+  String get aiConfigAssistantVisionHint =>
+      'Drehplan imports (PDF) send page images to this model. Without a separate vision model, the assistant must be able to read images.';
+
+  @override
+  String get aiConfigModelNoVisionCaption => 'No image understanding';
+
+  @override
+  String get aiConfigVisionMissingHint =>
+      'No vision model configured — the assistant is used for page images as well.';
 
   @override
   String get aiConfigNoModel => '— none —';
@@ -626,7 +657,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String aiConfigImageSuffix(Object image) {
-    return ' · Image: $image';
+    return ' · Image generation: $image';
+  }
+
+  @override
+  String aiConfigVisionSuffix(Object model) {
+    return ' · Vision: $model';
   }
 
   @override
@@ -3479,6 +3515,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get aiPreviewDecisionModelWarningAction => 'Configure now';
 
   @override
+  String get aiPreviewVisionModelWarningTitle =>
+      'Drehplan import without a dedicated vision model';
+
+  @override
+  String get aiPreviewVisionModelWarningBody =>
+      'The schedule\'s page images go to the assistant model. A model without image understanding fails on the first page — a dedicated vision model can be stored in the AI configuration.';
+
+  @override
+  String get aiPreviewVisionModelWarningAction => 'Configure now';
+
+  @override
   String get aiPreviewAiBanner => 'AI-extracted content — review carefully';
 
   @override
@@ -4023,6 +4070,48 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get shootingDayErrorEpisodeMismatch =>
       'The shooting days belong to different episodes.';
+
+  @override
+  String get aiConfigVisionSectionTitle => 'Vision model (page images)';
+
+  @override
+  String get aiConfigVisionHint =>
+      'Drehplan PDFs are read page by page as images. Without a separate choice, the assistant model reads the page images.';
+
+  @override
+  String get aiConfigVisionProviderLabel => 'Vision provider';
+
+  @override
+  String get aiConfigVisionUseAssistant => '— same as assistant —';
+
+  @override
+  String get aiConfigVisionModelLabel => 'Vision model';
+
+  @override
+  String get aiConfigNoVisionModels => 'This provider offers no vision models.';
+
+  @override
+  String get aiConfigVisionSameKey => 'Use the same API key as extraction';
+
+  @override
+  String get aiConfigVisionApiKeyLabel => 'API key for the vision model';
+
+  @override
+  String aiConfigVisionKeyRemembered(Object provider) {
+    return 'A stored vision key for $provider will be used.';
+  }
+
+  @override
+  String get aiConfigVisionZdrAttestedLabel =>
+      'Zero data retention is enabled for this vision account';
+
+  @override
+  String get aiConfigVisionZdrAttestedHint =>
+      'Lifts ONLY this one vision provider\'s ZDR requirement — never the no-training or EU requirements. Without the attestation, page images stay blocked for providers whose ZDR guarantee is an account setting.';
+
+  @override
+  String get aiConfigVisionKeyMissing =>
+      'Enter an API key for the vision model, or select “Use the same API key as extraction”.';
 
   @override
   String get aiConfigDecisionSectionTitle => 'Decision model (scoring)';

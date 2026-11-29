@@ -209,6 +209,23 @@ The honest pre-warn is a provider-health endpoint with its own caching contract;
 it belongs to a separate change. Until then the jobs list carries the signal, and
 a provider outage that bites an upload is named by the job status screen.
 
+## The missing vision slot, stated before the job exists (issue #1014)
+
+A schedule import renders every PDF page as an image and sends it to a model.
+Without the configuration's vision slot that model is the ASSISTANT one — the fact
+that made a text-only assistant fail on the first paid page with a generic
+provider error. The disclosure (`AiVisionModelWarning`, shared with the preview)
+renders above the submit action for the **schedule** kind only, because this is
+the moment the wrong model is still cheap to fix: no job exists yet, so switching
+the model costs nothing.
+
+| Element | M3 component | Semantics | Copy key |
+|---|---|---|---|
+| No vision model configured | Non-blocking card (`tertiaryContainer`) directly above the submit button, schedule kind only | Renders ONLY for a RESOLVED, non-failed configuration whose `visionProvider`/`visionModel` are unset. Silent for a configured slot, an unconfigured account, a pending discovery and a FAILED read (a failed read is not the fact "unset"). Never blocks the upload | `aiPreviewVisionModelWarningTitle`, `aiPreviewVisionModelWarningBody`, `aiPreviewVisionModelWarningAction` |
+
+A script import sends text chunks, never page images, so the card is silent there
+— it is a fact about the page-image path, not about imports in general.
+
 ## Input & Validation
 
 No free-text fields. The dispatch guards, in order: no document → `aiImportDocMissing`

@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: AGPL-3.0
+// Copyright (C) 2024-2026 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+// Tier-2 widget tests for the "no vision model configured" disclosure of the
+// AI-import preview (issue #1014): the warning renders ONLY for a SCHEDULE job
+// whose configuration has no vision slot, states the two factual consequences,
+// offers the way into the AI configuration, and stays silent for a configured
+// vision slot, an unconfigured account, a pending discovery, a FAILED discovery
+// (a failed read is not the fact "unset"), and a preview whose document kind is
+// not a schedule (a Drehbuch import sends no page images).
+
+import 'dart:async';
+
+import 'package:breakdown_api/breakdown_api.dart';
+import 'package:built_collection/built_collection.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:frontend_flutter/data/ai_import_providers.dart';
+import 'package:frontend_flutter/features/ai_import/naming_line.dart';
+
+AiConfigView _config({
+  LlmProvider? visionProvider,
+  String? visionModel,
+  String? visionVaultKeyId,
+}) => AiConfigView(
+  (b) => b
+    ..id = 'config-1'
+    ..userId = 'dev-user'
+    ..assistantModel = 'assistant-model-1'
+    ..provider = LlmProvider.openai
+    ..vaultKeyId = 'vk-1'
+    ..prompts.replace(BuiltMap<String, String>())
+    ..promptKinds.replace(BuiltList<DocumentKind>())
+    ..revoked = false
+    ..version = 1
+    // The additive Vision slot (issue #1013): all three null = the assistant
+    // fallback, i.e. exactly the pre-slot contract.
+    ..visionProvider = visionProvider
+    ..visionModel = visionModel
+    ..visionVaultKeyId = visionVaultKeyId,
+);
+
+Future<void> pumpWarning(
+  WidgetTester tester,
+  ProviderContainer container, {
+  DocumentKind? documentKind = DocumentKind.schedule,
+  VoidCallback? onConfigure,
+}) async {
+  addTearDown(container.dispose);
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        home: Scaffold(
+          body: AiVisionModelWarning(
+            documentKind: documentKind,
+            onConfigure: onConfigure,
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+}
+
+ProviderContainer _container(FutureOr<AiConfigView?> Function() discovery) =>
+    ProviderContainer(
+      overrides: [
+        configuredAiNamingProvider.overrideWith(
+          (ref) => Future<AiConfigView?>.value(discovery()),
+        ),
+      ],
+    );
+
+void main() {
+  testWidgets('a schedule job WITHOUT a vision slot: the warning names the two '
+      'page-image consequences and the way into the configuration', (
+    tester,
+  ) async {
+    await pumpWarning(tester, _container(() => _config()));
+
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const Key('ai-preview-vision-model-warning-title')),
+          )
+          .data,
+      'Drehplan import without a dedicated vision model',
+    );
+    final body = tester
+        .widget<Text>(
+          find.byKey(const Key('ai-preview-vision-model-warning-body')),
+        )
+        .data;
+    // Exactly the two facts: the images go to the assistant model, and a model
+    // without image understanding fails on the FIRST page. No speculation about
+    // quality, and no claim that the import is blocked.
+    expect(body, contains('page images go to the assistant model'));
+    expect(body, contains('fails on the first page'));
+    expect(body, contains('dedicated vision model'));
+  });
+
+  testWidgets('the action opens the AI configuration (callback seam)', (
+    tester,
+  ) async {
+    var configured = 0;
+    await pumpWarning(
+      tester,
+      _container(() => _config()),
+      onConfigure: () => configured++,
+    );
+
+    await tester.tap(
+      find.byKey(const Key('ai-preview-vision-model-warning-action')),
+    );
+    await tester.pump();
+    expect(configured, 1);
+  });
+
+  testWidgets('a configured vision slot renders NOTHING — the slot is what the '
+      'warning asks for', (tester) async {
+    await pumpWarning(
+      tester,
+      _container(
+        () => _config(
+          visionProvider: LlmProvider.ovhcloud,
+          visionModel: 'qwen3-vl-30b-a3b',
+          visionVaultKeyId: 'vk-vision',
+        ),
+      ),
+    );
+
+    expect(
+      find.byKey(const Key('ai-preview-vision-model-warning-title')),
+      findsNothing,
+    );
+  });
+
+  testWidgets('a vision provider without a model still counts as unset (all '
+      'three fields belong together)', (tester) async {
+    await pumpWarning(
+      tester,
+      _container(() => _config(visionProvider: LlmProvider.ovhcloud)),
+    );
+
+    expect(
+      find.byKey(const Key('ai-preview-vision-model-warning-title')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('an UNCONFIGURED account: nothing to warn about — the naming '
+      'card states the missing configuration', (tester) async {
+    await pumpWarning(tester, _container(() => null));
+
+    expect(
+      find.byKey(const Key('ai-preview-vision-model-warning-title')),
+      findsNothing,
+    );
+  });
+
+  testWidgets('a PENDING discovery renders nothing (never a premature claim)', (
+    tester,
+  ) async {
+    final container = ProviderContainer(
+      overrides: [
+        configuredAiNamingProvider.overrideWith((ref) {
+          final Completer<AiConfigView?> never = Completer<AiConfigView?>();
+          return never.future;
+        }),
+      ],
+    );
+    await pumpWarning(tester, container);
+
+    expect(
+      find.byKey(const Key('ai-preview-vision-model-warning-title')),
+      findsNothing,
+    );
+  });
+
+  testWidgets('a FAILED discovery renders nothing: a failed read is not the '
+      'fact "no vision model is set"', (tester) async {
+    final container = ProviderContainer(
+      overrides: [
+        configuredAiNamingProvider.overrideWith((ref) {
+          final Future<AiConfigView?> failed = Future.error(
+            StateError('discovery down'),
+          );
+          return failed;
+        }),
+      ],
+    );
+    await pumpWarning(tester, container);
+    await tester.pump();
+
+    expect(
+      find.byKey(const Key('ai-preview-vision-model-warning-title')),
+      findsNothing,
+    );
+  });
+
+  // A Drehbuch (script) import never renders pages, so the disclosure would be
+  // noise — it is a fact about the SCHEDULE path only (issue #1014 Q2).
+  for (final kind in <DocumentKind>[DocumentKind.script]) {
+    testWidgets(
+      'a ${kind.name} job renders nothing even without a vision slot',
+      (tester) async {
+        await pumpWarning(
+          tester,
+          _container(() => _config()),
+          documentKind: kind,
+        );
+
+        expect(
+          find.byKey(const Key('ai-preview-vision-model-warning-title')),
+          findsNothing,
+        );
+      },
+    );
+  }
+
+  testWidgets(
+    'an UNKNOWN document kind renders nothing: the job fact has to be '
+    'read before anything is claimed about its pages',
+    (tester) async {
+      await pumpWarning(
+        tester,
+        _container(() => _config()),
+        documentKind: null,
+      );
+
+      expect(
+        find.byKey(const Key('ai-preview-vision-model-warning-title')),
+        findsNothing,
+      );
+    },
+  );
+}

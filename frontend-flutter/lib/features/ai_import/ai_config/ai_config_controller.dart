@@ -134,6 +134,17 @@ Future<Result<List<ModelInfo>>> aiDecisionProviderModels(Ref ref, String key) =>
 Future<Result<List<ModelInfo>>> aiImageProviderModels(Ref ref, String key) =>
     ref.watch(aiConfigRepositoryProvider).listImageModels(key);
 
+/// The selected VISION provider's curated page-image model set (issue #1014):
+/// `GET /v1/ai-import/providers/{key}/vision-models` — a distinct route and
+/// catalog from [aiProviderModels], [aiDecisionProviderModels] and
+/// [aiImageProviderModels]. A provider whose vision catalogue this workspace
+/// cannot verify serves an EMPTY 200 list, so the picker collapses to
+/// "— keine —" instead of offering the assistant (text) list — the #732 bug
+/// class this route exists to prevent.
+@riverpod
+Future<Result<List<ModelInfo>>> aiVisionProviderModels(Ref ref, String key) =>
+    ref.watch(aiConfigRepositoryProvider).listVisionModels(key);
+
 /// `GET /v1/ai-import/defaults` (issue #471): the deployment's single-source
 /// prompt defaults (script/schedule). Feeds the first-run prompt prefill; a
 /// failure degrades to empty editable fields — never a blocking error state.
@@ -152,6 +163,13 @@ class AiConfigDraftData {
     this.selectedImageModelId,
     this.assistantModelTouched = false,
     this.imageModelTouched = false,
+    this.selectedVisionProviderKey,
+    this.selectedVisionModelId,
+    this.visionProviderTouched = false,
+    this.visionModelTouched = false,
+    this.useSameVisionKey = true,
+    this.useSameVisionKeyTouched = false,
+    this.visionZdrAttested,
     this.selectedDecisionProviderKey,
     this.selectedDecisionModelId,
     this.decisionProviderTouched = false,
@@ -206,6 +224,39 @@ class AiConfigDraftData {
   /// explicit `null` is honoured instead of falling back to the config —
   /// without it the optional image model could never be cleared.
   bool imageModelTouched;
+
+  /// The drafted optional VISION (page-image) slot (issue #1014).
+  /// [selectedVisionProviderKey] `null` = the fallback contract ("— wie
+  /// Assistent —": the assistant pair carries the page images).
+  String? selectedVisionProviderKey;
+  String? selectedVisionModelId;
+
+  /// True once the user picked (or reset to the assistant fallback) the vision
+  /// provider, so a stored triple is not restored after an explicit change.
+  bool visionProviderTouched;
+
+  /// True once the user picked the vision model. Without it a `null` would fall
+  /// back to the stored model and the slot could never be cleared.
+  bool visionModelTouched;
+
+  /// The drafted "same key as extraction" toggle for the vision slot. Derived
+  /// from the stored binding until it is touched, exactly like
+  /// [useSameDecisionKey] — a stored split-billing vision binding must not
+  /// rebind to the extraction key because an unrelated prompt was edited.
+  bool useSameVisionKey;
+  bool useSameVisionKeyTouched;
+
+  /// The drafted zero-data-retention attestation of the VISION provider account
+  /// (issue #1014). `null` = untouched — the stored value (or the fail-closed
+  /// `false`) applies. A VALUE rather than a tri-state, because revoking an
+  /// attestation must be expressible from the app.
+  ///
+  /// Deliberately SIMPLER than the primary pair's machinery
+  /// ([zdrCredential] / [zdrEditGeneration] / [zdrConfirmation]): the vision
+  /// slot does not need the deferred read-back confirmation, because a reset on
+  /// every vision-provider change already guarantees that a draft never
+  /// describes an account the operator did not look at.
+  bool? visionZdrAttested;
   String scriptPrompt;
   String schedulePrompt;
 
@@ -296,6 +347,13 @@ class AiConfigDrafts extends _$AiConfigDrafts {
       selectedImageModelId: state.selectedImageModelId,
       assistantModelTouched: state.assistantModelTouched,
       imageModelTouched: state.imageModelTouched,
+      selectedVisionProviderKey: state.selectedVisionProviderKey,
+      selectedVisionModelId: state.selectedVisionModelId,
+      visionProviderTouched: state.visionProviderTouched,
+      visionModelTouched: state.visionModelTouched,
+      useSameVisionKey: state.useSameVisionKey,
+      useSameVisionKeyTouched: state.useSameVisionKeyTouched,
+      visionZdrAttested: state.visionZdrAttested,
       selectedDecisionProviderKey: state.selectedDecisionProviderKey,
       selectedDecisionModelId: state.selectedDecisionModelId,
       decisionProviderTouched: state.decisionProviderTouched,
@@ -356,6 +414,42 @@ typedef DecisionRoundTripVerdict = ({
   /// failure — only an unconfirmed draft retirement.
   bool attestationConfirmed,
 });
+
+/// The resolved VISION (page-image) binding of a create/PATCH (issue #1014).
+///
+/// The vision slot resolves like the Decision slot — assistant fallback, same-key
+/// reuse, a remembered credential, or a newly bound one — and each of those has
+/// a different effect on what the caller must do afterwards, so the outcome is a
+/// small explicit value rather than three parallel nullable locals.
+class _VisionBinding {
+  const _VisionBinding({
+    this.provider,
+    this.model,
+    this.vaultKeyId,
+    this.zdrAttested = false,
+    this.handoff,
+    this.partial,
+    this.error,
+  });
+
+  /// `null` = the assistant fallback: the wire triple is cleared and
+  /// [zdrAttested] is the fail-closed `false`.
+  final LlmProvider? provider;
+  final String? model;
+  final String? vaultKeyId;
+  final bool zdrAttested;
+
+  /// The credential this resolution CREATED — retained by the caller so a retry
+  /// never requires re-entering the key.
+  final CredentialHandoff? handoff;
+
+  /// The aggregate identity of a hand-off that failed AFTER its submission; the
+  /// create path rolls it back so no orphaned vault credential survives.
+  final IdVersionResponse? partial;
+
+  /// Non-null exactly when the save must be aborted before dispatching.
+  final ProblemError? error;
+}
 
 /// The AI-import configuration controller (`flutter-ai-config` task 2.1).
 ///
@@ -526,6 +620,26 @@ class AiConfigController extends _$AiConfigController {
       _ => const AsyncValue<List<ModelInfo>>.loading(),
     };
 
+    // The VISION (page-image) catalog (issue #1014): the dedicated
+    // vision-models route of the provider that will carry the page images —
+    // the PICKED vision provider, or nothing while the slot is on the
+    // assistant fallback (the model picker only exists once a provider is
+    // chosen, so the fallback state must not spend a request).
+    final visionProviderKeyDraft = drafts.visionProviderTouched
+        ? drafts.selectedVisionProviderKey
+        : (drafts.selectedVisionProviderKey ?? config?.visionProvider?.name);
+    final visionModels = switch (visionProviderKeyDraft == null
+        ? const AsyncValue<Result<List<ModelInfo>>>.loading()
+        : ref.watch(aiVisionProviderModelsProvider(visionProviderKeyDraft))) {
+      AsyncData(:final value) => value.match(
+        (err) => AsyncValue<List<ModelInfo>>.error(err, StackTrace.current),
+        (models) => AsyncValue<List<ModelInfo>>.data(models),
+      ),
+      AsyncError(:final error, :final stackTrace) =>
+        AsyncValue<List<ModelInfo>>.error(error, stackTrace),
+      _ => const AsyncValue<List<ModelInfo>>.loading(),
+    };
+
     // First-run decision-model suggestion (issue #723): the selected
     // decision provider's `recommended` model (e.g. `clef-flash`), falling
     // back to the first model. Strictly a fallback behind an explicit
@@ -645,6 +759,20 @@ class AiConfigController extends _$AiConfigController {
           : storedDecisionUsesSameKey(config),
       decisionModels: decisionModels,
       imageModels: imageModels,
+      // Vision slot (issue #1014): an explicit draft pick wins, then the stored
+      // triple, then the assistant fallback (`null`). The same-key toggle and
+      // the attestation follow the decision pair's derived-until-touched
+      // discipline, so a stored split-billing binding is not silently rebound.
+      selectedVisionProviderKey: visionProviderKeyDraft,
+      selectedVisionModelId: drafts.visionModelTouched
+          ? drafts.selectedVisionModelId
+          : (config?.visionModel ?? drafts.selectedVisionModelId),
+      useSameVisionKey: drafts.useSameVisionKeyTouched
+          ? drafts.useSameVisionKey
+          : storedVisionUsesSameKey(config),
+      visionZdrAttested:
+          drafts.visionZdrAttested ?? (config?.visionZdrAttested ?? false),
+      visionModels: visionModels,
       // Preferred primary cost display (issue #675): an explicit draft pick
       // wins, then the configured value, then the `token` default.
       // Reasoning effort (2026-11-20 investigation): an explicit draft pick
@@ -785,6 +913,65 @@ class AiConfigController extends _$AiConfigController {
     });
   }
 
+  /// Selects the VISION (page-image) provider (issue #1014); `null` = the
+  /// assistant fallback ("— wie Assistent —"), the contract that keeps a
+  /// configuration without the slot behaving exactly as it did before it
+  /// existed.
+  ///
+  /// A pick that CHANGES the provider clears the drafted vision model (an id
+  /// from the previous provider's catalogue is precisely what the backend
+  /// refuses with `ai-config.vision-model-unknown`) and resets the ZDR draft to
+  /// the fail-closed `false`: an attestation describes ONE account, and no
+  /// account was checked for the new one. Re-picking the same provider leaves
+  /// both alone.
+  void selectVisionProvider(String? key) {
+    final changed = state.selectedVisionProviderKey != key;
+    _draftsNotifier.mutate((d) {
+      d.selectedVisionProviderKey = key;
+      d.visionProviderTouched = true;
+      d.selectedVisionModelId = null;
+      d.visionModelTouched = true;
+      if (changed) d.visionZdrAttested = false;
+    });
+    state = state.copyWith(
+      clearSelectedVisionModel: true,
+      visionZdrAttested: changed ? false : state.visionZdrAttested,
+      clearCommandError: true,
+    );
+  }
+
+  /// Selects the vision model from the provider's VISION catalogue. Touched, so
+  /// an explicit pick (or a deliberate `null`) is never overwritten by the
+  /// stored value.
+  void selectVisionModel(String? id) {
+    _draftsNotifier.mutate((d) {
+      d.selectedVisionModelId = id;
+      d.visionModelTouched = true;
+    });
+    state = state.copyWith(clearCommandError: true);
+  }
+
+  /// The vision slot's "Use the same API key as extraction" toggle (issue
+  /// #1014) — the exact `setUseSameDecisionKey` semantics: the operator's flip
+  /// wins over the stored binding, so an unrelated edit can never silently
+  /// rebind a split-billing vision credential to the extraction key.
+  void setUseSameVisionKey(bool value) {
+    _draftsNotifier.mutate((d) {
+      d.useSameVisionKey = value;
+      d.useSameVisionKeyTouched = true;
+    });
+    state = state.copyWith(clearCommandError: true);
+  }
+
+  /// Sets the VISION provider's zero-data-retention attestation (issue #1014).
+  /// Turning it OFF is a real, dispatched change: the aggregate keeps the
+  /// stored value only when the field is OMITTED, and a revocation must be
+  /// expressible from the app.
+  void setVisionZdrAttested(bool value) {
+    _draftsNotifier.mutate((d) => d.visionZdrAttested = value);
+    state = state.copyWith(visionZdrAttested: value, clearCommandError: true);
+  }
+
   /// Selects the Decision Model provider (issue #723); `null` = disabled
   /// ("None / deaktiviert") — an explicit user intent, hence touched.
   void selectDecisionProvider(String? key) {
@@ -912,6 +1099,7 @@ class AiConfigController extends _$AiConfigController {
   Future<Result<IdVersionResponse>> create({
     required String secret,
     String? decisionSecret,
+    String? visionSecret,
   }) async {
     final s = state;
     // Captured at DISPATCH, before any await (issue #968 review): the
@@ -1040,6 +1228,38 @@ class AiConfigController extends _$AiConfigController {
       }
     }
 
+    // Vision (page-image) slot (issue #1014): resolved exactly like on the edit
+    // path, so a FIRST-RUN configuration can already bind a VLM — the page
+    // images a Drehplan import sends are the whole point of the slot, and
+    // leaving it to a second visit would mean the first import runs on a model
+    // nobody chose for it.
+    final vision = await _resolveVisionBinding(
+      visionProviderKey: s.selectedVisionProviderKey,
+      visionModelId: s.selectedVisionModelId,
+      useSameVisionKey: s.useSameVisionKey,
+      visionZdrAttested: s.visionZdrAttested,
+      extractionProvider: provider,
+      extractionVaultKeyId: credential.vaultKeyId,
+      replacementSecret: visionSecret,
+    );
+    if (vision.error case final visionError?) {
+      // The config was never created: every credential this call submitted is
+      // rolled back, so nothing stays orphaned in the vault (the Decision
+      // slot's rule, now with a third credential in play).
+      unawaited(_rollbackCredential(credential, scheduler));
+      if (createdDecisionCredential != null) {
+        unawaited(_rollbackCredential(createdDecisionCredential, scheduler));
+      }
+      final partial = vision.partial;
+      if (partial != null) {
+        unawaited(
+          _rollbackCredentialById(partial.id, partial.version, scheduler),
+        );
+      }
+      state = state.copyWith(commandError: visionError);
+      return Left(visionError);
+    }
+
     // Step 3: the config create carrying ONLY the opaque vault key id.
     final created = await repo.createConfig(
       CreateAiConfigRequest(
@@ -1057,6 +1277,13 @@ class AiConfigController extends _$AiConfigController {
           ..decisionProvider = decisionProvider
           ..decisionModel = decisionModelId
           ..decisionVaultKeyId = decisionVaultKeyId
+          // The vision triple (issue #1014). `null` provider + `null` model +
+          // `null` key is the assistant fallback, and `false` carries no
+          // attestation for an account nothing uses.
+          ..visionProvider = vision.provider
+          ..visionModel = vision.model
+          ..visionVaultKeyId = vision.vaultKeyId
+          ..visionZdrAttested = vision.zdrAttested
           ..prompts.replace({
             if (s.scriptPrompt.isNotEmpty) 'script': s.scriptPrompt,
             if (s.schedulePrompt.isNotEmpty) 'schedule': s.schedulePrompt,
@@ -1092,6 +1319,18 @@ class AiConfigController extends _$AiConfigController {
             ),
           );
         }
+        // The vision credential this call created is rolled back too (issue
+        // #1014): the config does not exist, so nothing can reference it.
+        final createdVisionCredential = vision.handoff;
+        if (createdVisionCredential != null) {
+          unawaited(
+            _rollbackCredentialById(
+              createdVisionCredential.settingsId,
+              createdVisionCredential.settingsVersion,
+              scheduler,
+            ),
+          );
+        }
         if (ref.mounted) state = state.copyWith(commandError: error);
         return Left<ProblemError, IdVersionResponse>(error);
       },
@@ -1117,6 +1356,20 @@ class AiConfigController extends _$AiConfigController {
               settingsId: createdDecisionCredential.settingsId,
               settingsVersion: createdDecisionCredential.settingsVersion,
               vaultKeyId: createdDecisionCredential.vaultKeyId,
+            ),
+          );
+        }
+        // The vision credential (issue #1014) is remembered under its own
+        // `vision:` slot: a distinct account for the SAME provider is the whole
+        // reason that slot exists, so it must not share the extraction entry.
+        final createdVision = vision.handoff;
+        if (createdVision != null && s.selectedVisionProviderKey != null) {
+          await _rememberCredential(
+            visionCredentialKey(s.selectedVisionProviderKey!),
+            ProviderCredentialReference(
+              settingsId: createdVision.settingsId,
+              settingsVersion: createdVision.settingsVersion,
+              vaultKeyId: createdVision.vaultKeyId,
             ),
           );
         }
@@ -1255,6 +1508,125 @@ class AiConfigController extends _$AiConfigController {
   /// any credential exists (first run).
   static String? _credentialIdentityOf(AiConfigView? config) =>
       config == null ? null : '${config.provider.name}|${config.vaultKeyId}';
+
+  /// The resolved VISION (page-image) binding of a create/PATCH (issue #1014).
+  ///
+  /// [error] is non-null exactly when the save must be aborted. [handoff]
+  /// carries a credential this resolution CREATED (retained by the caller so a
+  /// retry never needs the key re-entered), [partial] the aggregate identity of
+  /// a hand-off that failed AFTER the submission (rolled back by the create
+  /// path, exactly like the Decision slot's).
+  Future<_VisionBinding> _resolveVisionBinding({
+    required String? visionProviderKey,
+    required String? visionModelId,
+    required bool useSameVisionKey,
+    required bool visionZdrAttested,
+    required LlmProvider extractionProvider,
+    required String extractionVaultKeyId,
+    required String? replacementSecret,
+
+    /// The STORED vision binding of the configuration being edited, or `null`
+    /// on the create path. An UNCHANGED stored binding wins over every other
+    /// source (the decision slot's rule, CodeRabbit review on #723): resending
+    /// the key the server already holds is a no-op it does not re-validate,
+    /// whereas preferring a remembered key would silently REPLACE a stored
+    /// binding without any user action.
+    String? storedVisionProviderKey,
+    String? storedVisionVaultKeyId,
+
+    /// The STORED vision provider enum, used when the provider catalog does not
+    /// list that key (a provider that was curated when the configuration was
+    /// written and is not offered any more). Without it an unrelated edit of
+    /// such a configuration would be refused as an incomplete selection, even
+    /// though the binding is perfectly intact server-side.
+    LlmProvider? storedVisionProvider,
+  }) async {
+    if (visionProviderKey == null) {
+      // The assistant fallback: the triple is CLEARED, and the attestation with
+      // it — the aggregate refuses an attestation that describes an account
+      // nothing uses (`ai-config.vision-incomplete`).
+      return const _VisionBinding();
+    }
+    final provider =
+        _resolveProvider(visionProviderKey) ??
+        (storedVisionProviderKey == visionProviderKey
+            ? storedVisionProvider
+            : null);
+    final model = visionModelId;
+    if (provider == null || model == null || model.trim().isEmpty) {
+      return const _VisionBinding(
+        error: ProblemError(code: 'ai_config.incomplete_selection'),
+      );
+    }
+
+    if (provider == extractionProvider && useSameVisionKey) {
+      // Same-key reuse: legal EXACTLY within one provider (the aggregate
+      // refuses a foreign provider's key with
+      // `ai-config.vision-vault-key-mismatch`), and the screen only offers the
+      // toggle in that case.
+      return _VisionBinding(
+        provider: provider,
+        model: model,
+        vaultKeyId: extractionVaultKeyId,
+        zdrAttested: visionZdrAttested,
+      );
+    }
+
+    final handoffState = await ref.read(aiImportHandoffProvider.future);
+    final remembered = handoffState.visionCredentialFor(visionProviderKey);
+    final storedUnchanged =
+        storedVisionVaultKeyId != null &&
+        storedVisionProviderKey == visionProviderKey;
+    if (storedUnchanged) {
+      return _VisionBinding(
+        provider: provider,
+        model: model,
+        vaultKeyId: storedVisionVaultKeyId,
+        zdrAttested: visionZdrAttested,
+      );
+    }
+    if (remembered != null) {
+      return _VisionBinding(
+        provider: provider,
+        model: model,
+        vaultKeyId: remembered.vaultKeyId,
+        zdrAttested: visionZdrAttested,
+      );
+    }
+    if (replacementSecret == null || replacementSecret.isEmpty) {
+      // Client-side refusal BEFORE the dispatch (409-armed): the backend would
+      // answer `ai-config.vision-incomplete` for the missing key, and this way
+      // nothing leaves the device. The server still re-validates the binding
+      // (defence in depth — never a client-only rule).
+      return _VisionBinding(
+        provider: provider,
+        model: model,
+        zdrAttested: visionZdrAttested,
+        error: const ProblemError(code: 'ai_config.vision_key_missing'),
+      );
+    }
+    final outcome = await submitCredentialWithHandoff(
+      ref.read(aiConfigRepositoryProvider),
+      provider: visionProviderKey,
+      secret: replacementSecret,
+    );
+    return switch (outcome) {
+      HandoffSucceeded(:final handoff) => _VisionBinding(
+        provider: provider,
+        model: model,
+        vaultKeyId: handoff.vaultKeyId,
+        zdrAttested: visionZdrAttested,
+        handoff: handoff,
+      ),
+      HandoffFailed(:final error, :final created) => _VisionBinding(
+        provider: provider,
+        model: model,
+        zdrAttested: visionZdrAttested,
+        partial: created,
+        error: error,
+      ),
+    };
+  }
 
   /// The credential identity of the CURRENT form selection, captured when the
   /// operator flips the toggle: the stored credential while the selection is the
@@ -1632,6 +2004,16 @@ class AiConfigController extends _$AiConfigController {
     required String? decisionModelId,
     bool useSameDecisionKey = true,
     String? decisionReplacementSecret,
+
+    /// The VISION (page-image) slot as the editor has it (issue #1014).
+    /// [visionProviderKey] `null` is the explicit "— wie Assistent —" pick,
+    /// which CLEARS the stored triple — distinct from "unchanged", which is
+    /// simply the same values the form was seeded with.
+    String? visionProviderKey,
+    String? visionModelId,
+    bool useSameVisionKey = true,
+    bool visionZdrAttested = false,
+    String? visionReplacementSecret,
   }) async {
     final config = state.config;
     if (config == null) {
@@ -1775,6 +2157,51 @@ class AiConfigController extends _$AiConfigController {
       }
     }
 
+    // Vision (page-image) slot (issue #1014): resolved like the Decision slot.
+    // The triple is the EDITOR's from here on, not the stored view's echo: two
+    // states stay distinct — an unchanged binding resends the same values (a
+    // no-op the edge does not re-validate), while "— wie Assistent —" sends the
+    // explicit JSON nulls the patched tri-state serializer emits and the
+    // backend reads as "clear". Relying on omission would keep a stored pair,
+    // which is the opposite of the fallback the operator picked.
+    final vision = await _resolveVisionBinding(
+      visionProviderKey: visionProviderKey,
+      visionModelId: visionModelId,
+      useSameVisionKey: useSameVisionKey,
+      visionZdrAttested: visionZdrAttested,
+      extractionProvider: provider,
+      extractionVaultKeyId: vaultKeyId,
+      replacementSecret: visionReplacementSecret,
+      storedVisionProviderKey: config.visionProvider?.name,
+      storedVisionVaultKeyId: config.visionVaultKeyId,
+      storedVisionProvider: config.visionProvider,
+    );
+
+    /// Retains a vision credential this PATCH created, so a retry never asks
+    /// for the key again (the extraction/decision discipline, issue #1014).
+    Future<void> retainVisionCredential() async {
+      final created = vision.handoff;
+      if (created == null || visionProviderKey == null) return;
+      await _rememberCredential(
+        visionCredentialKey(visionProviderKey),
+        ProviderCredentialReference(
+          settingsId: created.settingsId,
+          settingsVersion: created.settingsVersion,
+          vaultKeyId: created.vaultKeyId,
+        ),
+      );
+    }
+
+    if (vision.error case final visionError?) {
+      // A vision credential created before the refusal is RETAINED (same
+      // discipline as the extraction and decision ones): the operator typed that
+      // key once, and a retry must not ask for it again.
+      await retainReplacementCredential();
+      await retainVisionCredential();
+      state = state.copyWith(commandError: visionError);
+      return Left(visionError);
+    }
+
     final res = await repo.updateConfig(
       config.id,
       UpdateAiConfigRequest(
@@ -1790,18 +2217,15 @@ class AiConfigController extends _$AiConfigController {
           ..decisionProvider = decisionProvider
           ..decisionModel = decisionProviderKey == null ? null : decisionModelId
           ..decisionVaultKeyId = decisionVaultKeyId
-          // Vision slot (issue #1013 review finding): the patched tri-state
-          // serializer emits an explicit JSON `null` for an UNSET vision
-          // field, and the backend reads `null` as "clear". Omitting the slot
-          // here would therefore wipe a stored vision pair on every save —
-          // including one written through another API client — and page images
-          // would silently fall back to the assistant pair. Resending the
-          // LOADED triple keeps it (an unchanged binding is not re-validated
-          // by either the edge or the aggregate). "Unchanged" and "clear" stay
-          // distinct: only the vision editor (issue #1013 V4) may send nulls.
-          ..visionProvider = config.visionProvider
-          ..visionModel = config.visionModel
-          ..visionVaultKeyId = config.visionVaultKeyId
+          // Vision slot (issue #1014): the editor's triple. Resending the
+          // LOADED values keeps an unchanged binding (an unchanged binding is
+          // not re-validated by either the edge or the aggregate), while the
+          // fallback pick sends the nulls that clear it. "Unchanged" and
+          // "clear" stay distinct because the form always holds one of the two.
+          ..visionProvider = vision.provider
+          ..visionModel = vision.model
+          ..visionVaultKeyId = vision.vaultKeyId
+          ..visionZdrAttested = vision.zdrAttested
           ..prompts.replace({
             if (scriptPrompt.isNotEmpty) 'script': scriptPrompt,
             if (schedulePrompt.isNotEmpty) 'schedule': schedulePrompt,
@@ -1833,6 +2257,7 @@ class AiConfigController extends _$AiConfigController {
             ),
           );
         }
+        await retainVisionCredential();
         // A timeout may have committed. Reconcile before deciding whether a
         // newly-created credential is committed; either way it is retained.
         if (isAmbiguousTimeoutError(err) &&
@@ -1892,6 +2317,7 @@ class AiConfigController extends _$AiConfigController {
             ),
           );
         }
+        await retainVisionCredential();
         // Round-trip verification (issue #769): a 2xx PATCH acknowledgement is
         // not evidence that the Decision Model triple was persisted. Compare
         // the SUBMITTED triple against the authoritative view before reporting

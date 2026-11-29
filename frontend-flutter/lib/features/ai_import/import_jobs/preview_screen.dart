@@ -53,6 +53,17 @@ class AiPreviewScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final preview = ref.watch(aiPreviewProvider(jobId));
+    // The previewed job's DOCUMENT KIND (issue #1014): the warning about page
+    // images keys off the job's own wire fact, never a client-side guess about
+    // what the payload looks like. `null` while loading or when the kind is
+    // unknown to this build — silent, like every other unresolved state.
+    final previewDocumentKind = switch (preview) {
+      AsyncData(:final value) => value.match(
+        (_) => null,
+        (response) => response.documentKind,
+      ),
+      _ => null,
+    };
 
     return Scaffold(
       appBar: BreakdownAppBar(title: l10nOf(context).aiPreviewTitle),
@@ -84,6 +95,13 @@ class AiPreviewScreen extends ConsumerWidget {
           // when a Decision Model is configured, while the discovery is
           // pending, or when the read failed (a failed read is not "unset").
           const AiDecisionModelWarning(),
+          // The page images have no vision model of their own (issue #1014): the
+          // Drehplan import sends them to the ASSISTANT pair, which the screen
+          // never said. Rendered only for a SCHEDULE job (the only kind that
+          // renders pages) and only for a resolved, non-failed configuration
+          // without a vision slot — a pending or failed read is not the fact
+          // "unset", and a script or merged job sends no page images at all.
+          AiVisionModelWarning(documentKind: previewDocumentKind),
           const SizedBox(height: 8),
           switch (preview) {
             AsyncData(:final value) => value.match(

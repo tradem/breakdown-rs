@@ -348,6 +348,38 @@ void main() {
     expect(find.byKey(const Key('ai-import-pick-file')), findsOneWidget);
   });
 
+  testWidgets('a SCHEDULE import discloses the missing vision slot above the '
+      'submit action; a script import does not (issue #1014)', (tester) async {
+    await setupContainer();
+    await pumpScreen(tester);
+
+    // Script is the default: a Drehbuch sends text chunks, never page images,
+    // so the disclosure would be noise.
+    expect(
+      find.byKey(const Key('ai-preview-vision-model-warning-title')),
+      findsNothing,
+    );
+
+    await tester.tap(find.text('Schedule'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const Key('ai-preview-vision-model-warning-title')),
+      findsOneWidget,
+    );
+    // It sits ABOVE the submit affordance: the moment the wrong model is still
+    // cheap to fix is before the job exists, not on the preview afterwards.
+    final warningY = tester
+        .getTopLeft(
+          find.byKey(const Key('ai-preview-vision-model-warning-title')),
+        )
+        .dy;
+    final submitY = tester
+        .getTopLeft(find.byKey(const Key('ai-import-submit')))
+        .dy;
+    expect(warningY < submitY, isTrue);
+  });
+
   testWidgets('the AI disclosure card precedes the submit action and stays '
       'persistent regardless of the kind pick (issue #538)', (tester) async {
     await setupContainer();

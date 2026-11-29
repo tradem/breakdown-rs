@@ -91,6 +91,12 @@ ModelInfo _model(
   bool recommended = false,
   ModelPricing? pricing,
 
+  /// The page-image capability (issue #1013 `supports_vision`): `true` only for
+  /// a model in the provider's verified VISION catalogue. `null` models a
+  /// backend that predates the flag — the assistant picker must then claim
+  /// nothing it did not read.
+  bool? supportsVision,
+
   /// The `reasoning_effort` levels this model DECLARES (2026-11-20
   /// investigation). Empty models the pre-field backend AND a provider whose
   /// catalogue carries no such capability — both mean "no choosable level".
@@ -101,6 +107,7 @@ ModelInfo _model(
     ..provider = LlmProvider.openai
     ..recommended = recommended
     ..pricing = pricing?.toBuilder()
+    ..supportsVision = supportsVision
     ..supportedReasoningEfforts.replace(efforts),
 );
 
@@ -149,6 +156,13 @@ AiConfigView _config({
   /// The stored credential reference (issue #968 review: a drafted attestation
   /// is bound to the credential it describes).
   String vaultKeyId = 'vk-1',
+
+  /// The stored VISION (page-image) slot (issue #1013/#1014): all three null is
+  /// the assistant fallback, i.e. the pre-slot contract.
+  LlmProvider? visionProvider,
+  String? visionModel,
+  String? visionVaultKeyId,
+  bool visionZdrAttested = false,
 }) {
   final base = AiConfigView(
     (b) => b
@@ -165,6 +179,10 @@ AiConfigView _config({
       ..revoked = false
       ..reasoningEffort = reasoningEffort
       ..zdrAttested = zdrAttested
+      ..visionProvider = visionProvider
+      ..visionModel = visionModel
+      ..visionVaultKeyId = visionVaultKeyId
+      ..visionZdrAttested = visionZdrAttested
       ..version = version,
   );
   return storedPromptKinds == null
@@ -332,6 +350,14 @@ class FakeAiConfigRepository extends AiConfigRepository {
         ..decisionModel = update?.decisionModel ?? create?.decisionModel
         ..decisionVaultKeyId =
             update?.decisionVaultKeyId ?? create?.decisionVaultKeyId
+        // The vision slot is echoed like every other submitted field (issue
+        // #1014): the read-back must report what the PATCH carried.
+        ..visionProvider = update?.visionProvider ?? create?.visionProvider
+        ..visionModel = update?.visionModel ?? create?.visionModel
+        ..visionVaultKeyId =
+            update?.visionVaultKeyId ?? create?.visionVaultKeyId
+        ..visionZdrAttested =
+            update?.visionZdrAttested ?? create?.visionZdrAttested ?? false
         // The attestation is echoed like every other submitted field: the
         // read-back confirms it, which is what retires the draft (issue #968).
         ..zdrAttested = update?.zdrAttested ?? create?.zdrAttested ?? false,
@@ -423,6 +449,7 @@ void main() {
   late ValueNotifier<Result<List<ModelInfo>>> models;
   late ValueNotifier<Result<List<ModelInfo>>> decisionModels;
   late ValueNotifier<Result<List<ModelInfo>>> imageModels;
+  late ValueNotifier<Result<List<ModelInfo>>> visionModels;
   late ValueNotifier<Result<AiImportDefaults>> defaults;
   late ProviderContainer container;
 
@@ -432,6 +459,7 @@ void main() {
     Result<List<ModelInfo>>? modelsValue,
     Result<List<ModelInfo>>? decisionModelsValue,
     Result<List<ModelInfo>>? imageModelsValue,
+    Result<List<ModelInfo>>? visionModelsValue,
     Result<AiImportDefaults>? defaultsValue,
 
     /// The `GET /v1/me/capabilities` seam (issue #816). Defaults to a granted
@@ -484,6 +512,18 @@ void main() {
     imageModels = ValueNotifier(
       imageModelsValue ?? Right([_model('gpt-image-2'), _model('gpt-image-1')]),
     );
+    // The VISION catalog (issue #1013/#1014): yet another distinct route. The
+    // key-aware override below serves the page-image models for the vision
+    // provider and the backend's EMPTY 200 for every other key, so a picker fed
+    // by the assistant list would surface `gpt-5.6-luna` here and fail the
+    // regression assertions.
+    visionModels = ValueNotifier(
+      visionModelsValue ??
+          Right([
+            _model('qwen3-vl-30b-a3b', recommended: true, supportsVision: true),
+            _model('qwen3-vl-8b', supportsVision: true),
+          ]),
+    );
     // Defaults default to loaded-but-empty: the first-run form stays
     // prompt-empty unless a test injects real defaults (existing tests keep
     // their exact behavior; no real network call is ever made — the
@@ -517,6 +557,14 @@ void main() {
         aiImageProviderModelsProvider.overrideWith(
           (ref, key) async =>
               key == 'openai' ? imageModels.value : const Right(<ModelInfo>[]),
+        ),
+        // Key-aware (issue #1014): only the vision-capable key serves the vision
+        // catalog; every other key serves the backend's empty 200 list (the
+        // picker collapses, never the extraction list).
+        aiVisionProviderModelsProvider.overrideWith(
+          (ref, key) async => key == 'ovhcloud' || key == 'openai'
+              ? visionModels.value
+              : const Right(<ModelInfo>[]),
         ),
         aiImportDefaultsProvider.overrideWith((ref) async => defaults.value),
         // Provider health + budget (issue #942 W4) is deliberately NOT
@@ -4516,6 +4564,487 @@ void main() {
   // change, retried the save six times, and each attempt left another orphaned
   // Vault credential behind. These tests walk the backend's whole `ai-config.*`
   // registry, so a missing arm fails HERE instead of in a user's face.
+  // --- Vision (page-image) slot (issue #1014) -------------------------------
+
+  group('vision slot (issue #1014)', () {
+    /// The discovery fixture these cases need: a vision-capable provider that is
+    /// NOT the extraction one, so "a distinct page-image account" is reachable.
+    Result<List<AiProviderInfo>> visionProviders() => Right([
+      _provider('openai', LlmProvider.openai),
+      _provider('ovhcloud', LlmProvider.ovhcloud),
+    ]);
+
+    testWidgets('an untouched configuration renders the assistant fallback and '
+        'states the consequence instead of hiding the slot', (tester) async {
+      await setupContainer(discoveryValue: Right([_config()]));
+      await pumpScreen(tester);
+
+      expect(find.byKey(const Key('ai-vision-section')), findsOneWidget);
+      // The fallback entry is the SELECTED one — the honest "unset" state.
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('ai-vision-provider-fallback')),
+          matching: find.text('— same as assistant —'),
+        ),
+        findsOneWidget,
+      );
+      // …and the consequence is stated where the operator looks.
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('ai-vision-missing-hint')))
+            .data,
+        'No vision model configured — the assistant is used for page images as well.',
+      );
+      // No vision provider → no model picker, no key field, no attestation.
+      expect(find.byKey(const Key('ai-vision-model-picker')), findsNothing);
+      expect(find.byKey(const Key('ai-vision-api-key-field')), findsNothing);
+      expect(
+        find.byKey(const Key('ai-vision-zdr-attested-toggle')),
+        findsNothing,
+      );
+    });
+
+    testWidgets('a stored vision triple seeds the pickers and shows up in the '
+        'active-configuration summary', (tester) async {
+      await setupContainer(
+        discoveryValue: Right([
+          _config(
+            imageModel: 'gpt-image-2',
+            visionProvider: LlmProvider.ovhcloud,
+            visionModel: 'qwen3-vl-30b-a3b',
+            visionVaultKeyId: 'vk-vision',
+          ),
+        ]),
+      );
+      await pumpScreen(tester, height: 3000);
+
+      // The summary names BOTH non-assistant pairs, and the generation one is
+      // no longer called "the image model" (issue #1014 A1).
+      final subtitle =
+          tester
+                  .widget<ListTile>(
+                    find.byKey(const Key('ai-config-active-summary')),
+                  )
+                  .subtitle!
+              as Text;
+      expect(subtitle.data, contains('Image generation: gpt-image-2'));
+      expect(subtitle.data, contains('Vision: qwen3-vl-30b-a3b'));
+      // The vision provider is named only when it is NOT the extraction one.
+      expect(subtitle.data, contains('(ovhcloud)'));
+
+      // The pickers echo the stored slot.
+      final visionPicker = tester.widget<DropdownButtonFormField<String?>>(
+        find.byKey(const Key('ai-vision-provider-picker')),
+      );
+      expect(visionPicker.initialValue, 'ovhcloud');
+      final modelPicker = tester.widget<DropdownButtonFormField<String>>(
+        find.byKey(const Key('ai-vision-model-picker')),
+      );
+      expect(modelPicker.initialValue, 'qwen3-vl-30b-a3b');
+    });
+
+    testWidgets('the model picker is fed by the VISION catalog — never the '
+        'assistant list (the #732 bug class)', (tester) async {
+      await setupContainer(
+        discoveryValue: Right([
+          _config(
+            visionProvider: LlmProvider.ovhcloud,
+            visionModel: 'qwen3-vl-30b-a3b',
+            visionVaultKeyId: 'vk-vision',
+          ),
+        ]),
+      );
+      await pumpScreen(tester, height: 3000);
+
+      // The picker's OWN item list is the assertion: the closed assistant
+      // picker keeps its entries alive in a sizing IndexedStack, so a bare text
+      // find matches its copy of `gpt-5.6-luna` and proves nothing.
+      final visionItems = tester
+          .widget<DropdownButton<String>>(
+            find.descendant(
+              of: find.byKey(const Key('ai-vision-model-picker')),
+              matching: find.byType(DropdownButton<String>),
+            ),
+          )
+          .items!
+          .map((item) => item.value)
+          .toList();
+      // The vision route's models only — the #732 bug class (a picker wired to
+      // `/models` would list `gpt-5.6-luna` here).
+      expect(visionItems, ['qwen3-vl-30b-a3b', 'qwen3-vl-8b']);
+    });
+
+    testWidgets(
+      'an EMPTY vision catalog collapses to the honest hint and never '
+      'falls back to the assistant list',
+      (tester) async {
+        await setupContainer(
+          discoveryValue: Right([
+            _config(
+              visionProvider: LlmProvider.ovhcloud,
+              visionModel: 'qwen3-vl-30b-a3b',
+              visionVaultKeyId: 'vk-vision',
+            ),
+          ]),
+          visionModelsValue: const Right(<ModelInfo>[]),
+        );
+        await pumpScreen(tester, height: 3000);
+
+        expect(
+          tester
+              .widget<Text>(find.byKey(const Key('ai-vision-models-none')))
+              .data,
+          'This provider offers no vision models.',
+        );
+        final picker = tester.widget<DropdownButton<String>>(
+          find.descendant(
+            of: find.byKey(const Key('ai-vision-model-picker')),
+            matching: find.byType(DropdownButton<String>),
+          ),
+        );
+        // Greyed out: an empty catalog is not a choosable list.
+        expect(picker.onChanged, isNull);
+        // Only the STORED model survives (so the next PATCH does not silently
+        // drop it) — and never an assistant model in its place.
+        expect(picker.items!.map((item) => item.value).toList(), [
+          'qwen3-vl-30b-a3b',
+        ]);
+      },
+    );
+
+    testWidgets('the same-provider slot reuses the extraction credential and '
+        'renders the same-key toggle instead of a key field', (tester) async {
+      await setupContainer(discoveryValue: Right([_config()]));
+      await pumpScreen(tester, height: 3000);
+
+      // Pick the extraction provider as the vision provider (the same-key
+      // case, and the one the operator usually wants).
+      await tester.tap(find.byKey(const Key('ai-vision-provider-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('openai').last);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('ai-vision-same-key-toggle')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('ai-vision-api-key-field')), findsNothing);
+
+      // Pick a vision model, then save.
+      await tester.tap(find.byKey(const Key('ai-vision-model-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('qwen3-vl-8b').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+      await tester.pumpAndSettle();
+
+      final sent = repo.lastUpdateRequest!;
+      expect(sent.visionProvider, LlmProvider.openai);
+      expect(sent.visionModel, 'qwen3-vl-8b');
+      // Same-key reuse: the extraction key, verbatim — no second credential.
+      expect(sent.visionVaultKeyId, 'vk-1');
+      expect(repo.submitCalls, 0);
+    });
+
+    testWidgets('a DIFFERENT vision provider without a key is refused '
+        'client-side — nothing leaves the device', (tester) async {
+      await setupContainer(
+        discoveryValue: Right([_config()]),
+        providersValue: visionProviders(),
+      );
+      await pumpScreen(tester, height: 3000);
+
+      // Pick a provider OTHER than the extraction one as the vision provider,
+      // pick its model, and leave the key field empty.
+      await tester.tap(find.byKey(const Key('ai-vision-provider-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ovhcloud').last);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('ai-vision-api-key-field')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('ai-vision-model-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('qwen3-vl-8b').last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+      await tester.pumpAndSettle();
+
+      // A vision provider other than the extraction one cannot reuse the
+      // extraction key (the backend refuses it with
+      // `ai-config.vision-vault-key-mismatch`), so the client refuses BEFORE the
+      // dispatch: no PATCH, no credential submission.
+      expect(repo.updateCalls, 0);
+      expect(repo.submitCalls, 0);
+      expect(
+        find.text(
+          'Enter an API key for the vision model, or select “Use the same '
+          'API key as extraction”.',
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('a distinct vision provider binds its OWN credential and the '
+        'PATCH carries that vault key', (tester) async {
+      await setupContainer(
+        discoveryValue: Right([_config()]),
+        providersValue: visionProviders(),
+      );
+      // The vision account's own Vault binding — deliberately different from the
+      // extraction one, so "the second credential was used" is provable.
+      repo.settingsResult = Right(
+        SettingsView(
+          (b) => b
+            ..id = 'settings-vision'
+            ..provider = 'ovhcloud'
+            ..vaultKeyId = 'vk-vision-2'
+            ..vaultVersion = 1
+            ..version = 1
+            ..bindingState = CredentialBindingState.active,
+        ),
+      );
+      await pumpScreen(tester, height: 3000);
+
+      await tester.tap(find.byKey(const Key('ai-vision-provider-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ovhcloud').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ai-vision-model-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('qwen3-vl-30b-a3b').last);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('ai-vision-api-key-field')),
+        'sk-vision-123',
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+      await tester.pumpAndSettle();
+
+      expect(repo.submitCalls, 1);
+      expect(repo.lastProvider, 'ovhcloud');
+      expect(repo.lastSecret, 'sk-vision-123');
+      final sent = repo.lastUpdateRequest!;
+      expect(sent.visionProvider, LlmProvider.ovhcloud);
+      expect(sent.visionModel, 'qwen3-vl-30b-a3b');
+      // The freshly bound credential — not the extraction key.
+      expect(sent.visionVaultKeyId, 'vk-vision-2');
+      expect(sent.vaultKeyId, 'vk-1');
+    });
+
+    testWidgets('the fallback pick CLEARS the stored triple — the regression '
+        'the #1013 review guarded, now through the editor', (tester) async {
+      await setupContainer(
+        discoveryValue: Right([
+          _config(
+            visionProvider: LlmProvider.ovhcloud,
+            visionModel: 'qwen3-vl-30b-a3b',
+            visionVaultKeyId: 'vk-vision',
+            visionZdrAttested: true,
+          ),
+        ]),
+      );
+      await pumpScreen(tester, height: 3000);
+
+      await tester.tap(find.byKey(const Key('ai-vision-provider-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('— same as assistant —').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+      await tester.pumpAndSettle();
+
+      final sent = repo.lastUpdateRequest!;
+      // Explicit nulls: the backend reads them as "clear". Omitting the fields
+      // would KEEP the stored page-image pair — the opposite of the pick.
+      expect(sent.visionProvider, isNull);
+      expect(sent.visionModel, isNull);
+      expect(sent.visionVaultKeyId, isNull);
+      // An attestation that describes an account nothing uses is refused by the
+      // aggregate (`ai-config.vision-incomplete`), so it is cleared too.
+      expect(sent.visionZdrAttested, isFalse);
+    });
+
+    testWidgets(
+      'an UNCHANGED stored split binding is resent — an unrelated edit '
+      'never wipes or rebinds it (issue #1013 review, kept)',
+      (tester) async {
+        await setupContainer(
+          discoveryValue: Right([
+            _config(
+              visionProvider: LlmProvider.ovhcloud,
+              visionModel: 'qwen3-vl-30b-a3b',
+              visionVaultKeyId: 'vk-vision',
+            ),
+          ]),
+        );
+        await pumpScreen(tester, height: 3000);
+
+        // A prompt edit only: the vision slot was never touched.
+        await _enterPrompt(tester, 'ai-edit-script-prompt', 'new prompt');
+        await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+        await tester.pumpAndSettle();
+
+        final sent = repo.lastUpdateRequest!;
+        expect(sent.visionProvider, LlmProvider.ovhcloud);
+        expect(sent.visionModel, 'qwen3-vl-30b-a3b');
+        expect(sent.visionVaultKeyId, 'vk-vision');
+        // The stored binding wins over any remembered key: resending it is a
+        // no-op, while applying a remembered one would silently replace it.
+        expect(repo.submitCalls, 0);
+      },
+    );
+
+    testWidgets('the ZDR attestation is dispatched as a value and RESET when '
+        'the vision provider changes — one attestation per account', (
+      tester,
+    ) async {
+      await setupContainer(
+        discoveryValue: Right([
+          _config(
+            visionProvider: LlmProvider.ovhcloud,
+            visionModel: 'qwen3-vl-30b-a3b',
+            visionVaultKeyId: 'vk-vision',
+          ),
+        ]),
+      );
+      await pumpScreen(tester, height: 3000);
+
+      await tester.tap(find.byKey(const Key('ai-vision-zdr-attested-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+      await tester.pumpAndSettle();
+      expect(repo.lastUpdateRequest!.visionZdrAttested, isTrue);
+
+      // Switching the vision provider must NOT carry that attestation to the
+      // new account: nobody checked its ZDR switch.
+      await tester.tap(find.byKey(const Key('ai-vision-provider-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('openai').last);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<CheckboxListTile>(
+              find.byKey(const Key('ai-vision-zdr-attested-toggle')),
+            )
+            .value,
+        isFalse,
+      );
+    });
+
+    testWidgets('a save that only picks a vision provider marks the form DIRTY '
+        '— an unnoticed navigation would lose it', (tester) async {
+      await setupContainer(discoveryValue: Right([_config()]));
+      await pumpScreen(tester, height: 3000);
+
+      expect(find.text('Unsaved changes'), findsNothing);
+      await tester.tap(find.byKey(const Key('ai-vision-provider-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('openai').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Unsaved changes'), findsOneWidget);
+    });
+
+    testWidgets('the assistant picker marks a model without page-image support '
+        '— a hint, never a filter', (tester) async {
+      await setupContainer(
+        modelsValue: Right([
+          _model('gpt-5.6-luna'),
+          _model('gpt-5.6-vision', supportsVision: true),
+        ]),
+      );
+      await pumpScreen(tester);
+      await pickProviderAndModel(tester);
+
+      await tester.tap(find.byKey(const Key('ai-assistant-model-picker')));
+      await tester.pumpAndSettle();
+
+      // The text-only model carries the caption…
+      expect(
+        find.byKey(const Key('ai-assistant-model-no-vision-gpt-5.6-luna')),
+        findsOneWidget,
+      );
+      // …the vision-capable one does not, and it is still OFFERED: the server
+      // stays the authority on what a pair may do.
+      expect(
+        find.byKey(const Key('ai-assistant-model-no-vision-gpt-5.6-vision')),
+        findsNothing,
+      );
+      expect(find.text('gpt-5.6-vision'), findsWidgets);
+    });
+
+    testWidgets('a server refusal of the vision provider renders its OWN '
+        'narrative, keyed on the code — never the generic fallback', (
+      tester,
+    ) async {
+      await setupContainer(
+        discoveryValue: Right([
+          _config(
+            visionProvider: LlmProvider.ovhcloud,
+            visionModel: 'qwen3-vl-30b-a3b',
+            visionVaultKeyId: 'vk-vision',
+          ),
+        ]),
+      );
+      repo.updateResult = const Left(
+        ProblemError(
+          code: 'ai-config.vision-provider-unsupported',
+          status: 422,
+        ),
+      );
+      await pumpScreen(tester, height: 3000);
+
+      await _enterPrompt(tester, 'ai-edit-script-prompt', 'new prompt');
+      await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text(
+          'This provider may not process page images. Choose a different '
+          'vision provider or “— same as assistant —”.',
+        ),
+        findsOneWidget,
+      );
+      // The entry is still rendered: a refusal is a state, never a hidden
+      // section (AGENTS.md §1).
+      expect(find.byKey(const Key('ai-vision-section')), findsOneWidget);
+    });
+
+    testWidgets('first-run: the vision slot is available BEFORE the first '
+        'import, so the Drehplan does not run on a model nobody chose', (
+      tester,
+    ) async {
+      await setupContainer();
+      await pumpScreen(tester, height: 3000);
+      await pickProviderAndModel(tester);
+      await tester.enterText(
+        find.byKey(const Key('ai-api-key-field')),
+        'sk-test-123',
+      );
+      await tester.pump();
+
+      expect(find.byKey(const Key('ai-vision-section')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('ai-vision-provider-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('openai').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ai-vision-model-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('qwen3-vl-8b').last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('ai-config-create')));
+      await tester.pumpAndSettle();
+
+      final sent = repo.lastCreateRequest!;
+      expect(sent.visionProvider, LlmProvider.openai);
+      expect(sent.visionModel, 'qwen3-vl-8b');
+      expect(sent.visionVaultKeyId, 'vk-1');
+      expect(repo.submitCalls, 1);
+    });
+  });
+
   group('aiConfigErrorCopy covers every ai-config.* wire code', () {
     /// The codes `backend/crates/core/src/error_registry.rs` can put on a
     /// response (`grep 'code: "ai-config.'`). The client cannot read the Rust
@@ -4538,6 +5067,13 @@ void main() {
       'ai-config.reasoning-effort-unsupported',
       'ai-config.vault-key-forbidden',
       'ai-config.version-mismatch',
+      // The vision slot's six 422 arms (issue #1013/#1014).
+      'ai-config.vision-incomplete',
+      'ai-config.vision-model-empty',
+      'ai-config.vision-model-unknown',
+      'ai-config.vision-provider-unsupported',
+      'ai-config.vision-vault-key-empty',
+      'ai-config.vision-vault-key-mismatch',
     ];
 
     // Both delivery locales: a copy arm that exists only in English still

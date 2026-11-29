@@ -34,6 +34,10 @@ class AiConfigScreenState {
     required this.selectedProviderKey,
     this.selectedAssistantModelId,
     this.selectedImageModelId,
+    this.selectedVisionProviderKey,
+    this.selectedVisionModelId,
+    this.useSameVisionKey = true,
+    this.visionZdrAttested = false,
     this.selectedDecisionProviderKey,
     this.selectedDecisionModelId,
     this.useSameDecisionKey = true,
@@ -42,6 +46,7 @@ class AiConfigScreenState {
     this.zdrAttested = false,
     this.decisionModels = const AsyncValue<List<ModelInfo>>.loading(),
     this.imageModels = const AsyncValue<List<ModelInfo>>.loading(),
+    this.visionModels = const AsyncValue<List<ModelInfo>>.loading(),
     this.scriptPrompt = '',
     this.schedulePrompt = '',
     this.commandError,
@@ -68,6 +73,35 @@ class AiConfigScreenState {
   final String? selectedProviderKey;
   final String? selectedAssistantModelId;
   final String? selectedImageModelId;
+
+  /// The optional VISION (page-image) slot of the configuration (issue #1014,
+  /// wire contract from #1013).
+  ///
+  /// [selectedVisionProviderKey] is `null` when the slot is unset — the
+  /// **fallback contract**: the assistant pair carries the rendered page images
+  /// of a Drehplan PDF, byte-identically to a configuration written before the
+  /// slot existed. It is a real, rendered state ("— wie Assistent —"), never an
+  /// absence: the screen always states which pair serves the images.
+  final String? selectedVisionProviderKey;
+
+  /// The page-image model, from the provider's VISION catalog
+  /// (`/vision-models`) — never the assistant list and never the generation
+  /// list (the #732 bug class: a picker fed by the wrong route offers a model
+  /// that cannot do the job it is configured for).
+  final String? selectedVisionModelId;
+
+  /// The "Use the same API key as extraction" toggle for the vision slot. Only
+  /// meaningful when [selectedVisionProviderKey] equals the extraction provider
+  /// key; the backend refuses a foreign provider's key
+  /// (`ai-config.vision-vault-key-mismatch`), so the client never offers it.
+  final bool useSameVisionKey;
+
+  /// The operator's zero-data-retention attestation for the VISION provider
+  /// account (issue #1013, the #968 semantics scoped to the page-image pair).
+  /// Separate from [zdrAttested] because the vision provider can be a different
+  /// account: attesting one says nothing about the other. A VALUE rather than a
+  /// nullable tri-state, so a revocation is expressible from the app.
+  final bool visionZdrAttested;
 
   /// The optional Decision / Scoring Model configuration (issue #723).
   /// [selectedDecisionProviderKey] is `null` when scoring is disabled
@@ -117,6 +151,13 @@ class AiConfigScreenState {
   /// EMPTY list (the picker collapses to "— none —", never the LLM list).
   /// Same honest degradation as [models].
   final AsyncValue<List<ModelInfo>> imageModels;
+
+  /// The selected VISION provider's curated page-image model set
+  /// (`GET /v1/ai-import/providers/{key}/vision-models`, issue #1013).
+  /// A provider whose catalogue this workspace cannot verify serves an EMPTY
+  /// list — the picker collapses to "— keine —" with an honest hint, never the
+  /// assistant list.
+  final AsyncValue<List<ModelInfo>> visionModels;
 
   /// Per-document-kind prompt drafts (script/schedule).
   final String scriptPrompt;
@@ -181,6 +222,10 @@ class AiConfigScreenState {
     if (selectedProviderKey != stored.provider.name) return true;
     if (selectedAssistantModelId != stored.assistantModel) return true;
     if (selectedImageModelId != stored.imageModel) return true;
+    if (selectedVisionProviderKey != stored.visionProvider?.name) return true;
+    if (selectedVisionModelId != stored.visionModel) return true;
+    if (useSameVisionKey != storedVisionUsesSameKey(stored)) return true;
+    if (visionZdrAttested != (stored.visionZdrAttested ?? false)) return true;
     if (costDisplayPreference !=
         (stored.costDisplayPreference ?? CostDisplayPreference.token)) {
       return true;
@@ -219,6 +264,12 @@ class AiConfigScreenState {
     bool clearSelectedProvider = false,
     String? selectedAssistantModelId,
     String? selectedImageModelId,
+    String? selectedVisionProviderKey,
+    bool clearSelectedVisionProvider = false,
+    String? selectedVisionModelId,
+    bool clearSelectedVisionModel = false,
+    bool? useSameVisionKey,
+    bool? visionZdrAttested,
     String? selectedDecisionProviderKey,
     bool clearSelectedDecisionProvider = false,
     String? selectedDecisionModelId,
@@ -229,6 +280,7 @@ class AiConfigScreenState {
     bool? zdrAttested,
     AsyncValue<List<ModelInfo>>? decisionModels,
     AsyncValue<List<ModelInfo>>? imageModels,
+    AsyncValue<List<ModelInfo>>? visionModels,
     String? scriptPrompt,
     String? schedulePrompt,
     ProblemError? commandError,
@@ -248,6 +300,14 @@ class AiConfigScreenState {
     selectedAssistantModelId:
         selectedAssistantModelId ?? this.selectedAssistantModelId,
     selectedImageModelId: selectedImageModelId ?? this.selectedImageModelId,
+    selectedVisionProviderKey: clearSelectedVisionProvider
+        ? null
+        : (selectedVisionProviderKey ?? this.selectedVisionProviderKey),
+    selectedVisionModelId: clearSelectedVisionModel
+        ? null
+        : (selectedVisionModelId ?? this.selectedVisionModelId),
+    useSameVisionKey: useSameVisionKey ?? this.useSameVisionKey,
+    visionZdrAttested: visionZdrAttested ?? this.visionZdrAttested,
     selectedDecisionProviderKey: clearSelectedDecisionProvider
         ? null
         : (selectedDecisionProviderKey ?? this.selectedDecisionProviderKey),
@@ -260,6 +320,7 @@ class AiConfigScreenState {
     zdrAttested: zdrAttested ?? this.zdrAttested,
     decisionModels: decisionModels ?? this.decisionModels,
     imageModels: imageModels ?? this.imageModels,
+    visionModels: visionModels ?? this.visionModels,
     scriptPrompt: scriptPrompt ?? this.scriptPrompt,
     schedulePrompt: schedulePrompt ?? this.schedulePrompt,
     commandError: clearCommandError
@@ -284,6 +345,21 @@ bool storedDecisionUsesSameKey(AiConfigView? config) =>
     config == null ||
     config.decisionVaultKeyId == null ||
     config.decisionVaultKeyId == config.vaultKeyId;
+
+/// Whether the STORED config's VISION binding is the same-key form (issue
+/// #1014): no vision key of its own, or the stored vision key IS the stored
+/// extraction key.
+///
+/// The vision slot may only reuse the extraction key when it names the SAME
+/// provider (the backend refuses anything else with
+/// `ai-config.vision-vault-key-mismatch`), so this mirrors
+/// [storedDecisionUsesSameKey] and is the baseline the screen's
+/// [AiConfigScreenState.hasUnsavedChanges] compares its toggle against — a
+/// stored split-billing vision binding must not read as a dirty toggle.
+bool storedVisionUsesSameKey(AiConfigView? config) =>
+    config == null ||
+    config.visionVaultKeyId == null ||
+    config.visionVaultKeyId == config.vaultKeyId;
 
 /// The unresolved create outcome: the credential hand-off (Settings
 /// aggregate) exists but the config commit is unconfirmed. The UI offers
@@ -396,6 +472,31 @@ String aiConfigErrorCopy(
   // score at all (not in the backend's decision-capable set).
   'ai-config.decision-provider-unsupported' =>
     l10n.aiConfigErrorDecisionProviderUnsupported,
+  // 422 `ai-config.vision-provider-unsupported` (issue #1014): the configured
+  // VISION provider cannot legally carry page images (ADR-041 D2: zero data
+  // retention, no training, EU residency). Refused at SAVE time — on purpose,
+  // so the refusal arrives before the first paid PDF page instead of on it.
+  // The copy names both fixes (another provider, or the assistant fallback).
+  'ai-config.vision-provider-unsupported' =>
+    l10n.aiConfigErrorVisionProviderUnsupported,
+  // 422 `ai-config.vision-model-unknown` — the model is not in the vision
+  // provider's curated catalogue. The reachable-by-accident case (a stale
+  // catalogue, a second client, or a provider change that kept the model);
+  // only checked for a CHANGED model, so a catalogue rotation never bricks an
+  // unrelated edit.
+  'ai-config.vision-model-unknown' => l10n.aiConfigErrorVisionModelUnknown,
+  // 422 `ai-config.vision-incomplete` / `-model-empty` / `-vault-key-empty` —
+  // a partially set vision triple. The aggregate validates it as a whole, so
+  // the fix is one sentence, not three.
+  'ai-config.vision-incomplete' ||
+  'ai-config.vision-model-empty' ||
+  'ai-config.vision-vault-key-empty' => l10n.aiConfigErrorVisionIncomplete,
+  // 422 `ai-config.vision-vault-key-mismatch` — the vision slot reuses the
+  // extraction key across providers. The screen only offers the same-key
+  // toggle within one provider, so this arm is the second client's path (the
+  // server stays the authority either way).
+  'ai-config.vision-vault-key-mismatch' =>
+    l10n.aiConfigErrorVisionVaultKeyMismatch,
   // 422 `ai-config.decision-incomplete` / `-model-empty` /
   // `-vault-key-empty` — a partially set Decision triple. The aggregate
   // validates the triple as a whole, so the fix is one sentence, not three.
@@ -424,6 +525,12 @@ String aiConfigErrorCopy(
   // none entered) — the client refuses BEFORE dispatching a config
   // create/PATCH the backend would reject with an unusable binding.
   'ai_config.decision_key_missing' => l10n.aiConfigDecisionKeyMissing,
+  // 409-armed client-side guard (issue #1014): the vision slot names a provider
+  // that is not the extraction provider, and no vision API key is available
+  // (none remembered, none entered). Refused BEFORE dispatching a config
+  // create/PATCH the backend would reject — and the server re-validates the
+  // binding anyway (defence in depth, never a client-only rule).
+  'ai_config.vision_key_missing' => l10n.aiConfigVisionKeyMissing,
   // Client-detected (issue #769): the save was acknowledged but the
   // read-back of `GET /v1/ai-import/config/{id}` did not contain the
   // submitted Decision Model triple. No server problem carries this code —

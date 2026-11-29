@@ -378,6 +378,26 @@ newest non-revoked configuration, i.e. the same configuration the import
 handler resolves — so no extra endpoint, no extra call (one cached discovery
 per container), and no warning about somebody else's config.
 
+## Preview — the missing vision slot (issue #1014)
+
+A Drehplan import renders every page as an image and sends it to a model; without
+the configuration's vision slot that model is the ASSISTANT one. Nothing on any
+surface said so, so a text-only assistant failed on the first paid page with a
+generic provider error and a vision-capable one was billed at image rates for
+work nobody intended.
+
+| Element | M3 component | Semantics | Copy key |
+|---|---|---|---|
+| No vision model configured | Non-blocking card (`tertiaryContainer`) next to the Decision Model disclosure, above the payload | Renders ONLY for a **schedule** job (`AiImportPreviewResponse.document_kind` — the job's own wire fact, so a Drehbuch or an unknown kind is silent) AND a RESOLVED, non-failed configuration whose `visionProvider`/`visionModel` are unset. States the two factual consequences: the page images go to the assistant model, and a model without image understanding fails on the first page. The action opens the AI configuration; the import is never blocked. A configured vision slot, an unconfigured account, a pending discovery and a FAILED read render nothing (a failed read is not the fact "unset") | `aiPreviewVisionModelWarningTitle`, `aiPreviewVisionModelWarningBody`, `aiPreviewVisionModelWarningAction` |
+
+Same resolution seam as the Decision Model disclosure (`configuredAiNamingProvider`):
+the caller's newest non-revoked configuration, i.e. the one the import handler
+hands to the worker. No extra endpoint, no extra call.
+
+Test: `test/features/ai_import/vision_model_warning_test.dart` mirrors
+`decision_model_warning_test.dart` 1:1 (renders / configured slot / unconfigured
+account / pending / failed / non-schedule job / action callback).
+
 ## Preview — the USED provider/model pair, not the configured one (issue #831)
 
 The reported defect: the header named the currently configured `AiConfigView`

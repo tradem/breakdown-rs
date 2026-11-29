@@ -401,3 +401,125 @@ class AiDecisionModelWarning extends ConsumerWidget {
     );
   }
 }
+
+/// The non-blocking "the page images have no vision model of their own"
+/// disclosure (issue #1014).
+///
+/// A Drehplan (schedule PDF) import renders every page as an image and sends it
+/// to a model. Without the configuration's vision slot that model is the
+/// ASSISTANT one — a fact the screen used to hide completely: a text-only
+/// assistant failed on the first paid page with a generic provider error, and a
+/// vision-capable assistant silently billed image rates for work nobody
+/// intended it to do.
+///
+/// ## Which configuration it keys off
+///
+/// [configuredAiNamingProvider] — the caller's newest NON-revoked configuration,
+/// i.e. the one the import handler resolves and hands to the worker. A warning
+/// about somebody else's configuration would be worse than none.
+///
+/// ## Which STATES it renders in (the [AiDecisionModelWarning] contract,
+/// verbatim)
+///
+/// - resolved + non-failed discovery, configuration present, NO vision slot →
+///   render;
+/// - a configured vision slot → nothing (the slot is what the warning asks for);
+/// - an unconfigured account (`value == null`) → nothing (there is no
+///   configuration to describe);
+/// - pending discovery → nothing (the naming card above already says "loading");
+/// - FAILED discovery → nothing, because a failed READ is not the fact "no
+///   vision model is set";
+/// - a job that is not a schedule import → nothing: a Drehbuch (script) import
+///   never sends page images, so the disclosure would be noise. [documentKind] is
+///   the job's own wire fact (`AiImportPreviewResponse.document_kind`); `null`
+///   (still loading, or unknown to this build) is silent for the same reason a
+///   failed read is.
+///
+/// It is a DISCLOSURE, not an error banner and not a blocker: the import runs
+/// either way, and the server stays the authority on what the configured pair may
+/// actually do (`AGENTS.md` §5).
+class AiVisionModelWarning extends ConsumerWidget {
+  const AiVisionModelWarning({
+    required this.documentKind,
+    this.onConfigure,
+    super.key,
+  });
+
+  /// The kind of document the previewed job imported; only a `schedule` job
+  /// sends page images. `null` = unknown (silent).
+  final DocumentKind? documentKind;
+
+  /// Opens the AI configuration screen. `null` (the default) pushes
+  /// [AiConfigScreen] itself; tests pass their own callback to observe the tap
+  /// without a route.
+  final VoidCallback? onConfigure;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (documentKind != DocumentKind.schedule) return const SizedBox.shrink();
+    final naming = ref.watch(configuredAiNamingProvider);
+    // No resolved, non-failed read → no claim (see the class doc).
+    if (!naming.hasValue || naming.hasError) return const SizedBox.shrink();
+    final configured = naming.value;
+    if (configured == null) return const SizedBox.shrink();
+    final visionModel = configured.visionModel;
+    if (configured.visionProvider != null &&
+        (visionModel ?? '').trim().isNotEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final l10n = l10nOf(context);
+    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    return Card(
+      color: scheme.tertiaryContainer,
+      margin: const EdgeInsets.only(top: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.image_outlined, size: 20, color: scheme.tertiary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    l10n.aiPreviewVisionModelWarningTitle,
+                    key: const Key('ai-preview-vision-model-warning-title'),
+                    style: theme.textTheme.titleSmall,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              l10n.aiPreviewVisionModelWarningBody,
+              key: const Key('ai-preview-vision-model-warning-body'),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onTertiaryContainer,
+              ),
+            ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                key: const Key('ai-preview-vision-model-warning-action'),
+                onPressed: onConfigure ?? () => _openConfig(context),
+                child: Text(l10n.aiPreviewVisionModelWarningAction),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openConfig(BuildContext context) {
+    unawaited(
+      Navigator.of(
+        context,
+      ).push(MaterialPageRoute<void>(builder: (_) => const AiConfigScreen())),
+    );
+  }
+}
