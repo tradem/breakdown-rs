@@ -223,7 +223,10 @@ void main() {
           );
           d.fallbackConfigOwner = 'user-1';
           d.scriptPrompt = 'prompt of the previous identity';
-          d.unresolved = AiConfigUnresolved(
+          d.unresolvedRecords[unresolvedScopeKeyOf(
+            accountSub: 'user-1',
+            apiBase: realOidcConfig.apiBase,
+          )] = AiConfigUnresolved(
             settingsId: 'settings-1',
             settingsVersion: 1,
             vaultKeyId: 'vk-1',
@@ -250,7 +253,7 @@ void main() {
         expect(after.scriptPrompt, isEmpty);
         // The ambiguous create is NOT a draft: its handle is the only in-app
         // way to re-check or clean up the credential it left behind.
-        expect(after.unresolved, isNotNull);
+        expect(after.unresolvedRecords, isNotEmpty);
       },
     );
 

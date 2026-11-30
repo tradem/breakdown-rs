@@ -190,7 +190,7 @@ class AiConfigDraftData {
     this.schedulePrompt = '',
     this.scriptPromptTouched = false,
     this.schedulePromptTouched = false,
-    this.unresolved,
+    this.unresolvedRecords = const <String, AiConfigUnresolved>{},
     this.fallbackConfig,
     this.fallbackConfigOwner,
   });
@@ -342,7 +342,15 @@ class AiConfigDraftData {
   /// says. `sequence` is the save-dispatch token that OWNS the marker (issue
   /// #1014 review): the edit generation alone cannot tell two saves apart.
   ({int? version, bool value, int generation, int sequence})? zdrConfirmation;
-  AiConfigUnresolved? unresolved;
+
+  /// Every unresolved-create handle, keyed by its SCOPE
+  /// ([unresolvedScopeKeyOf]: one account on one backend) — issue #1014 review.
+  ///
+  /// A single slot let a create on one backend overwrite another's handle, and
+  /// hiding a record after a base switch deleted it. Keyed, each one is restored
+  /// exactly where it happened; the screen renders the entry for the CURRENT
+  /// scope only.
+  Map<String, AiConfigUnresolved> unresolvedRecords;
 
   /// The configuration the remembered-id fallback read when the discovery LIST
   /// failed (issue #1014 review). It lives here rather than in the built state
@@ -421,7 +429,9 @@ class AiConfigDrafts extends _$AiConfigDrafts {
       schedulePrompt: state.schedulePrompt,
       scriptPromptTouched: state.scriptPromptTouched,
       schedulePromptTouched: state.schedulePromptTouched,
-      unresolved: state.unresolved,
+      unresolvedRecords: Map<String, AiConfigUnresolved>.of(
+        state.unresolvedRecords,
+      ),
       fallbackConfig: state.fallbackConfig,
       fallbackConfigOwner: state.fallbackConfigOwner,
     );
@@ -464,7 +474,12 @@ class AiConfigDrafts extends _$AiConfigDrafts {
       // settle could mistake it for the draft it was given for.
       zdrEditGeneration: state.zdrEditGeneration + 1,
       visionZdrEditGeneration: state.visionZdrEditGeneration + 1,
-      unresolved: state.unresolved,
+      // Keyed by scope, so a reset must not lose ANOTHER scope's handle either
+      // (a sign-out keeps them; the filter in `build` renders only the current
+      // one — issue #1014 review).
+      unresolvedRecords: Map<String, AiConfigUnresolved>.of(
+        state.unresolvedRecords,
+      ),
       fallbackConfig: keepsFallback ? state.fallbackConfig : null,
       fallbackConfigOwner: keepsFallback ? owner : null,
     );
@@ -552,8 +567,9 @@ class AiConfigController extends _$AiConfigController {
     // The effective backend (issue #1014 review): WATCHED, so a runtime base
     // switch re-evaluates the unresolved-scope filter below instead of leaving a
     // recovery card for a backend this client no longer talks to.
-    ref.watch(runtimeApiBaseProvider);
-    ref.watch(appConfigProvider);
+    final runtimeBase = ref.watch(runtimeApiBaseProvider);
+    final effectiveApiBase =
+        runtimeBase ?? ref.watch(appConfigProvider).apiBase;
 
     // List-first with remembered-id fallback (D2): the discovery list is
     // authoritative; an empty list (or one of only revoked configs) is the
@@ -706,10 +722,19 @@ class AiConfigController extends _$AiConfigController {
         selectedProviderKey == selectedConfig.provider.name) {
       draftCredentialIdentity = _credentialIdentityOf(selectedConfig);
     } else {
-      // An unsaved extraction key: the marker keeps it distinguishable from an
-      // unsaved VISION key of the same provider (issue #1014 review).
+      // A replacement credential for the selected provider: the hand-off store may
+      // already hold one (retained after a failed save), and THAT is the account
+      // the next save reuses (issue #1014 review). Read, not watched — see the
+      // vision identity above. Otherwise the key is still unsaved, and the marker
+      // keeps it distinguishable from an unsaved VISION key of the same provider.
+      final retainedExtraction = ref
+          .read(aiImportHandoffProvider)
+          .value
+          ?.credentials[selectedProviderKey]
+          ?.vaultKeyId;
       draftCredentialIdentity =
-          '$selectedProviderKey|$kUnsavedExtractionKeyMarker';
+          '$selectedProviderKey|'
+          '${retainedExtraction ?? kUnsavedExtractionKeyMarker}';
     }
     // A drafted attestation applies only to the credential it was drafted for
     // (issue #968 review): once discovery loads a configuration — or a
@@ -1035,21 +1060,18 @@ class AiConfigController extends _$AiConfigController {
       schedulePrompt: drafts.schedulePromptTouched
           ? drafts.schedulePrompt
           : promptSeed('schedule', scheduleDefault),
-      // The ambiguous-create handle outlives the session on purpose, so it is
-      // rendered only where it is usable (issue #1014 review): another account —
-      // or another backend after a base switch — would offer Re-check / Clean up
-      // for credentials it cannot reach. The base is the EFFECTIVE one (the
-      // runtime override when set, else the flavor's), i.e. the same expression
-      // the API client uses — otherwise a runtime switch would leave the card
-      // visible for a backend it cannot reach.
+      // The ambiguous-create handles outlive the session on purpose, and each one
+      // is rendered only in the scope it was recorded in (issue #1014 review):
+      // another account — or another backend after a base switch — would offer
+      // Re-check / Clean up for credentials it cannot reach. The records are
+      // stored per scope, so hiding one never DELETES it: switching back restores
+      // its recovery actions. The base is the EFFECTIVE one (the runtime override
+      // when set, else the flavor's), the same expression the API client uses.
       unresolved:
-          drafts.unresolved?.belongsTo(
-                currentAccount: accountSub,
-                currentBase: _effectiveApiBase,
-              ) ==
-              true
-          ? drafts.unresolved
-          : null,
+          drafts.unresolvedRecords[unresolvedScopeKeyOf(
+            accountSub: accountSub ?? '',
+            apiBase: effectiveApiBase,
+          )],
     );
   }
 
@@ -1462,6 +1484,12 @@ class AiConfigController extends _$AiConfigController {
     String? visionSecret,
   }) async {
     final s = state;
+    // The recovery SCOPE of this dispatch, captured here — before the credential
+    // hand-offs and the POST (issue #1014 review): the reconciliation runs after
+    // them, and a base switch or a session change in between must not relabel a
+    // handle for a backend this command was never sent to.
+    final dispatchAccountSub = _accountSubNow() ?? '';
+    final dispatchApiBase = _effectiveApiBase;
     // Captured at DISPATCH, before any await (issue #968 review): the
     // attestation edit generation this create speaks for.
     final zdrGeneration = _draftsNotifier.state.zdrEditGeneration;
@@ -1694,6 +1722,8 @@ class AiConfigController extends _$AiConfigController {
               visionProviderKey: s.selectedVisionProviderKey,
               visionCredential: vision.handoff,
               visionZdrAttestedSubmitted: vision.zdrAttested,
+              scopeAccount: dispatchAccountSub,
+              scopeBase: dispatchApiBase,
             ),
           );
           return Left<ProblemError, IdVersionResponse>(error);
@@ -2129,13 +2159,35 @@ class AiConfigController extends _$AiConfigController {
     final provider = vision.provider;
     final vaultKeyId = vision.vaultKeyId;
     if (provider == null || vaultKeyId == null) return;
-    final account = '${provider.name}|$vaultKeyId';
+    _rebindVisionAttestationDraft(
+      from: dispatchedIdentity,
+      to: '${provider.name}|$vaultKeyId',
+      generation: generation,
+    );
+  }
+
+  /// Re-points an untouched vision attestation draft from [from] to [to]
+  /// (issue #1014 review).
+  ///
+  /// Used for the two ways a save can turn an UNSAVED identity into a real
+  /// credential: its own page-image hand-off, and a SHARED slot whose extraction
+  /// key this save created. Without the second one, a 409 on such a save
+  /// remembers the extraction credential and the retry — which reuses it —
+  /// rejects the draft's unsaved marker and sends `false` for the exact key the
+  /// operator attested. Guarded by the identity AND the dispatch generation, so a
+  /// statement the operator re-made meanwhile is left alone.
+  void _rebindVisionAttestationDraft({
+    required String? from,
+    required String to,
+    required int generation,
+  }) {
+    if (from == null) return;
     _draftsNotifier.mutate((d) {
-      if (d.visionZdrCredential != dispatchedIdentity ||
+      if (d.visionZdrCredential != from ||
           d.visionZdrEditGeneration != generation) {
         return;
       }
-      d.visionZdrCredential = account;
+      d.visionZdrCredential = to;
     });
   }
 
@@ -2265,7 +2317,14 @@ class AiConfigController extends _$AiConfigController {
     if (config != null && providerKey == config.provider.name) {
       return _credentialIdentityOf(config);
     }
-    return '$providerKey|$kUnsavedExtractionKeyMarker';
+    // A retained replacement credential is already the account this save reuses;
+    // otherwise the key is still unsaved (issue #1014 review).
+    final retained = ref
+        .read(aiImportHandoffProvider)
+        .value
+        ?.credentials[providerKey]
+        ?.vaultKeyId;
+    return '$providerKey|${retained ?? kUnsavedExtractionKeyMarker}';
   }
 
   /// The credential identity the VISION slot's attestation would describe for
@@ -2541,6 +2600,13 @@ class AiConfigController extends _$AiConfigController {
     /// `false` draft that masks a later server-side `true` for that account.
     required bool visionZdrAttestedSubmitted,
 
+    /// The backend and account this create was DISPATCHED against (issue #1014
+    /// review): captured at the POST, because the reconciliation can resume
+    /// after a base switch — and the record must describe the backend the
+    /// command actually went to, not the one the client moved to meanwhile.
+    required String scopeAccount,
+    required String scopeBase,
+
     /// The vision (page-image) credential this dispatch resolved, used to bind
     /// a surviving attestation draft to the account it now describes.
     LlmProvider? visionProvider,
@@ -2562,9 +2628,6 @@ class AiConfigController extends _$AiConfigController {
     // the operator does not lose the only handle on an ambiguous create whose
     // credentials sit in the store.
     final drafts = _draftsNotifier;
-    // The record's SCOPE, likewise captured before the first await.
-    final scopeAccount = _accountSubNow();
-    final scopeBase = _effectiveApiBase;
     // The page-image credential identity a surviving draft is bound to (issue
     // #1014 review): the create path knows the provider ENUM, a re-check of a
     // persisted unresolved state knows only its catalog key.
@@ -2645,7 +2708,11 @@ class AiConfigController extends _$AiConfigController {
         // retires. Every `ref` use is guarded — the reconciliation awaited
         // reads, and an auto-disposed controller has no `Ref` left
         // (issue #1014 review).
-        _retireUnresolvedFor(credential);
+        _retireUnresolvedFor(
+          credential,
+          accountSub: scopeAccount,
+          apiBase: scopeBase,
+        );
         if (ref.mounted) {
           ref.invalidate(aiConfigDiscoveryProvider);
           ref.invalidate(configuredAiNamingProvider);
@@ -2684,8 +2751,53 @@ class AiConfigController extends _$AiConfigController {
               rollbackFailed;
         }
         // Proven non-commit with every credential destroyed: nothing is unknown
-        // any more, so the record retires. A surviving credential keeps it.
-        if (!rollbackFailed) _retireUnresolvedFor(credential);
+        // any more, so the record retires.
+        if (!rollbackFailed) {
+          _retireUnresolvedFor(
+            credential,
+            accountSub: scopeAccount,
+            apiBase: scopeBase,
+          );
+          return;
+        }
+        // A credential SURVIVED its DELETE (issue #1014 review). For a Re-check
+        // the record already exists and is kept above; for the FIRST
+        // reconciliation there is none — so one is written now, otherwise the
+        // orphan has no Clean-up action at all. Re-running the deletes is safe:
+        // a `404` proves a credential is already gone.
+        drafts.mutate(
+          (d) =>
+              d.unresolvedRecords[unresolvedScopeKeyOf(
+                accountSub: scopeAccount,
+                apiBase: scopeBase,
+              )] = AiConfigUnresolved(
+                settingsId: credential.settingsId,
+                settingsVersion: credential.settingsVersion,
+                vaultKeyId: credential.vaultKeyId,
+                providerKey: snapshot.selectedProviderKey ?? '',
+                assistantModelId: snapshot.selectedAssistantModelId ?? '',
+                imageModelId: snapshot.selectedImageModelId,
+                scriptPrompt: snapshot.scriptPrompt,
+                schedulePrompt: snapshot.schedulePrompt,
+                zdrAttested: snapshot.zdrAttested,
+                zdrGeneration: zdrGeneration,
+                saveSequence: saveSequence,
+                visionProviderKey: visionProviderKey,
+                visionZdrGeneration: visionZdrGeneration,
+                visionZdrAttested: visionZdrAttestedSubmitted,
+                visionSettingsId: visionCredential?.settingsId,
+                visionSettingsVersion: visionCredential?.settingsVersion,
+                visionVaultKeyId: visionCredential?.vaultKeyId,
+                decisionProviderKey: decisionProviderKey,
+                decisionSettingsId: decisionCredential?.settingsId,
+                decisionSettingsVersion: decisionCredential?.settingsVersion,
+                accountSub: scopeAccount,
+                apiBase: scopeBase,
+                // The DELETE failure is what the operator has to act on.
+                error: ProblemError(code: 'ai_config.orphaned_credential'),
+              ),
+        );
+        if (ref.mounted) ref.invalidateSelf();
       case ConfigUnknown(:final error):
         // Unresolved — the "configuration state unknown — verify" state
         // with both actions offered; the credential is never destroyed
@@ -2719,45 +2831,56 @@ class AiConfigController extends _$AiConfigController {
         }
         // Written through the CAPTURED keep-alive notifier (issue #1014 review):
         // the controller may be disposed by now, and the record must survive it.
+        // Keyed by SCOPE, so a create on another backend keeps its own handle.
         drafts.mutate(
-          (d) => d.unresolved = AiConfigUnresolved(
-            settingsId: credential.settingsId,
-            settingsVersion: credential.settingsVersion,
-            vaultKeyId: credential.vaultKeyId,
-            // The record's SCOPE (issue #1014 review): the handle belongs to one
-            // account on one backend, and it is rendered only there. Both were
-            // captured before the first await, so a rebuild during the
-            // reconciliation cannot lose (or mislabel) them.
-            accountSub: scopeAccount ?? '',
-            apiBase: scopeBase,
-            providerKey: snapshot.selectedProviderKey ?? '',
-            assistantModelId: snapshot.selectedAssistantModelId ?? '',
-            imageModelId: snapshot.selectedImageModelId,
-            scriptPrompt: snapshot.scriptPrompt,
-            schedulePrompt: snapshot.schedulePrompt,
-            // The attestation belongs to the unresolved dispatch (issue #968
-            // review): the re-check needs it to tell the submitted value from a
-            // later edit before it retires or keeps the draft.
-            zdrAttested: snapshot.zdrAttested,
-            zdrGeneration: zdrGeneration,
-            // The save token and the page-image hand-off belong to the
-            // unresolved dispatch too (issue #1014 review): a Re-check settles
-            // the marker THIS save owns (never a later save's), and Clean up
-            // must be able to destroy the vision credential the dispatch
-            // created — without these the aggregate it left behind had no
-            // in-app handle at all.
-            saveSequence: saveSequence,
-            visionProviderKey: visionProviderKey,
-            visionZdrGeneration: visionZdrGeneration,
-            // The SUBMITTED value (issue #1014 review), so a Re-check settles
-            // what the dispatch sent instead of what the form held before the
-            // hand-off resolved.
-            visionZdrAttested: visionZdrAttestedSubmitted,
-            visionSettingsId: visionCredential?.settingsId,
-            visionSettingsVersion: visionCredential?.settingsVersion,
-            visionVaultKeyId: visionCredential?.vaultKeyId,
-            error: error,
-          ),
+          (d) =>
+              d.unresolvedRecords[unresolvedScopeKeyOf(
+                accountSub: scopeAccount,
+                apiBase: scopeBase,
+              )] = AiConfigUnresolved(
+                settingsId: credential.settingsId,
+                settingsVersion: credential.settingsVersion,
+                vaultKeyId: credential.vaultKeyId,
+                // The record's SCOPE (issue #1014 review): the handle belongs to one
+                // account on one backend, and it is rendered only there. Both were
+                // captured before the first await, so a rebuild during the
+                // reconciliation cannot lose (or mislabel) them.
+                accountSub: scopeAccount,
+                apiBase: scopeBase,
+                providerKey: snapshot.selectedProviderKey ?? '',
+                assistantModelId: snapshot.selectedAssistantModelId ?? '',
+                imageModelId: snapshot.selectedImageModelId,
+                scriptPrompt: snapshot.scriptPrompt,
+                schedulePrompt: snapshot.schedulePrompt,
+                // The attestation belongs to the unresolved dispatch (issue #968
+                // review): the re-check needs it to tell the submitted value from a
+                // later edit before it retires or keeps the draft.
+                zdrAttested: snapshot.zdrAttested,
+                zdrGeneration: zdrGeneration,
+                // The save token and the page-image hand-off belong to the
+                // unresolved dispatch too (issue #1014 review): a Re-check settles
+                // the marker THIS save owns (never a later save's), and Clean up
+                // must be able to destroy the vision credential the dispatch
+                // created — without these the aggregate it left behind had no
+                // in-app handle at all.
+                saveSequence: saveSequence,
+                visionProviderKey: visionProviderKey,
+                visionZdrGeneration: visionZdrGeneration,
+                // The SUBMITTED value (issue #1014 review), so a Re-check settles
+                // what the dispatch sent instead of what the form held before the
+                // hand-off resolved.
+                visionZdrAttested: visionZdrAttestedSubmitted,
+                visionSettingsId: visionCredential?.settingsId,
+                visionSettingsVersion: visionCredential?.settingsVersion,
+                visionVaultKeyId: visionCredential?.vaultKeyId,
+                // The separate DECISION credential this dispatch created (issue
+                // #1014 review): without it a Re-check/Clean-up skips its DELETE and
+                // leaves an unused key in the vault with no in-app handle.
+                decisionProviderKey: decisionProviderKey,
+                decisionSettingsId: decisionCredential?.settingsId,
+                decisionSettingsVersion: decisionCredential?.settingsVersion,
+                error: error,
+              ),
         );
         // Guarded (issue #1014 review): the reconciliation awaited a read, and an
         // auto-disposed controller has no `Ref` to invalidate any more.
@@ -2779,15 +2902,20 @@ class AiConfigController extends _$AiConfigController {
   /// An INCONCLUSIVE outcome must NOT call this: the record is the only in-app
   /// handle on the credentials, and dropping it would leave them unreachable.
   /// The identity check keeps it honest — only THIS dispatch's record is retired.
-  void _retireUnresolvedFor(CredentialHandoff credential) {
+  void _retireUnresolvedFor(
+    CredentialHandoff credential, {
+    required String accountSub,
+    required String apiBase,
+  }) {
     final drafts = _draftsNotifier;
-    final current = drafts.state.unresolved;
+    final key = unresolvedScopeKeyOf(accountSub: accountSub, apiBase: apiBase);
+    final current = drafts.state.unresolvedRecords[key];
     if (current == null ||
         current.settingsId != credential.settingsId ||
         current.settingsVersion != credential.settingsVersion) {
       return;
     }
-    drafts.mutate((d) => d.unresolved = null);
+    drafts.mutate((d) => d.unresolvedRecords.remove(key));
     if (ref.mounted) ref.invalidateSelf();
   }
 
@@ -2820,6 +2948,11 @@ class AiConfigController extends _$AiConfigController {
           visionZdrAttested: unresolved.visionZdrAttested,
         ),
         zdrGeneration: unresolved.zdrGeneration,
+        // The scope belongs to the RECORD, never to the client's current
+        // selection (issue #1014 review): a Re-check acts on one backend's
+        // aggregate, even when the operator has switched elsewhere since.
+        scopeAccount: unresolved.accountSub,
+        scopeBase: unresolved.apiBase,
         // The ORIGINAL dispatch's token, not a fresh one: the re-check settles the
         // marker that dispatch recorded, and a later save's marker stays its own
         // (issue #1014 review).
@@ -2829,6 +2962,23 @@ class AiConfigController extends _$AiConfigController {
         // record carries it, so the re-check settles the same statement the
         // create sent instead of a snapshot that may never have reached the wire.
         visionZdrAttestedSubmitted: unresolved.visionZdrAttested,
+        // … and the decision credential it created, so a proven non-commit
+        // destroys it too (issue #1014 review).
+        decisionProviderKey: unresolved.decisionProviderKey,
+        decisionCredential: switch (unresolved) {
+          AiConfigUnresolved(
+            :final decisionSettingsId,
+            :final decisionSettingsVersion,
+          )
+              when decisionSettingsId != null &&
+                  decisionSettingsVersion != null =>
+            CredentialHandoff(
+              settingsId: decisionSettingsId,
+              settingsVersion: decisionSettingsVersion,
+              vaultKeyId: '',
+            ),
+          _ => null,
+        },
         visionProviderKey: unresolved.visionProviderKey,
         visionCredential: switch (unresolved) {
           AiConfigUnresolved(
@@ -2933,15 +3083,37 @@ class AiConfigController extends _$AiConfigController {
         scheduler,
       );
     }
+    // The separate decision credential this dispatch created goes too (issue
+    // #1014 review): a shared or previously remembered one is not in the record,
+    // so it is never destroyed here.
+    ProblemError? decisionError;
+    if (unresolved
+        case AiConfigUnresolved(
+          :final decisionSettingsId,
+          :final decisionSettingsVersion,
+        )
+        when decisionSettingsId != null && decisionSettingsVersion != null) {
+      decisionError = await _rollbackCredentialById(
+        decisionSettingsId,
+        decisionSettingsVersion,
+        scheduler,
+      );
+    }
     // A surviving credential keeps the record (and with it the action that can
     // still destroy it); only a fully successful clean-up retires it.
-    if (extractionError != null || visionError != null) return;
+    if (extractionError != null ||
+        visionError != null ||
+        decisionError != null) {
+      return;
+    }
     // From here on the record must stay gone (issue #1014 review): a Re-check
     // that was in flight when this finished may still answer "unknown", and its
     // write-back would resurrect a card whose credentials this action deleted.
     _cleanedUpSettingsId = unresolved.settingsId;
     _cleanedUpSettingsVersion = unresolved.settingsVersion;
-    _draftsNotifier.mutate((d) => d.unresolved = null);
+    _draftsNotifier.mutate(
+      (d) => d.unresolvedRecords.remove(unresolved.scopeKey),
+    );
     ref.invalidateSelf();
   }
 
@@ -3057,6 +3229,15 @@ class AiConfigController extends _$AiConfigController {
           settingsVersion: created.settingsVersion,
           vaultKeyId: created.vaultKeyId,
         ),
+      );
+      // A SHARED page-image slot bills this very key (issue #1014 review): the
+      // retained credential becomes the account its draft describes, so the
+      // retry — which reuses the retained key instead of submitting a secret —
+      // still finds the drafted statement applicable.
+      _rebindVisionAttestationDraft(
+        from: '$selectedProviderKey|$kUnsavedExtractionKeyMarker',
+        to: '$selectedProviderKey|${created.vaultKeyId}',
+        generation: visionZdrGeneration,
       );
     }
 
@@ -3288,6 +3469,14 @@ class AiConfigController extends _$AiConfigController {
               settingsVersion: createdCredential.settingsVersion,
               vaultKeyId: createdCredential.vaultKeyId,
             ),
+          );
+          // A SHARED page-image statement describes this very key (issue #1014
+          // review): the retained credential becomes its account, so the retry —
+          // which reuses the retained key — still finds it applicable.
+          _rebindVisionAttestationDraft(
+            from: '$selectedProviderKey|$kUnsavedExtractionKeyMarker',
+            to: '$selectedProviderKey|${createdCredential!.vaultKeyId}',
+            generation: visionZdrGeneration,
           );
         }
         if (createdDecisionCredential != null) {

@@ -194,6 +194,10 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
       // state); Ok refreshes the discovery list. A committed save retires the
       // typed secrets — the hand-off store remembers their references.
       edited.match<void>((_) {}, (_) {
+        // A clean editor may be left while the save waits; the controller can then
+        // still return `Right`. Reading `ref` from a disposed widget throws, so
+        // leave before that (issue #1014 review).
+        if (!mounted) return;
         // A field is cleared only while it still describes the account this save
         // submitted: same text AND the same provider. Re-pointing the slot at
         // another provider (even re-entering the identical text) means the
@@ -709,9 +713,9 @@ class _FirstRunFormState extends ConsumerState<_FirstRunForm> {
         const SizedBox(height: 16),
         const _ModelPickers(),
         const SizedBox(height: 16),
-        const _VisionSection(),
+        _VisionSection(onKeyInvalidated: _visionKeyController.clear),
         const SizedBox(height: 16),
-        const _DecisionSection(),
+        _DecisionSection(onKeyInvalidated: _decisionKeyController.clear),
         const SizedBox(height: 16),
         const _CostDisplayPreferenceSelector(),
         const SizedBox(height: 16),
@@ -775,7 +779,12 @@ class _FirstRunFormState extends ConsumerState<_FirstRunForm> {
 /// is honest (loading spinner, error retry, empty list copy) — never an
 /// empty picker masquerading as "no providers exist".
 class _ProviderPicker extends ConsumerWidget {
-  const _ProviderPicker();
+  const _ProviderPicker({this.onKeyInvalidated});
+
+  /// Called when the pick changes the provider, i.e. when the key text standing
+  /// in the replacement field belongs to an account the next save will not submit
+  /// (issue #1014 review).
+  final VoidCallback? onKeyInvalidated;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -810,7 +819,15 @@ class _ProviderPicker extends ConsumerWidget {
                     ),
                 ],
                 onChanged: (key) {
-                  if (key != null) controller.selectProvider(key);
+                  if (key == null) return;
+                  // The text in the replacement field belongs to the provider it
+                  // was typed for (issue #1014 review): carrying it to another
+                  // provider would submit that secret under a key it was never
+                  // entered for.
+                  if (key != state.selectedProviderKey) {
+                    onKeyInvalidated?.call();
+                  }
+                  controller.selectProvider(key);
                 },
               ),
       AsyncError(:final error) => Column(
@@ -1395,7 +1412,12 @@ String _reasoningEffortLabel(
 /// advertised here immediately instead of drifting against a hardcoded
 /// allowlist.
 class _DecisionSection extends ConsumerWidget {
-  const _DecisionSection();
+  const _DecisionSection({this.onKeyInvalidated});
+
+  /// Called when the pick re-points the slot at another provider, i.e. when the
+  /// typed decision key belongs to an account this save will not submit (issue
+  /// #1014 review).
+  final VoidCallback? onKeyInvalidated;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1484,7 +1506,14 @@ class _DecisionSection extends ConsumerWidget {
                 child: Text(decisionKey),
               ),
           ],
-          onChanged: (key) => controller.selectDecisionProvider(key),
+          onChanged: (key) {
+            // Same rule as the extraction field: the typed decision key belongs
+            // to the provider it was entered for (issue #1014 review).
+            if (key != state.selectedDecisionProviderKey) {
+              onKeyInvalidated?.call();
+            }
+            controller.selectDecisionProvider(key);
+          },
         ),
         if (decisionKey != null) ...[
           const SizedBox(height: 12),
@@ -1722,7 +1751,10 @@ class _VisionKeyField extends StatelessWidget {
 /// localized narrative renders from the problem `code` — the section is never
 /// hidden and never pre-gated on a client-side copy of the egress policy.
 class _VisionSection extends ConsumerWidget {
-  const _VisionSection();
+  const _VisionSection({this.onKeyInvalidated});
+
+  /// See [_DecisionSection.onKeyInvalidated] — the page-image twin.
+  final VoidCallback? onKeyInvalidated;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1793,7 +1825,14 @@ class _VisionSection extends ConsumerWidget {
                 child: Text(visionKey),
               ),
           ],
-          onChanged: (key) => controller.selectVisionProvider(key),
+          onChanged: (key) {
+            // Same rule for the page-image key: an OVHcloud secret must never be
+            // submitted for an OpenAI slot (issue #1014 review).
+            if (key != state.selectedVisionProviderKey) {
+              onKeyInvalidated?.call();
+            }
+            controller.selectVisionProvider(key);
+          },
         ),
         if (visionKey == null)
           Padding(
@@ -2138,7 +2177,7 @@ class _ConfiguredForm extends StatelessWidget {
           ),
         ),
         const SizedBox(height: AppSpacing.space8),
-        const _ProviderPicker(),
+        _ProviderPicker(onKeyInvalidated: replacementKeyController.clear),
         if (showReplacementKey) ...[
           const SizedBox(height: AppSpacing.space12),
           _SecretKeyField(
@@ -2153,7 +2192,7 @@ class _ConfiguredForm extends StatelessWidget {
         const SizedBox(height: AppSpacing.space8),
         const _ModelPickers(),
         const SizedBox(height: AppSpacing.space8),
-        const _VisionSection(),
+        _VisionSection(onKeyInvalidated: visionKeyController.clear),
         const SizedBox(height: AppSpacing.space8),
         _VisionKeyField(
           controller: visionKeyController,
@@ -2161,7 +2200,7 @@ class _ConfiguredForm extends StatelessWidget {
           onReplacedText: onReplacedVisionKeyText,
         ),
         const SizedBox(height: AppSpacing.space8),
-        const _DecisionSection(),
+        _DecisionSection(onKeyInvalidated: decisionKeyController.clear),
         const SizedBox(height: AppSpacing.space8),
         _DecisionKeyField(
           controller: decisionKeyController,

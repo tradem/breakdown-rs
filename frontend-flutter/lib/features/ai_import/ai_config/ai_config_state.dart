@@ -471,6 +471,9 @@ class AiConfigUnresolved {
     this.visionSettingsId,
     this.visionSettingsVersion,
     this.visionVaultKeyId,
+    this.decisionProviderKey,
+    this.decisionSettingsId,
+    this.decisionSettingsVersion,
   });
 
   final String settingsId;
@@ -531,6 +534,15 @@ class AiConfigUnresolved {
   final String accountSub;
   final String apiBase;
 
+  /// The separate DECISION credential this dispatch created, when it created one
+  /// (issue #1014 review). Without it, a Re-check that proves a non-commit
+  /// deletes the extraction and page-image credentials but skips the decision
+  /// one, which then stays in the vault with no in-app handle. `null` for a
+  /// shared or previously remembered credential — those are never destroyed.
+  final String? decisionProviderKey;
+  final String? decisionSettingsId;
+  final int? decisionSettingsVersion;
+
   /// Whether this record is the one [accountSub] / [apiBase] describe — the only
   /// scope in which it may be rendered or acted on.
   bool belongsTo({
@@ -540,7 +552,23 @@ class AiConfigUnresolved {
       currentAccount != null &&
       accountSub == currentAccount &&
       apiBase == currentBase;
+
+  /// The key this record is STORED under ([unresolvedScopeKeyOf]).
+  String get scopeKey =>
+      unresolvedScopeKeyOf(accountSub: accountSub, apiBase: apiBase);
 }
+
+/// The key an unresolved record is stored under (issue #1014 review): one account
+/// on one backend.
+///
+/// The draft store is keep-alive and shared by every scope, so a single slot let a
+/// create on one backend OVERWRITE the handle of a create on another — and hiding
+/// a record after a base switch must never delete it. Keying records by scope lets
+/// each one be restored exactly where it happened.
+String unresolvedScopeKeyOf({
+  required String accountSub,
+  required String apiBase,
+}) => '$accountSub|$apiBase';
 
 /// Client-detected problem code for the EXACT pre-tap credential gate
 /// (issue #816).
