@@ -81,3 +81,62 @@
 - [x] 5.6 `scripts/add-spdx-headers.sh --check`
 - [x] 5.7 Client-regen drift: no diff (no wire change, no `CLIENT_VERSION` bump)
 - [x] 5.8 `flutter pubspec.yaml` 0.5.0-alpha.3+158 → 0.5.0-alpha.4+159
+
+## 6. Foundation refactor (PR #1020 review debt)
+
+The vision slot's review rounds (7 rounds, 59 findings, ~22 distinct root
+causes) showed the AI-config screen was carrying an **implicit credential
+identity**: a ZDR attestation belongs to exactly one provider ACCOUNT, and that
+relationship was a string convention (`<provider>|<vault_key_id>` plus two
+marker constants) re-derived at ~21 call sites across six stores. This section
+pays that debt down BEFORE the remaining review findings, so a fix cannot
+recreate the class it is meant to close. No wire, layout, l10n, golden or doc
+change — Phase 1 is a pure refactor with every test green at each step.
+
+- [x] 6.1 `AiConfigAccount` — the credential identity as a value
+      (`provider`, optional `vault_key_id`, `source`), with
+      `isUnsaved`, `describesSameCredential`, `satisfiedBy(credential:, slot:,
+      createdByThisDispatch:)` and a `debugId` that exists for logs and test
+      failure messages only. Equality is `(provider, vault_key_id)` once a key is
+      ISSUED — stored and retained are two routes to ONE account, so a draft given
+      through one keeps applying when a save makes the other able to answer — and
+      `(provider, slot)` while the key is only typed.
+- [x] 6.2 Every identity derivation moved onto it:
+      `kUnsavedExtractionKeyMarker` / `kUnsavedVisionKeyMarker`,
+      `_credentialIdentityOf`, `_selectionCredentialIdentity`,
+      `_visionSelectionCredentialIdentity` and `storedVisionCredentialIdentityOf`
+      are gone. `build` and every draft-recording mutator now share ONE pair of
+      derivations (`extractionAccountOf`, `visionAccountOf`), so a draft can no
+      longer describe a different account than the next render derives.
+      `AiConfigScreenState.visionZdrAttestedCredential`, the drafts'
+      `zdrCredential` / `visionZdrCredential`, the settle/rebind/fail-closed
+      parameters and the unresolved record are typed by it; the record carries
+      the extraction and vision provider ENUMS, because a Re-check runs after the
+      creating controller may be gone and an account is typed by the enum.
+- [x] 6.3 ONE owner for the ambiguous-create recovery: `AiConfigRecoveryGuard`
+      and `aiConfigRecoveryGuardProvider` are deleted. The keep-alive form
+      notifier owns `AiConfigRecoveryState` (in-flight flags PER scope, the
+      completed-cleanup marker, the acknowledged aggregate version, the save
+      token) — as a plain field, deliberately outside its watched `state`,
+      because a watched mutation rebuilds every listener and a rebuild drops an
+      ephemeral `commandError`. `unresolvedScopeKeyOf` / `unresolvedRecordKeyOf`
+      / `unresolvedForScope` are replaced by `AiConfigKey = ({accountSub,
+      apiBase, settingsId})` and `unresolvedRecordFor`. The save-dispatch token
+      is minted by the keep-alive notifier, so two controller instances can no
+      longer mint the same one.
+- [x] 6.4 Test strategy: the account derivations are driven as a state matrix
+      (`ai_config_account_test.dart`), and `ai_config_regression_catalog_test.dart`
+      asserts that the 22 tests pinning the review findings still EXIST — one of
+      them was silently deleted by a bad patch while the suite stayed green.
+      It also asserts the dead identity vocabulary never returns.
+- [ ] 6.5 The remaining open review findings (see the PR #1020 threads), on top
+      of the model above: `4741075011`, `4741075041`, `4741075053`,
+      `4741075075`, `4741075089`, `4741075106`, `4741075121`, `4741075131`,
+      `4741075145`. Several are expected to be impossible by construction now;
+      each must be re-validated against the account/state model before it is
+      either fixed or answered "not applicable".
+
+Validation after 6.1–6.4: `dart format --set-exit-if-changed` clean,
+`flutter analyze` 0 errors / 0 warnings, `flutter test test/features/ai_import
+test/features/auth` = 866 green (was 835), and the four dead symbols return 0
+hits under `lib/`.
