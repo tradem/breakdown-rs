@@ -6053,6 +6053,42 @@ void main() {
       },
     );
 
+    testWidgets('the fallback GET refuses a view OLDER than the acknowledged save, and a '
+        'refresh drops a populated cache', (tester) async {
+      await setupContainer(
+        discoveryValue: const Left(
+          ProblemError(code: 'server.down', status: 500),
+        ),
+      );
+      // Version 2 is acknowledged by a save, but the projection still serves
+      // version 1 — the remembered-id GET must not cache it.
+      container.read(aiConfigDraftsProvider.notifier).mutate((d) {
+        d.fallbackConfig = _config(version: 1);
+        d.fallbackConfigOwner = 'dev-user';
+        d.lastAcknowledgedConfig = (id: 'config-1', version: 2);
+      });
+      await container
+          .read(aiImportHandoffStoreProvider)
+          .saveConfigId('dev-user', 'config-1');
+      repo.getConfigResult = Right(_config(version: 1));
+      await pumpScreen(tester, height: 3400);
+      await tester.pumpAndSettle();
+
+      // The populated cache is in place …
+      expect(container.read(aiConfigDraftsProvider).fallbackConfig, isNotNull);
+
+      // … and a REFRESH drops it and starts a fresh remembered-id GET (issue
+      // #1014 review): leaving it made `build` keep serving the cache and skip
+      // the GET entirely.
+      container.read(aiConfigControllerProvider.notifier).refresh();
+      await tester.pumpAndSettle();
+      expect(container.read(aiConfigDraftsProvider).fallbackConfig, isNull);
+      // The GET answered with version 1 while version 2 was acknowledged, so the
+      // stale view is NOT cached either.
+      expect(repo.getConfigCalls, greaterThan(0));
+      expect(container.read(aiConfigDraftsProvider).fallbackConfig, isNull);
+    });
+
     testWidgets('a save on the remembered-config fallback ADVANCES the cache, so the '
         'next fallback save does not resend the pre-save version', (tester) async {
       await setupContainer(
@@ -7610,6 +7646,116 @@ void main() {
       expect(
         container.read(aiConfigControllerProvider).unresolved?.settingsId,
         'settings-b',
+      );
+    });
+
+    test('an ambiguous create RECORDS the decision credential it created, so a '
+        'non-commit Re-check can roll it back', () async {
+      await setupContainer(
+        discoveryValue: const Right(<AiConfigView>[]),
+        providersValue: Right([
+          _provider('openai', LlmProvider.openai),
+          _provider(
+            'neuralwatt',
+            LlmProvider.neuralwatt,
+            decisionCapable: true,
+          ),
+        ]),
+      );
+      repo.createResult = const Left(
+        ProblemError(code: 'transport.connectionTimeout'),
+      );
+      // The reconciliation cannot decide → the record is written.
+      repo.listResult = const Left(
+        ProblemError(code: 'server.down', status: 500),
+      );
+      repo.settingsIdScript = ['settings-extraction', 'settings-decision'];
+      repo.settingsVaultKeyIdScript = ['vk-1', 'vk-decision'];
+      final drafts = container.read(aiConfigDraftsProvider.notifier);
+      drafts.mutate((d) {
+        d.selectedProviderKey = 'openai';
+        d.assistantModelTouched = true;
+        d.selectedAssistantModelId = 'gpt-5.6-luna';
+        d.selectedDecisionProviderKey = 'neuralwatt';
+        d.decisionProviderTouched = true;
+        d.selectedDecisionModelId = 'clef-flash';
+        d.decisionModelTouched = true;
+      });
+      await container.read(aiProvidersProvider.future);
+      final subscription = container.listen(
+        aiConfigControllerProvider,
+        (_, _) {},
+        fireImmediately: true,
+      );
+      addTearDown(subscription.close);
+      final controller = container.read(aiConfigControllerProvider.notifier);
+
+      await controller.create(
+        secret: 'sk-extraction',
+        decisionSecret: 'sk-decision',
+      );
+      await pumpEventQueue();
+
+      // All FOUR decision fields are recorded (issue #1014 review): without the
+      // vault key id the Re-check passes a null hand-off and skips the DELETE.
+      final recorded = _onlyUnresolvedState(drafts)!;
+      expect(recorded.decisionProviderKey, 'neuralwatt');
+      expect(recorded.decisionSettingsId, 'settings-decision');
+      expect(recorded.decisionSettingsVersion, 1);
+      expect(recorded.decisionVaultKeyId, 'vk-decision');
+
+      // A proven non-commit destroys it.
+      repo.listResult = const Right(<AiConfigView>[]);
+      await controller.recheckUnresolved();
+      expect(repo.destroyedIds, contains('settings-decision'));
+    });
+
+    test('a Re-check on a COMMITTED create re-remembers the decision credential with '
+        'its REAL vault id — never an empty one', () async {
+      await setupContainer(discoveryValue: const Right(<AiConfigView>[]));
+      final drafts = container.read(aiConfigDraftsProvider.notifier);
+      drafts.mutate(
+        (d) => _storeRecord(
+          d,
+          AiConfigUnresolved(
+            settingsId: 'settings-1',
+            settingsVersion: 1,
+            vaultKeyId: 'vk-1',
+            providerKey: 'openai',
+            assistantModelId: 'gpt-5.6-luna',
+            imageModelId: null,
+            scriptPrompt: '',
+            schedulePrompt: '',
+            zdrAttested: false,
+            zdrGeneration: 0,
+            error: const ProblemError(code: 'transport.connectionTimeout'),
+            accountSub: 'dev-user',
+            apiBase: devAuthConfig.apiBase,
+            decisionProviderKey: 'neuralwatt',
+            decisionSettingsId: 'settings-decision',
+            decisionSettingsVersion: 1,
+            // The id the server issued (issue #1014 review): an empty one would
+            // overwrite the retained reference with a value that does not exist.
+            decisionVaultKeyId: 'vk-decision',
+          ),
+        ),
+      );
+      final subscription = container.listen(
+        aiConfigControllerProvider,
+        (_, _) {},
+        fireImmediately: true,
+      );
+      addTearDown(subscription.close);
+      // The reconciliation finds the committed config.
+      repo.listResult = Right([_config(vaultKeyId: 'vk-1')]);
+      final controller = container.read(aiConfigControllerProvider.notifier);
+
+      await controller.recheckUnresolved();
+
+      final handoff = await container.read(aiImportHandoffProvider.future);
+      expect(
+        handoff.decisionCredentialFor('neuralwatt')?.vaultKeyId,
+        'vk-decision',
       );
     });
 

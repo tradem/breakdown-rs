@@ -191,6 +191,7 @@ class AiConfigDraftData {
     this.scriptPromptTouched = false,
     this.schedulePromptTouched = false,
     this.unresolvedRecords = const <String, AiConfigUnresolved>{},
+    this.lastAcknowledgedConfig,
     this.fallbackConfig,
     this.fallbackConfigOwner,
   });
@@ -352,6 +353,12 @@ class AiConfigDraftData {
   /// scope only.
   Map<String, AiConfigUnresolved> unresolvedRecords;
 
+  /// The aggregate version a save ACKNOWLEDGED, with the configuration it belongs
+  /// to (issue #1014 review): the remembered-config fallback must never cache a
+  /// view older than this, or a follow-up save replays a stale version into a
+  /// 409. `null` before the first save of this session.
+  ({String id, int version})? lastAcknowledgedConfig;
+
   /// The configuration the remembered-id fallback read when the discovery LIST
   /// failed (issue #1014 review). It lives here rather than in the built state
   /// because every selection is derived from it: the fallback has to reach
@@ -432,6 +439,7 @@ class AiConfigDrafts extends _$AiConfigDrafts {
       unresolvedRecords: Map<String, AiConfigUnresolved>.of(
         state.unresolvedRecords,
       ),
+      lastAcknowledgedConfig: state.lastAcknowledgedConfig,
       fallbackConfig: state.fallbackConfig,
       fallbackConfigOwner: state.fallbackConfigOwner,
     );
@@ -480,6 +488,7 @@ class AiConfigDrafts extends _$AiConfigDrafts {
       unresolvedRecords: Map<String, AiConfigUnresolved>.of(
         state.unresolvedRecords,
       ),
+      lastAcknowledgedConfig: state.lastAcknowledgedConfig,
       fallbackConfig: keepsFallback ? state.fallbackConfig : null,
       fallbackConfigOwner: keepsFallback ? owner : null,
     );
@@ -1513,16 +1522,7 @@ class AiConfigController extends _$AiConfigController {
     String? visionSecret,
   }) async {
     final s = state;
-    // The recovery SCOPE of this dispatch, captured here — before the credential
-    // hand-offs and the POST (issue #1014 review): the reconciliation runs after
-    // them, and a base switch or a session change in between must not relabel a
-    // handle for a backend this command was never sent to.
-    final dispatchAccountSub = _accountSubNow() ?? '';
-    final dispatchApiBase = _effectiveApiBase;
-    // … and the TRANSPORT: a backend switch during the POST must not make the
-    // reconciliation read a different server and mistake a missing config for
-    // "not committed" (issue #1014 review).
-    final dispatchRepo = ref.read(aiConfigRepositoryProvider);
+
     // Captured at DISPATCH, before any await (issue #968 review): the
     // attestation edit generation this create speaks for.
     final zdrGeneration = _draftsNotifier.state.zdrEditGeneration;
@@ -1553,7 +1553,16 @@ class AiConfigController extends _$AiConfigController {
       return const Left(error);
     }
 
+    // The SESSION is resolved first, and only then are the account, the backend
+    // and the transport captured TOGETHER (issue #1014 review): before it, the
+    // account could still be empty while `_hasSession()` succeeded with a real
+    // one — and reading the repository after that await could hand the POST a
+    // different backend than the reconciliation then reads. One capture, one
+    // transport for the hand-offs, the POST, the reconciliation and every DELETE.
+    final dispatchAccountSub = _accountSubNow() ?? '';
+    final dispatchApiBase = _effectiveApiBase;
     final repo = ref.read(aiConfigRepositoryProvider);
+    final dispatchRepo = repo;
     final scheduler = ref.read(reconciliationSchedulerProvider);
 
     // Steps 1–2: the credential hand-off. A failure AFTER the successful
@@ -2847,6 +2856,10 @@ class AiConfigController extends _$AiConfigController {
                 decisionProviderKey: decisionProviderKey,
                 decisionSettingsId: decisionCredential?.settingsId,
                 decisionSettingsVersion: decisionCredential?.settingsVersion,
+                // … and its vault key id (issue #1014 review): Re-check requires
+                // all three to reconstruct the hand-off, otherwise it would pass a
+                // null decision credential and skip that DELETE.
+                decisionVaultKeyId: decisionCredential?.vaultKeyId,
                 accountSub: scopeAccount,
                 apiBase: scopeBase,
                 // The DELETE failure is what the operator has to act on.
@@ -2913,6 +2926,10 @@ class AiConfigController extends _$AiConfigController {
                 decisionProviderKey: decisionProviderKey,
                 decisionSettingsId: decisionCredential?.settingsId,
                 decisionSettingsVersion: decisionCredential?.settingsVersion,
+                // … and its vault key id (issue #1014 review): Re-check requires
+                // all three to reconstruct the hand-off, otherwise it would pass a
+                // null decision credential and skip that DELETE.
+                decisionVaultKeyId: decisionCredential?.vaultKeyId,
                 error: error,
               ),
         );
@@ -3615,6 +3632,12 @@ class AiConfigController extends _$AiConfigController {
             // The PATCH DID commit (issue #1014 review): the cache the next
             // failed discovery would serve must not keep the pre-PATCH version,
             // or the follow-up save dispatches it and takes a guaranteed 409.
+            _draftsNotifier.mutate(
+              (d) => d.lastAcknowledgedConfig = (
+                id: view.id,
+                version: view.version,
+              ),
+            );
             _advanceFallbackConfig(view);
             return Right<ProblemError, int>(view.version);
           }
@@ -3765,8 +3788,13 @@ class AiConfigController extends _$AiConfigController {
   Future<void> refresh() async {
     // A pull-to-refresh must also retry the REMEMBERED-ID fallback (issue #1014
     // review): its one-shot guard would otherwise make a refresh a no-op for the
-    // very read that failed a moment ago.
+    // very read that failed a moment ago — and a POPULATED cache would make
+    // `build` keep serving it instead of starting a fresh GET.
     _rememberedFallbackRun = null;
+    _draftsNotifier.mutate((d) {
+      d.fallbackConfig = null;
+      d.fallbackConfigOwner = null;
+    });
     ref.invalidate(aiConfigDiscoveryProvider);
     ref.invalidate(configuredAiNamingProvider);
     ref.invalidate(aiProvidersProvider);
@@ -3810,7 +3838,16 @@ class AiConfigController extends _$AiConfigController {
         .read(aiConfigRepositoryProvider)
         .getConfig(remembered);
     final view = res.getRight().toNullable();
-    if (view != null && !view.revoked && ref.mounted) {
+    // A view OLDER than an acknowledged save is not a usable fallback (issue
+    // #1014 review): the projection can lag behind the write, and caching it makes
+    // the next save dispatch that stale version — a guaranteed 409. It is left
+    // uncached, so a Refresh retries instead.
+    final acknowledged = _draftsNotifier.state.lastAcknowledgedConfig;
+    final behindAcknowledged =
+        acknowledged != null &&
+        acknowledged.id == view?.id &&
+        view!.version < acknowledged.version;
+    if (view != null && !view.revoked && !behindAcknowledged && ref.mounted) {
       // The view goes into the KEEP-ALIVE draft store, not into the built state
       // (issue #1014 review): every selection is derived from `config`, so a
       // `copyWith(config:)` left the provider/model/prompt fields at their
