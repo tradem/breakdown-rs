@@ -1720,6 +1720,11 @@ class AiConfigController extends _$AiConfigController {
     // Everything here is a plain read of the container, so it needs no session.
     final repo = ref.read(aiConfigRepositoryProvider);
     final scheduler = ref.read(reconciliationSchedulerProvider);
+    // The BACKEND is captured here too (issue #1014 review): it does not depend
+    // on the session, so reading it after that await could pair the transport of
+    // one backend with the scope of another — the record would then guard the
+    // wrong server.
+    final dispatchBase = _effectiveApiBase;
     final draftsNotifier = _draftsNotifier;
     final handoffStore = ref.read(aiImportHandoffStoreProvider);
     // The hand-off state is a FUTURE provider: reading `.future` here starts the
@@ -1757,7 +1762,7 @@ class AiConfigController extends _$AiConfigController {
     // captured half, so completing it re-reads nothing.
     final dispatchCapture = AiConfigDispatch.capture(
       scopeAccount: _accountSubNow() ?? '',
-      scopeBase: _effectiveApiBase,
+      scopeBase: dispatchBase,
       repo: repo,
       scheduler: scheduler,
       zdrGeneration: zdrGeneration,
@@ -2175,12 +2180,16 @@ class AiConfigController extends _$AiConfigController {
     /// (issue #968 review): a flip made while the create was in flight describes
     /// the credential the operator was looking at then, not this one.
     AiConfigAccount? bindCredential,
+
+    /// The notifier captured by the caller BEFORE its awaits (issue #1014
+    /// review): the reconciliation can settle after the screen closed.
+    AiConfigDrafts? notifier,
   }) {
     final confirmed =
         stored != null &&
         stored.zdrAttested == submitted &&
         (version == null || stored.version >= version);
-    _draftsNotifier.mutate((d) {
+    (notifier ?? _draftsNotifier).mutate((d) {
       // A settle dispatched EARLIER must neither replace NOR CLEAR a marker a
       // LATER save recorded (issue #968 review, made save-exact in #1014
       // review): that marker is what retires the later draft, and losing it — on
@@ -2571,12 +2580,16 @@ class AiConfigController extends _$AiConfigController {
     /// see [_settleZdrAttestation].
     int sequence = 0,
     AiConfigAccount? bindCredential,
+
+    /// The notifier captured by the caller BEFORE its awaits (issue #1014
+    /// review) — the page-image twin of [_settleZdrAttestation]'s seam.
+    AiConfigDrafts? notifier,
   }) {
     final confirmed =
         stored != null &&
         stored.visionZdrAttested == submitted &&
         (version == null || stored.version >= version);
-    _draftsNotifier.mutate((d) {
+    (notifier ?? _draftsNotifier).mutate((d) {
       // Only the dispatch that OWNS the draft may bind it — a flip made while
       // the save was in flight describes the account the operator was looking
       // at then, not the one this dispatch resolved. AND the draft's value must
@@ -2923,11 +2936,13 @@ class AiConfigController extends _$AiConfigController {
     // credentials sit in the store.
     final scheduler = dispatch.scheduler;
     final repo = dispatch.repo;
-    final drafts = _draftsNotifier;
-    // The hand-off store and the account are captured with the dispatch: the
-    // retentions below run after the reconciliation's awaits, where `ref` may be
-    // gone (issue #1014 review).
-    final handoffStore = ref.read(aiImportHandoffStoreProvider);
+    // Notifier, hand-off store and account come from the DISPATCH: they were
+    // captured before the POST, so this method touches `ref` NOWHERE. A
+    // reconciliation that resumes after the screen closed then still writes the
+    // recovery record instead of throwing on its first `ref.read` (issue #1014
+    // review).
+    final drafts = dispatch.drafts;
+    final handoffStore = dispatch.handoffStore;
     final handoffSub = dispatch.scopeAccount;
 
     /// Retains a credential reference through the captured seam, never `ref`.
@@ -3002,6 +3017,19 @@ class AiConfigController extends _$AiConfigController {
             ),
           );
         }
+        // The non-UI work happens BEFORE the mounted guard (issue #1014 review):
+        // a reconciliation that proved the commit after the screen closed used to
+        // return here and leave the recovery record behind — a card offering
+        // Re-check / Clean up for credentials a committed configuration now
+        // references. NO self-invalidation here: that would dispose this notifier
+        // while the settlements below still need it.
+        _retireUnresolvedFor(
+          credential,
+          accountSub: dispatch.scopeAccount,
+          apiBase: dispatch.scopeBase,
+          notifier: drafts,
+          invalidate: false,
+        );
         if (!ref.mounted) return;
         // An unambiguous commit settles the attestation too (issue #968
         // review): the committed view is authoritative, a draft left over from
@@ -3013,6 +3041,7 @@ class AiConfigController extends _$AiConfigController {
           snapshot.zdrAttested,
           dispatch.zdrGeneration,
           sequence: dispatch.saveSequence,
+          notifier: drafts,
           // This dispatch created the credential, so it IS the billed account —
           // and its account is typed by the provider enum, never by the key.
           bindCredential: dispatch.extractionProvider == null
@@ -3030,6 +3059,7 @@ class AiConfigController extends _$AiConfigController {
             visionGeneration,
             sequence: dispatch.saveSequence,
             bindCredential: visionBindIdentity,
+            notifier: drafts,
           );
         }
         // The outcome is RESOLVED: the ambiguous record (if this was a re-check)
@@ -3258,23 +3288,26 @@ class AiConfigController extends _$AiConfigController {
     /// through `ref` here threw on a disposed controller — the row
     /// "an unresolved create that lands AFTER the screen closed" found it.
     AiConfigDrafts? notifier,
+
+    /// Whether to rebuild this controller afterwards. `false` when the caller is
+    /// mid-flow and still needs the notifier (the committed reconciliation path).
+    bool invalidate = true,
   }) {
     final drafts = notifier ?? _draftsNotifier;
-    final current = unresolvedRecordFor(
-      drafts.state.unresolvedRecords,
+    // The record is addressed by its KEY, not found by scanning the store (issue
+    // #1014 review): the key is scope + settings aggregate, and the aggregate is
+    // this dispatch's own, so no other record can be meant. Scanning `state` also
+    // read the notifier a second time — one more unguarded keeper read in a
+    // method that can run after the screen (or, in a test, the container) is gone.
+    final key = (
       accountSub: accountSub,
       apiBase: apiBase,
+      settingsId: credential.settingsId,
     );
-    if (current == null ||
-        current.settingsId != credential.settingsId ||
-        current.settingsVersion != credential.settingsVersion) {
-      return;
-    }
     drafts.mutate(
-      (d) =>
-          d.unresolvedRecords = {...d.unresolvedRecords}..remove(current.key),
+      (d) => d.unresolvedRecords = {...d.unresolvedRecords}..remove(key),
     );
-    if (ref.mounted) ref.invalidateSelf();
+    if (invalidate && ref.mounted) ref.invalidateSelf();
   }
 
   /// Re-checks the unresolved create (the "keep" action): re-runs the
@@ -4256,10 +4289,12 @@ class AiConfigController extends _$AiConfigController {
   Future<void>? _rememberedFallbackRun;
 
   Future<void> _runRememberedConfigFallback() async {
-    // The backend this read speaks for, captured BEFORE the awaits (issue
-    // #1014 review): the cache is scoped to it, and reading `ref` afterwards
-    // would describe whatever backend the client switched to meanwhile.
+    // The backend AND its transport, captured BEFORE the awaits (issue #1014
+    // review): the cache is scoped to the backend that produced it, and reading
+    // either afterwards would describe whatever backend the client switched to
+    // meanwhile — the read would come from B and be cached as A's.
     final base = _effectiveApiBase;
+    final transport = ref.read(aiConfigRepositoryProvider);
     String? remembered;
     String? accountSub;
     try {
@@ -4278,9 +4313,7 @@ class AiConfigController extends _$AiConfigController {
     // A view no account owns can never be used (and must not be cached):
     // without a session there is nothing to render it for.
     if (remembered == null || accountSub == null) return;
-    final res = await ref
-        .read(aiConfigRepositoryProvider)
-        .getConfig(remembered);
+    final res = await transport.getConfig(remembered);
     final view = res.getRight().toNullable();
     // A view OLDER than an acknowledged save is not a usable fallback (issue
     // #1014 review): the projection can lag behind the write, and caching it makes

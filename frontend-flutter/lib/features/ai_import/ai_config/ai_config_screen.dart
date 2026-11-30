@@ -1649,6 +1649,16 @@ class _SecretKeyFieldState extends State<_SecretKeyField> {
   String _previous = '';
 
   @override
+  void initState() {
+    super.initState();
+    // A field that REAPPEARS over a buffer that still holds text is not empty
+    // (issue #1014 review): the same-key toggle hides this field without
+    // clearing the controller, so starting from `''` would report the next edit
+    // as a FIRST entry and let a replaced key inherit the earlier statement.
+    _previous = widget.controller.text;
+  }
+
+  @override
   Widget build(BuildContext context) {
     // A field the PICKER emptied is a field with nothing standing in it — and
     // the picker empties it PROGRAMMATICALLY (`onKeyInvalidated`), which never

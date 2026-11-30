@@ -154,6 +154,16 @@ change — Phase 1 is a pure refactor with every test green at each step.
       invariants over the server's own request log rather than the
       implementation. Those rows also found a real post-dispose `ref` use in the
       recovery path, now fixed.
+- [ ] 6.10a **Deferred — account pinning across the save dispatch.** The dispatch
+      captures its transport, but the transport resolves the OAuth token per
+      HTTPS request (`AuthTokenInterceptor.onRequest`). A session change between
+      the config POST and the reconciliation can therefore list ANOTHER account's
+      configurations, read "not committed" and roll the credentials back in that
+      account. The fix is an ACCOUNT-PINNED transport per dispatch (or leaving the
+      outcome unknown when the original account is unavailable), which is a
+      structural change to the network layer — named here so the residual risk is
+      visible rather than implied. Reported by the review; deliberately not
+      patched inside the review round.
 - [ ] 6.10 The remaining review findings, re-validated against the model above:
       `4741075011`, `4741075025`, `4741075041`, `4741075075`, `4741075106`,
       `4741075121`, `4741075145` all have a named regression test that the

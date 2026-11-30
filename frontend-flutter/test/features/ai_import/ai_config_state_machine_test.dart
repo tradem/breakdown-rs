@@ -510,7 +510,13 @@ class _Harness {
         ),
       ],
     );
-    addTearDown(container.dispose);
+    addTearDown(() async {
+      // Drain first: a `create()` that answered an ambiguous timeout leaves a
+      // FIRE-AND-FORGET reconciliation running, and tearing the container down
+      // underneath it would fail the NEXT test with a disposed-`ref` error.
+      await pumpEventQueue(times: 100);
+      container.dispose();
+    });
   }
 
   /// Signs in — the session-only gate in front of every command — and resolves
@@ -743,6 +749,52 @@ void main() {
     h
       ..expectNoUnattestedVisionAttestation()
       ..expectRecordsRetiredOnlyWhenClean();
+  });
+
+  // -------------------------------------------------------------------------
+  // Row 0b — the FIRST-RUN case the review named: the hand-off store still holds
+  // an OpenAI key K1, discovery finds nothing, and the operator types a NEW key.
+  // The create submits that new key (K2), so the statement must describe K2 —
+  // never K1, which the save does not send.
+  // -------------------------------------------------------------------------
+  test('row: a first-run create that ignores a RETAINED credential binds the '
+      'statement to the key it actually submits', () async {
+    final h = _Harness();
+    await h.signIn();
+    // A credential from an earlier session still sits in the hand-off store.
+    await AiImportHandoffStore.secure().rememberCredential(
+      'dev-user',
+      'openai',
+      const ProviderCredentialReference(
+        settingsId: 'settings-retained',
+        settingsVersion: 1,
+        vaultKeyId: 'vk-retained',
+      ),
+    );
+    await h.signIn();
+    h.controller
+      ..selectProvider('openai')
+      ..selectAssistantModel('gpt-5.6-luna');
+    // The account the form states must be the TYPED one, not K1: a create never
+    // reuses the retained credential, so K1 is an account nobody will submit.
+    h.controller.setZdrAttested(true);
+    final attested = h.container.read(aiConfigDraftsProvider).zdrCredential;
+    expect(
+      attested?.source,
+      AiConfigAccountSource.typedExtraction,
+      reason: 'the statement describes the key the operator typed',
+    );
+    expect(attested?.vaultKeyId, isNull);
+
+    await h.controller.create(secret: 'sk-typed');
+    final sent = h.a.creates.single;
+    // The create submitted a NEW key: never the retained one.
+    expect(sent.vaultKeyId, isNot('vk-retained'));
+    expect(
+      h.a.vault.containsKey('settings-retained'),
+      isFalse,
+      reason: 'nothing reuses the retained aggregate',
+    );
   });
 
   // -------------------------------------------------------------------------
