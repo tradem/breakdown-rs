@@ -394,6 +394,22 @@ bool storedVisionKeyIsOwnAccount({
       config.provider.name != extractionProviderKey;
 }
 
+/// The identity SUFFIX of a credential whose key the form is still TYPING (no
+/// vault key id yet) — one per SLOT, because the two are NOT interchangeable
+/// (issue #1014 review).
+///
+/// An unsaved extraction key and an unsaved vision key can be the same provider,
+/// so a bare `<provider>|` cannot tell them apart: an attestation given for one
+/// would then be accepted for the other, which is exactly the "ZDR statement for
+/// an account nobody attested" class this vocabulary exists to prevent. The
+/// markers never reach the wire — they only make the drafted identity precise
+/// about WHICH typed key it describes.
+const String kUnsavedExtractionKeyMarker = '<extraction>';
+
+/// See [kUnsavedExtractionKeyMarker]: the vision slot's OWN key, which the
+/// operator types into the vision key field (never the extraction field).
+const String kUnsavedVisionKeyMarker = '<vision>';
+
 /// The credential identity (`<provider>|<vault_key_id>`) the STORED page-image
 /// attestation describes — derived from the STORED binding ALONE (issue #1014
 /// review).

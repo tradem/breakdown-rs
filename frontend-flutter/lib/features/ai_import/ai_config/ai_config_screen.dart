@@ -138,6 +138,18 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
       final controller = ref.read(aiConfigControllerProvider.notifier);
       final state = ref.read(aiConfigControllerProvider);
       final handoff = ref.read(aiImportHandoffProvider).value;
+      // The key TEXTS this dispatch submits (issue #1014 review): the form stays
+      // editable while the request and its read-back run, so a field the operator
+      // refills meanwhile holds a NEWER secret — clearing it unconditionally on
+      // success would silently throw that away and make the next save ask again.
+      final submittedKeys = <TextEditingController, String>{
+        for (final entry in <(TextEditingController, bool)>[
+          (_replacementKeyController, _showsReplacementKey(state, handoff)),
+          (_decisionKeyController, _showsDecisionKey(state, handoff)),
+          (_visionKeyController, _showsVisionKey(state, handoff)),
+        ])
+          if (entry.$2) entry.$1: entry.$1.text,
+      };
       final edited = await controller.edit(
         providerKey: state.selectedProviderKey,
         assistantModelId: state.selectedAssistantModelId,
@@ -180,9 +192,10 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
       // state); Ok refreshes the discovery list. A committed save retires the
       // typed secrets — the hand-off store remembers their references.
       edited.match<void>((_) {}, (_) {
-        _replacementKeyController.clear();
-        _decisionKeyController.clear();
-        _visionKeyController.clear();
+        for (final entry in submittedKeys.entries) {
+          // Only the field that still holds the submitted text is cleared.
+          if (entry.key.text == entry.value) entry.key.clear();
+        }
       });
     } finally {
       if (mounted) setState(() => _busy = false);
