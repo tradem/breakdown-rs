@@ -1521,6 +1521,9 @@ class AiConfigController extends _$AiConfigController {
       visionModelId: s.selectedVisionModelId,
       useSameVisionKey: s.useSameVisionKey,
       visionZdrAttested: s.visionZdrAttested,
+      // The account the submitted statement was given for — the identity `build`
+      // used to decide that the draft (or the stored value) applies.
+      attestedCredentialIdentity: _visionSelectionCredentialIdentity(),
       extractionProvider: provider,
       extractionVaultKeyId: credential.vaultKeyId,
       replacementSecret: visionSecret,
@@ -1542,6 +1545,8 @@ class AiConfigController extends _$AiConfigController {
       state = state.copyWith(commandError: visionError);
       return Left(visionError);
     }
+
+    _failClosedVisionAttestationDraft(vision, s.visionZdrAttested);
 
     // Step 3: the config create carrying ONLY the opaque vault key id.
     final created = await repo.createConfig(
@@ -1696,7 +1701,7 @@ class AiConfigController extends _$AiConfigController {
         _settleVisionZdrAttestation(
           verdict.stored,
           idVersion.version,
-          s.visionZdrAttested,
+          vision.zdrAttested,
           visionZdrGeneration,
           sequence: saveSequence,
           bindCredential: vision.provider == null || vision.vaultKeyId == null
@@ -1843,6 +1848,19 @@ class AiConfigController extends _$AiConfigController {
     required String extractionVaultKeyId,
     required String? replacementSecret,
 
+    /// The credential identity the caller's [visionZdrAttested] was given for
+    /// (`<provider>|<vault_key_id>`, or `<provider>|` for a key that has not been
+    /// saved yet), or `null` when nothing was attested (issue #1014 review).
+    ///
+    /// A ZDR attestation describes ONE provider ACCOUNT, so it may only travel
+    /// with that account. The hand-off read can answer AFTER the operator typed
+    /// a key and ticked the box: the field then hides, `replacementSecret` is
+    /// `null`, the resolver legitimately falls back to the REMEMBERED credential
+    /// — and the attestation, given for a key that was never submitted, would
+    /// have described an account nobody attested. Comparing the resolved account
+    /// against this identity is what fails it closed.
+    required String? attestedCredentialIdentity,
+
     /// The STORED configuration being edited, or `null` on the create path.
     ///
     /// It carries three facts this resolver must not re-derive on its own: the
@@ -1879,6 +1897,13 @@ class AiConfigController extends _$AiConfigController {
       );
     }
 
+    /// Whether the incoming attestation describes the account that pays for
+    /// [vaultKeyId] — the ONLY case in which it may be dispatched (see
+    /// [attestedCredentialIdentity]).
+    bool attestedFor(String vaultKeyId) =>
+        visionZdrAttested &&
+        attestedCredentialIdentity == '${provider.name}|$vaultKeyId';
+
     if (provider == extractionProvider && useSameVisionKey) {
       // Same-key reuse: legal EXACTLY within one provider (the aggregate
       // refuses a foreign provider's key with
@@ -1888,7 +1913,7 @@ class AiConfigController extends _$AiConfigController {
         provider: provider,
         model: model,
         vaultKeyId: extractionVaultKeyId,
-        zdrAttested: visionZdrAttested,
+        zdrAttested: attestedFor(extractionVaultKeyId),
       );
     }
 
@@ -1919,7 +1944,7 @@ class AiConfigController extends _$AiConfigController {
         provider: provider,
         model: model,
         vaultKeyId: storedVisionVaultKeyId,
-        zdrAttested: visionZdrAttested,
+        zdrAttested: attestedFor(storedVisionVaultKeyId!),
       );
     }
     if (remembered != null) {
@@ -1927,7 +1952,7 @@ class AiConfigController extends _$AiConfigController {
         provider: provider,
         model: model,
         vaultKeyId: remembered.vaultKeyId,
-        zdrAttested: visionZdrAttested,
+        zdrAttested: attestedFor(remembered.vaultKeyId),
       );
     }
     if (replacementSecret == null || replacementSecret.isEmpty) {
@@ -1952,7 +1977,7 @@ class AiConfigController extends _$AiConfigController {
         provider: provider,
         model: model,
         vaultKeyId: handoff.vaultKeyId,
-        zdrAttested: visionZdrAttested,
+        zdrAttested: attestedFor(handoff.vaultKeyId),
         handoff: handoff,
       ),
       HandoffFailed(:final error, :final created) => _VisionBinding(
@@ -1963,6 +1988,34 @@ class AiConfigController extends _$AiConfigController {
         error: error,
       ),
     };
+  }
+
+  /// Turns a vision attestation the resolver had to REJECT into an explicit,
+  /// fail-closed draft for the account that is actually billed (issue #1014
+  /// review).
+  ///
+  /// The draft's identity cannot see key MATERIAL, so an attestation given for a
+  /// key this save did not submit (the hand-off read answered with a REMEMBERED
+  /// credential while the operator was typing) describes an account nobody
+  /// checked. Leaving that `true` in place would keep the box ticked and send
+  /// `false` on every later save without ever saying why; the operator must see
+  /// an UNCHECKED box for the account the slot now bills — exactly what a
+  /// provider change shows. The generation ADVANCES, so an in-flight settlement
+  /// cannot mistake this reset for its own edit.
+  void _failClosedVisionAttestationDraft(
+    _VisionBinding vision,
+    bool submitted,
+  ) {
+    if (!submitted || vision.zdrAttested) return;
+    final provider = vision.provider;
+    final vaultKeyId = vision.vaultKeyId;
+    _draftsNotifier.mutate((d) {
+      d.visionZdrAttested = false;
+      d.visionZdrCredential = provider == null || vaultKeyId == null
+          ? null
+          : '${provider.name}|$vaultKeyId';
+      d.visionZdrEditGeneration++;
+    });
   }
 
   /// Retires a confirmed VISION attestation draft, or DEFERS the confirmation
@@ -2770,6 +2823,9 @@ class AiConfigController extends _$AiConfigController {
       visionModelId: visionModelId,
       useSameVisionKey: useSameVisionKey,
       visionZdrAttested: visionZdrAttested,
+      // The account the submitted statement was given for — the identity `build`
+      // used to decide that the draft (or the stored value) applies.
+      attestedCredentialIdentity: _visionSelectionCredentialIdentity(),
       extractionProvider: provider,
       extractionVaultKeyId: vaultKeyId,
       replacementSecret: visionReplacementSecret,
@@ -2846,6 +2902,8 @@ class AiConfigController extends _$AiConfigController {
       if (ref.mounted) state = state.copyWith(commandError: surfaced);
       return Left(surfaced);
     }
+
+    _failClosedVisionAttestationDraft(vision, visionZdrAttested);
 
     final res = await repo.updateConfig(
       config.id,
@@ -2947,7 +3005,7 @@ class AiConfigController extends _$AiConfigController {
             _settleVisionZdrAttestation(
               view,
               null,
-              visionZdrAttested,
+              vision.zdrAttested,
               visionZdrGeneration,
               sequence: saveSequence,
             );
@@ -3019,7 +3077,7 @@ class AiConfigController extends _$AiConfigController {
         _settleVisionZdrAttestation(
           verdict.stored,
           version,
-          visionZdrAttested,
+          vision.zdrAttested,
           visionZdrGeneration,
           sequence: saveSequence,
           bindCredential: vision.provider == null || vision.vaultKeyId == null

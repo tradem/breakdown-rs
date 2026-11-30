@@ -6023,6 +6023,84 @@ void main() {
       },
     );
 
+    testWidgets('a typed-and-attested vision key does not carry its attestation onto a '
+        'REMEMBERED account the hand-off read answers with', (tester) async {
+      await setupContainer(
+        discoveryValue: Right([_config()]),
+        providersValue: visionProviders(),
+      );
+      await pumpScreen(tester, height: 3400);
+
+      // The hand-off read is still pending, so the key field is offered.
+      await tester.tap(find.byKey(const Key('ai-vision-provider-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ovhcloud').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ai-vision-model-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('qwen3-vl-8b').last);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('ai-vision-api-key-field')),
+        'sk-typed-not-sent',
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('ai-vision-zdr-attested-toggle')));
+      await tester.pumpAndSettle();
+      expect(container.read(aiConfigDraftsProvider).visionZdrAttested, isTrue);
+
+      // The store then answers with a REMEMBERED credential for that provider:
+      // the field hides, so the typed key is never submitted — and the
+      // attestation was given for that typed key, not for this account.
+      final stored = await container
+          .read(aiImportHandoffStoreProvider)
+          .rememberVisionCredential(
+            'dev-user',
+            'ovhcloud',
+            const ProviderCredentialReference(
+              settingsId: 'settings-remembered',
+              settingsVersion: 1,
+              vaultKeyId: 'vk-remembered',
+            ),
+          );
+      expect(stored.isRight(), isTrue);
+      container.invalidate(aiImportHandoffProvider);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('ai-vision-api-key-field')),
+        findsNothing,
+        reason: 'a remembered credential needs no key text',
+      );
+
+      await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+      await tester.pumpAndSettle();
+
+      final sent = repo.lastUpdateRequest!;
+      // The remembered credential is billed …
+      expect(sent.visionVaultKeyId, 'vk-remembered');
+      // … and the statement given for the TYPED key fails closed instead of
+      // travelling with an account nobody attested (issue #1014 review).
+      expect(sent.visionZdrAttested, isFalse);
+      expect(repo.submitCalls, 0, reason: 'the typed key is never submitted');
+
+      // The draft is re-pointed at the account that IS billed, unchecked: a
+      // later save cannot quietly resurrect the old statement.
+      final drafts = container.read(aiConfigDraftsProvider);
+      expect(drafts.visionZdrAttested, isFalse);
+      expect(drafts.visionZdrCredential, 'ovhcloud|vk-remembered');
+      expect(
+        tester
+            .widget<CheckboxListTile>(
+              find.byKey(const Key('ai-vision-zdr-attested-toggle')),
+            )
+            .value,
+        isFalse,
+      );
+      await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+      await tester.pumpAndSettle();
+      expect(repo.lastUpdateRequest!.visionZdrAttested, isFalse);
+    });
+
     testWidgets('a vision DELETE that exhausts its retries KEEPS the unresolved card, '
         'so the cleanup can be retried', (tester) async {
       await setupContainer(
