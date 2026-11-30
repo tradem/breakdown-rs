@@ -6965,6 +6965,75 @@ void main() {
       expect(field.controller?.text, isEmpty);
     });
 
+    testWidgets('a key pasted after the PICKER emptied the field is the FIRST key in it — '
+        'it does not fail-close the attestation just given (issue #1014 review, '
+        'finding 4741075131)', (tester) async {
+      // Configured on OVHcloud, so switching the extraction provider REUSES the
+      // replacement key field (it stays mounted across the second switch) — the
+      // only shape in which a stale `_previous` can survive a programmatic clear.
+      await setupContainer(
+        discoveryValue: Right([_config(provider: LlmProvider.ovhcloud)]),
+        // THREE providers: the field has to survive TWO switches for the stale
+        // remembered text to be observable at all.
+        providersValue: Right([
+          _provider('openai', LlmProvider.openai),
+          _provider('ovhcloud', LlmProvider.ovhcloud),
+          _provider('gemini', LlmProvider.gemini),
+        ]),
+      );
+      await pumpScreen(tester, height: 3400);
+
+      Future<void> pickProvider(String key) async {
+        await tester.tap(find.byKey(const Key('ai-provider-picker')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(key).last);
+        await tester.pumpAndSettle();
+      }
+
+      // A key stands in the replacement field for the first new provider.
+      await pickProvider('openai');
+      await tester.enterText(
+        find.byKey(const Key('ai-config-replacement-api-key-field')),
+        'sk-openai-secret',
+      );
+      await tester.pump();
+
+      // The picker re-points the provider AGAIN and EMPTIES the field
+      // PROGRAMMATICALLY (`onKeyInvalidated`), which never reaches
+      // `TextField.onChanged` — so `_previous` used to keep the OpenAI text.
+      await pickProvider('gemini');
+      expect(
+        tester
+            .widget<TextField>(
+              find.byKey(const Key('ai-config-replacement-api-key-field')),
+            )
+            .controller
+            ?.text,
+        isEmpty,
+      );
+
+      // The ordinary order: attest FIRST, then paste the key into the field the
+      // picker just emptied. That is a FIRST entry, not a replacement, so the
+      // statement the operator just gave has to survive it.
+      await tester.tap(find.byKey(const Key('ai-zdr-attested-toggle')));
+      await tester.pumpAndSettle();
+      expect(container.read(aiConfigDraftsProvider).zdrAttested, isTrue);
+
+      await tester.enterText(
+        find.byKey(const Key('ai-config-replacement-api-key-field')),
+        'sk-gemini-secret',
+      );
+      await tester.pump();
+      expect(
+        container.read(aiConfigDraftsProvider).zdrAttested,
+        isTrue,
+        reason:
+            'An empty field was filled for the first time. Treating that as a '
+            'replacement unchecks an attestation the operator had just given — '
+            'silently, because the box only redraws as unticked.',
+      );
+    });
+
     testWidgets('a SHARED vision attestation survives a 409 on a save that created the '
         'extraction key — the retry reuses it and keeps the statement', (tester) async {
       await setupContainer(
@@ -7047,6 +7116,125 @@ void main() {
       expect(repo.lastUpdateRequest!.visionZdrAttested, isTrue);
     });
 
+    testWidgets(
+      'a Clean up NEVER deletes a page-image credential another ACTIVE '
+      'configuration still references (issue #1014 review, finding 4741075053)',
+      (tester) async {
+        await setupContainer(
+          providersValue: visionProviders(),
+          discoveryValue: const Right(<AiConfigView>[]),
+        );
+        repo.createResult = const Left(
+          ProblemError(code: 'transport.connectionTimeout'),
+        );
+        repo.listResult = const Left(
+          ProblemError(code: 'server.down', status: 500),
+        );
+        repo.settingsIdScript = ['settings-extraction', 'settings-vision'];
+        await pumpScreen(tester, height: 3400);
+        await pickProviderAndModel(tester);
+        await tester.tap(find.byKey(const Key('ai-vision-provider-picker')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('ovhcloud').last);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('ai-vision-model-picker')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('qwen3-vl-8b').last);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('ai-vision-api-key-field')),
+          'sk-vision-9',
+        );
+        await tester.enterText(
+          find.byKey(const Key('ai-api-key-field')),
+          'sk-extraction',
+        );
+        await tester.ensureVisible(find.byKey(const Key('ai-config-create')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('ai-config-create')));
+        await tester.pumpAndSettle();
+        final recorded = _onlyUnresolved(container)!;
+        expect(recorded.visionSettingsId, 'settings-vision');
+
+        // ANOTHER active configuration bills the very credential this create left
+        // behind. Destroying it would break a working configuration — the one
+        // outcome the app could never undo.
+        repo.listResult = Right([
+          _config(
+            provider: LlmProvider.openai,
+            visionProvider: LlmProvider.ovhcloud,
+            visionVaultKeyId: recorded.visionVaultKeyId,
+          ),
+        ]);
+        repo.destroyedIds.clear();
+        await tester.tap(find.byKey(const Key('ai-config-unresolved-cleanup')));
+        await tester.pumpAndSettle();
+
+        expect(
+          repo.destroyedIds,
+          ['settings-extraction'],
+          reason:
+              'The extraction credential is this create\'s alone; the page-image '
+              'one is in use elsewhere and must survive.',
+        );
+        // The record — the only handle on the credential — stays.
+        expect(find.byKey(const Key('ai-config-unresolved')), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'a Clean up does NOT delete the page-image credential when the '
+      'reference check cannot be READ (issue #1014 review, finding 4741075053)',
+      (tester) async {
+        await setupContainer(
+          providersValue: visionProviders(),
+          discoveryValue: const Right(<AiConfigView>[]),
+        );
+        repo.createResult = const Left(
+          ProblemError(code: 'transport.connectionTimeout'),
+        );
+        repo.listResult = const Left(
+          ProblemError(code: 'server.down', status: 500),
+        );
+        repo.settingsIdScript = ['settings-extraction', 'settings-vision'];
+        await pumpScreen(tester, height: 3400);
+        await pickProviderAndModel(tester);
+        await tester.tap(find.byKey(const Key('ai-vision-provider-picker')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('ovhcloud').last);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('ai-vision-model-picker')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('qwen3-vl-8b').last);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('ai-vision-api-key-field')),
+          'sk-vision-9',
+        );
+        await tester.enterText(
+          find.byKey(const Key('ai-api-key-field')),
+          'sk-extraction',
+        );
+        await tester.ensureVisible(find.byKey(const Key('ai-config-create')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('ai-config-create')));
+        await tester.pumpAndSettle();
+
+        // The list read keeps failing. "I could not read it" is not "nothing
+        // references it": keeping a credential wastes a vault entry, deleting a
+        // referenced one breaks a live configuration.
+        repo.listResult = const Left(
+          ProblemError(code: 'server.down', status: 500),
+        );
+        repo.destroyedIds.clear();
+        await tester.tap(find.byKey(const Key('ai-config-unresolved-cleanup')));
+        await tester.pumpAndSettle();
+
+        expect(repo.destroyedIds, ['settings-extraction']);
+        expect(find.byKey(const Key('ai-config-unresolved')), findsOneWidget);
+      },
+    );
+
     testWidgets('a vision DELETE that exhausts its retries KEEPS the unresolved card, '
         'so the cleanup can be retried', (tester) async {
       await setupContainer(
@@ -7089,6 +7277,11 @@ void main() {
       expect(recorded.settingsId, 'settings-extraction');
       expect(recorded.visionSettingsId, 'settings-vision');
 
+      // A Clean up asks the server what still references the page-image
+      // credential before deleting it (finding 4741075053), so this test has to
+      // answer that read — with a list that references nothing, which is the
+      // case this test is about.
+      repo.listResult = const Right(<AiConfigView>[]);
       // The EXTRACTION DELETE succeeds, the page-image one exhausts its
       // bounded retries.
       repo.destroyScript = [

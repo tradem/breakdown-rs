@@ -1643,7 +1643,22 @@ class _SecretKeyFieldState extends State<_SecretKeyField> {
   String _previous = '';
 
   @override
-  Widget build(BuildContext context) => TextField(
+  Widget build(BuildContext context) {
+    // A field the PICKER emptied is a field with nothing standing in it — and
+    // the picker empties it PROGRAMMATICALLY (`onKeyInvalidated`), which never
+    // reaches [TextField.onChanged], so `_previous` used to keep the previous
+    // provider's key text (issue #1014 review, finding 4741075131).
+    //
+    // The damage was the ordinary order: pick another provider, attest, then
+    // paste the key. The paste was reported as a REPLACEMENT of a value nobody
+    // had typed, which fail-closed the attestation the operator had just given.
+    // Syncing here — on every rebuild, which is exactly what a picker click
+    // causes — makes "empty" mean empty again.
+    if (widget.controller.text.isEmpty) _previous = '';
+    return _textField(context);
+  }
+
+  Widget _textField(BuildContext context) => TextField(
     key: widget.fieldKey,
     controller: widget.controller,
     obscureText: true,

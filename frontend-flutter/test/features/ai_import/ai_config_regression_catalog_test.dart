@@ -181,6 +181,36 @@ const _catalog = <_Entry>[
         're-attested while it was in flight.',
   ),
 
+  // --- findings landed on top of the foundation model ---------------------
+  _Entry(
+    finding: '4741075053',
+    source: _screenTest,
+    nameFragment:
+        'a Clean up NEVER deletes a page-image credential another ACTIVE ',
+    guards:
+        'A vision credential an active configuration still bills is never '
+        'destroyed by an ambiguous create\'s clean-up — the one outcome the app '
+        'cannot undo.',
+  ),
+  _Entry(
+    finding: '4741075053',
+    source: _screenTest,
+    nameFragment:
+        'a Clean up does NOT delete the page-image credential when the ',
+    guards:
+        'The reference check fails CLOSED: an unreadable list is not evidence '
+        'that nothing references the credential.',
+  ),
+  _Entry(
+    finding: '4741075131',
+    source: _screenTest,
+    nameFragment: 'a key pasted after the PICKER emptied the field is the FIRST key in it — ',
+    guards:
+        'A field the picker emptied programmatically is empty again: the next key '
+        'is a first entry, not a replacement, so it does not fail-close the '
+        'attestation the operator just gave.',
+  ),
+
   // --- the discarded-edit and record-preservation rules -------------------
   _Entry(
     finding: '4741075145',
