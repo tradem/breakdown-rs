@@ -129,14 +129,43 @@ change — Phase 1 is a pure refactor with every test green at each step.
       asserts that the 22 tests pinning the review findings still EXIST — one of
       them was silently deleted by a bad patch while the suite stayed green.
       It also asserts the dead identity vocabulary never returns.
-- [ ] 6.5 The remaining open review findings (see the PR #1020 threads), on top
-      of the model above: `4741075011`, `4741075041`, `4741075053`,
-      `4741075075`, `4741075089`, `4741075106`, `4741075121`, `4741075131`,
-      `4741075145`. Several are expected to be impossible by construction now;
-      each must be re-validated against the account/state model before it is
-      either fixed or answered "not applicable".
+- [x] 6.5 `AiConfigDispatch` — one object per save dispatch, captured before the
+      first suspension and completed once the save knows which credentials it
+      created (`capture` → `resolved`, the second phase COPYING the first so it
+      cannot re-read anything). `_reconcileFreshCreate` lost its ~15 named
+      parameters, and the create path no longer keeps parallel
+      `dispatchRepo` / `dispatchAccountSub` locals. The controller is down to ONE
+      instance field, documented and deliberate: `_rememberedFallbackRun`, whose
+      per-instance semantics a #1014 review round established (a keep-alive guard
+      would leave a reopened screen unable to retry the fallback).
+- [x] 6.6 `4741075089` — the Clean up deletes through ONE transport: it read
+      `ref` for each of its three DELETEs after two suspensions, which throws on
+      a disposed controller and can aim a DELETE at a backend the client switched
+      to.
+- [x] 6.7 `4741075053` — a page-image credential another ACTIVE configuration
+      still references is never destroyed by a clean-up, and the check fails
+      CLOSED: an unreadable list is not evidence that nothing references it.
+- [x] 6.8 `4741075131` — `_SecretKeyField._previous` no longer survives the
+      picker's programmatic clear, so a key pasted into the emptied field is a
+      FIRST entry and does not fail-close the attestation just given.
+- [x] 6.9 Constrained-state coverage: `ai_config_state_machine_test.dart` drives
+      the controller against a gated fake server (projection lag, one server per
+      backend behind a repository family) across nine matrix rows, asserting the
+      invariants over the server's own request log rather than the
+      implementation. Those rows also found a real post-dispose `ref` use in the
+      recovery path, now fixed.
+- [ ] 6.10 The remaining review findings, re-validated against the model above:
+      `4741075011`, `4741075025`, `4741075041`, `4741075075`, `4741075106`,
+      `4741075121`, `4741075145` all have a named regression test that the
+      catalog (`ai_config_regression_catalog_test.dart`) now pins. What is left
+      is the PR bookkeeping: one threaded reply per finding on #1020, each either
+      `Fixed:` (with the commit) or `Not applicable: made impossible by the
+      account/state model`.
 
-Validation after 6.1–6.4: `dart format --set-exit-if-changed` clean,
+Validation after 6.1–6.9: `dart format --set-exit-if-changed` clean,
 `flutter analyze` 0 errors / 0 warnings, `flutter test test/features/ai_import
-test/features/auth` = 866 green (was 835), and the four dead symbols return 0
-hits under `lib/`.
+test/features/auth` = 878 green (was 835), and the four dead symbols
+(`kUnsavedVisionKeyMarker`, `kUnsavedExtractionKeyMarker`,
+`aiConfigRecoveryGuardProvider`, `unresolvedScopeKeyOf` /
+`unresolvedRecordKeyOf`) return 0 hits under `lib/` — asserted by the catalog,
+not by hand.
