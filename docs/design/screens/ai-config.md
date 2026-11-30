@@ -104,10 +104,10 @@ byte-identical to a configuration written before the slot existed.
 | Vision provider | Dropdown | First entry **„— wie Assistent —“** (`null`) is the FALLBACK contract, not an absence. A pick that CHANGES the provider clears the drafted model and resets the ZDR draft to `false` (an attestation describes ONE account) | `aiConfigVisionProviderLabel`, `aiConfigVisionUseAssistant` |
 | Missing-model hint | Text (body-small) | Rendered in the fallback state: *„Kein Vision-Modell konfiguriert — der Assistent wird auch für Seitenbilder verwendet.“* | `aiConfigVisionMissingHint` |
 | Vision model | Dropdown | Fed by `GET /providers/{key}/vision-models` ONLY — never the assistant list, never the generation list (the #732 bug class). EMPTY catalog → greyed-out picker + honest hint; a stored model the catalog no longer lists stays visible so the next PATCH does not silently drop it | `aiConfigVisionModelLabel`, `aiConfigNoVisionModels` |
-| Same-key toggle | Checkbox | Rendered only when the vision provider IS the extraction provider; reuses the extraction `vault_key_id` | `aiConfigVisionSameKey` |
+| Same-key toggle | Checkbox | Rendered only when the vision provider IS the extraction provider; reuses the extraction `vault_key_id`. Enabling it (or unchecking it on a stored SHARED binding) moves the effective account, so an attestation given for the previous one drops to `false` — nobody checked the new account's ZDR switch | `aiConfigVisionSameKey` |
 | Vision key field | Masked TextField | Rendered for a distinct provider with no remembered credential; read at dispatch time only (D6) | `aiConfigVisionApiKeyLabel` |
 | Remembered key | Text (body-small) | A retained `vision:` reference for a distinct provider — rendered as remembered, never as a value | `aiConfigVisionKeyRemembered` |
-| ZDR attestation | Checkbox + hint | Separate from the extraction attestation because it is a DIFFERENT account. Copy states it lifts ONLY that provider's ZDR flag | `aiConfigVisionZdrAttestedLabel`, `aiConfigVisionZdrAttestedHint` |
+| ZDR attestation | Checkbox + hint | Separate from the extraction attestation because it is a DIFFERENT account. Copy states it lifts ONLY that provider's ZDR flag. Bound to the CREDENTIAL it describes: it governs only while the form still resolves that account, and a confirmed save retires the draft so another client's revocation reaches the switch | `aiConfigVisionZdrAttestedLabel`, `aiConfigVisionZdrAttestedHint` |
 | Assistant capability marker | Text (body-small) in the menu item | `supports_vision` is a HINT on a model row — never a filter, never a disable (the server is authoritative) | `aiConfigModelNoVisionCaption` |
 | Summary suffix | Text | `" · Vision: {model}"` (plus ` ({provider})` when the provider differs) so the active-configuration line cannot hide the page-image pair | `aiConfigVisionSuffix` |
 
@@ -127,11 +127,18 @@ import. The picker is deliberately NOT removed or hidden: the field is real and
   whenever a vision provider is picked — exactly what the extraction ZDR switch
   does — and its copy says what the attestation can and cannot do. Mirroring the
   provider policy table client-side is forbidden (`AGENTS.md` §1/§5).
-- **The vision attestation does not duplicate the extraction one's deferred
-  confirmation machinery** (credential identity, edit generation, read-back
-  settle, issue #968 review). It carries a drafted value, a real OFF dispatch and
-  a reset on every provider change — which is what makes a stale `true`
-  impossible to re-send for an account nobody checked.
+- **The vision attestation mirrors the extraction one's machinery** (review on
+  #1014; it was originally declared deliberately simpler). A ZDR attestation
+  describes a provider ACCOUNT, so the page-image slot now carries the same four
+  pieces: the credential identity the draft was given for, an edit generation
+  captured at dispatch, the deferred read-back confirmation and its retirement on
+  a confirmed save. Without them a saved `true` outlived its save — another
+  client's revocation stayed invisible and the next prompt-only save re-asserted
+  a guarantee nobody made — and enabling „gleicher Schlüssel“ sent an attestation
+  given for the split account `K2` with the extraction key `K1`. What stays
+  simpler: the reopened "configuration state unknown" state persists the primary
+  attestation only, so a vision draft that survives it is neutralised by its
+  credential identity rather than retired by a settle (fail-closed either way).
 
 ## States
 
@@ -202,8 +209,14 @@ no inputs.
   list), the empty catalogue, same-key reuse without a second credential, the
   client-side refusal for a distinct provider without a key, a distinct binding
   using its OWN credential, the fallback pick CLEARING the stored triple, an
-  unchanged split binding surviving an unrelated edit, the ZDR dispatch + reset,
-  the dirty flag, the `supports_vision` marker, the server refusal narrative and
-  the first-run slot.
+  unchanged split binding surviving an unrelated edit, a shared stored binding
+  ignored once the operator asks for a separate key, the ZDR dispatch + reset,
+  the attested-account binding (same-key and provider changes), the draft
+  retirement on a confirmed save and the deferred confirmation, the dirty flag,
+  the `supports_vision` marker, the server refusal narrative and the first-run
+  slot.
 - Goldens: `ai_config_configured_{light,dark}_{android,macos}.png` include the
-  status card and the vision section.
+  status card and the vision section — captured in the German TEMPLATE locale
+  (`AGENTS.md` §9), like every other golden of this screen. The preview-surface
+  disclosure has its own: `ai_preview_vision_model_warning_dark.png`
+  (`vision_model_warning_test.dart`).

@@ -607,11 +607,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get aiConfigImageGenerationHint =>
-      'Generates images (character suggestions). Not used for the Drehplan import.';
+      'Generates images (character suggestions). Not used for the schedule import.';
 
   @override
   String get aiConfigAssistantVisionHint =>
-      'Drehplan imports (PDF) send page images to this model. Without a separate vision model, the assistant must be able to read images.';
+      'Schedule imports (PDF) send page images to this model. Without a separate vision model, the assistant must be able to read images.';
 
   @override
   String get aiConfigModelNoVisionCaption => 'No image understanding';
@@ -3516,7 +3516,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get aiPreviewVisionModelWarningTitle =>
-      'Drehplan import without a dedicated vision model';
+      'Schedule import without a dedicated vision model';
 
   @override
   String get aiPreviewVisionModelWarningBody =>
@@ -4076,7 +4076,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get aiConfigVisionHint =>
-      'Drehplan PDFs are read page by page as images. Without a separate choice, the assistant model reads the page images.';
+      'Schedule PDFs are read page by page as images. Without a separate choice, the assistant model reads the page images.';
 
   @override
   String get aiConfigVisionProviderLabel => 'Vision provider';

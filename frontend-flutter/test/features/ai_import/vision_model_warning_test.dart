@@ -20,6 +20,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:frontend_flutter/data/ai_import_providers.dart';
 import 'package:frontend_flutter/features/ai_import/naming_line.dart';
+import 'package:frontend_flutter/l10n/app_localizations_delegates.dart';
+import 'package:frontend_flutter/l10n/generated/app_localizations.dart';
 
 AiConfigView _config({
   LlmProvider? visionProvider,
@@ -48,12 +50,29 @@ Future<void> pumpWarning(
   ProviderContainer container, {
   DocumentKind? documentKind = DocumentKind.schedule,
   VoidCallback? onConfigure,
+
+  /// Pins the rendered locale. Omitted, no delegate is installed and the test
+  /// binding's `en_US` default applies (the language the assertions above use).
+  /// Pass `Locale('de')` for the TEMPLATE locale — the delivery language, whose
+  /// labels are the longest ones the layout has to survive.
+  Locale? locale,
+  ThemeMode mode = ThemeMode.light,
 }) async {
   addTearDown(container.dispose);
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: container,
       child: MaterialApp(
+        theme: ThemeData.light(),
+        darkTheme: ThemeData.dark(),
+        themeMode: mode,
+        locale: locale,
+        localizationsDelegates: locale == null
+            ? null
+            : appLocalizationsDelegates,
+        supportedLocales: locale == null
+            ? const [Locale('en')]
+            : AppLocalizations.supportedLocales,
         home: Scaffold(
           body: AiVisionModelWarning(
             documentKind: documentKind,
@@ -88,7 +107,7 @@ void main() {
             find.byKey(const Key('ai-preview-vision-model-warning-title')),
           )
           .data,
-      'Drehplan import without a dedicated vision model',
+      'Schedule import without a dedicated vision model',
     );
     final body = tester
         .widget<Text>(
@@ -238,4 +257,27 @@ void main() {
       );
     },
   );
+
+  // Goldens (AGENTS.md §6): the warning renders domain state (a RESOLVED
+  // configuration without a vision slot) and is reachable only in that one
+  // state, so a layout or rendering regression keeps every text assertion above
+  // green. German template locale + dark theme (AGENTS.md §9).
+  testWidgets('golden: the warning in the German template locale, dark theme', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await pumpWarning(
+      tester,
+      _container(() => _config()),
+      locale: const Locale('de'),
+      mode: ThemeMode.dark,
+    );
+
+    await expectLater(
+      find.byType(AiVisionModelWarning),
+      matchesGoldenFile('goldens/ai_preview_vision_model_warning_dark.png'),
+    );
+  });
 }

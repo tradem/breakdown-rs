@@ -170,6 +170,9 @@ class AiConfigDraftData {
     this.useSameVisionKey = true,
     this.useSameVisionKeyTouched = false,
     this.visionZdrAttested,
+    this.visionZdrCredential,
+    this.visionZdrEditGeneration = 0,
+    this.visionZdrConfirmation,
     this.selectedDecisionProviderKey,
     this.selectedDecisionModelId,
     this.decisionProviderTouched = false,
@@ -250,13 +253,29 @@ class AiConfigDraftData {
   /// (issue #1014). `null` = untouched — the stored value (or the fail-closed
   /// `false`) applies. A VALUE rather than a tri-state, because revoking an
   /// attestation must be expressible from the app.
-  ///
-  /// Deliberately SIMPLER than the primary pair's machinery
-  /// ([zdrCredential] / [zdrEditGeneration] / [zdrConfirmation]): the vision
-  /// slot does not need the deferred read-back confirmation, because a reset on
-  /// every vision-provider change already guarantees that a draft never
-  /// describes an account the operator did not look at.
   bool? visionZdrAttested;
+
+  /// The credential identity (`<provider>|<vault_key_id>`) the drafted vision
+  /// attestation was given for (issue #1014 review), or `null` when it was
+  /// drafted before any credential existed. A ZDR attestation describes a
+  /// provider ACCOUNT, so the draft is only applied to the credential it
+  /// describes: flipping the "same key" toggle — or picking another vision
+  /// provider — replaces the resolved account, and the attestation must not
+  /// travel with it.
+  String? visionZdrCredential;
+
+  /// Bumped on every vision-attestation EDIT (a flip of the toggle, or the
+  /// reset a vision-provider change performs), so a save can tell "nobody
+  /// touched it since" from "the operator changed their mind while the request
+  /// was in flight". `reset()` ADVANCES it rather than restarting it.
+  int visionZdrEditGeneration;
+
+  /// A saved vision attestation whose read-back had not caught up when the save
+  /// was acknowledged, recorded as `(aggregate version, submitted value, edit
+  /// generation at dispatch)` — the [zdrConfirmation] rule for the page-image
+  /// slot. Without it a confirmed `true` would outlive its save and re-assert
+  /// itself for an account another client has since revoked.
+  ({int? version, bool value, int generation})? visionZdrConfirmation;
   String scriptPrompt;
   String schedulePrompt;
 
@@ -354,6 +373,9 @@ class AiConfigDrafts extends _$AiConfigDrafts {
       useSameVisionKey: state.useSameVisionKey,
       useSameVisionKeyTouched: state.useSameVisionKeyTouched,
       visionZdrAttested: state.visionZdrAttested,
+      visionZdrCredential: state.visionZdrCredential,
+      visionZdrEditGeneration: state.visionZdrEditGeneration,
+      visionZdrConfirmation: state.visionZdrConfirmation,
       selectedDecisionProviderKey: state.selectedDecisionProviderKey,
       selectedDecisionModelId: state.selectedDecisionModelId,
       decisionProviderTouched: state.decisionProviderTouched,
@@ -394,6 +416,7 @@ class AiConfigDrafts extends _$AiConfigDrafts {
     // reset must not share the generation of one that predates it, or a
     // settle could mistake it for the draft it was given for.
     zdrEditGeneration: state.zdrEditGeneration + 1,
+    visionZdrEditGeneration: state.visionZdrEditGeneration + 1,
     unresolved: state.unresolved,
   );
 }
@@ -505,7 +528,11 @@ class AiConfigController extends _$AiConfigController {
     final servedConfig = config;
     if (pendingAttestation != null &&
         servedConfig != null &&
-        _settlesZdrConfirmation(servedConfig, pendingAttestation)) {
+        _settlesConfirmation(
+          storedVersion: servedConfig.version,
+          storedValue: servedConfig.zdrAttested ?? false,
+          pending: pendingAttestation,
+        )) {
       final submitted = pendingAttestation.value;
       final generation = pendingAttestation.generation;
       unawaited(
@@ -517,6 +544,35 @@ class AiConfigController extends _$AiConfigController {
             if (d.zdrAttested == submitted &&
                 d.zdrEditGeneration == generation) {
               d.zdrAttested = null;
+            }
+          });
+        }),
+      );
+    }
+
+    // Deferred VISION attestation confirmation (issue #1014 review): the same
+    // read-back rule as the primary pair. A save whose bounded read-back had not
+    // caught up leaves its draft pending, and the discovery answer carrying the
+    // acknowledged version + submitted value retires it — without that, a
+    // confirmed `true` outlives its save and re-asserts itself after another
+    // client revoked the attestation.
+    final pendingVisionAttestation = drafts.visionZdrConfirmation;
+    if (pendingVisionAttestation != null &&
+        servedConfig != null &&
+        _settlesConfirmation(
+          storedVersion: servedConfig.version,
+          storedValue: servedConfig.visionZdrAttested ?? false,
+          pending: pendingVisionAttestation,
+        )) {
+      final submitted = pendingVisionAttestation.value;
+      final generation = pendingVisionAttestation.generation;
+      unawaited(
+        Future.microtask(() {
+          _draftsNotifier.mutate((d) {
+            d.visionZdrConfirmation = null;
+            if (d.visionZdrAttested == submitted &&
+                d.visionZdrEditGeneration == generation) {
+              d.visionZdrAttested = null;
             }
           });
         }),
@@ -570,6 +626,69 @@ class AiConfigController extends _$AiConfigController {
         drafts.zdrAttested != null &&
         drafts.zdrCredential != null &&
         drafts.zdrCredential == draftCredentialIdentity;
+
+    // The VISION slot's provider, resolved once: the catalogue fetch below and
+    // the attestation binding both need it.
+    final visionProviderKeyDraft = drafts.visionProviderTouched
+        ? drafts.selectedVisionProviderKey
+        : (drafts.selectedVisionProviderKey ?? config?.visionProvider?.name);
+
+    // The vision slot's same-key toggle, DERIVED from the stored binding until
+    // the operator touches it (see [storedVisionUsesSameKey]) — hoisted out of
+    // the returned state because the attestation binding needs the same value.
+    final useSameVisionKeyValue = drafts.useSameVisionKeyTouched
+        ? drafts.useSameVisionKey
+        : storedVisionUsesSameKey(config);
+
+    // The credential the VISION slot's attestation must describe (issue #1014
+    // review) — `<provider>|<vault_key_id>` of the account the form would use
+    // NOW, mirroring [_visionSelectionCredentialIdentity]:
+    //   * no provider = the assistant fallback, so no account and no
+    //     attestation;
+    //   * same-key reuse: the EXTRACTION credential pays for the page images;
+    //   * a stored SPLIT binding for the same provider: that account;
+    //   * otherwise a credential this save will create (`<provider>|`).
+    // A ZDR attestation describes a provider ACCOUNT, not just a provider, so a
+    // `true` attested for the split account K2 must never be sent with K1 after
+    // the operator enables "same key" — neither the toggle nor the resolver
+    // asks for a new confirmation, so the value itself has to fail closed.
+    final String? visionCredentialIdentity;
+    if (visionProviderKeyDraft == null) {
+      visionCredentialIdentity = null;
+    } else if (visionProviderKeyDraft == selectedProviderKey &&
+        useSameVisionKeyValue) {
+      visionCredentialIdentity = draftCredentialIdentity;
+    } else if (selectedConfig != null &&
+        selectedConfig.visionProvider?.name == visionProviderKeyDraft &&
+        selectedConfig.visionVaultKeyId != null &&
+        selectedConfig.visionVaultKeyId != selectedConfig.vaultKeyId) {
+      visionCredentialIdentity =
+          '$visionProviderKeyDraft|${selectedConfig.visionVaultKeyId}';
+    } else {
+      visionCredentialIdentity = '$visionProviderKeyDraft|';
+    }
+    final draftedVisionZdrApplies =
+        drafts.visionZdrAttested != null &&
+        drafts.visionZdrCredential != null &&
+        drafts.visionZdrCredential == visionCredentialIdentity;
+
+    // The STORED attestation describes the STORED vision account — its own key
+    // when the binding is split, the extraction credential when it is shared —
+    // and governs only while the form still selects that same account.
+    final String? storedVisionCredentialIdentity;
+    if (selectedConfig?.visionProvider == null) {
+      storedVisionCredentialIdentity = null;
+    } else if (selectedConfig!.visionVaultKeyId == null ||
+        selectedConfig.visionVaultKeyId == selectedConfig.vaultKeyId) {
+      storedVisionCredentialIdentity = _credentialIdentityOf(selectedConfig);
+    } else {
+      storedVisionCredentialIdentity =
+          '${selectedConfig.visionProvider!.name}|'
+          '${selectedConfig.visionVaultKeyId}';
+    }
+    final storedVisionZdrApplies =
+        storedVisionCredentialIdentity != null &&
+        storedVisionCredentialIdentity == visionCredentialIdentity;
 
     final models = switch (selectedProviderKey == null
         ? const AsyncValue<Result<List<ModelInfo>>>.loading()
@@ -625,9 +744,6 @@ class AiConfigController extends _$AiConfigController {
     // the PICKED vision provider, or nothing while the slot is on the
     // assistant fallback (the model picker only exists once a provider is
     // chosen, so the fallback state must not spend a request).
-    final visionProviderKeyDraft = drafts.visionProviderTouched
-        ? drafts.selectedVisionProviderKey
-        : (drafts.selectedVisionProviderKey ?? config?.visionProvider?.name);
     final visionModels = switch (visionProviderKeyDraft == null
         ? const AsyncValue<Result<List<ModelInfo>>>.loading()
         : ref.watch(aiVisionProviderModelsProvider(visionProviderKeyDraft))) {
@@ -767,11 +883,16 @@ class AiConfigController extends _$AiConfigController {
       selectedVisionModelId: drafts.visionModelTouched
           ? drafts.selectedVisionModelId
           : (config?.visionModel ?? drafts.selectedVisionModelId),
-      useSameVisionKey: drafts.useSameVisionKeyTouched
-          ? drafts.useSameVisionKey
-          : storedVisionUsesSameKey(config),
-      visionZdrAttested:
-          drafts.visionZdrAttested ?? (config?.visionZdrAttested ?? false),
+      useSameVisionKey: useSameVisionKeyValue,
+      // The vision attestation is DERIVED, never carried blindly (issue #1014
+      // review): the draft governs only for the credential it describes, the
+      // stored value only while the form still selects the account it was
+      // given for, and everything else is the fail-closed `false`.
+      visionZdrAttested: draftedVisionZdrApplies
+          ? drafts.visionZdrAttested!
+          : (storedVisionZdrApplies
+                ? (selectedConfig?.visionZdrAttested ?? false)
+                : false),
       visionModels: visionModels,
       // Preferred primary cost display (issue #675): an explicit draft pick
       // wins, then the configured value, then the `token` default.
@@ -931,7 +1052,17 @@ class AiConfigController extends _$AiConfigController {
       d.visionProviderTouched = true;
       d.selectedVisionModelId = null;
       d.visionModelTouched = true;
-      if (changed) d.visionZdrAttested = false;
+      if (changed) {
+        // An attestation describes ONE provider ACCOUNT (issue #968 review, now
+        // also for the page-image slot): the new provider arrives with its own
+        // credential, so carrying the old `true` would re-assert a `ZDR Mode`
+        // switch nobody checked for that account. Reset to the fail-closed
+        // `false` and record the identity the draft now describes, exactly like
+        // `selectProvider` does for the extraction pair.
+        d.visionZdrAttested = false;
+        d.visionZdrCredential = '$key|';
+        d.visionZdrEditGeneration++;
+      }
     });
     state = state.copyWith(
       clearSelectedVisionModel: true,
@@ -967,8 +1098,17 @@ class AiConfigController extends _$AiConfigController {
   /// Turning it OFF is a real, dispatched change: the aggregate keeps the
   /// stored value only when the field is OMITTED, and a revocation must be
   /// expressible from the app.
+  ///
+  /// The draft records the credential it was given for (issue #1014 review), so
+  /// a later change of the effective account — the "same key" toggle, another
+  /// vision provider — stops applying it instead of sending the attestation with
+  /// a credential nobody attested.
   void setVisionZdrAttested(bool value) {
-    _draftsNotifier.mutate((d) => d.visionZdrAttested = value);
+    _draftsNotifier.mutate((d) {
+      d.visionZdrAttested = value;
+      d.visionZdrCredential = _visionSelectionCredentialIdentity();
+      d.visionZdrEditGeneration++;
+    });
     state = state.copyWith(visionZdrAttested: value, clearCommandError: true);
   }
 
@@ -1105,6 +1245,11 @@ class AiConfigController extends _$AiConfigController {
     // Captured at DISPATCH, before any await (issue #968 review): the
     // attestation edit generation this create speaks for.
     final zdrGeneration = _draftsNotifier.state.zdrEditGeneration;
+    // The page-image slot's draft generation, captured for the same reason
+    // (issue #1014 review): a flip made while the create is in flight is the
+    // operator's newer intent and must not be retired with the acknowledged
+    // value.
+    final visionZdrGeneration = _draftsNotifier.state.visionZdrEditGeneration;
     final providerKey = s.selectedProviderKey;
     final assistantModelId = s.selectedAssistantModelId;
     final provider = _resolveProvider(providerKey);
@@ -1303,6 +1448,9 @@ class AiConfigController extends _$AiConfigController {
               decisionProviderKey: decisionProviderKey,
               decisionCredential: createdDecisionCredential,
               zdrGeneration: zdrGeneration,
+              visionZdrGeneration: visionZdrGeneration,
+              visionProvider: vision.provider,
+              visionVaultKeyId: vision.vaultKeyId,
             ),
           );
           return Left<ProblemError, IdVersionResponse>(error);
@@ -1399,6 +1547,18 @@ class AiConfigController extends _$AiConfigController {
           s.zdrAttested,
           zdrGeneration,
           bindCredential: '${provider.name}|${credential.vaultKeyId}',
+        );
+        // The page-image attestation is settled on the same rule (issue #1014
+        // review): the credential this create resolved is what an untouched
+        // draft now describes.
+        _settleVisionZdrAttestation(
+          verdict.stored,
+          idVersion.version,
+          s.visionZdrAttested,
+          visionZdrGeneration,
+          bindCredential: vision.provider == null || vision.vaultKeyId == null
+              ? null
+              : '${vision.provider!.name}|${vision.vaultKeyId}',
         );
         if (verdict.error != null) {
           // The authoritative view becomes the rendered configuration — the
@@ -1534,6 +1694,15 @@ class AiConfigController extends _$AiConfigController {
     String? storedVisionProviderKey,
     String? storedVisionVaultKeyId,
 
+    /// The STORED extraction credential's vault key id (`config.vaultKeyId`).
+    /// It tells a stored SHARED vision binding (the page images are paid for by
+    /// the extraction key, `visionVaultKeyId == vaultKeyId`) from a stored
+    /// SPLIT one (issue #1014 review): only a SPLIT binding is "unchanged". A
+    /// shared one is exactly what the same-key toggle governs, so treating it
+    /// as unchanged would ignore a key the operator just entered and keep the
+    /// page-image charges on the account they tried to replace.
+    String? storedExtractionVaultKeyId,
+
     /// The STORED vision provider enum, used when the provider catalog does not
     /// list that key (a provider that was curated when the configuration was
     /// written and is not offered any more). Without it an unrelated edit of
@@ -1574,9 +1743,11 @@ class AiConfigController extends _$AiConfigController {
 
     final handoffState = await ref.read(aiImportHandoffProvider.future);
     final remembered = handoffState.visionCredentialFor(visionProviderKey);
-    final storedUnchanged =
+    final storedSplit =
         storedVisionVaultKeyId != null &&
-        storedVisionProviderKey == visionProviderKey;
+        storedVisionVaultKeyId != storedExtractionVaultKeyId;
+    final storedUnchanged =
+        storedSplit && storedVisionProviderKey == visionProviderKey;
     if (storedUnchanged) {
       return _VisionBinding(
         provider: provider,
@@ -1628,6 +1799,58 @@ class AiConfigController extends _$AiConfigController {
     };
   }
 
+  /// Retires a confirmed VISION attestation draft, or DEFERS the confirmation
+  /// to the next discovery answer (issue #1014 review) — the exact
+  /// [_settleZdrAttestation] contract, for the page-image slot.
+  ///
+  /// Without it a saved `true` survives as a draft forever: another client can
+  /// revoke the attestation, discovery then serves `false`, and this expression
+  /// would still select the old draft — so the next prompt-only save re-asserts
+  /// a ZDR guarantee nobody made for that account any more.
+  ///
+  /// [bindCredential] is the credential identity the dispatch established,
+  /// recorded on the draft only while the draft still belongs to THIS dispatch.
+  void _settleVisionZdrAttestation(
+    AiConfigView? stored,
+    int? version,
+    bool submitted,
+    int generation, {
+    String? bindCredential,
+  }) {
+    final confirmed =
+        stored != null &&
+        stored.visionZdrAttested == submitted &&
+        (version == null || stored.version >= version);
+    _draftsNotifier.mutate((d) {
+      // Only the dispatch that OWNS the draft may bind it — a flip made while
+      // the save was in flight describes the account the operator was looking
+      // at then, not the one this dispatch resolved.
+      if (bindCredential != null && d.visionZdrEditGeneration == generation) {
+        d.visionZdrCredential = bindCredential;
+      }
+      final existing = d.visionZdrConfirmation;
+      // A settle dispatched EARLIER must neither replace NOR CLEAR a marker a
+      // LATER save recorded: that marker is what retires the later draft.
+      final ownsMarker = existing == null || existing.generation <= generation;
+      if (confirmed) {
+        if (ownsMarker) d.visionZdrConfirmation = null;
+      } else if (ownsMarker) {
+        d.visionZdrConfirmation = (
+          version: version,
+          value: submitted,
+          generation: generation,
+        );
+      }
+      // Only a draft nobody has touched since the dispatch is retired — a flip
+      // made while the request was in flight is the newer intent and stays.
+      if (confirmed &&
+          d.visionZdrAttested == submitted &&
+          d.visionZdrEditGeneration == generation) {
+        d.visionZdrAttested = null;
+      }
+    });
+  }
+
   /// The credential identity of the CURRENT form selection, captured when the
   /// operator flips the toggle: the stored credential while the selection is the
   /// stored provider, otherwise `provider|` for the credential the hand-off will
@@ -1643,21 +1866,53 @@ class AiConfigController extends _$AiConfigController {
     return '$providerKey|';
   }
 
+  /// The credential identity the VISION slot's attestation would describe for
+  /// the CURRENT form selection (issue #1014 review) — the vision counterpart
+  /// of [_selectionCredentialIdentity], and the value `build` derives again for
+  /// every render:
+  ///
+  /// * no vision provider = the assistant fallback, so no account;
+  /// * same-key reuse = the EXTRACTION credential pays for the page images;
+  /// * a stored SPLIT binding for that provider = that account;
+  /// * otherwise `provider|` for the credential the hand-off will create.
+  String? _visionSelectionCredentialIdentity() {
+    final current = state;
+    final visionKey = current.selectedVisionProviderKey;
+    if (visionKey == null) return null;
+    if (visionKey == current.selectedProviderKey && current.useSameVisionKey) {
+      return _selectionCredentialIdentity();
+    }
+    final config = current.config;
+    if (config != null &&
+        config.visionProvider?.name == visionKey &&
+        config.visionVaultKeyId != null &&
+        config.visionVaultKeyId != config.vaultKeyId) {
+      return '$visionKey|${config.visionVaultKeyId}';
+    }
+    return '$visionKey|';
+  }
+
   /// Whether a discovered [stored] view SETTLES a pending confirmation: it
   /// carries the acknowledged version with the submitted value (confirmed), or
   /// it is NEWER than that version — a superseding update wins over a draft
   /// whose intent was written against the older aggregate state (issue #968
   /// review).
-  static bool _settlesZdrConfirmation(
-    AiConfigView stored,
-    ({int? version, bool value, int generation}) pending,
-  ) {
+  ///
+  /// [storedVersion] / [storedValue] are the pair the caller reads off the view
+  /// — the primary pair's `(version, zdrAttested)`, or the page-image slot's
+  /// `(version, visionZdrAttested)` (issue #1014 review); the rule itself is
+  /// slot-independent.
+  static bool _settlesConfirmation({
+    required int storedVersion,
+    required bool storedValue,
+    required ({int? version, bool value, int generation}) pending,
+  }) {
     final acknowledged = pending.version;
     // No acknowledged version = an unresolved save: the first authoritative
     // answer settles it, whatever it says.
     if (acknowledged == null) return true;
-    return stored.version > acknowledged ||
-        (stored.version == acknowledged && stored.zdrAttested == pending.value);
+    return storedVersion > acknowledged ||
+        (storedVersion == acknowledged && storedValue == pending.value);
   }
 
   static bool _attestationConfirmed(
@@ -1836,6 +2091,19 @@ class AiConfigController extends _$AiConfigController {
     /// The attestation edit generation captured at the ORIGINAL dispatch, so a
     /// later flip is never mistaken for the create's own (issue #968 review).
     int zdrGeneration = 0,
+
+    /// The page-image slot's draft generation captured at the ORIGINAL dispatch,
+    /// or `null` when the caller cannot supply it (the reopened unresolved
+    /// state does not persist it). With `null` the vision attestation is left
+    /// alone: its draft carries the credential identity it was given for, so a
+    /// committed create already stops applying it on the next render
+    /// (issue #1014 review).
+    int? visionZdrGeneration,
+
+    /// The vision (page-image) credential this dispatch resolved, used to bind
+    /// a surviving attestation draft to the account it now describes.
+    LlmProvider? visionProvider,
+    String? visionVaultKeyId,
   }) async {
     final repo = ref.read(aiConfigRepositoryProvider);
     final scheduler = ref.read(reconciliationSchedulerProvider);
@@ -1883,6 +2151,17 @@ class AiConfigController extends _$AiConfigController {
           bindCredential:
               '${snapshot.selectedProviderKey}|${credential.vaultKeyId}',
         );
+        if (visionZdrGeneration case final visionGeneration?) {
+          _settleVisionZdrAttestation(
+            view,
+            view.version,
+            snapshot.visionZdrAttested,
+            visionGeneration,
+            bindCredential: visionProvider == null || visionVaultKeyId == null
+                ? null
+                : '${visionProvider.name}|$visionVaultKeyId',
+          );
+        }
         ref.invalidate(aiConfigDiscoveryProvider);
         ref.invalidate(configuredAiNamingProvider);
         ref.invalidate(aiImportHandoffProvider);
@@ -2024,6 +2303,9 @@ class AiConfigController extends _$AiConfigController {
     // for. Reading it at settlement would let a flip made while the request was
     // in flight masquerade as the save's own edit.
     final zdrGeneration = _draftsNotifier.state.zdrEditGeneration;
+    // The page-image slot's draft generation, for the same reason (issue #1014
+    // review).
+    final visionZdrGeneration = _draftsNotifier.state.visionZdrEditGeneration;
     final provider =
         _resolveProvider(providerKey) ??
         (providerKey == config.provider.name ? config.provider : null);
@@ -2175,6 +2457,7 @@ class AiConfigController extends _$AiConfigController {
       storedVisionProviderKey: config.visionProvider?.name,
       storedVisionVaultKeyId: config.visionVaultKeyId,
       storedVisionProvider: config.visionProvider,
+      storedExtractionVaultKeyId: config.vaultKeyId,
     );
 
     /// Retains a vision credential this PATCH created, so a retry never asks
@@ -2192,12 +2475,47 @@ class AiConfigController extends _$AiConfigController {
       );
     }
 
+    /// Retains a DECISION credential this PATCH created — the same discipline
+    /// as [retainVisionCredential], applied on every early return and not only
+    /// on the PATCH outcomes (issue #1014 review).
+    Future<void> retainCreatedDecisionCredential() async {
+      final created = createdDecisionCredential;
+      if (created == null || decisionProviderKey == null) return;
+      await _rememberCredential(
+        decisionCredentialKey(decisionProviderKey),
+        ProviderCredentialReference(
+          settingsId: created.settingsId,
+          settingsVersion: created.settingsVersion,
+          vaultKeyId: created.vaultKeyId,
+        ),
+      );
+    }
+
     if (vision.error case final visionError?) {
       // A vision credential created before the refusal is RETAINED (same
       // discipline as the extraction and decision ones): the operator typed that
       // key once, and a retry must not ask for it again.
       await retainReplacementCredential();
       await retainVisionCredential();
+      // A decision credential this save already created is retained too
+      // (issue #1014 review): the PATCH never runs from here, so the retention
+      // the success/failure handlers below perform never happens — without this
+      // a retry would create a second decision credential and leave the first
+      // one in the vault without any retained reference.
+      await retainCreatedDecisionCredential();
+      // A vision hand-off that failed AFTER its submission leaves a settings
+      // aggregate we hold no vault key for: nothing can reference it, so it is
+      // rolled back exactly like the create path does (issue #1014 review).
+      final partialVision = vision.partial;
+      if (partialVision != null) {
+        unawaited(
+          _rollbackCredentialById(
+            partialVision.id,
+            partialVision.version,
+            ref.read(reconciliationSchedulerProvider),
+          ),
+        );
+      }
       state = state.copyWith(commandError: visionError);
       return Left(visionError);
     }
@@ -2289,6 +2607,16 @@ class AiConfigController extends _$AiConfigController {
             // that never settles (issue #968 review), so the outcome stays
             // explicitly unresolved: the next discovery answer decides.
             _settleZdrAttestation(view, null, zdrAttested, zdrGeneration);
+            // The page-image attestation is reconciled from the SAME view, for
+            // the same reason (issue #1014 review): the timeout may have
+            // committed, and the read-back is the only evidence of what it
+            // committed — an unconfirmed outcome stays pending.
+            _settleVisionZdrAttestation(
+              view,
+              null,
+              visionZdrAttested,
+              visionZdrGeneration,
+            );
             if (ref.mounted) state = state.copyWith(clearCommandError: true);
             return Right<ProblemError, int>(view.version);
           }
@@ -2343,6 +2671,20 @@ class AiConfigController extends _$AiConfigController {
           version,
           zdrAttested,
           zdrGeneration,
+        );
+        // The page-image attestation is settled on the same rule and in the
+        // same place (issue #1014 review): a Decision Model mismatch returns
+        // early below, and a committed vision attestation must not be left
+        // un-settled by that unrelated error. The vision binding this PATCH
+        // resolved is what an untouched draft now describes.
+        _settleVisionZdrAttestation(
+          verdict.stored,
+          version,
+          visionZdrAttested,
+          visionZdrGeneration,
+          bindCredential: vision.provider == null || vision.vaultKeyId == null
+              ? null
+              : '${vision.provider!.name}|${vision.vaultKeyId}',
         );
         if (verdict.error != null) {
           // CodeRabbit review (issue #769): the PATCH DID commit (only its
