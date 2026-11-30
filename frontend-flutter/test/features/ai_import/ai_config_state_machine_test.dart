@@ -156,6 +156,9 @@ class _Server extends AiConfigRepository {
   /// SURVIVES the rollback and therefore has to keep its recovery record.
   final Set<String> destroyFails = <String>{};
 
+  /// While set, the configuration POST is in flight (the disposal interleaving).
+  Future<void>? createGate;
+
   int _submissions = 0;
   int _configSeq = 0;
   int _versionSeq = 1;
@@ -206,6 +209,8 @@ class _Server extends AiConfigRepository {
   Future<Result<IdVersionResponse>> createConfig(
     CreateAiConfigRequest request,
   ) async {
+    final gate = createGate;
+    if (gate != null) await gate;
     creates.add(request);
     dispatches.add(
       _Dispatch(
@@ -1005,6 +1010,50 @@ void main() {
   // view must never become the cache, and the next save must dispatch the
   // ACKNOWLEDGED version.
   // -------------------------------------------------------------------------
+  // -------------------------------------------------------------------------
+  // Row 5b — the operator leaves while the POST is STILL PENDING, and the answer
+  // is an ambiguous timeout: the scoped record must be written anyway (review
+  // thread on the pending-POST interleaving).
+  // -------------------------------------------------------------------------
+  test('row: a screen closed while the POST is PENDING still gets its scoped '
+      'record when the POST times out', () async {
+    final h = _Harness();
+    await h.signIn();
+    final postGate = Completer<void>();
+    h.a.createGate = postGate.future;
+    h.controller
+      ..selectProvider('openai')
+      ..selectAssistantModel('gpt-5.6-luna');
+    unawaited(h.controller.create(secret: 'sk-x'));
+    await pumpEventQueue(times: 40);
+    // The POST is in flight; the credential exists.
+    expect(h.a.vault, isNotEmpty);
+
+    // The operator leaves NOW, before any answer exists.
+    h.closeScreen();
+    // The POST then times out ambiguously, and the read model cannot be read.
+    h.a.createTimesOut = true;
+    h.a.listResult = const Left(ProblemError(code: 'server.down', status: 500));
+    postGate.complete();
+    await pumpEventQueue(times: 60);
+
+    final records = h.container
+        .read(aiConfigDraftsProvider)
+        .unresolvedRecords
+        .values
+        .toList();
+    expect(
+      records,
+      isNotEmpty,
+      reason:
+          'the dispatch captured its dependencies BEFORE the POST, so an answer '
+          'that arrives after the screen closed can still write the record.',
+    );
+    expect(records.single.accountSub, 'dev-user');
+    expect(records.single.apiBase, _config.apiBase);
+    h.expectRecordsRetiredOnlyWhenClean();
+  });
+
   // -------------------------------------------------------------------------
   // Row 4b — a proven NON-commit whose vision DELETE fails: the surviving
   // credential must keep its record (PR #1020 review, decision-credential

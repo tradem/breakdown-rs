@@ -2972,7 +2972,7 @@ class AiConfigController extends _$AiConfigController {
             provider: dispatch.visionProvider!,
             vaultKeyId: dispatch.visionVaultKeyId!,
           );
-    final outcome = await reconcileConfigByVaultKey(
+    var outcome = await reconcileConfigByVaultKey(
       repo,
       vaultKeyId: credential.vaultKeyId,
       tick: (attempt) => scheduler.tick(attempt),
@@ -2982,6 +2982,26 @@ class AiConfigController extends _$AiConfigController {
     // come back offering both actions against credentials that are gone.
     if (_cleanupCompletedFor(credential, drafts, dispatch.scopeBase)) {
       return;
+    }
+    // If the ACCOUNT changed while the read was in flight, the answer belongs to
+    // somebody else: the transport resolves the token per request, so a session
+    // switch makes this list another account's configurations. Treat it as
+    // UNKNOWN and touch nothing — a wrong "not committed" would delete
+    // credentials in the wrong account. The read is guarded because this
+    // controller may already be disposed.
+    // The read is DEFENSIVE: on a disposed controller there is no session to
+    // compare against, and the record still has to be written — so "cannot tell"
+    // must not abort the recovery.
+    String? currentAccount;
+    try {
+      currentAccount = _accountSubNow();
+    } on Object {
+      currentAccount = null;
+    }
+    if (currentAccount != null && currentAccount != dispatch.scopeAccount) {
+      outcome = ConfigUnknown(
+        const ProblemError(code: 'ai_config.state_unknown'),
+      );
     }
     switch (outcome) {
       case ConfigCommitted(:final view):
@@ -3105,19 +3125,33 @@ class AiConfigController extends _$AiConfigController {
               rollbackFailed;
         }
         // The page-image credential this dispatch created is rolled back too
-        // (issue #1014 review): the config does not exist, so nothing can
-        // reference it. Leaving it would orphan a vault key the app no longer
-        // holds a handle on.
+        // (issue #1014 review) — but only after ASKING what still references it,
+        // exactly like the Clean up does (finding 4741075053): a Re-check of an
+        // older create runs on a server where a LATER configuration may already
+        // bill that credential, and destroying it would break a live
+        // configuration. It is the same rule in both directions; only the Clean
+        // up implemented it.
         if (dispatch.visionCredential != null) {
-          rollbackFailed =
-              await _rollbackCredentialById(
-                    dispatch.visionCredential!.settingsId,
-                    dispatch.visionCredential!.settingsVersion,
-                    scheduler,
-                    repo: repo,
-                  ) !=
-                  null ||
-              rollbackFailed;
+          final stillReferenced = await _visionCredentialInUse(
+            repo,
+            dispatch.visionCredential!.vaultKeyId,
+            scheduler,
+          );
+          if (stillReferenced != false) {
+            // Kept deliberately (referenced, or the list could not be read), so
+            // the record has to stay: it is the only handle on the credential.
+            rollbackFailed = true;
+          } else {
+            rollbackFailed =
+                await _rollbackCredentialById(
+                      dispatch.visionCredential!.settingsId,
+                      dispatch.visionCredential!.settingsVersion,
+                      scheduler,
+                      repo: repo,
+                    ) !=
+                    null ||
+                rollbackFailed;
+          }
         }
         // Proven non-commit with every credential destroyed: nothing is unknown
         // any more, so the record retires.
