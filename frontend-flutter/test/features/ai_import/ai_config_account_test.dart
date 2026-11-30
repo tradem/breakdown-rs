@@ -6,6 +6,7 @@ import 'package:breakdown_api/breakdown_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:frontend_flutter/features/ai_import/ai_config/ai_config_account.dart';
+import 'package:frontend_flutter/features/ai_import/ai_config/ai_config_state.dart';
 
 /// The identity vocabulary the AI-config screen uses for a provider ACCOUNT
 /// (issue #1014 review, foundation refactor).
@@ -354,6 +355,281 @@ void main() {
           source: AiConfigAccountSource.typedVision,
         ).debugId,
         'openai|typedVision',
+      );
+    });
+  });
+
+  // ---------------------------------------------------------------------
+  // The DERIVATIONS — the constrained states the screen can be in, driven
+  // directly instead of through a widget tree.
+  //
+  // Every one of these was a call site that re-derived "which account does this
+  // attestation describe?" from a string. Driving the pure function is what
+  // makes the matrix cheap to state and impossible to under-test: a new source
+  // (a new way to reach a credential) has to be added HERE, not discovered by a
+  // review round.
+  // ---------------------------------------------------------------------
+  group('extractionAccountOf (issue #1014 review)', () {
+    final storedConfig = AiConfigView(
+      (b) => b
+        ..id = 'config-1'
+        ..provider = LlmProvider.openai
+        ..assistantModel = 'gpt-5.6-luna'
+        ..vaultKeyId = 'vk-1'
+        ..revoked = false
+        ..version = 3
+        ..userId = 'u-1',
+    );
+
+    test('no selection names no account', () {
+      expect(
+        extractionAccountOf(
+          providerKey: null,
+          provider: null,
+          config: storedConfig,
+          retainedVaultKeyId: null,
+        ),
+        isNull,
+      );
+    });
+
+    test('an unresolved provider names no account — fail closed', () {
+      // The catalog has not loaded, so nothing can be dispatched at all; an
+      // attestation drafted in that window must not be attributed to a guess.
+      expect(
+        extractionAccountOf(
+          providerKey: 'openai',
+          provider: null,
+          config: null,
+          retainedVaultKeyId: null,
+        ),
+        isNull,
+      );
+    });
+
+    test('the stored provider yields the STORED account', () {
+      final account = extractionAccountOf(
+        providerKey: 'openai',
+        provider: LlmProvider.openai,
+        config: storedConfig,
+        retainedVaultKeyId: 'ignored-because-stored-wins',
+      );
+
+      expect(
+        account,
+        AiConfigAccount.stored(
+          provider: LlmProvider.openai,
+          vaultKeyId: 'vk-1',
+        ),
+      );
+    });
+
+    test(
+      'a changed provider reuses a RETAINED credential of that provider',
+      () {
+        final account = extractionAccountOf(
+          providerKey: 'ovhcloud',
+          provider: LlmProvider.ovhcloud,
+          config: storedConfig,
+          retainedVaultKeyId: 'vk-ovh',
+        );
+
+        expect(
+          account,
+          AiConfigAccount.retained(
+            provider: LlmProvider.ovhcloud,
+            vaultKeyId: 'vk-ovh',
+          ),
+        );
+        expect(account!.isUnsaved, isFalse);
+      },
+    );
+
+    test('a changed provider with nothing retained yields a TYPED account', () {
+      final account = extractionAccountOf(
+        providerKey: 'ovhcloud',
+        provider: LlmProvider.ovhcloud,
+        config: storedConfig,
+        retainedVaultKeyId: null,
+      );
+
+      expect(
+        account,
+        AiConfigAccount.typed(
+          provider: LlmProvider.ovhcloud,
+          source: AiConfigAccountSource.typedExtraction,
+        ),
+      );
+      expect(account!.isUnsaved, isTrue);
+    });
+  });
+
+  group('visionAccountOf (issue #1014 review)', () {
+    final ownVisionConfig = AiConfigView(
+      (b) => b
+        ..id = 'config-1'
+        ..provider = LlmProvider.openai
+        ..assistantModel = 'gpt-5.6-luna'
+        ..vaultKeyId = 'vk-1'
+        ..visionProvider = LlmProvider.ovhcloud
+        ..visionModel = 'qwen3-vl-8b'
+        ..visionVaultKeyId = 'vk-vision'
+        ..revoked = false
+        ..version = 3
+        ..userId = 'u-1',
+    );
+    final extraction = AiConfigAccount.stored(
+      provider: LlmProvider.openai,
+      vaultKeyId: 'vk-1',
+    );
+
+    test('the assistant fallback names no account', () {
+      expect(
+        visionAccountOf(
+          visionProviderKey: null,
+          visionProvider: null,
+          config: null,
+          extractionProviderKey: 'openai',
+          useSameVisionKey: true,
+          extractionAccount: extraction,
+          rememberedVaultKeyId: null,
+        ),
+        isNull,
+      );
+    });
+
+    test('same-key reuse bills the EXTRACTION account', () {
+      expect(
+        visionAccountOf(
+          visionProviderKey: 'openai',
+          visionProvider: LlmProvider.openai,
+          config: null,
+          extractionProviderKey: 'openai',
+          useSameVisionKey: true,
+          extractionAccount: extraction,
+          rememberedVaultKeyId: 'vk-remembered',
+        ),
+        extraction,
+      );
+    });
+
+    test('with the toggle OFF, same-provider names a DIFFERENT account', () {
+      // The bug the toggle used to cause: the statement was given for the
+      // extraction key, the toggle re-points billing to the remembered one, and
+      // the value must stop applying rather than follow the selection.
+      final account = visionAccountOf(
+        visionProviderKey: 'openai',
+        visionProvider: LlmProvider.openai,
+        config: null,
+        extractionProviderKey: 'openai',
+        useSameVisionKey: false,
+        extractionAccount: extraction,
+        rememberedVaultKeyId: 'vk-remembered',
+      );
+
+      expect(account, isNot(extraction));
+      expect(
+        account,
+        AiConfigAccount.retained(
+          provider: LlmProvider.openai,
+          vaultKeyId: 'vk-remembered',
+        ),
+      );
+    });
+
+    test("a stored SPLIT binding that is the slot's own account wins over a "
+        'remembered one', () {
+      expect(
+        visionAccountOf(
+          visionProviderKey: 'ovhcloud',
+          visionProvider: LlmProvider.ovhcloud,
+          config: ownVisionConfig,
+          extractionProviderKey: 'openai',
+          useSameVisionKey: false,
+          extractionAccount: extraction,
+          rememberedVaultKeyId: 'vk-remembered',
+        ),
+        AiConfigAccount.stored(
+          provider: LlmProvider.ovhcloud,
+          vaultKeyId: 'vk-vision',
+        ),
+      );
+    });
+
+    test(
+      'with nothing stored or remembered, the slot names a TYPED vision key',
+      () {
+        expect(
+          visionAccountOf(
+            visionProviderKey: 'ovhcloud',
+            visionProvider: LlmProvider.ovhcloud,
+            config: null,
+            extractionProviderKey: 'openai',
+            useSameVisionKey: false,
+            extractionAccount: extraction,
+            rememberedVaultKeyId: null,
+          ),
+          AiConfigAccount.typed(
+            provider: LlmProvider.ovhcloud,
+            source: AiConfigAccountSource.typedVision,
+          ),
+        );
+      },
+    );
+
+    test('a stored SHARED binding stops describing the slot once the extraction '
+        'provider moves away', () {
+      final shared = AiConfigView(
+        (b) => b
+          ..id = 'config-1'
+          ..provider = LlmProvider.openai
+          ..assistantModel = 'gpt-5.6-luna'
+          ..vaultKeyId = 'vk-1'
+          ..visionProvider = LlmProvider.openai
+          ..visionModel = 'qwen3-vl-8b'
+          ..visionVaultKeyId = 'vk-1'
+          ..revoked = false
+          ..version = 3
+          ..userId = 'u-1',
+      );
+
+      // Extraction still on the stored provider: the toggle governs, so the
+      // remembered page-image credential is the account.
+      expect(
+        visionAccountOf(
+          visionProviderKey: 'openai',
+          visionProvider: LlmProvider.openai,
+          config: shared,
+          extractionProviderKey: 'openai',
+          useSameVisionKey: false,
+          extractionAccount: extraction,
+          rememberedVaultKeyId: 'vk-remembered',
+        ),
+        AiConfigAccount.retained(
+          provider: LlmProvider.openai,
+          vaultKeyId: 'vk-remembered',
+        ),
+      );
+
+      // Extraction moved to another provider: the shared key cannot follow it,
+      // so it is the slot's own account again.
+      expect(
+        visionAccountOf(
+          visionProviderKey: 'openai',
+          visionProvider: LlmProvider.openai,
+          config: shared,
+          extractionProviderKey: 'ovhcloud',
+          useSameVisionKey: false,
+          extractionAccount: AiConfigAccount.typed(
+            provider: LlmProvider.ovhcloud,
+            source: AiConfigAccountSource.typedExtraction,
+          ),
+          rememberedVaultKeyId: 'vk-remembered',
+        ),
+        AiConfigAccount.stored(
+          provider: LlmProvider.openai,
+          vaultKeyId: 'vk-1',
+        ),
       );
     });
   });
