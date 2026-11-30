@@ -2209,7 +2209,13 @@ class AiConfigController extends _$AiConfigController {
   /// hand-off-failure path carries `IdVersionResponse`, not a
   /// [CredentialHandoff]). Never silently dropped — on exhaustion the
   /// orphaned-credential error surfaces as the command error.
-  Future<void> _rollbackCredentialById(
+  ///
+  /// Returns that error (or `null` when the credential is gone), so an
+  /// AWAITING caller can carry it further than this controller's own state
+  /// (issue #1014 review): a rollback observed after the widget was popped can
+  /// no longer be written to [state], and a fire-and-forget one would then have
+  /// no observer at all — not even the `Left` the command returns.
+  Future<ProblemError?> _rollbackCredentialById(
     String settingsId,
     int version,
     ReconciliationScheduler scheduler,
@@ -2224,11 +2230,12 @@ class AiConfigController extends _$AiConfigController {
     if (err != null && ref.mounted) {
       state = state.copyWith(commandError: err);
     }
+    return err;
   }
 
   /// Step 6: the bounded rollback. Never silently dropped — on exhaustion
   /// the orphaned-credential error surfaces as the command error.
-  Future<void> _rollbackCredential(
+  Future<ProblemError?> _rollbackCredential(
     CredentialHandoff credential,
     ReconciliationScheduler scheduler,
   ) => _rollbackCredentialById(
@@ -2783,18 +2790,29 @@ class AiConfigController extends _$AiConfigController {
       // A vision hand-off that failed AFTER its submission leaves a settings
       // aggregate we hold no vault key for: nothing can reference it, so it is
       // rolled back exactly like the create path does (issue #1014 review).
+      // AWAITED, never fire-and-forget (issue #1014 review): the PATCH below
+      // does not run from here, so this command's error is the last word the
+      // operator gets — a rollback still in flight would let the next dispatch
+      // (or a retry) start against a settings aggregate that is being deleted,
+      // and its failure could land after the screen is gone, where nothing can
+      // render it. Awaiting also fixes the ORDER: the surviving error is chosen
+      // explicitly below instead of racing a `copyWith` the rollback performs
+      // on its own.
       final partialVision = vision.partial;
-      if (partialVision != null) {
-        unawaited(
-          _rollbackCredentialById(
-            partialVision.id,
-            partialVision.version,
-            ref.read(reconciliationSchedulerProvider),
-          ),
-        );
-      }
-      state = state.copyWith(commandError: visionError);
-      return Left(visionError);
+      final rollbackFailure = partialVision == null
+          ? null
+          : await _rollbackCredentialById(
+              partialVision.id,
+              partialVision.version,
+              ref.read(reconciliationSchedulerProvider),
+            );
+      // The rollback failure WINS the banner when both exist: an orphaned
+      // vault credential is the state that needs an operator action (the
+      // localized retry-cleanup notice), and the vision error has already done
+      // its job by stopping the PATCH.
+      final surfaced = rollbackFailure ?? visionError;
+      if (ref.mounted) state = state.copyWith(commandError: surfaced);
+      return Left(surfaced);
     }
 
     final res = await repo.updateConfig(

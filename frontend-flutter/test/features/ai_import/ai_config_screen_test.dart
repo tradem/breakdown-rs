@@ -399,6 +399,30 @@ class FakeAiConfigRepository extends AiConfigRepository {
         );
   }
 
+  /// Scripted credential DESTRUCTION (`DELETE /v1/settings/{id}`), consumed one
+  /// entry per attempt — the seam the bounded rollback retries through
+  /// ([kMaxRollbackAttempts]). A test that models an ORPHANED credential
+  /// exhausts it with failures.
+  List<Result<int>>? destroyScript;
+
+  /// A gate every destruction awaits, so a test can hold the rollback in flight
+  /// and prove that the command WAITS for it instead of returning ahead of it.
+  Future<void>? destroyGate;
+
+  int destroyCalls = 0;
+  String? lastDestroyedId;
+
+  @override
+  Future<Result<int>> destroyCredential(String id, int version) async {
+    destroyCalls++;
+    lastDestroyedId = id;
+    final gate = destroyGate;
+    if (gate != null) await gate;
+    final script = destroyScript;
+    if (script != null && script.isNotEmpty) return script.removeAt(0);
+    return const Right(2);
+  }
+
   @override
   Future<Result<IdVersionResponse>> createConfig(
     CreateAiConfigRequest request,
@@ -4832,6 +4856,82 @@ void main() {
       expect(sent.visionVaultKeyId, 'vk-vision-2');
       expect(sent.vaultKeyId, 'vk-1');
     });
+
+    testWidgets(
+      'edit: the vision rollback is AWAITED, and its delayed failure is what '
+      'the operator sees (issue #1014 review)',
+      (tester) async {
+        await setupContainer(
+          discoveryValue: Right([_config()]),
+          providersValue: visionProviders(),
+        );
+        // The vision credential is CREATED, but the hand-off cannot read its
+        // vault key back: the PATCH never runs, and the settings aggregate we
+        // hold no key for must be destroyed (`vision.partial`).
+        repo.settingsResult = const Left(
+          ProblemError(code: 'transport.unavailable', status: 503),
+        );
+        // A DETERMINISTIC delayed failure (AGENTS.md §6): every DELETE stays in
+        // flight until the test releases the gate, and then fails — every
+        // bounded attempt, so the rollback ends ORPHANED.
+        final released = Completer<void>();
+        repo.destroyGate = released.future;
+        repo.destroyScript = List<Result<int>>.generate(
+          kMaxRollbackAttempts,
+          (_) => const Left(ProblemError(code: 'transport.unavailable')),
+        );
+        await pumpScreen(tester, height: 3000);
+
+        await tester.tap(find.byKey(const Key('ai-vision-provider-picker')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('ovhcloud').last);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('ai-vision-model-picker')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('qwen3-vl-30b-a3b').last);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('ai-vision-api-key-field')),
+          'sk-vision-123',
+        );
+        await tester.pump();
+
+        await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+        // Bounded pumps only: the save is deliberately left UNRESOLVED at the
+        // gated DELETE, and `pumpAndSettle` would be the wrong tool for a
+        // command that is supposed to be waiting.
+        for (var i = 0; i < 20 && repo.destroyCalls == 0; i++) {
+          await tester.pump();
+        }
+
+        // The dispatch reached the rollback — and has NOT returned ahead of it:
+        // no error banner while the DELETE is still in flight (the vision error
+        // would already be up under a fire-and-forget rollback).
+        expect(repo.destroyCalls, 1);
+        expect(repo.lastDestroyedId, 'settings-1');
+        expect(repo.updateCalls, 0, reason: 'the PATCH never runs');
+        expect(container.read(aiConfigControllerProvider).commandError, isNull);
+        expect(find.byKey(const Key('ai-config-error-banner')), findsNothing);
+
+        // Release: the attempts exhaust, and the failure that survives is the
+        // ORPHANED-credential one — not the vision error it raced under the
+        // fire-and-forget shape, and not lost to a disposed controller.
+        released.complete();
+        await tester.pumpAndSettle();
+
+        expect(repo.destroyCalls, kMaxRollbackAttempts);
+        expect(repo.updateCalls, 0);
+        expect(
+          container.read(aiConfigControllerProvider).commandError?.code,
+          'ai_config.orphaned_credential',
+        );
+        expect(find.byKey(const Key('ai-config-error-banner')), findsOneWidget);
+        expect(
+          find.text(AppLocalizationsEn().aiConfigErrorOrphaned),
+          findsOneWidget,
+        );
+      },
+    );
 
     testWidgets('the fallback pick CLEARS the stored triple — the regression '
         'the #1013 review guarded, now through the editor', (tester) async {
