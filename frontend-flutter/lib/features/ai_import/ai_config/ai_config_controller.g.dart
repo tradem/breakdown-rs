@@ -898,7 +898,7 @@ final class AiConfigDraftsProvider
   }
 }
 
-String _$aiConfigDraftsHash() => r'a80baf6910f418a437f164d9248606423543e780';
+String _$aiConfigDraftsHash() => r'c3446e63bdc67ed9f20fbf18e2df842c7ef92b0b';
 
 /// Ephemeral draft store: mutations go through [mutate] so watchers (the
 /// controller's build) rebuild on every draft change.
@@ -920,6 +920,54 @@ abstract class _$AiConfigDrafts extends $Notifier<AiConfigDraftData> {
     return element.handleCreate(ref, build);
   }
 }
+
+@ProviderFor(aiConfigRecoveryGuard)
+final aiConfigRecoveryGuardProvider = AiConfigRecoveryGuardProvider._();
+
+final class AiConfigRecoveryGuardProvider
+    extends
+        $FunctionalProvider<
+          AiConfigRecoveryGuard,
+          AiConfigRecoveryGuard,
+          AiConfigRecoveryGuard
+        >
+    with $Provider<AiConfigRecoveryGuard> {
+  AiConfigRecoveryGuardProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'aiConfigRecoveryGuardProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$aiConfigRecoveryGuardHash();
+
+  @$internal
+  @override
+  $ProviderElement<AiConfigRecoveryGuard> $createElement(
+    $ProviderPointer pointer,
+  ) => $ProviderElement(pointer);
+
+  @override
+  AiConfigRecoveryGuard create(Ref ref) {
+    return aiConfigRecoveryGuard(ref);
+  }
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(AiConfigRecoveryGuard value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<AiConfigRecoveryGuard>(value),
+    );
+  }
+}
+
+String _$aiConfigRecoveryGuardHash() =>
+    r'c8cac11ba2f74a0ae298479a63860cc13bbb77a0';
 
 /// The AI-import configuration controller (`flutter-ai-config` task 2.1).
 ///
@@ -979,7 +1027,7 @@ final class AiConfigControllerProvider
 }
 
 String _$aiConfigControllerHash() =>
-    r'a0078874727a444a027b021fc4d95e9532fefc73';
+    r'55effacbdcb4610d6c2c939f31848e6a5abc289b';
 
 /// The AI-import configuration controller (`flutter-ai-config` task 2.1).
 ///

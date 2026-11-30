@@ -539,6 +539,32 @@ class _VisionBinding {
   final ProblemError? error;
 }
 
+/// Cross-instance coordination for the unresolved-create recovery actions (issue
+/// #1014 review).
+///
+/// The controller is AUTO-DISPOSE, so instance fields reset whenever the screen
+/// closes: a reopened screen would then run Clean up while the previous
+/// instance's Re-check is still reading, and a late `ConfigUnknown` could restore
+/// a record whose credentials a completed Clean up already deleted — the
+/// completion marker was instance-local too. Both live here instead, in a
+/// keep-alive seam the whole app shares.
+class AiConfigRecoveryGuard {
+  /// True while a Clean up is deleting the credentials of an unresolved create.
+  bool cleanupInFlight = false;
+
+  /// True while a Re-check is reconciling one. The two actions exclude each
+  /// other in BOTH directions: each re-reads or deletes what the other touches.
+  bool recheckInFlight = false;
+
+  /// The dispatch identity (`<settingsId>|<settingsVersion>`) whose credentials a
+  /// completed Clean up destroyed. A Re-check that was in flight when it finished
+  /// must never write that record back.
+  String? cleanedUpDispatch;
+}
+
+@Riverpod(keepAlive: true)
+AiConfigRecoveryGuard aiConfigRecoveryGuard(Ref ref) => AiConfigRecoveryGuard();
+
 /// The AI-import configuration controller (`flutter-ai-config` task 2.1).
 ///
 /// AUTHZ-GATE exception (D4, documented): the backend gates AI config and
@@ -2628,6 +2654,9 @@ class AiConfigController extends _$AiConfigController {
     // the operator does not lose the only handle on an ambiguous create whose
     // credentials sit in the store.
     final drafts = _draftsNotifier;
+    // The recovery guard is captured too: it is keep-alive, and reading it through
+    // `ref` after the awaits would throw once this controller is disposed.
+    final guard = ref.read(aiConfigRecoveryGuardProvider);
     // The page-image credential identity a surviving draft is bound to (issue
     // #1014 review): the create path knows the provider ENUM, a re-check of a
     // persisted unresolved state knows only its catalog key.
@@ -2644,7 +2673,7 @@ class AiConfigController extends _$AiConfigController {
     // A Re-check that resolves to "unknown" must never RESTORE a record a
     // completed Clean up already deleted (issue #1014 review): the card would
     // come back offering both actions against credentials that are gone.
-    if (_cleanupCompletedFor(credential)) return;
+    if (_cleanupCompletedFor(credential, guard)) return;
     switch (outcome) {
       case ConfigCommitted(:final view):
         // Committed — keep the credential, continue to the config screen.
@@ -2797,41 +2826,18 @@ class AiConfigController extends _$AiConfigController {
                 error: ProblemError(code: 'ai_config.orphaned_credential'),
               ),
         );
-        if (ref.mounted) ref.invalidateSelf();
       case ConfigUnknown(:final error):
-        // Unresolved — the "configuration state unknown — verify" state
-        // with both actions offered; the credential is never destroyed
-        // while it may be referenced by a committed config. The separate
-        // decision credential (issue #723) is likewise KEPT and retained
-        // in the hand-off store, so a re-check or re-entry never needs
-        // the key again.
-        if (decisionProviderKey != null && decisionCredential != null) {
-          await _rememberCredential(
-            decisionCredentialKey(decisionProviderKey),
-            ProviderCredentialReference(
-              settingsId: decisionCredential.settingsId,
-              settingsVersion: decisionCredential.settingsVersion,
-              vaultKeyId: decisionCredential.vaultKeyId,
-            ),
-          );
-        }
-        // The page-image credential is KEPT and retained on the unknown
-        // outcome as well (issue #1014 review): the config may reference it, so
-        // it is never destroyed while that is open — but the app must keep a
-        // handle on it, or a re-check/clean-up could never resolve it.
-        if (visionProviderKey != null && visionCredential != null) {
-          await _rememberCredential(
-            visionCredentialKey(visionProviderKey),
-            ProviderCredentialReference(
-              settingsId: visionCredential.settingsId,
-              settingsVersion: visionCredential.settingsVersion,
-              vaultKeyId: visionCredential.vaultKeyId,
-            ),
-          );
-        }
-        // Written through the CAPTURED keep-alive notifier (issue #1014 review):
-        // the controller may be disposed by now, and the record must survive it.
-        // Keyed by SCOPE, so a create on another backend keeps its own handle.
+        // Unresolved — the "configuration state unknown — verify" state with both
+        // actions offered; no credential is destroyed while the config may still
+        // reference it.
+        //
+        // The RECOVERY RECORD is written FIRST (issue #1014 review): the
+        // retentions below read `ref` (session + hand-off store), and this
+        // controller may have been disposed while the reconciliation waited — a
+        // throw there would have lost the only handle on credentials that sit in
+        // the store. Retention is a convenience; the record is the safety net.
+        // Written through the CAPTURED keep-alive notifier and keyed by SCOPE, so
+        // a create on another backend keeps its own handle.
         drafts.mutate(
           (d) =>
               d.unresolvedRecords[unresolvedScopeKeyOf(
@@ -2882,17 +2888,47 @@ class AiConfigController extends _$AiConfigController {
                 error: error,
               ),
         );
-        // Guarded (issue #1014 review): the reconciliation awaited a read, and an
-        // auto-disposed controller has no `Ref` to invalidate any more.
+        // Then retain the credentials — best effort, and only while this
+        // controller still exists (a disposed one has no `ref` to resolve the
+        // store with). The record above already holds the ids, so Clean up can
+        // reach them regardless.
+        if (ref.mounted) {
+          if (decisionProviderKey != null && decisionCredential != null) {
+            await _rememberCredential(
+              decisionCredentialKey(decisionProviderKey),
+              ProviderCredentialReference(
+                settingsId: decisionCredential.settingsId,
+                settingsVersion: decisionCredential.settingsVersion,
+                vaultKeyId: decisionCredential.vaultKeyId,
+              ),
+            );
+          }
+          // The page-image credential is KEPT and retained on the unknown outcome
+          // as well (issue #1014 review): the config may reference it, so it is
+          // never destroyed while that is open — and the record above already
+          // holds its ids, so a Clean up can reach it even when this retention
+          // cannot run.
+          if (visionProviderKey != null && visionCredential != null) {
+            await _rememberCredential(
+              visionCredentialKey(visionProviderKey),
+              ProviderCredentialReference(
+                settingsId: visionCredential.settingsId,
+                settingsVersion: visionCredential.settingsVersion,
+                vaultKeyId: visionCredential.vaultKeyId,
+              ),
+            );
+          }
+        }
         if (ref.mounted) ref.invalidateSelf();
     }
   }
 
-  /// True while a Re-check is reconciling (issue #1014 review): the two recovery
-  /// actions are mutually exclusive, and the RECORD stays in place for the whole
-  /// attempt — it is the only in-app handle on the credentials, so clearing it
-  /// up front lost it whenever the controller was disposed mid-read.
-  bool _recheckInFlight = false;
+  /// The keep-alive recovery coordination (issue #1014 review): the RECORD stays
+  /// in place for the whole Re-check — it is the only in-app handle on the
+  /// credentials — and the in-flight/cleaned-up markers survive this instance,
+  /// because a reopened screen creates a new controller.
+  AiConfigRecoveryGuard get _recoveryGuard =>
+      ref.read(aiConfigRecoveryGuardProvider);
 
   /// Retires the unresolved record once its outcome is RESOLVED (issue #1014
   /// review): a commit, or a proven non-commit, leaves nothing unknown — and the
@@ -2926,8 +2962,11 @@ class AiConfigController extends _$AiConfigController {
     final unresolved = state.unresolved;
     // A Clean up in flight is deleting exactly what this would re-read (issue
     // #1014 review).
-    if (unresolved == null || _cleanupInFlight || _recheckInFlight) return;
-    _recheckInFlight = true;
+    final guard = _recoveryGuard;
+    if (unresolved == null || guard.cleanupInFlight || guard.recheckInFlight) {
+      return;
+    }
+    guard.recheckInFlight = true;
     try {
       await _reconcileFreshCreate(
         CredentialHandoff(
@@ -2998,7 +3037,7 @@ class AiConfigController extends _$AiConfigController {
         },
       );
     } finally {
-      _recheckInFlight = false;
+      guard.recheckInFlight = false;
     }
   }
 
@@ -3016,20 +3055,15 @@ class AiConfigController extends _$AiConfigController {
   String? _accountSubNow() =>
       ref.read(authSessionControllerProvider).value?.sub;
 
-  /// True while a Clean up is deleting the credentials of the unresolved
-  /// dispatch (issue #1014 review). The two recovery actions are mutually
-  /// exclusive: a Re-check re-reads exactly what a Clean up destroys, and would
-  /// otherwise write the record back after the credentials are gone.
-  bool _cleanupInFlight = false;
-
-  /// The unresolved dispatch whose credentials a completed Clean up destroyed
-  /// (issue #1014 review). A Re-check still in flight must not resurrect it.
-  String? _cleanedUpSettingsId;
-  int? _cleanedUpSettingsVersion;
-
-  bool _cleanupCompletedFor(CredentialHandoff credential) =>
-      _cleanedUpSettingsId == credential.settingsId &&
-      _cleanedUpSettingsVersion == credential.settingsVersion;
+  /// Whether a completed Clean up already destroyed [credential]'s credentials
+  /// (issue #1014 review). The marker lives in the keep-alive guard, so a Re-check
+  /// started by ANOTHER controller instance cannot resurrect the record either.
+  bool _cleanupCompletedFor(
+    CredentialHandoff credential,
+    AiConfigRecoveryGuard guard,
+  ) =>
+      guard.cleanedUpDispatch ==
+      '${credential.settingsId}|${credential.settingsVersion}';
 
   /// The "clean up" action of the unresolved state: the user explicitly
   /// confirms the credentials were NOT referenced — destroy them (bounded
@@ -3048,12 +3082,15 @@ class AiConfigController extends _$AiConfigController {
     // Both directions are excluded (issue #1014 review): a Re-check is reading
     // those credentials right now, and deleting them underneath it would produce
     // an answer about aggregates this action already destroyed.
-    if (unresolved == null || _cleanupInFlight || _recheckInFlight) return;
-    _cleanupInFlight = true;
+    final guard = _recoveryGuard;
+    if (unresolved == null || guard.cleanupInFlight || guard.recheckInFlight) {
+      return;
+    }
+    guard.cleanupInFlight = true;
     try {
       await _cleanupCredentials(unresolved);
     } finally {
-      _cleanupInFlight = false;
+      guard.cleanupInFlight = false;
     }
   }
 
@@ -3109,8 +3146,8 @@ class AiConfigController extends _$AiConfigController {
     // From here on the record must stay gone (issue #1014 review): a Re-check
     // that was in flight when this finished may still answer "unknown", and its
     // write-back would resurrect a card whose credentials this action deleted.
-    _cleanedUpSettingsId = unresolved.settingsId;
-    _cleanedUpSettingsVersion = unresolved.settingsVersion;
+    _recoveryGuard.cleanedUpDispatch =
+        '${unresolved.settingsId}|${unresolved.settingsVersion}';
     _draftsNotifier.mutate(
       (d) => d.unresolvedRecords.remove(unresolved.scopeKey),
     );
@@ -3641,8 +3678,9 @@ class AiConfigController extends _$AiConfigController {
         // The remembered-config cache follows the verified read-back (issue
         // #1014 review): a list failure would otherwise serve the PRE-save
         // version, and the next save would send it — a 409 against the version
-        // this very PATCH created.
-        _advanceFallbackConfig(verdict.stored);
+        // this very PATCH created. A read-back that lagged behind the
+        // ACKNOWLEDGED version drops the cache instead of keeping a stale one.
+        _advanceFallbackConfig(verdict.stored, acknowledgedVersion: version);
         if (!ref.mounted) {
           return Right<ProblemError, int>(version);
         }
@@ -3689,6 +3727,10 @@ class AiConfigController extends _$AiConfigController {
 
   /// Pull-to-refresh: re-run list-first discovery.
   Future<void> refresh() async {
+    // A pull-to-refresh must also retry the REMEMBERED-ID fallback (issue #1014
+    // review): its one-shot guard would otherwise make a refresh a no-op for the
+    // very read that failed a moment ago.
+    _rememberedFallbackRun = null;
     ref.invalidate(aiConfigDiscoveryProvider);
     ref.invalidate(configuredAiNamingProvider);
     ref.invalidate(aiProvidersProvider);
@@ -3760,10 +3802,31 @@ class AiConfigController extends _$AiConfigController {
   /// advanced (same id): a view for another aggregate is not this cache's
   /// business, and the owner cannot move — the save ran against the account the
   /// cache was read for.
-  void _advanceFallbackConfig(AiConfigView? stored) {
-    if (stored == null) return;
+  void _advanceFallbackConfig(
+    AiConfigView? stored, {
+    int? acknowledgedVersion,
+  }) {
     final cached = _draftsNotifier.state.fallbackConfig;
-    if (cached == null || cached.id != stored.id) return;
+    // Only the cached configuration itself is advanced (same id): a view for
+    // another aggregate is not this cache's business.
+    if (cached == null) return;
+    if (stored != null && stored.id != cached.id) return;
+    // A read-back that never reached the ACKNOWLEDGED version is not an advance
+    // (issue #1014 review): the projection can lag through every retry while the
+    // Decision Model triple already matches, so the "verified" view may still be
+    // older than the write. Caching it would make the next failed-discovery save
+    // dispatch that older version — a guaranteed 409 — so the cache is DROPPED
+    // and re-read instead.
+    final caughtUp =
+        stored != null &&
+        (acknowledgedVersion == null || stored.version >= acknowledgedVersion);
+    if (!caughtUp) {
+      _draftsNotifier.mutate((d) {
+        d.fallbackConfig = null;
+        d.fallbackConfigOwner = null;
+      });
+      return;
+    }
     _draftsNotifier.mutate((d) => d.fallbackConfig = stored);
   }
 }

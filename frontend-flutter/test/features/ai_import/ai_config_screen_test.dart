@@ -5625,74 +5625,77 @@ void main() {
       },
     );
 
-    testWidgets(
-      'edit: moving ONLY the extraction provider keeps the stored (shared) '
-      'vision account instead of rebinding page-image billing',
-      (tester) async {
-        await setupContainer(
-          discoveryValue: Right([
-            _config(
-              provider: LlmProvider.openai,
-              vaultKeyId: 'vk-1',
-              // The page images are paid for by the EXTRACTION key: a stored
-              // SHARED binding, attested for that account.
-              visionProvider: LlmProvider.openai,
-              visionModel: 'qwen3-vl-8b',
-              visionVaultKeyId: 'vk-1',
-              visionZdrAttested: true,
-            ),
-          ]),
-          providersValue: Right([
-            _provider('openai', LlmProvider.openai),
-            _provider('ovhcloud', LlmProvider.ovhcloud),
-          ]),
-        );
-        // The new OVHcloud EXTRACTION credential gets its own vault id (issue
-        // #1014 review): answering the shared `vk-1` again would let an
-        // assertion on the vision key pass even if the resolver billed the page
-        // images to the brand-new extraction credential.
-        repo.settingsVaultKeyId = 'vk-ovh-1';
-        await pumpScreen(tester, height: 3400);
+    testWidgets('edit: moving ONLY the extraction provider keeps the stored (shared) '
+        'vision account instead of rebinding page-image billing', (tester) async {
+      await setupContainer(
+        discoveryValue: Right([
+          _config(
+            provider: LlmProvider.openai,
+            vaultKeyId: 'vk-1',
+            // The page images are paid for by the EXTRACTION key: a stored
+            // SHARED binding, attested for that account.
+            visionProvider: LlmProvider.openai,
+            visionModel: 'qwen3-vl-8b',
+            visionVaultKeyId: 'vk-1',
+            visionZdrAttested: true,
+          ),
+        ]),
+        providersValue: Right([
+          _provider('openai', LlmProvider.openai),
+          _provider('ovhcloud', LlmProvider.ovhcloud),
+        ]),
+      );
+      // The new OVHcloud EXTRACTION credential gets its own vault id (issue
+      // #1014 review): answering the shared `vk-1` again would let an
+      // assertion on the vision key pass even if the resolver billed the page
+      // images to the brand-new extraction credential.
+      repo.settingsVaultKeyId = 'vk-ovh-1';
+      await pumpScreen(tester, height: 3400);
 
-        // Move ONLY the extraction pair.
-        await tester.tap(find.byKey(const Key('ai-provider-picker')));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('ovhcloud').last);
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('ai-assistant-model-picker')));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('gpt-5.6-luna').last);
-        await tester.pumpAndSettle();
-        await tester.enterText(
-          find.byKey(const Key('ai-config-replacement-api-key-field')),
-          'sk-ovh-extraction',
-        );
-        await tester.pump();
+      // Move ONLY the extraction pair.
+      await tester.tap(find.byKey(const Key('ai-provider-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ovhcloud').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ai-assistant-model-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('gpt-5.6-luna').last);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('ai-config-replacement-api-key-field')),
+        'sk-ovh-extraction',
+      );
+      await tester.pump();
 
-        await tester.tap(find.byKey(const Key('ai-config-edit-save')));
-        await tester.pumpAndSettle();
+      // BEFORE the save (issue #1014 review): the resolver will resend the
+      // stored key, so no field is offered while the operator is still editing —
+      // a post-save refresh could hide a field that was visible during editing
+      // and the assertion would prove nothing.
+      expect(find.byKey(const Key('ai-vision-api-key-field')), findsNothing);
 
-        final sent = repo.lastUpdateRequest!;
-        // The vision slot still names openai, and `vk-1` cannot follow the
-        // extraction pair to another provider — so it is the vision slot's own
-        // account, not a key to re-pick.
-        expect(sent.visionProvider, LlmProvider.openai);
-        expect(sent.visionModel, 'qwen3-vl-8b');
-        expect(sent.visionVaultKeyId, 'vk-1');
-        // Both ids are asserted (issue #1014 review): the extraction pair moved
-        // to the NEW credential while page-image billing stayed on `vk-1` — the
-        // two must be distinguishable, or the assertion above proves nothing.
-        expect(sent.vaultKeyId, 'vk-ovh-1');
-        // No vision key field was offered either: the save resends `vk-1`, so a
-        // field's content would have been silently ignored (issue #1014 review).
-        expect(find.byKey(const Key('ai-vision-api-key-field')), findsNothing);
-        // No vision credential is created just because the extraction moved,
-        // and the attestation still describes that same account.
-        expect(repo.submitCalls, 1);
-        expect(repo.lastProvider, 'ovhcloud');
-        expect(sent.visionZdrAttested, isTrue);
-      },
-    );
+      await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+      await tester.pumpAndSettle();
+
+      final sent = repo.lastUpdateRequest!;
+      // The vision slot still names openai, and `vk-1` cannot follow the
+      // extraction pair to another provider — so it is the vision slot's own
+      // account, not a key to re-pick.
+      expect(sent.visionProvider, LlmProvider.openai);
+      expect(sent.visionModel, 'qwen3-vl-8b');
+      expect(sent.visionVaultKeyId, 'vk-1');
+      // Both ids are asserted (issue #1014 review): the extraction pair moved
+      // to the NEW credential while page-image billing stayed on `vk-1` — the
+      // two must be distinguishable, or the assertion above proves nothing.
+      expect(sent.vaultKeyId, 'vk-ovh-1');
+      // No vision key field was offered either: the save resends `vk-1`, so a
+      // field's content would have been silently ignored (issue #1014 review).
+      expect(find.byKey(const Key('ai-vision-api-key-field')), findsNothing);
+      // No vision credential is created just because the extraction moved,
+      // and the attestation still describes that same account.
+      expect(repo.submitCalls, 1);
+      expect(repo.lastProvider, 'ovhcloud');
+      expect(sent.visionZdrAttested, isTrue);
+    });
 
     testWidgets(
       'edit: a save that did NOT submit the drafted attestation must not '
@@ -6010,6 +6013,45 @@ void main() {
       // survives every reset (it is what Re-check / Clean up act on).
       expect(after.unresolvedRecords, isNotEmpty);
     });
+
+    testWidgets(
+      'a read-back that never catches up DROPS the cache instead of keeping a '
+      'view older than the acknowledged version',
+      (tester) async {
+        await setupContainer(
+          discoveryValue: const Left(
+            ProblemError(code: 'server.down', status: 500),
+          ),
+        );
+        // The cache a previous failed discovery left behind, at version 1.
+        container.read(aiConfigDraftsProvider.notifier).mutate((d) {
+          d.fallbackConfig = _config(version: 1);
+          d.fallbackConfigOwner = 'dev-user';
+        });
+        // EVERY read-back serves version 1 — the projection lags through the whole
+        // bounded-retry budget — while the PATCH acknowledged version 2. The
+        // Decision Model triple already matches, so the verdict is a SUCCESS
+        // (issue #1014 review): the cache must not keep the stale view, or the
+        // next save dispatches version 1 against version 2 (a guaranteed 409).
+        repo.getConfigScript = List<Result<AiConfigView>>.generate(
+          kMaxReconcileAttempts,
+          (_) => Right(_config(version: 1)),
+        );
+        await pumpScreen(tester, height: 3400);
+        await tester.pumpAndSettle();
+
+        await _enterPrompt(tester, 'ai-edit-script-prompt', 'lag edit');
+        await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+        await tester.pumpAndSettle();
+
+        expect(repo.lastUpdateRequest!.version, 1);
+        // Dropped, not advanced: the next list failure re-reads instead of
+        // replaying a stale version.
+        final drafts = container.read(aiConfigDraftsProvider);
+        expect(drafts.fallbackConfig, isNull);
+        expect(drafts.fallbackConfigOwner, isNull);
+      },
+    );
 
     testWidgets('a save on the remembered-config fallback ADVANCES the cache, so the '
         'next fallback save does not resend the pre-save version', (tester) async {
@@ -7072,6 +7114,67 @@ void main() {
       expect(_onlyUnresolvedState(drafts), isNull);
     });
 
+    test('the unknown-create record is written FIRST — a disposal during the '
+        'credential RETENTION cannot lose it', () async {
+      await setupContainer(
+        discoveryValue: const Right(<AiConfigView>[]),
+        providersValue: Right([
+          _provider('openai', LlmProvider.openai),
+          _provider('ovhcloud', LlmProvider.ovhcloud),
+        ]),
+      );
+      repo.createResult = const Left(
+        ProblemError(code: 'transport.connectionTimeout'),
+      );
+      repo.listResult = const Left(
+        ProblemError(code: 'server.down', status: 500),
+      );
+      final released = Completer<void>();
+      repo.listGate = released.future;
+      final drafts = container.read(aiConfigDraftsProvider.notifier);
+      drafts.mutate((d) {
+        d.selectedProviderKey = 'openai';
+        d.assistantModelTouched = true;
+        d.selectedAssistantModelId = 'gpt-5.6-luna';
+        d.selectedVisionProviderKey = 'ovhcloud';
+        d.visionProviderTouched = true;
+        d.selectedVisionModelId = 'qwen3-vl-8b';
+        d.visionModelTouched = true;
+      });
+      await container.read(aiProvidersProvider.future);
+      final subscription = container.listen(
+        aiConfigControllerProvider,
+        (_, _) {},
+        fireImmediately: true,
+      );
+      final controller = container.read(aiConfigControllerProvider.notifier);
+      // This dispatch also creates a PAGE-IMAGE credential, so the unknown
+      // branch has a ref-reading retention to perform — the work that used to
+      // run BEFORE the record was written.
+      final creating = controller.create(
+        secret: 'sk-extraction',
+        visionSecret: 'sk-vision',
+      );
+      await pumpEventQueue();
+      expect(
+        repo.listCalls,
+        greaterThan(0),
+        reason: 'the reconciliation started',
+      );
+
+      // The screen is left: the controller dies before the retention can run.
+      subscription.close();
+      await pumpEventQueue();
+      released.complete();
+      await creating;
+      await pumpEventQueue();
+
+      final recorded = _onlyUnresolvedState(drafts);
+      expect(recorded, isNotNull);
+      expect(recorded!.visionSettingsId, isNotNull);
+      expect(recorded.accountSub, 'dev-user');
+    });
+
     test('the unknown-create record is written even when the controller is REBUILT '
         'while the reconciliation waits', () async {
       await setupContainer(discoveryValue: const Right(<AiConfigView>[]));
@@ -7264,6 +7367,49 @@ void main() {
         'settings-1',
       );
       expect(drafts.state.unresolvedRecords, hasLength(2));
+    });
+
+    test('the recovery guards survive the controller: a REOPENED screen cannot Clean '
+        'up while the previous instance is still re-checking', () async {
+      await setupContainer(discoveryValue: const Right(<AiConfigView>[]));
+      final drafts = container.read(aiConfigDraftsProvider.notifier);
+      drafts.mutate((d) => _storeRecord(d, unresolvedRecord()));
+      repo.listResult = const Left(
+        ProblemError(code: 'server.down', status: 500),
+      );
+      final released = Completer<void>();
+      repo.listGate = released.future;
+
+      // Instance A starts the Re-check …
+      final first = container.listen(
+        aiConfigControllerProvider,
+        (_, _) {},
+        fireImmediately: true,
+      );
+      final controllerA = container.read(aiConfigControllerProvider.notifier);
+      final pending = controllerA.recheckUnresolved();
+      await pumpEventQueue();
+      expect(repo.listCalls, greaterThan(0));
+
+      // … the operator leaves the screen, which disposes it, and comes back: a
+      // NEW controller instance (issue #1014 review). The in-flight marker must
+      // still block the Clean up, or the two would fight over the same
+      // credentials.
+      first.close();
+      await pumpEventQueue();
+      final second = container.listen(
+        aiConfigControllerProvider,
+        (_, _) {},
+        fireImmediately: true,
+      );
+      addTearDown(second.close);
+      final controllerB = container.read(aiConfigControllerProvider.notifier);
+      await controllerB.cleanupUnresolved();
+      expect(repo.destroyCalls, 0, reason: 'the reopened screen is blocked');
+
+      released.complete();
+      await pending;
+      expect(drafts.state.unresolvedRecords, isNotEmpty);
     });
 
     test('a Clean up is a NO-OP while a Re-check is reading the same credentials', () async {
