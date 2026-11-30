@@ -504,8 +504,14 @@ class AiConfigDrafts extends _$AiConfigDrafts {
     // that is actually signed in.
     final owner = state.fallbackConfigOwner;
     final currentAccount = ref.read(authSessionControllerProvider).value?.sub;
+    // A cache with no BACKEND can never be served (`build` requires the base to
+    // match), so keeping it would only keep a dead view alive (issue #1014
+    // review).
     final keepsFallback =
-        owner != null && currentAccount != null && owner == currentAccount;
+        owner != null &&
+        currentAccount != null &&
+        owner == currentAccount &&
+        state.fallbackConfigBase != null;
     // The BACKEND travels with the cache for the same reason the owner does
     // (issue #1014 review): a view from another server is not this screen's.
     final keptBase = keepsFallback ? state.fallbackConfigBase : null;
@@ -2009,6 +2015,7 @@ class AiConfigController extends _$AiConfigController {
               createdDecisionCredential.settingsId,
               createdDecisionCredential.settingsVersion,
               scheduler,
+              repo: repo,
             ),
           );
         }

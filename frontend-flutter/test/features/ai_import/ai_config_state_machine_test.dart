@@ -933,6 +933,68 @@ void main() {
   });
 
   // -------------------------------------------------------------------------
+  // Row 3b — the backend switches while the remembered-id fallback is READING:
+  // the view must be filed under the backend that produced it, not the one the
+  // client moved to (review thread on the per-backend cache scope).
+  // -------------------------------------------------------------------------
+  test('row: a backend switch during the fallback READ cannot file the view '
+      'under the new backend', () async {
+    final h = _Harness();
+    await h.signIn();
+    // Backend A holds the remembered configuration, and the list route fails so
+    // the remembered-id fallback is what runs.
+    h.a.vault['settings-1'] = _Credential('settings-1', 'openai', 'vk-a');
+    h.a.configs.add(
+      AiConfigView(
+        (b) => b
+          ..id = 'config-a'
+          ..userId = 'dev-user'
+          ..provider = LlmProvider.openai
+          ..assistantModel = 'gpt-5.6-luna'
+          ..vaultKeyId = 'vk-a'
+          ..revoked = false
+          ..version = 2,
+      ),
+    );
+    h.a.listResult = const Left(ProblemError(code: 'server.down', status: 500));
+    await AiImportHandoffStore.secure().saveConfigId('dev-user', 'config-a');
+
+    // The fallback GET is GATED from the start, so the read is genuinely in
+    // flight when the operator switches backend.
+    final gate = Completer<void>();
+    h.a.getConfigGate = gate.future;
+    await h.settle();
+    await pumpEventQueue(times: 20);
+
+    // … the switch happens DURING the read.
+    h.container.read(runtimeApiBaseProvider.notifier).state = _baseB;
+    await pumpEventQueue(times: 20);
+    gate.complete();
+    await pumpEventQueue(times: 60);
+
+    // What the invariant allows: the view is filed under the backend that
+    // PRODUCED it, or not filed at all. What it forbids is A's view appearing
+    // under B — which is what the pre-fix code did by reading the base and the
+    // transport after the awaits.
+    //
+    // In practice the base switch rebuilds the controller, so the reading
+    // instance is unmounted and it files nothing: the read is DISCARDED, which is
+    // the fail-closed direction. The assertion states the invariant, not that
+    // outcome, so it keeps holding if the write is ever made to survive a rebuild.
+    final drafts = h.container.read(aiConfigDraftsProvider);
+    expect(
+      drafts.fallbackConfigBase,
+      anyOf(isNull, _config.apiBase),
+      reason: "A's view must never be filed under B",
+    );
+    expect(
+      h.state.config?.id,
+      isNot('config-a'),
+      reason: "B must not render A's configuration",
+    );
+  });
+
+  // -------------------------------------------------------------------------
   // Row 4b — a proven NON-commit whose vision DELETE fails: the surviving
   // credential must keep its record (PR #1020 review, decision-credential
   // thread). Without it the operator sees the rollback error and has no Clean up

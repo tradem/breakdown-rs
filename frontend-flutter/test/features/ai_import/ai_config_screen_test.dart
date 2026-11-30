@@ -6985,6 +6985,66 @@ void main() {
       expect(field.controller?.text, isEmpty);
     });
 
+    testWidgets('a vision key that REAPPEARS over a live buffer reports a '
+        'replacement, not a first entry (issue #1014 review)', (tester) async {
+      // FIRST RUN with the vision slot on the SAME provider as the extraction
+      // pair: the same-key toggle then hides and shows the vision key field
+      // without ever clearing its buffer — the only shape in which a remount can
+      // forget text that is still there.
+      await setupContainer(providersValue: visionProviders());
+      await pumpScreen(tester, height: 3400);
+      await tester.tap(find.byKey(const Key('ai-provider-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ovhcloud').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ai-vision-provider-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ovhcloud').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ai-vision-model-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('qwen3-vl-8b').last);
+      await tester.pumpAndSettle();
+      // Split the slot from the extraction key, so the vision key field appears.
+      await tester.tap(find.byKey(const Key('ai-vision-same-key-toggle')));
+      await tester.pumpAndSettle();
+      final field = find.byKey(const Key('ai-vision-api-key-field'));
+      expect(
+        field,
+        findsOneWidget,
+        reason:
+            'the scenario needs a VISIBLE field with a live buffer; if this '
+            'fixture does not render one, the test would prove nothing.',
+      );
+
+      await tester.enterText(field, 'sk-first');
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('ai-vision-zdr-attested-toggle')));
+      await tester.pumpAndSettle();
+      expect(container.read(aiConfigDraftsProvider).visionZdrAttested, isTrue);
+
+      // HIDE the field (same-key reuse) and SHOW it again: the buffer still holds
+      // "sk-first", so the next edit is a REPLACEMENT and must reset the
+      // statement. A remount that started from `''` would read it as a first
+      // entry and keep an attestation that describes a key nobody holds.
+      await tester.tap(find.byKey(const Key('ai-vision-same-key-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ai-vision-same-key-toggle')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('ai-vision-api-key-field')),
+        'sk-second',
+      );
+      await tester.pump();
+      expect(
+        container.read(aiConfigDraftsProvider).visionZdrAttested,
+        isFalse,
+        reason:
+            'the key in the field changed, so the statement that described the '
+            'old one no longer applies.',
+      );
+    });
+
     testWidgets('a key pasted after the PICKER emptied the field is the FIRST key in it — '
         'it does not fail-close the attestation just given (issue #1014 review, '
         'finding 4741075131)', (tester) async {
