@@ -6034,45 +6034,47 @@ void main() {
       expect(after.unresolvedRecords, isNotEmpty);
     });
 
-    testWidgets(
-      'a read-back that never catches up DROPS the cache instead of keeping a '
-      'view older than the acknowledged version',
-      (tester) async {
-        await setupContainer(
-          discoveryValue: const Left(
-            ProblemError(code: 'server.down', status: 500),
-          ),
-        );
-        // The cache a previous failed discovery left behind, at version 1.
-        container.read(aiConfigDraftsProvider.notifier).mutate((d) {
-          d.fallbackConfig = _config(version: 1);
-          d.fallbackConfigOwner = 'dev-user';
-          d.fallbackConfigBase = devAuthConfig.apiBase;
-        });
-        // EVERY read-back serves version 1 — the projection lags through the whole
-        // bounded-retry budget — while the PATCH acknowledged version 2. The
-        // Decision Model triple already matches, so the verdict is a SUCCESS
-        // (issue #1014 review): the cache must not keep the stale view, or the
-        // next save dispatches version 1 against version 2 (a guaranteed 409).
-        repo.getConfigScript = List<Result<AiConfigView>>.generate(
-          kMaxReconcileAttempts,
-          (_) => Right(_config(version: 1)),
-        );
-        await pumpScreen(tester, height: 3400);
-        await tester.pumpAndSettle();
+    testWidgets('a read-back that never catches up DROPS the cache instead of keeping a '
+        'view older than the acknowledged version', (tester) async {
+      await setupContainer(
+        discoveryValue: const Left(
+          ProblemError(code: 'server.down', status: 500),
+        ),
+      );
+      // The cache a previous failed discovery left behind, at version 1.
+      container.read(aiConfigDraftsProvider.notifier).mutate((d) {
+        d.fallbackConfig = _config(version: 1);
+        d.fallbackConfigOwner = 'dev-user';
+        d.fallbackConfigBase = devAuthConfig.apiBase;
+      });
+      // EVERY read-back serves version 1 — the projection lags through the whole
+      // bounded-retry budget — while the PATCH acknowledged version 2. The
+      // Decision Model triple already matches, so the verdict is a SUCCESS
+      // (issue #1014 review): the cache must not keep the stale view, or the
+      // next save dispatches version 1 against version 2 (a guaranteed 409).
+      repo.getConfigScript = List<Result<AiConfigView>>.generate(
+        kMaxReconcileAttempts,
+        (_) => Right(_config(version: 1)),
+      );
+      await pumpScreen(tester, height: 3400);
+      await tester.pumpAndSettle();
 
-        await _enterPrompt(tester, 'ai-edit-script-prompt', 'lag edit');
-        await tester.tap(find.byKey(const Key('ai-config-edit-save')));
-        await tester.pumpAndSettle();
+      await _enterPrompt(tester, 'ai-edit-script-prompt', 'lag edit');
+      await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+      await tester.pumpAndSettle();
 
-        expect(repo.lastUpdateRequest!.version, 1);
-        // Dropped, not advanced: the next list failure re-reads instead of
-        // replaying a stale version.
-        final drafts = container.read(aiConfigDraftsProvider);
-        expect(drafts.fallbackConfig, isNull);
-        expect(drafts.fallbackConfigOwner, isNull);
-      },
-    );
+      expect(repo.lastUpdateRequest!.version, 1);
+      // The ACKNOWLEDGED version is recorded by the NORMAL success path, not
+      // only by the reconciled-timeout branch (issue #1014 review): without it
+      // the guard below has nothing to compare a later fallback GET against.
+      final recovery = container.read(aiConfigDraftsProvider.notifier).recovery;
+      expect(recovery.lastAcknowledgedConfig?.version, isNotNull);
+      // Dropped, not advanced: the next list failure re-reads instead of
+      // replaying a stale version.
+      final drafts = container.read(aiConfigDraftsProvider);
+      expect(drafts.fallbackConfig, isNull);
+      expect(drafts.fallbackConfigOwner, isNull);
+    });
 
     testWidgets('the fallback GET refuses a view OLDER than the acknowledged save, and a '
         'refresh drops a populated cache', (tester) async {
