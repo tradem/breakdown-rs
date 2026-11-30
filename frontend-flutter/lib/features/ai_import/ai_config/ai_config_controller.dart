@@ -190,8 +190,7 @@ class AiConfigDraftData {
     this.schedulePrompt = '',
     this.scriptPromptTouched = false,
     this.schedulePromptTouched = false,
-    this.unresolvedRecords = const <String, AiConfigUnresolved>{},
-    this.lastAcknowledgedConfig,
+    this.unresolvedRecords = const <AiConfigKey, AiConfigUnresolved>{},
     this.fallbackConfig,
     this.fallbackConfigOwner,
   });
@@ -343,20 +342,18 @@ class AiConfigDraftData {
   /// #1014 review): the edit generation alone cannot tell two saves apart.
   ({int? version, bool value, int generation, int sequence})? zdrConfirmation;
 
-  /// Every unresolved-create handle, keyed by its SCOPE
-  /// ([unresolvedScopeKeyOf]: one account on one backend) — issue #1014 review.
+  /// Every unresolved-create handle, keyed by its scope ([AiConfigKey], issue
+  /// #1014 review).
   ///
-  /// A single slot let a create on one backend overwrite another's handle, and
-  /// hiding a record after a base switch deleted it. Keyed, each one is restored
-  /// exactly where it happened; the screen renders the entry for the CURRENT
-  /// scope only.
-  Map<String, AiConfigUnresolved> unresolvedRecords;
-
-  /// The aggregate version a save ACKNOWLEDGED, with the configuration it belongs
-  /// to (issue #1014 review): the remembered-config fallback must never cache a
-  /// view older than this, or a follow-up save replays a stale version into a
-  /// 409. `null` before the first save of this session.
-  ({String id, int version})? lastAcknowledgedConfig;
+  /// These decide whether the recovery card renders, so they belong in the
+  /// WATCHED state — unlike their BOOKKEEPING ([AiConfigRecoveryState]: in-flight
+  /// flags, save token, completed-cleanup marker, acknowledged version), which
+  /// the keep-alive notifier owns OUTSIDE `state` (a watched mutation would
+  /// rebuild every listener and drop an ephemeral `commandError`). Keyed by
+  /// account + backend + aggregate: a create on one backend can neither overwrite
+  /// nor hide the handle of a create on another, and two ambiguous creates in one
+  /// scope each keep their own.
+  Map<AiConfigKey, AiConfigUnresolved> unresolvedRecords;
 
   /// The configuration the remembered-id fallback read when the discovery LIST
   /// failed (issue #1014 review). It lives here rather than in the built state
@@ -398,6 +395,30 @@ ReasoningEffortChoice reasoningEffortChoiceFor(
 /// controller's build) rebuild on every draft change.
 @Riverpod(keepAlive: true)
 class AiConfigDrafts extends _$AiConfigDrafts {
+  /// The recovery BOOKKEEPING ([AiConfigRecoveryState]): one owner for the
+  /// in-flight flags, the save-dispatch token, the completed-cleanup marker and
+  /// the acknowledged aggregate version.
+  ///
+  /// It is a plain field of this KEEP-ALIVE notifier, deliberately NOT part of
+  /// `state`. A watched mutation rebuilds every listening controller, and a
+  /// rebuild re-derives the built screen state from scratch — which DROPS an
+  /// ephemeral `commandError`. Publishing the Clean up's in-flight flag through
+  /// `state` therefore silenced the very banner its own failure had just set
+  /// (caught by `ai_config_screen_test`'s retry-cleanup case). The RECORDS stay in
+  /// `state`, because they decide whether the recovery card renders.
+  AiConfigRecoveryState _recovery = const AiConfigRecoveryState();
+
+  /// The current recovery bookkeeping. Read-only: mutate through
+  /// [updateRecovery] so no listener is notified.
+  AiConfigRecoveryState get recovery => _recovery;
+
+  /// Applies [fn] to the bookkeeping WITHOUT notifying listeners.
+  void updateRecovery(
+    AiConfigRecoveryState Function(AiConfigRecoveryState) fn,
+  ) {
+    _recovery = fn(_recovery);
+  }
+
   @override
   AiConfigDraftData build() => AiConfigDraftData();
 
@@ -435,10 +456,9 @@ class AiConfigDrafts extends _$AiConfigDrafts {
       schedulePrompt: state.schedulePrompt,
       scriptPromptTouched: state.scriptPromptTouched,
       schedulePromptTouched: state.schedulePromptTouched,
-      unresolvedRecords: Map<String, AiConfigUnresolved>.of(
+      unresolvedRecords: Map<AiConfigKey, AiConfigUnresolved>.of(
         state.unresolvedRecords,
       ),
-      lastAcknowledgedConfig: state.lastAcknowledgedConfig,
       fallbackConfig: state.fallbackConfig,
       fallbackConfigOwner: state.fallbackConfigOwner,
     );
@@ -482,12 +502,11 @@ class AiConfigDrafts extends _$AiConfigDrafts {
       zdrEditGeneration: state.zdrEditGeneration + 1,
       visionZdrEditGeneration: state.visionZdrEditGeneration + 1,
       // Keyed by scope, so a reset must not lose ANOTHER scope's handle either
-      // (a sign-out keeps them; the filter in `build` renders only the current
+      // (a sign-out keeps them; `unresolvedRecordFor` renders only the current
       // one — issue #1014 review).
-      unresolvedRecords: Map<String, AiConfigUnresolved>.of(
+      unresolvedRecords: Map<AiConfigKey, AiConfigUnresolved>.of(
         state.unresolvedRecords,
       ),
-      lastAcknowledgedConfig: state.lastAcknowledgedConfig,
       fallbackConfig: keepsFallback ? state.fallbackConfig : null,
       fallbackConfigOwner: keepsFallback ? owner : null,
     );
@@ -547,32 +566,6 @@ class _VisionBinding {
   final ProblemError? error;
 }
 
-/// Cross-instance coordination for the unresolved-create recovery actions (issue
-/// #1014 review).
-///
-/// The controller is AUTO-DISPOSE, so instance fields reset whenever the screen
-/// closes: a reopened screen would then run Clean up while the previous
-/// instance's Re-check is still reading, and a late `ConfigUnknown` could restore
-/// a record whose credentials a completed Clean up already deleted — the
-/// completion marker was instance-local too. Both live here instead, in a
-/// keep-alive seam the whole app shares.
-class AiConfigRecoveryGuard {
-  /// True while a Clean up is deleting the credentials of an unresolved create.
-  bool cleanupInFlight = false;
-
-  /// True while a Re-check is reconciling one. The two actions exclude each
-  /// other in BOTH directions: each re-reads or deletes what the other touches.
-  bool recheckInFlight = false;
-
-  /// The dispatch identity (`<settingsId>|<settingsVersion>`) whose credentials a
-  /// completed Clean up destroyed. A Re-check that was in flight when it finished
-  /// must never write that record back.
-  String? cleanedUpDispatch;
-}
-
-@Riverpod(keepAlive: true)
-AiConfigRecoveryGuard aiConfigRecoveryGuard(Ref ref) => AiConfigRecoveryGuard();
-
 /// The AI-import configuration controller (`flutter-ai-config` task 2.1).
 ///
 /// AUTHZ-GATE exception (D4, documented): the backend gates AI config and
@@ -585,6 +578,16 @@ AiConfigRecoveryGuard aiConfigRecoveryGuard(Ref ref) => AiConfigRecoveryGuard();
 class AiConfigController extends _$AiConfigController {
   AiConfigDrafts get _draftsNotifier =>
       ref.read(aiConfigDraftsProvider.notifier);
+
+  /// The next save-dispatch token, minted by the KEEP-ALIVE form notifier (see
+  /// [AiConfigRecoveryState.nextSaveSequence]): a counter on this auto-dispose
+  /// controller restarted at `0` for every re-opened screen, so two different
+  /// saves could carry the same ownership token.
+  int _nextSaveSequence() {
+    final drafts = _draftsNotifier;
+    drafts.updateRecovery((r) => r.nextSaveSequence());
+    return drafts.recovery.saveSequence;
+  }
 
   @override
   AiConfigScreenState build() {
@@ -1098,10 +1101,10 @@ class AiConfigController extends _$AiConfigController {
       // … and the OLDEST record of the scope renders FIRST, so several ambiguous
       // creates in one scope each get their turn instead of the later write
       // hiding the earlier handle (issue #1014 review).
-      unresolved: unresolvedForScope(
+      unresolved: unresolvedRecordFor(
         drafts.unresolvedRecords,
-        currentAccount: accountSub,
-        currentBase: effectiveApiBase,
+        accountSub: accountSub,
+        apiBase: effectiveApiBase,
       ),
     );
   }
@@ -2738,12 +2741,9 @@ class AiConfigController extends _$AiConfigController {
     // the operator does not lose the only handle on an ambiguous create whose
     // credentials sit in the store.
     final drafts = _draftsNotifier;
-    // The recovery guard is captured too: it is keep-alive, and reading it through
-    // `ref` after the awaits would throw once this controller is disposed.
-    final guard = ref.read(aiConfigRecoveryGuardProvider);
-    // The page-image credential identity a surviving draft is bound to (issue
-    // #1014 review): the create path knows the provider ENUM, a re-check of a
-    // persisted unresolved state knows only its catalog key.
+    // The page-image credential account a surviving draft is bound to (issue
+    // #1014 review). The record carries the provider ENUM since the refactor, so
+    // a re-check reconstructs the same account the create recorded.
     final visionBindIdentity =
         visionProvider == null || visionVaultKeyId == null
         ? null
@@ -2759,7 +2759,7 @@ class AiConfigController extends _$AiConfigController {
     // A Re-check that resolves to "unknown" must never RESTORE a record a
     // completed Clean up already deleted (issue #1014 review): the card would
     // come back offering both actions against credentials that are gone.
-    if (_cleanupCompletedFor(credential, guard)) return;
+    if (_cleanupCompletedFor(credential, drafts)) return;
     switch (outcome) {
       case ConfigCommitted(:final view):
         // Committed — keep the credential, continue to the config screen.
@@ -2889,45 +2889,41 @@ class AiConfigController extends _$AiConfigController {
         // reconciliation there is none — so one is written now, otherwise the
         // orphan has no Clean-up action at all. Re-running the deletes is safe:
         // a `404` proves a credential is already gone.
-        drafts.mutate(
-          (d) =>
-              d.unresolvedRecords[unresolvedRecordKeyOf(
-                accountSub: scopeAccount,
-                apiBase: scopeBase,
-                settingsId: credential.settingsId,
-              )] = AiConfigUnresolved(
-                settingsId: credential.settingsId,
-                settingsVersion: credential.settingsVersion,
-                vaultKeyId: credential.vaultKeyId,
-                providerKey: snapshot.selectedProviderKey ?? '',
-                provider: extractionProvider,
-                assistantModelId: snapshot.selectedAssistantModelId ?? '',
-                imageModelId: snapshot.selectedImageModelId,
-                scriptPrompt: snapshot.scriptPrompt,
-                schedulePrompt: snapshot.schedulePrompt,
-                zdrAttested: snapshot.zdrAttested,
-                zdrGeneration: zdrGeneration,
-                saveSequence: saveSequence,
-                visionProviderKey: visionProviderKey,
-                visionProvider: visionProvider,
-                visionZdrGeneration: visionZdrGeneration,
-                visionZdrAttested: visionZdrAttestedSubmitted,
-                visionSettingsId: visionCredential?.settingsId,
-                visionSettingsVersion: visionCredential?.settingsVersion,
-                visionVaultKeyId: visionCredential?.vaultKeyId,
-                decisionProviderKey: decisionProviderKey,
-                decisionSettingsId: decisionCredential?.settingsId,
-                decisionSettingsVersion: decisionCredential?.settingsVersion,
-                // … and its vault key id (issue #1014 review): Re-check requires
-                // all three to reconstruct the hand-off, otherwise it would pass a
-                // null decision credential and skip that DELETE.
-                decisionVaultKeyId: decisionCredential?.vaultKeyId,
-                accountSub: scopeAccount,
-                apiBase: scopeBase,
-                // The DELETE failure is what the operator has to act on.
-                error: ProblemError(code: 'ai_config.orphaned_credential'),
-              ),
-        );
+        drafts.mutate((d) {
+          final record = AiConfigUnresolved(
+            settingsId: credential.settingsId,
+            settingsVersion: credential.settingsVersion,
+            vaultKeyId: credential.vaultKeyId,
+            providerKey: snapshot.selectedProviderKey ?? '',
+            provider: extractionProvider,
+            assistantModelId: snapshot.selectedAssistantModelId ?? '',
+            imageModelId: snapshot.selectedImageModelId,
+            scriptPrompt: snapshot.scriptPrompt,
+            schedulePrompt: snapshot.schedulePrompt,
+            zdrAttested: snapshot.zdrAttested,
+            zdrGeneration: zdrGeneration,
+            saveSequence: saveSequence,
+            visionProviderKey: visionProviderKey,
+            visionProvider: visionProvider,
+            visionZdrGeneration: visionZdrGeneration,
+            visionZdrAttested: visionZdrAttestedSubmitted,
+            visionSettingsId: visionCredential?.settingsId,
+            visionSettingsVersion: visionCredential?.settingsVersion,
+            visionVaultKeyId: visionCredential?.vaultKeyId,
+            decisionProviderKey: decisionProviderKey,
+            decisionSettingsId: decisionCredential?.settingsId,
+            decisionSettingsVersion: decisionCredential?.settingsVersion,
+            // … and its vault key id (issue #1014 review): Re-check requires
+            // all three to reconstruct the hand-off, otherwise it would pass a
+            // null decision credential and skip that DELETE.
+            decisionVaultKeyId: decisionCredential?.vaultKeyId,
+            accountSub: scopeAccount,
+            apiBase: scopeBase,
+            // The DELETE failure is what the operator has to act on.
+            error: ProblemError(code: 'ai_config.orphaned_credential'),
+          );
+          d.unresolvedRecords[record.key] = record;
+        });
       case ConfigUnknown(:final error):
         // Unresolved — the "configuration state unknown — verify" state with both
         // actions offered; no credential is destroyed while the config may still
@@ -2940,63 +2936,59 @@ class AiConfigController extends _$AiConfigController {
         // the store. Retention is a convenience; the record is the safety net.
         // Written through the CAPTURED keep-alive notifier and keyed by SCOPE, so
         // a create on another backend keeps its own handle.
-        drafts.mutate(
-          (d) =>
-              d.unresolvedRecords[unresolvedRecordKeyOf(
-                accountSub: scopeAccount,
-                apiBase: scopeBase,
-                settingsId: credential.settingsId,
-              )] = AiConfigUnresolved(
-                settingsId: credential.settingsId,
-                settingsVersion: credential.settingsVersion,
-                vaultKeyId: credential.vaultKeyId,
-                // The record's SCOPE (issue #1014 review): the handle belongs to one
-                // account on one backend, and it is rendered only there. Both were
-                // captured before the first await, so a rebuild during the
-                // reconciliation cannot lose (or mislabel) them.
-                accountSub: scopeAccount,
-                apiBase: scopeBase,
-                providerKey: snapshot.selectedProviderKey ?? '',
-                provider: extractionProvider,
-                assistantModelId: snapshot.selectedAssistantModelId ?? '',
-                imageModelId: snapshot.selectedImageModelId,
-                scriptPrompt: snapshot.scriptPrompt,
-                schedulePrompt: snapshot.schedulePrompt,
-                // The attestation belongs to the unresolved dispatch (issue #968
-                // review): the re-check needs it to tell the submitted value from a
-                // later edit before it retires or keeps the draft.
-                zdrAttested: snapshot.zdrAttested,
-                zdrGeneration: zdrGeneration,
-                // The save token and the page-image hand-off belong to the
-                // unresolved dispatch too (issue #1014 review): a Re-check settles
-                // the marker THIS save owns (never a later save's), and Clean up
-                // must be able to destroy the vision credential the dispatch
-                // created — without these the aggregate it left behind had no
-                // in-app handle at all.
-                saveSequence: saveSequence,
-                visionProviderKey: visionProviderKey,
-                visionProvider: visionProvider,
-                visionZdrGeneration: visionZdrGeneration,
-                // The SUBMITTED value (issue #1014 review), so a Re-check settles
-                // what the dispatch sent instead of what the form held before the
-                // hand-off resolved.
-                visionZdrAttested: visionZdrAttestedSubmitted,
-                visionSettingsId: visionCredential?.settingsId,
-                visionSettingsVersion: visionCredential?.settingsVersion,
-                visionVaultKeyId: visionCredential?.vaultKeyId,
-                // The separate DECISION credential this dispatch created (issue
-                // #1014 review): without it a Re-check/Clean-up skips its DELETE and
-                // leaves an unused key in the vault with no in-app handle.
-                decisionProviderKey: decisionProviderKey,
-                decisionSettingsId: decisionCredential?.settingsId,
-                decisionSettingsVersion: decisionCredential?.settingsVersion,
-                // … and its vault key id (issue #1014 review): Re-check requires
-                // all three to reconstruct the hand-off, otherwise it would pass a
-                // null decision credential and skip that DELETE.
-                decisionVaultKeyId: decisionCredential?.vaultKeyId,
-                error: error,
-              ),
-        );
+        drafts.mutate((d) {
+          final record = AiConfigUnresolved(
+            settingsId: credential.settingsId,
+            settingsVersion: credential.settingsVersion,
+            vaultKeyId: credential.vaultKeyId,
+            // The record's SCOPE (issue #1014 review): the handle belongs to one
+            // account on one backend, and it is rendered only there. Both were
+            // captured before the first await, so a rebuild during the
+            // reconciliation cannot lose (or mislabel) them.
+            accountSub: scopeAccount,
+            apiBase: scopeBase,
+            providerKey: snapshot.selectedProviderKey ?? '',
+            provider: extractionProvider,
+            assistantModelId: snapshot.selectedAssistantModelId ?? '',
+            imageModelId: snapshot.selectedImageModelId,
+            scriptPrompt: snapshot.scriptPrompt,
+            schedulePrompt: snapshot.schedulePrompt,
+            // The attestation belongs to the unresolved dispatch (issue #968
+            // review): the re-check needs it to tell the submitted value from a
+            // later edit before it retires or keeps the draft.
+            zdrAttested: snapshot.zdrAttested,
+            zdrGeneration: zdrGeneration,
+            // The save token and the page-image hand-off belong to the
+            // unresolved dispatch too (issue #1014 review): a Re-check settles
+            // the marker THIS save owns (never a later save's), and Clean up
+            // must be able to destroy the vision credential the dispatch
+            // created — without these the aggregate it left behind had no
+            // in-app handle at all.
+            saveSequence: saveSequence,
+            visionProviderKey: visionProviderKey,
+            visionProvider: visionProvider,
+            visionZdrGeneration: visionZdrGeneration,
+            // The SUBMITTED value (issue #1014 review), so a Re-check settles
+            // what the dispatch sent instead of what the form held before the
+            // hand-off resolved.
+            visionZdrAttested: visionZdrAttestedSubmitted,
+            visionSettingsId: visionCredential?.settingsId,
+            visionSettingsVersion: visionCredential?.settingsVersion,
+            visionVaultKeyId: visionCredential?.vaultKeyId,
+            // The separate DECISION credential this dispatch created (issue
+            // #1014 review): without it a Re-check/Clean-up skips its DELETE and
+            // leaves an unused key in the vault with no in-app handle.
+            decisionProviderKey: decisionProviderKey,
+            decisionSettingsId: decisionCredential?.settingsId,
+            decisionSettingsVersion: decisionCredential?.settingsVersion,
+            // … and its vault key id (issue #1014 review): Re-check requires
+            // all three to reconstruct the hand-off, otherwise it would pass a
+            // null decision credential and skip that DELETE.
+            decisionVaultKeyId: decisionCredential?.vaultKeyId,
+            error: error,
+          );
+          d.unresolvedRecords[record.key] = record;
+        });
         // Then retain the credentials — best effort, and only while this
         // controller still exists (a disposed one has no `ref` to resolve the
         // store with). The record above already holds the ids, so Clean up can
@@ -3036,9 +3028,6 @@ class AiConfigController extends _$AiConfigController {
   /// in place for the whole Re-check — it is the only in-app handle on the
   /// credentials — and the in-flight/cleaned-up markers survive this instance,
   /// because a reopened screen creates a new controller.
-  AiConfigRecoveryGuard get _recoveryGuard =>
-      ref.read(aiConfigRecoveryGuardProvider);
-
   /// Retires the unresolved record once its outcome is RESOLVED (issue #1014
   /// review): a commit, or a proven non-commit, leaves nothing unknown — and the
   /// Re-check no longer clears the record up front, so this is what actually
@@ -3053,17 +3042,20 @@ class AiConfigController extends _$AiConfigController {
     required String apiBase,
   }) {
     final drafts = _draftsNotifier;
-    final current = unresolvedForScope(
+    final current = unresolvedRecordFor(
       drafts.state.unresolvedRecords,
-      currentAccount: accountSub,
-      currentBase: apiBase,
+      accountSub: accountSub,
+      apiBase: apiBase,
     );
     if (current == null ||
         current.settingsId != credential.settingsId ||
         current.settingsVersion != credential.settingsVersion) {
       return;
     }
-    drafts.mutate((d) => d.unresolvedRecords.remove(current.recordKey));
+    drafts.mutate(
+      (d) =>
+          d.unresolvedRecords = {...d.unresolvedRecords}..remove(current.key),
+    );
     if (ref.mounted) ref.invalidateSelf();
   }
 
@@ -3074,11 +3066,15 @@ class AiConfigController extends _$AiConfigController {
     final unresolved = state.unresolved;
     // A Clean up in flight is deleting exactly what this would re-read (issue
     // #1014 review).
-    final guard = _recoveryGuard;
-    if (unresolved == null || guard.cleanupInFlight || guard.recheckInFlight) {
-      return;
-    }
-    guard.recheckInFlight = true;
+    if (unresolved == null) return;
+    // Both directions are excluded WITHIN the record's scope (issue #1014
+    // review): a Re-check is reading exactly what a Clean up deletes. Keyed by
+    // the record, so an action on one ambiguous create no longer blocks another.
+    final drafts = _draftsNotifier;
+    if (drafts.recovery.isBusyFor(unresolved.key)) return;
+    drafts.updateRecovery(
+      (r) => r.withRecheckInFlight(unresolved.key, value: true),
+    );
     try {
       await _reconcileFreshCreate(
         CredentialHandoff(
@@ -3156,7 +3152,9 @@ class AiConfigController extends _$AiConfigController {
         },
       );
     } finally {
-      guard.recheckInFlight = false;
+      drafts.updateRecovery(
+        (r) => r.withRecheckInFlight(unresolved.key, value: false),
+      );
     }
   }
 
@@ -3175,13 +3173,18 @@ class AiConfigController extends _$AiConfigController {
       ref.read(authSessionControllerProvider).value?.sub;
 
   /// Whether a completed Clean up already destroyed [credential]'s credentials
-  /// (issue #1014 review). The marker lives in the keep-alive guard, so a Re-check
-  /// started by ANOTHER controller instance cannot resurrect the record either.
+  /// (issue #1014 review).
+  ///
+  /// The marker lives in the keep-alive form notifier — the one owner of the
+  /// recovery state — so a Re-check started by ANOTHER controller instance cannot
+  /// resurrect the record either. [drafts] is the CAPTURED notifier on purpose: a
+  /// record may be retired while this call is awaiting, and reading it through
+  /// `ref` afterwards would throw on a disposed controller.
   bool _cleanupCompletedFor(
     CredentialHandoff credential,
-    AiConfigRecoveryGuard guard,
+    AiConfigDrafts drafts,
   ) =>
-      guard.cleanedUpDispatch ==
+      drafts.recovery.cleanedUpDispatch ==
       '${credential.settingsId}|${credential.settingsVersion}';
 
   /// The "clean up" action of the unresolved state: the user explicitly
@@ -3201,15 +3204,18 @@ class AiConfigController extends _$AiConfigController {
     // Both directions are excluded (issue #1014 review): a Re-check is reading
     // those credentials right now, and deleting them underneath it would produce
     // an answer about aggregates this action already destroyed.
-    final guard = _recoveryGuard;
-    if (unresolved == null || guard.cleanupInFlight || guard.recheckInFlight) {
-      return;
-    }
-    guard.cleanupInFlight = true;
+    if (unresolved == null) return;
+    final drafts = _draftsNotifier;
+    if (drafts.recovery.isBusyFor(unresolved.key)) return;
+    drafts.updateRecovery(
+      (r) => r.withCleanupInFlight(unresolved.key, value: true),
+    );
     try {
       await _cleanupCredentials(unresolved);
     } finally {
-      guard.cleanupInFlight = false;
+      drafts.updateRecovery(
+        (r) => r.withCleanupInFlight(unresolved.key, value: false),
+      );
     }
   }
 
@@ -3265,11 +3271,18 @@ class AiConfigController extends _$AiConfigController {
     // From here on the record must stay gone (issue #1014 review): a Re-check
     // that was in flight when this finished may still answer "unknown", and its
     // write-back would resurrect a card whose credentials this action deleted.
-    _recoveryGuard.cleanedUpDispatch =
-        '${unresolved.settingsId}|${unresolved.settingsVersion}';
-    _draftsNotifier.mutate(
-      (d) => d.unresolvedRecords.remove(unresolved.recordKey),
-    );
+    _draftsNotifier
+      ..updateRecovery(
+        (r) => r.copyWith(
+          cleanedUpDispatch:
+              '${unresolved.settingsId}|${unresolved.settingsVersion}',
+        ),
+      )
+      ..mutate(
+        (d) =>
+            d.unresolvedRecords = {...d.unresolvedRecords}
+              ..remove(unresolved.key),
+      );
     ref.invalidateSelf();
   }
 
@@ -3710,10 +3723,9 @@ class AiConfigController extends _$AiConfigController {
             // The PATCH DID commit (issue #1014 review): the cache the next
             // failed discovery would serve must not keep the pre-PATCH version,
             // or the follow-up save dispatches it and takes a guaranteed 409.
-            _draftsNotifier.mutate(
-              (d) => d.lastAcknowledgedConfig = (
-                id: view.id,
-                version: view.version,
+            _draftsNotifier.updateRecovery(
+              (r) => r.copyWith(
+                lastAcknowledgedConfig: (id: view.id, version: view.version),
               ),
             );
             _advanceFallbackConfig(view);
@@ -3923,7 +3935,7 @@ class AiConfigController extends _$AiConfigController {
     // #1014 review): the projection can lag behind the write, and caching it makes
     // the next save dispatch that stale version — a guaranteed 409. It is left
     // uncached, so a Refresh retries instead.
-    final acknowledged = _draftsNotifier.state.lastAcknowledgedConfig;
+    final acknowledged = _draftsNotifier.recovery.lastAcknowledgedConfig;
     final behindAcknowledged =
         acknowledged != null &&
         acknowledged.id == view?.id &&
@@ -3985,21 +3997,21 @@ class AiConfigController extends _$AiConfigController {
   }
 }
 
-/// Monotonic SAVE-dispatch counter, the ownership token of the attestation
-/// confirmation markers ([AiConfigDraftData.zdrConfirmation] and its page-image
-/// twin) — issue #1014 review.
+/// The SAVE-dispatch token, the ownership token of the attestation confirmation
+/// markers ([AiConfigDraftData.zdrConfirmation] and its page-image twin) — issue
+/// #1014 review.
 ///
 /// The edit generation cannot serve as that token: it only moves when the
 /// operator EDITS an attestation, so two saves dispatched without such an edit
 /// share it, and the earlier save's deferred settlement would then clear or
 /// overwrite the marker the later save depends on (leaving its draft pending and
-/// a later revocation masked). Every dispatch takes the next value and every
-/// settlement may only touch a marker whose sequence it owns. Process-scoped on
-/// purpose: the markers live in the draft store, which an app restart drops
-/// together with this counter.
-int _saveSequence = 0;
-
-int _nextSaveSequence() => ++_saveSequence;
+/// a later revocation masked).
+///
+/// It is minted by the KEEP-ALIVE form notifier
+/// ([AiConfigRecoveryState.nextSaveSequence]) rather than counted on this
+/// controller: the controller is auto-dispose, so two instances — a closed and a
+/// re-opened screen — each started at `0` and minted the SAME token for two
+/// different saves.
 
 /// True when [error] is an ambiguous-timeout transport failure (the
 /// dispatch may or may not have committed server-side). Shared with the

@@ -558,7 +558,7 @@ AiConfigUnresolved _storeRecord(
   AiConfigDraftData d,
   AiConfigUnresolved record,
 ) {
-  d.unresolvedRecords[record.recordKey] = record;
+  d.unresolvedRecords[record.key] = record;
   return record;
 }
 
@@ -6068,11 +6068,16 @@ void main() {
       );
       // Version 2 is acknowledged by a save, but the projection still serves
       // version 1 — the remembered-id GET must not cache it.
-      container.read(aiConfigDraftsProvider.notifier).mutate((d) {
+      final draftsNotifier = container.read(aiConfigDraftsProvider.notifier);
+      draftsNotifier.mutate((d) {
         d.fallbackConfig = _config(version: 1);
         d.fallbackConfigOwner = 'dev-user';
-        d.lastAcknowledgedConfig = (id: 'config-1', version: 2);
       });
+      // The acknowledged version is recovery BOOKKEEPING: owned by the
+      // keep-alive notifier, deliberately outside its watched state.
+      draftsNotifier.updateRecovery(
+        (r) => r.copyWith(lastAcknowledgedConfig: (id: 'config-1', version: 2)),
+      );
       await container
           .read(aiImportHandoffStoreProvider)
           .saveConfigId('dev-user', 'config-1');

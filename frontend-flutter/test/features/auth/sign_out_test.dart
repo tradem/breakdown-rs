@@ -223,10 +223,7 @@ void main() {
           );
           d.fallbackConfigOwner = 'user-1';
           d.scriptPrompt = 'prompt of the previous identity';
-          d.unresolvedRecords[unresolvedScopeKeyOf(
-            accountSub: 'user-1',
-            apiBase: realOidcConfig.apiBase,
-          )] = AiConfigUnresolved(
+          final record = AiConfigUnresolved(
             settingsId: 'settings-1',
             settingsVersion: 1,
             vaultKeyId: 'vk-1',
@@ -241,6 +238,7 @@ void main() {
             accountSub: 'user-1',
             apiBase: realOidcConfig.apiBase,
           );
+          d.unresolvedRecords[record.key] = record;
         });
 
         await container.read(sessionResetProvider.notifier).signOut();

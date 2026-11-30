@@ -8,6 +8,7 @@
 
 import 'package:breakdown_api/breakdown_api.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:meta/meta.dart';
 
 import '../../../core/problem_error.dart';
 import '../../../l10n/generated/app_localizations.dart';
@@ -684,54 +685,138 @@ class AiConfigUnresolved {
       accountSub == currentAccount &&
       apiBase == currentBase;
 
-  /// The key this record is STORED under ([unresolvedRecordKeyOf]).
-  String get recordKey => unresolvedRecordKeyOf(
-    accountSub: accountSub,
-    apiBase: apiBase,
-    settingsId: settingsId,
+  /// The key this record is STORED under ([AiConfigKey]).
+  AiConfigKey get key =>
+      (accountSub: accountSub, apiBase: apiBase, settingsId: settingsId);
+}
+
+/// The identity of ONE unresolved-create recovery scope: one account, on one
+/// backend, for one created aggregate.
+///
+/// A typed record instead of a concatenated string (issue #1014 review). The
+/// three facts answer three different questions — *who* may see the card, *which
+/// backend* it belongs to, and *which aggregate* it created — and two ambiguous
+/// creates can happen in ONE scope, so the aggregate is part of the key.
+typedef AiConfigKey = ({String accountSub, String apiBase, String settingsId});
+
+/// The BOOKKEEPING of ambiguous-create recovery (issue #1014 review) — every
+/// fact about it that is not rendered.
+///
+/// The controller is AUTO-DISPOSE: instance fields reset whenever the screen
+/// closes, so a reopened screen once ran Clean up while the previous instance's
+/// Re-check was still reading, and a late `ConfigUnknown` restored a record whose
+/// credentials a completed Clean up had already deleted.
+///
+/// This object is therefore owned by the KEEP-ALIVE form notifier — one owner for
+/// all of it — but deliberately NOT part of that notifier's `state`: it is read
+/// at dispatch time and on recovery, never rendered. Keeping it out of `state` is
+/// not an accident, either: a watched mutation rebuilds every listening
+/// controller, and a rebuild re-derives the built screen state from scratch,
+/// which DROPS an ephemeral `commandError` — so a Clean up that published its
+/// in-flight flag through `state` silenced the very banner its failure had just
+/// set (a regression the test suite caught immediately).
+///
+/// * the in-flight flags are per [AiConfigKey], so a Clean up in one scope no
+///   longer blocks a Re-check in another,
+/// * the save token must be unique across controller instances, which a counter
+///   on a disposed instance was not,
+/// * the completed-cleanup marker and the acknowledged aggregate version are
+///   cross-instance facts by nature.
+///
+/// The RECORDS themselves stay in the draft state ([AiConfigDraftData
+/// .unresolvedRecords]): they decide whether the card renders, so a change must
+/// rebuild the screen.
+@immutable
+class AiConfigRecoveryState {
+  const AiConfigRecoveryState({
+    this.lastAcknowledgedConfig,
+    this.cleanedUpDispatch,
+    this.cleanupInFlight = const {},
+    this.recheckInFlight = const {},
+    this.saveSequence = 0,
+  });
+
+  /// The aggregate version a save ACKNOWLEDGED, with the configuration it
+  /// belongs to: the remembered-config fallback must never cache a view older
+  /// than this, or a follow-up save replays a stale version into a 409.
+  final ({String id, int version})? lastAcknowledgedConfig;
+
+  /// The dispatch (`<settingsId>|<settingsVersion>`) whose credentials a
+  /// completed Clean up destroyed. A Re-check that was in flight when it
+  /// finished must never write that record back.
+  final String? cleanedUpDispatch;
+
+  /// The scopes whose credentials a Clean up is deleting right now.
+  final Set<AiConfigKey> cleanupInFlight;
+
+  /// The scopes a Re-check is reconciling right now. The two actions exclude
+  /// each other in BOTH directions: each re-reads or deletes what the other
+  /// touches.
+  final Set<AiConfigKey> recheckInFlight;
+
+  /// The last save-dispatch token handed out. It lives with the notifier, not on
+  /// the controller, so two instances can never mint the same token.
+  final int saveSequence;
+
+  /// Whether ANY recovery action is running for [scope] — the two exclude each
+  /// other, in both directions.
+  bool isBusyFor(AiConfigKey scope) =>
+      cleanupInFlight.contains(scope) || recheckInFlight.contains(scope);
+
+  /// The next save-dispatch token. Monotonic across instances, because it is not
+  /// per-instance state any more.
+  AiConfigRecoveryState nextSaveSequence() =>
+      copyWith(saveSequence: saveSequence + 1);
+
+  /// The [action] flag set/cleared for [scope] — the exclusion that keeps a Clean
+  /// up from deleting what a Re-check is reading.
+  AiConfigRecoveryState withCleanupInFlight(AiConfigKey scope, {required bool value}) =>
+      copyWith(cleanupInFlight: _toggle(cleanupInFlight, scope, value: value));
+
+  AiConfigRecoveryState withRecheckInFlight(AiConfigKey scope, {required bool value}) =>
+      copyWith(recheckInFlight: _toggle(recheckInFlight, scope, value: value));
+
+  static Set<AiConfigKey> _toggle(
+    Set<AiConfigKey> set,
+    AiConfigKey scope, {
+    required bool value,
+  }) {
+    final next = {...set};
+    if (value) {
+      next.add(scope);
+    } else {
+      next.remove(scope);
+    }
+    return next;
+  }
+
+  AiConfigRecoveryState copyWith({
+    ({String id, int version})? lastAcknowledgedConfig,
+    String? cleanedUpDispatch,
+    Set<AiConfigKey>? cleanupInFlight,
+    Set<AiConfigKey>? recheckInFlight,
+    int? saveSequence,
+  }) => AiConfigRecoveryState(
+    lastAcknowledgedConfig:
+        lastAcknowledgedConfig ?? this.lastAcknowledgedConfig,
+    cleanedUpDispatch: cleanedUpDispatch ?? this.cleanedUpDispatch,
+    cleanupInFlight: cleanupInFlight ?? this.cleanupInFlight,
+    recheckInFlight: recheckInFlight ?? this.recheckInFlight,
+    saveSequence: saveSequence ?? this.saveSequence,
   );
 }
 
-/// The key an unresolved record is stored under (issue #1014 review): one account
-/// on one backend.
-///
-/// The draft store is keep-alive and shared by every scope, so a single slot let a
-/// create on one backend OVERWRITE the handle of a create on another — and hiding
-/// a record after a base switch must never delete it. Keying records by scope lets
-/// each one be restored exactly where it happened.
-String unresolvedScopeKeyOf({
-  required String accountSub,
-  required String apiBase,
-}) => '$accountSub|$apiBase';
-
-/// The key a SPECIFIC dispatch's record is stored under: its scope plus the
-/// aggregate it created.
-///
-/// Two ambiguous creates can happen in ONE scope (the first-run form stays
-/// usable after a timeout), and a scope-only key let the later write clobber the
-/// earlier handle — the second create hid the first one's credentials for good
+/// The unresolved-create record that renders for one scope — the OLDEST one, so
+/// each ambiguous create gets its turn and cleaning it up reveals the next
 /// (issue #1014 review).
-String unresolvedRecordKeyOf({
-  required String accountSub,
+AiConfigUnresolved? unresolvedRecordFor(
+  Map<AiConfigKey, AiConfigUnresolved> records, {
+  required String? accountSub,
   required String apiBase,
-  required String settingsId,
-}) =>
-    '${unresolvedScopeKeyOf(accountSub: accountSub, apiBase: apiBase)}'
-    '|$settingsId';
-
-/// The record that renders for a scope: the OLDEST one, so each ambiguous create
-/// gets its turn — cleaning it up reveals the next (issue #1014 review).
-AiConfigUnresolved? unresolvedForScope(
-  Map<String, AiConfigUnresolved> records, {
-  required String? currentAccount,
-  required String currentBase,
 }) {
-  if (currentAccount == null) return null;
+  if (accountSub == null) return null;
   for (final record in records.values) {
-    if (record.belongsTo(
-      currentAccount: currentAccount,
-      currentBase: currentBase,
-    )) {
+    if (record.belongsTo(currentAccount: accountSub, currentBase: apiBase)) {
       return record;
     }
   }
