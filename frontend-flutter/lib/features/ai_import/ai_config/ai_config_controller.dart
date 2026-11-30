@@ -1093,11 +1093,14 @@ class AiConfigController extends _$AiConfigController {
       // stored per scope, so hiding one never DELETES it: switching back restores
       // its recovery actions. The base is the EFFECTIVE one (the runtime override
       // when set, else the flavor's), the same expression the API client uses.
-      unresolved:
-          drafts.unresolvedRecords[unresolvedScopeKeyOf(
-            accountSub: accountSub ?? '',
-            apiBase: effectiveApiBase,
-          )],
+      // … and the OLDEST record of the scope renders FIRST, so several ambiguous
+      // creates in one scope each get their turn instead of the later write
+      // hiding the earlier handle (issue #1014 review).
+      unresolved: unresolvedForScope(
+        drafts.unresolvedRecords,
+        currentAccount: accountSub,
+        currentBase: effectiveApiBase,
+      ),
     );
   }
 
@@ -1516,6 +1519,10 @@ class AiConfigController extends _$AiConfigController {
     // handle for a backend this command was never sent to.
     final dispatchAccountSub = _accountSubNow() ?? '';
     final dispatchApiBase = _effectiveApiBase;
+    // … and the TRANSPORT: a backend switch during the POST must not make the
+    // reconciliation read a different server and mistake a missing config for
+    // "not committed" (issue #1014 review).
+    final dispatchRepo = ref.read(aiConfigRepositoryProvider);
     // Captured at DISPATCH, before any await (issue #968 review): the
     // attestation edit generation this create speaks for.
     final zdrGeneration = _draftsNotifier.state.zdrEditGeneration;
@@ -1750,6 +1757,7 @@ class AiConfigController extends _$AiConfigController {
               visionZdrAttestedSubmitted: vision.zdrAttested,
               scopeAccount: dispatchAccountSub,
               scopeBase: dispatchApiBase,
+              repo: dispatchRepo,
             ),
           );
           return Left<ProblemError, IdVersionResponse>(error);
@@ -2555,10 +2563,18 @@ class AiConfigController extends _$AiConfigController {
   Future<ProblemError?> _rollbackCredentialById(
     String settingsId,
     int version,
-    ReconciliationScheduler scheduler,
-  ) async {
-    final repo = ref.read(aiConfigRepositoryProvider);
-    final res = await repo.rollbackCredential(
+    ReconciliationScheduler scheduler, {
+
+    /// The transport to DELETE through. Supplied by the reconciliation, which
+    /// captured it at its DISPATCH (issue #1014 review): reading `ref` here would
+    /// resolve whatever backend the client moved to — and throws outright once
+    /// this controller is disposed.
+    AiConfigRepository? repo,
+  }) async {
+    // `repo` is the caller's DISPATCH transport; the read is the fallback for the
+    // paths that legitimately act on the live one.
+    final transport = repo ?? ref.read(aiConfigRepositoryProvider)!;
+    final res = await transport.rollbackCredential(
       settingsId,
       version,
       tick: (attempt) => scheduler.tick(attempt),
@@ -2574,11 +2590,13 @@ class AiConfigController extends _$AiConfigController {
   /// the orphaned-credential error surfaces as the command error.
   Future<ProblemError?> _rollbackCredential(
     CredentialHandoff credential,
-    ReconciliationScheduler scheduler,
-  ) => _rollbackCredentialById(
+    ReconciliationScheduler scheduler, {
+    AiConfigRepository? repo,
+  }) => _rollbackCredentialById(
     credential.settingsId,
     credential.settingsVersion,
     scheduler,
+    repo: repo,
   );
 
   /// Step 7 (fresh-create variant): reconcile by the credential's vault
@@ -2626,6 +2644,12 @@ class AiConfigController extends _$AiConfigController {
     /// `false` draft that masks a later server-side `true` for that account.
     required bool visionZdrAttestedSubmitted,
 
+    /// The transport this reconciliation reads and deletes through. Supplied by
+    /// the caller from its DISPATCH (issue #1014 review): reading it here — after
+    /// the POST returned — would resolve whatever backend the client switched to,
+    /// and a missing config on THAT server would be misread as "not committed".
+    required AiConfigRepository repo,
+
     /// The backend and account this create was DISPATCHED against (issue #1014
     /// review): captured at the POST, because the reconciliation can resume
     /// after a base switch — and the record must describe the backend the
@@ -2644,7 +2668,6 @@ class AiConfigController extends _$AiConfigController {
     String? visionProviderKey,
     CredentialHandoff? visionCredential,
   }) async {
-    final repo = ref.read(aiConfigRepositoryProvider);
     final scheduler = ref.read(reconciliationSchedulerProvider);
     // EVERYTHING the post-await code needs is captured here (issue #1014 review):
     // this controller is auto-dispose, so a base switch, a session change or a
@@ -2754,13 +2777,15 @@ class AiConfigController extends _$AiConfigController {
         // (issue #1014 review): it is the only action that could still destroy
         // the orphan.
         var rollbackFailed =
-            await _rollbackCredential(credential, scheduler) != null;
+            await _rollbackCredential(credential, scheduler, repo: repo) !=
+            null;
         if (decisionCredential != null) {
           rollbackFailed =
               await _rollbackCredentialById(
                     decisionCredential.settingsId,
                     decisionCredential.settingsVersion,
                     scheduler,
+                    repo: repo,
                   ) !=
                   null ||
               rollbackFailed;
@@ -2775,6 +2800,7 @@ class AiConfigController extends _$AiConfigController {
                     visionCredential.settingsId,
                     visionCredential.settingsVersion,
                     scheduler,
+                    repo: repo,
                   ) !=
                   null ||
               rollbackFailed;
@@ -2796,9 +2822,10 @@ class AiConfigController extends _$AiConfigController {
         // a `404` proves a credential is already gone.
         drafts.mutate(
           (d) =>
-              d.unresolvedRecords[unresolvedScopeKeyOf(
+              d.unresolvedRecords[unresolvedRecordKeyOf(
                 accountSub: scopeAccount,
                 apiBase: scopeBase,
+                settingsId: credential.settingsId,
               )] = AiConfigUnresolved(
                 settingsId: credential.settingsId,
                 settingsVersion: credential.settingsVersion,
@@ -2840,9 +2867,10 @@ class AiConfigController extends _$AiConfigController {
         // a create on another backend keeps its own handle.
         drafts.mutate(
           (d) =>
-              d.unresolvedRecords[unresolvedScopeKeyOf(
+              d.unresolvedRecords[unresolvedRecordKeyOf(
                 accountSub: scopeAccount,
                 apiBase: scopeBase,
+                settingsId: credential.settingsId,
               )] = AiConfigUnresolved(
                 settingsId: credential.settingsId,
                 settingsVersion: credential.settingsVersion,
@@ -2944,14 +2972,17 @@ class AiConfigController extends _$AiConfigController {
     required String apiBase,
   }) {
     final drafts = _draftsNotifier;
-    final key = unresolvedScopeKeyOf(accountSub: accountSub, apiBase: apiBase);
-    final current = drafts.state.unresolvedRecords[key];
+    final current = unresolvedForScope(
+      drafts.state.unresolvedRecords,
+      currentAccount: accountSub,
+      currentBase: apiBase,
+    );
     if (current == null ||
         current.settingsId != credential.settingsId ||
         current.settingsVersion != credential.settingsVersion) {
       return;
     }
-    drafts.mutate((d) => d.unresolvedRecords.remove(key));
+    drafts.mutate((d) => d.unresolvedRecords.remove(current.recordKey));
     if (ref.mounted) ref.invalidateSelf();
   }
 
@@ -2992,6 +3023,7 @@ class AiConfigController extends _$AiConfigController {
         // aggregate, even when the operator has switched elsewhere since.
         scopeAccount: unresolved.accountSub,
         scopeBase: unresolved.apiBase,
+        repo: ref.read(aiConfigRepositoryProvider),
         // The ORIGINAL dispatch's token, not a fresh one: the re-check settles the
         // marker that dispatch recorded, and a later save's marker stays its own
         // (issue #1014 review).
@@ -3008,13 +3040,17 @@ class AiConfigController extends _$AiConfigController {
           AiConfigUnresolved(
             :final decisionSettingsId,
             :final decisionSettingsVersion,
+            :final decisionVaultKeyId,
           )
               when decisionSettingsId != null &&
-                  decisionSettingsVersion != null =>
+                  decisionSettingsVersion != null &&
+                  decisionVaultKeyId != null =>
             CredentialHandoff(
               settingsId: decisionSettingsId,
               settingsVersion: decisionSettingsVersion,
-              vaultKeyId: '',
+              // The REAL id (issue #1014 review): an empty one would overwrite the
+              // retained reference with a value the server never issued.
+              vaultKeyId: decisionVaultKeyId,
             ),
           _ => null,
         },
@@ -3149,7 +3185,7 @@ class AiConfigController extends _$AiConfigController {
     _recoveryGuard.cleanedUpDispatch =
         '${unresolved.settingsId}|${unresolved.settingsVersion}';
     _draftsNotifier.mutate(
-      (d) => d.unresolvedRecords.remove(unresolved.scopeKey),
+      (d) => d.unresolvedRecords.remove(unresolved.recordKey),
     );
     ref.invalidateSelf();
   }

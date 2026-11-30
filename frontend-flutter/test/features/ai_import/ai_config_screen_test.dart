@@ -558,7 +558,7 @@ AiConfigUnresolved _storeRecord(
   AiConfigDraftData d,
   AiConfigUnresolved record,
 ) {
-  d.unresolvedRecords[record.scopeKey] = record;
+  d.unresolvedRecords[record.recordKey] = record;
   return record;
 }
 
@@ -7114,6 +7114,52 @@ void main() {
       expect(_onlyUnresolvedState(drafts), isNull);
     });
 
+    test('the reconciliation reads through the DISPATCH transport, so a backend '
+        'switch during the POST cannot turn a commit into "not committed"', () async {
+      await setupContainer(discoveryValue: const Right(<AiConfigView>[]));
+      repo.createResult = const Left(
+        ProblemError(code: 'transport.connectionTimeout'),
+      );
+      // The dispatch went to backend A, which holds the committed config; a
+      // switch to B during the POST must not redirect the read (nor a DELETE).
+      repo.listResult = Right([_config()]);
+      final released = Completer<void>();
+      repo.listGate = released.future;
+      final drafts = container.read(aiConfigDraftsProvider.notifier);
+      drafts.mutate((d) {
+        d.selectedProviderKey = 'openai';
+        d.assistantModelTouched = true;
+        d.selectedAssistantModelId = 'gpt-5.6-luna';
+      });
+      await container.read(aiProvidersProvider.future);
+      final subscription = container.listen(
+        aiConfigControllerProvider,
+        (_, _) {},
+        fireImmediately: true,
+      );
+      addTearDown(subscription.close);
+      final controller = container.read(aiConfigControllerProvider.notifier);
+      final creating = controller.create(secret: 'sk-extraction');
+      await pumpEventQueue();
+      expect(
+        repo.listCalls,
+        greaterThan(0),
+        reason: 'the reconciliation started',
+      );
+
+      container
+          .read(runtimeApiBaseProvider.notifier)
+          .set('http://10.0.2.2:9999');
+      released.complete();
+      await creating;
+      await pumpEventQueue();
+
+      // The committed config was found, so nothing was rolled back and no card
+      // was left behind (issue #1014 review).
+      expect(repo.destroyCalls, 0);
+      expect(drafts.state.unresolvedRecords, isEmpty);
+    });
+
     test('the unknown-create record is written FIRST — a disposal during the '
         'credential RETENTION cannot lose it', () async {
       await setupContainer(
@@ -7509,6 +7555,62 @@ void main() {
       expect(kept, isNotNull);
       expect(kept!.error.code, 'ai_config.orphaned_credential');
       expect(container.read(aiConfigControllerProvider).unresolved, isNotNull);
+    });
+
+    test('two ambiguous creates in ONE scope keep BOTH handles — the later write '
+        'does not hide the earlier one', () async {
+      await setupContainer(discoveryValue: const Right(<AiConfigView>[]));
+      // Both creates time out and the reconciliation cannot decide.
+      repo.createResult = const Left(
+        ProblemError(code: 'transport.connectionTimeout'),
+      );
+      repo.listResult = const Left(
+        ProblemError(code: 'server.down', status: 500),
+      );
+      repo.settingsIdScript = [
+        'settings-a',
+        'settings-b',
+        'settings-a',
+        'settings-b',
+      ];
+      repo.settingsVaultKeyIdScript = ['vk-a', 'vk-b', 'vk-a', 'vk-b'];
+      final drafts = container.read(aiConfigDraftsProvider.notifier);
+      drafts.mutate((d) {
+        d.selectedProviderKey = 'openai';
+        d.assistantModelTouched = true;
+        d.selectedAssistantModelId = 'gpt-5.6-luna';
+      });
+      await container.read(aiProvidersProvider.future);
+      final subscription = container.listen(
+        aiConfigControllerProvider,
+        (_, _) {},
+        fireImmediately: true,
+      );
+      addTearDown(subscription.close);
+      final controller = container.read(aiConfigControllerProvider.notifier);
+
+      // Two create attempts in the same scope (the first-run form stays usable
+      // after a timeout) …
+      await controller.create(secret: 'sk-first');
+      await pumpEventQueue();
+      await controller.create(secret: 'sk-second');
+      await pumpEventQueue();
+
+      // … each keeps its own handle (issue #1014 review): a scope-only key let
+      // the second write replace the first, leaving those credentials
+      // unreachable.
+      expect(drafts.state.unresolvedRecords, hasLength(2));
+      // The OLDEST renders first, and cleaning it up reveals the next.
+      expect(
+        container.read(aiConfigControllerProvider).unresolved?.settingsId,
+        'settings-a',
+      );
+      await controller.cleanupUnresolved();
+      expect(drafts.state.unresolvedRecords, hasLength(1));
+      expect(
+        container.read(aiConfigControllerProvider).unresolved?.settingsId,
+        'settings-b',
+      );
     });
 
     test(

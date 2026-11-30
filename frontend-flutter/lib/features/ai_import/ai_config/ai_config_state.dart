@@ -474,6 +474,7 @@ class AiConfigUnresolved {
     this.decisionProviderKey,
     this.decisionSettingsId,
     this.decisionSettingsVersion,
+    this.decisionVaultKeyId,
   });
 
   final String settingsId;
@@ -543,6 +544,11 @@ class AiConfigUnresolved {
   final String? decisionSettingsId;
   final int? decisionSettingsVersion;
 
+  /// The vault key id of that decision credential (issue #1014 review): a
+  /// Re-check must be able to remember the SAME reference again, and an empty id
+  /// would overwrite the retained one with a value the server never issued.
+  final String? decisionVaultKeyId;
+
   /// Whether this record is the one [accountSub] / [apiBase] describe — the only
   /// scope in which it may be rendered or acted on.
   bool belongsTo({
@@ -553,9 +559,12 @@ class AiConfigUnresolved {
       accountSub == currentAccount &&
       apiBase == currentBase;
 
-  /// The key this record is STORED under ([unresolvedScopeKeyOf]).
-  String get scopeKey =>
-      unresolvedScopeKeyOf(accountSub: accountSub, apiBase: apiBase);
+  /// The key this record is STORED under ([unresolvedRecordKeyOf]).
+  String get recordKey => unresolvedRecordKeyOf(
+    accountSub: accountSub,
+    apiBase: apiBase,
+    settingsId: settingsId,
+  );
 }
 
 /// The key an unresolved record is stored under (issue #1014 review): one account
@@ -569,6 +578,40 @@ String unresolvedScopeKeyOf({
   required String accountSub,
   required String apiBase,
 }) => '$accountSub|$apiBase';
+
+/// The key a SPECIFIC dispatch's record is stored under: its scope plus the
+/// aggregate it created.
+///
+/// Two ambiguous creates can happen in ONE scope (the first-run form stays
+/// usable after a timeout), and a scope-only key let the later write clobber the
+/// earlier handle — the second create hid the first one's credentials for good
+/// (issue #1014 review).
+String unresolvedRecordKeyOf({
+  required String accountSub,
+  required String apiBase,
+  required String settingsId,
+}) =>
+    '${unresolvedScopeKeyOf(accountSub: accountSub, apiBase: apiBase)}'
+    '|$settingsId';
+
+/// The record that renders for a scope: the OLDEST one, so each ambiguous create
+/// gets its turn — cleaning it up reveals the next (issue #1014 review).
+AiConfigUnresolved? unresolvedForScope(
+  Map<String, AiConfigUnresolved> records, {
+  required String? currentAccount,
+  required String currentBase,
+}) {
+  if (currentAccount == null) return null;
+  for (final record in records.values) {
+    if (record.belongsTo(
+      currentAccount: currentAccount,
+      currentBase: currentBase,
+    )) {
+      return record;
+    }
+  }
+  return null;
+}
 
 /// Client-detected problem code for the EXACT pre-tap credential gate
 /// (issue #816).
