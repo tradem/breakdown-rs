@@ -223,7 +223,7 @@ void main() {
           );
           d.fallbackConfigOwner = 'user-1';
           d.scriptPrompt = 'prompt of the previous identity';
-          d.unresolved = const AiConfigUnresolved(
+          d.unresolved = AiConfigUnresolved(
             settingsId: 'settings-1',
             settingsVersion: 1,
             vaultKeyId: 'vk-1',
@@ -234,7 +234,9 @@ void main() {
             schedulePrompt: '',
             zdrAttested: false,
             zdrGeneration: 0,
-            error: ProblemError(code: 'transport.connectionTimeout'),
+            error: const ProblemError(code: 'transport.connectionTimeout'),
+            accountSub: 'user-1',
+            apiBase: realOidcConfig.apiBase,
           );
         });
 

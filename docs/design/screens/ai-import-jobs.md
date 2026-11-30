@@ -380,11 +380,12 @@ per container), and no warning about somebody else's config.
 
 ## Preview — the missing vision slot (issue #1014)
 
-A Drehplan import renders every page as an image and sends it to a model; without
-the configuration's vision slot that model is the ASSISTANT one. Nothing on any
-surface said so, so a text-only assistant failed on the first paid page with a
-generic provider error and a vision-capable one was billed at image rates for
-work nobody intended.
+A **PDF** Drehplan import renders every page as an image and sends it to a model —
+a CSV one travels as text, so the page-image statement is a PDF fact, not a
+Drehplan fact (issue #1014 review). Without the configuration's vision slot that
+model is the ASSISTANT one. Nothing on any surface said so, so a text-only
+assistant failed on the first paid page with a generic provider error and a
+vision-capable one was billed at image rates for work nobody intended.
 
 | Element | M3 component | Semantics | Copy key |
 |---|---|---|---|

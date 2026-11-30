@@ -38,6 +38,7 @@ class AiConfigScreenState {
     this.selectedVisionModelId,
     this.useSameVisionKey = true,
     this.visionZdrAttested = false,
+    this.visionZdrAttestedCredential,
     this.selectedDecisionProviderKey,
     this.selectedDecisionModelId,
     this.useSameDecisionKey = true,
@@ -102,6 +103,16 @@ class AiConfigScreenState {
   /// account: attesting one says nothing about the other. A VALUE rather than a
   /// nullable tri-state, so a revocation is expressible from the app.
   final bool visionZdrAttested;
+
+  /// The credential identity [visionZdrAttested] was GIVEN FOR — the account the
+  /// statement describes: `<provider>|<vault_key_id>`, or `<provider>|` for a key
+  /// that has been typed but not yet submitted (issue #1014 review).
+  ///
+  /// The value and its account must travel TOGETHER: a save compares the
+  /// account it resolved against this one, and re-deriving it later from the
+  /// live form would describe whatever the operator selected while the request
+  /// was in flight instead of what was dispatched. `null` = nothing is attested.
+  final String? visionZdrAttestedCredential;
 
   /// The optional Decision / Scoring Model configuration (issue #723).
   /// [selectedDecisionProviderKey] is `null` when scoring is disabled
@@ -270,6 +281,8 @@ class AiConfigScreenState {
     bool clearSelectedVisionModel = false,
     bool? useSameVisionKey,
     bool? visionZdrAttested,
+    String? visionZdrAttestedCredential,
+    bool clearVisionZdrAttestedCredential = false,
     String? selectedDecisionProviderKey,
     bool clearSelectedDecisionProvider = false,
     String? selectedDecisionModelId,
@@ -308,6 +321,9 @@ class AiConfigScreenState {
         : (selectedVisionModelId ?? this.selectedVisionModelId),
     useSameVisionKey: useSameVisionKey ?? this.useSameVisionKey,
     visionZdrAttested: visionZdrAttested ?? this.visionZdrAttested,
+    visionZdrAttestedCredential: clearVisionZdrAttestedCredential
+        ? null
+        : (visionZdrAttestedCredential ?? this.visionZdrAttestedCredential),
     selectedDecisionProviderKey: clearSelectedDecisionProvider
         ? null
         : (selectedDecisionProviderKey ?? this.selectedDecisionProviderKey),
@@ -430,6 +446,8 @@ class AiConfigUnresolved {
     required this.zdrAttested,
     required this.zdrGeneration,
     required this.error,
+    required this.accountSub,
+    required this.apiBase,
     this.saveSequence = 0,
     this.visionZdrAttested = false,
     this.visionZdrGeneration,
@@ -483,6 +501,29 @@ class AiConfigUnresolved {
   final int? visionSettingsVersion;
   final String? visionVaultKeyId;
   final ProblemError error;
+
+  /// The account this dispatch ran for, and the backend it ran against (issue
+  /// #1014 review).
+  ///
+  /// The record outlives the session (a sign-out deliberately keeps it: it is
+  /// the only in-app handle on an ambiguous create), and its `settingsId` is an
+  /// aggregate of ONE backend. Rendering it for another account — or after a
+  /// runtime base switch — would offer Re-check / Clean up for credentials this
+  /// operator cannot reach: the actions would only fail server-side. So the
+  /// handle is preserved for its ORIGINAL account and backend, and hidden
+  /// everywhere else; signing back in where it came from restores it.
+  final String accountSub;
+  final String apiBase;
+
+  /// Whether this record is the one [accountSub] / [apiBase] describe — the only
+  /// scope in which it may be rendered or acted on.
+  bool belongsTo({
+    required String? currentAccount,
+    required String currentBase,
+  }) =>
+      currentAccount != null &&
+      accountSub == currentAccount &&
+      apiBase == currentBase;
 }
 
 /// Client-detected problem code for the EXACT pre-tap credential gate

@@ -167,6 +167,11 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
         visionModelId: state.selectedVisionModelId,
         useSameVisionKey: state.useSameVisionKey,
         visionZdrAttested: state.visionZdrAttested,
+        // The account that statement was given for, from the SAME built state
+        // (issue #1014 review): the save compares the account it resolves against
+        // this one, so the two must be captured together — never re-derived after
+        // the credential hand-offs.
+        visionZdrAttestedCredential: state.visionZdrAttestedCredential,
         visionReplacementSecret: _showsVisionKey(state, handoff)
             ? _visionKeyController.text
             : null,

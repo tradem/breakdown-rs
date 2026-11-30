@@ -289,9 +289,16 @@ class FakeAiConfigRepository extends AiConfigRepository {
   /// actually selected, not to whichever provider the fake defaults to.
   String? lastProvider;
 
+  /// How many times the LIST route was read — the seam a Re-check's
+  /// reconciliation goes through, so a test can prove a refused Re-check
+  /// dispatched nothing (issue #1014 review).
+  int listCalls = 0;
+
   @override
-  Future<Result<List<AiConfigView>>> listConfigs() async =>
-      listResult ?? const Right(<AiConfigView>[]);
+  Future<Result<List<AiConfigView>>> listConfigs() async {
+    listCalls++;
+    return listResult ?? const Right(<AiConfigView>[]);
+  }
 
   /// `GET /v1/ai-import/config/{id}` — the round-trip read-back the controller
   /// runs before reporting a save as successful (issue #769).
@@ -399,11 +406,15 @@ class FakeAiConfigRepository extends AiConfigRepository {
     submitCalls++;
     lastProvider = provider;
     lastSecret = secret;
+    final script = settingsIdScript;
+    final id = script != null && script.isNotEmpty
+        ? script.removeAt(0)
+        : 'settings-1';
     return submitResult ??
         Right(
           IdVersionResponse(
             (b) => b
-              ..id = 'settings-1'
+              ..id = id
               ..version = 1,
           ),
         );
@@ -449,10 +460,23 @@ class FakeAiConfigRepository extends AiConfigRepository {
   int destroyCalls = 0;
   String? lastDestroyedId;
 
+  /// Every id a DELETE was issued for, in order (issue #1014 review): a cleanup
+  /// RETRY must be provable — which credential it re-targeted, and which one it
+  /// no longer had to.
+  final List<String> destroyedIds = <String>[];
+
+  /// The settings ids the credential hand-off hands out, one per
+  /// [submitCredential] call (default: always `settings-1`). A test that models
+  /// a create with an extraction AND a page-image credential needs them DISTINCT
+  /// — with one id for both, a cleanup assertion cannot tell which credential a
+  /// DELETE targeted.
+  List<String>? settingsIdScript;
+
   @override
   Future<Result<int>> destroyCredential(String id, int version) async {
     destroyCalls++;
     lastDestroyedId = id;
+    destroyedIds.add(id);
     final gate = destroyGate;
     if (gate != null) await gate;
     final script = destroyScript;
@@ -4055,6 +4079,8 @@ void main() {
           zdrAttested: false,
           zdrGeneration: 0,
           error: const ProblemError(code: 'transport.connectionTimeout'),
+          accountSub: 'dev-user',
+          apiBase: devAuthConfig.apiBase,
         );
       });
       expect(container.read(aiConfigDraftsProvider).unresolved, isNotNull);
@@ -5832,11 +5858,18 @@ void main() {
           ),
         );
         // A configuration this account COULD read a moment ago — exactly the
-        // cache that used to mask the denial.
+        // cache that used to mask the denial. It is SEEDED, not merely prepared
+        // (issue #1014 review): with only a remembered id and a pending GET, a
+        // regression that serves a populated same-account cache over a denial
+        // would still have passed.
         await container
             .read(aiImportHandoffStoreProvider)
             .saveConfigId('dev-user', 'config-1');
         repo.getConfigResult = Right(_config(zdrAttested: true));
+        container.read(aiConfigDraftsProvider.notifier).mutate((d) {
+          d.fallbackConfig = _config(zdrAttested: true);
+          d.fallbackConfigOwner = 'dev-user';
+        });
         await pumpScreen(tester, height: 3400);
         await tester.pumpAndSettle();
 
@@ -5887,7 +5920,7 @@ void main() {
         'always keeps the unresolved handle', () async {
       await setupContainer();
       final drafts = container.read(aiConfigDraftsProvider.notifier);
-      const unresolved = AiConfigUnresolved(
+      final unresolved = AiConfigUnresolved(
         settingsId: 'settings-1',
         settingsVersion: 1,
         vaultKeyId: 'vk-1',
@@ -5898,7 +5931,9 @@ void main() {
         schedulePrompt: '',
         zdrAttested: false,
         zdrGeneration: 0,
-        error: ProblemError(code: 'transport.connectionTimeout'),
+        error: const ProblemError(code: 'transport.connectionTimeout'),
+        accountSub: 'dev-user',
+        apiBase: devAuthConfig.apiBase,
       );
 
       // The form's own account: the cache survives a "discard".
@@ -5922,44 +5957,42 @@ void main() {
       expect(after.unresolved, isNotNull);
     });
 
-    testWidgets(
-      'a save on the remembered-config fallback ADVANCES the cache, so the '
-      'next fallback save does not resend the pre-save version',
-      (tester) async {
-        await setupContainer(
-          discoveryValue: const Left(
-            ProblemError(code: 'server.down', status: 500),
-          ),
-        );
-        // The cache a previous failed discovery left behind, at the version the
-        // PATCH below is going to bump.
-        container.read(aiConfigDraftsProvider.notifier).mutate((d) {
-          d.fallbackConfig = _config(version: 1);
-          d.fallbackConfigOwner = 'dev-user';
-        });
-        await pumpScreen(tester, height: 3400);
-        await tester.pumpAndSettle();
-        expect(repo.getConfigCalls, 0, reason: 'the cache answered');
+    testWidgets('a save on the remembered-config fallback ADVANCES the cache, so the '
+        'next fallback save does not resend the pre-save version', (tester) async {
+      await setupContainer(
+        discoveryValue: const Left(
+          ProblemError(code: 'server.down', status: 500),
+        ),
+      );
+      // The cache a previous failed discovery left behind, at the version the
+      // PATCH below is going to bump.
+      container.read(aiConfigDraftsProvider.notifier).mutate((d) {
+        d.fallbackConfig = _config(version: 1);
+        d.fallbackConfigOwner = 'dev-user';
+      });
+      await pumpScreen(tester, height: 3400);
+      await tester.pumpAndSettle();
+      expect(repo.getConfigCalls, 0, reason: 'the cache answered');
 
-        await _enterPrompt(tester, 'ai-edit-script-prompt', 'first edit');
-        await tester.tap(find.byKey(const Key('ai-config-edit-save')));
-        await tester.pumpAndSettle();
-        expect(repo.lastUpdateRequest!.version, 1);
+      await _enterPrompt(tester, 'ai-edit-script-prompt', 'first edit');
+      await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+      await tester.pumpAndSettle();
+      expect(repo.lastUpdateRequest!.version, 1);
 
-        // The cache followed the verified read-back (the fake acknowledges 2 and
-        // echoes it), so the SECOND save dispatches the version the first one
-        // created — a stale cache would send 1 again and take a guaranteed 409
-        // (`ai-config.version-mismatch`).
-        expect(
-          container.read(aiConfigDraftsProvider).fallbackConfig!.version,
-          2,
-        );
-        await _enterPrompt(tester, 'ai-edit-script-prompt', 'second edit');
-        await tester.tap(find.byKey(const Key('ai-config-edit-save')));
-        await tester.pumpAndSettle();
-        expect(repo.lastUpdateRequest!.version, 2);
-      },
-    );
+      // The cache followed the verified read-back (the fake acknowledges 2 and
+      // echoes it), so the SECOND save dispatches the version the first one
+      // created — a stale cache would send 1 again and take a guaranteed 409
+      // (`ai-config.version-mismatch`).
+      expect(container.read(aiConfigDraftsProvider).fallbackConfig!.version, 2);
+      await _enterPrompt(tester, 'ai-edit-script-prompt', 'second edit');
+      await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+      await tester.pumpAndSettle();
+      // The second save must have DISPATCHED (issue #1014 review): a save that
+      // exits early would leave `lastUpdateRequest` at the first request, and
+      // the version assertion would pass without proving anything.
+      expect(repo.updateCalls, 2);
+      expect(repo.lastUpdateRequest!.version, 2);
+    });
 
     testWidgets(
       'the STORED attestation describes the STORED account — enabling "same '
@@ -6083,10 +6116,13 @@ void main() {
       expect(sent.visionZdrAttested, isFalse);
       expect(repo.submitCalls, 0, reason: 'the typed key is never submitted');
 
-      // The draft is re-pointed at the account that IS billed, unchecked: a
-      // later save cannot quietly resurrect the old statement.
+      // The draft no longer holds the rejected `true`: it was re-pointed at the
+      // account that IS billed and then RETIRED by the read-back confirming the
+      // `false` this dispatch sent — so a later save cannot resurrect the old
+      // statement, and a server-side `true` for that account is not masked by a
+      // leftover `false` either.
       final drafts = container.read(aiConfigDraftsProvider);
-      expect(drafts.visionZdrAttested, isFalse);
+      expect(drafts.visionZdrAttested, isNull);
       expect(drafts.visionZdrCredential, 'ovhcloud|vk-remembered');
       expect(
         tester
@@ -6099,6 +6135,162 @@ void main() {
       await tester.tap(find.byKey(const Key('ai-config-edit-save')));
       await tester.pumpAndSettle();
       expect(repo.lastUpdateRequest!.visionZdrAttested, isFalse);
+    });
+
+    testWidgets(
+      'a NEWLY submitted vision key KEEPS the attestation it was given for — '
+      '`<provider>|` and `<provider>|<its vault id>` are one account',
+      (tester) async {
+        await setupContainer(
+          discoveryValue: Right([_config()]),
+          providersValue: visionProviders(),
+        );
+        await pumpScreen(tester, height: 3400);
+
+        // The ordinary order: type the key, attest it, save. The identity the
+        // draft records cannot see key material (`ovhcloud|`), and the save is
+        // the dispatch that turns that secret into its vault key id.
+        await tester.tap(find.byKey(const Key('ai-vision-provider-picker')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('ovhcloud').last);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('ai-vision-model-picker')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('qwen3-vl-8b').last);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('ai-vision-api-key-field')),
+          'sk-vision-fresh',
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const Key('ai-vision-zdr-attested-toggle')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          container.read(aiConfigDraftsProvider).visionZdrCredential,
+          'ovhcloud|',
+        );
+
+        await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+        await tester.pumpAndSettle();
+
+        final sent = repo.lastUpdateRequest!;
+        // The statement was given for the key THIS save submitted, so it travels
+        // (issue #1014 review): discarding it would silently revoke an
+        // attestation the operator just made for exactly that account.
+        expect(sent.visionZdrAttested, isTrue);
+        expect(sent.visionVaultKeyId, isNotNull);
+      },
+    );
+
+    testWidgets('attesting the REMEMBERED vision account works — the box stays checked '
+        'and the save carries it', (tester) async {
+      await setupContainer(
+        discoveryValue: Right([_config()]),
+        providersValue: visionProviders(),
+      );
+      await pumpScreen(tester, height: 3400);
+
+      // The hand-off already knows a credential for the provider the slot will
+      // name, so no key field is offered.
+      final remembered = await container
+          .read(aiImportHandoffStoreProvider)
+          .rememberVisionCredential(
+            'dev-user',
+            'ovhcloud',
+            const ProviderCredentialReference(
+              settingsId: 'settings-remembered',
+              settingsVersion: 1,
+              vaultKeyId: 'vk-remembered',
+            ),
+          );
+      expect(remembered.isRight(), isTrue);
+      container.invalidate(aiImportHandoffProvider);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('ai-vision-provider-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ovhcloud').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ai-vision-model-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('qwen3-vl-8b').last);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('ai-vision-api-key-field')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('ai-vision-zdr-attested-toggle')));
+      await tester.pumpAndSettle();
+      // The attestation is given for the account the slot ACTUALLY bills, not
+      // for the anonymous `<provider>|` of a key nobody will submit (issue
+      // #1014 review).
+      expect(
+        container.read(aiConfigDraftsProvider).visionZdrCredential,
+        'ovhcloud|vk-remembered',
+      );
+
+      await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+      await tester.pumpAndSettle();
+
+      final sent = repo.lastUpdateRequest!;
+      expect(sent.visionVaultKeyId, 'vk-remembered');
+      expect(sent.visionZdrAttested, isTrue);
+    });
+
+    testWidgets('the unresolved card is scoped to the account and backend that created '
+        'it — another identity never sees the previous handle', (tester) async {
+      await setupContainer();
+      final drafts = container.read(aiConfigDraftsProvider.notifier);
+      AiConfigUnresolved record({
+        required String accountSub,
+        required String apiBase,
+      }) => AiConfigUnresolved(
+        settingsId: 'settings-1',
+        settingsVersion: 1,
+        vaultKeyId: 'vk-1',
+        providerKey: 'openai',
+        assistantModelId: 'gpt-5.6-luna',
+        imageModelId: null,
+        scriptPrompt: '',
+        schedulePrompt: '',
+        zdrAttested: false,
+        zdrGeneration: 0,
+        error: const ProblemError(code: 'transport.connectionTimeout'),
+        accountSub: accountSub,
+        apiBase: apiBase,
+      );
+
+      // Another operator, same backend.
+      drafts.mutate(
+        (d) => d.unresolved = record(
+          accountSub: 'someone-else',
+          apiBase: devAuthConfig.apiBase,
+        ),
+      );
+      await pumpScreen(tester, height: 3400);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('ai-config-unresolved')), findsNothing);
+
+      // Same account, another BACKEND: the settings id lives on the old base.
+      drafts.mutate(
+        (d) => d.unresolved = record(
+          accountSub: 'dev-user',
+          apiBase: 'https://another-backend.example',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('ai-config-unresolved')), findsNothing);
+
+      // Back in its own scope, the handle is available again — signing back in
+      // where the ambiguous create happened must not lose it.
+      drafts.mutate(
+        (d) => d.unresolved = record(
+          accountSub: 'dev-user',
+          apiBase: devAuthConfig.apiBase,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('ai-config-unresolved')), findsOneWidget);
     });
 
     testWidgets('a vision DELETE that exhausts its retries KEEPS the unresolved card, '
@@ -6114,6 +6306,9 @@ void main() {
       repo.listResult = const Left(
         ProblemError(code: 'server.down', status: 500),
       );
+      // DISTINCT settings aggregates (issue #1014 review): with one id for both
+      // credentials, no assertion could tell which one a DELETE targeted.
+      repo.settingsIdScript = ['settings-extraction', 'settings-vision'];
       await pumpScreen(tester, height: 3400);
       await pickProviderAndModel(tester);
       await tester.tap(find.byKey(const Key('ai-vision-provider-picker')));
@@ -6136,7 +6331,9 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('ai-config-create')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('ai-config-unresolved')), findsOneWidget);
+      final recorded = container.read(aiConfigDraftsProvider).unresolved!;
+      expect(recorded.settingsId, 'settings-extraction');
+      expect(recorded.visionSettingsId, 'settings-vision');
 
       // The EXTRACTION DELETE succeeds, the page-image one exhausts its
       // bounded retries.
@@ -6149,6 +6346,8 @@ void main() {
       ];
       await tester.tap(find.byKey(const Key('ai-config-unresolved-cleanup')));
       await tester.pumpAndSettle();
+      expect(repo.destroyedIds.first, 'settings-extraction');
+      expect(repo.destroyedIds.last, 'settings-vision');
 
       // The card — and with it the action — SURVIVES the failure (issue #1014
       // review): clearing it up front left the surviving credential with no
@@ -6164,12 +6363,137 @@ void main() {
       );
 
       // The retry re-targets both credentials: the extraction one is already
-      // gone, so its DELETE answers 404 — a completed rollback, not a failure.
-      repo.destroyScript = null;
+      // gone, so its DELETE answers a REAL 404 — a completed rollback, not a
+      // failure — and only the surviving page-image credential still has to go.
+      repo.destroyedIds.clear();
+      repo.destroyScript = [
+        const Left(ProblemError(code: 'settings.not-found', status: 404)),
+        const Right(3),
+      ];
       await tester.tap(find.byKey(const Key('ai-config-unresolved-cleanup')));
       await tester.pumpAndSettle();
+      expect(repo.destroyedIds, ['settings-extraction', 'settings-vision']);
+      expect(repo.destroyCalls, kMaxRollbackAttempts + 1 + 2);
       expect(find.byKey(const Key('ai-config-unresolved')), findsNothing);
     });
+  });
+
+  // Issue #1014 review: the two recovery actions of the unresolved state must not
+  // race each other, and the vision attestation of a save must not be clobbered by
+  // the fail-closed reset of an OLDER dispatch. Both are controller-level contracts
+  // (no widget needed), so they are tested through the container directly.
+  group('unresolved recovery + vision attestation concurrency (issue #1014 review)', () {
+    AiConfigUnresolved unresolvedRecord() => AiConfigUnresolved(
+      settingsId: 'settings-1',
+      settingsVersion: 1,
+      vaultKeyId: 'vk-1',
+      providerKey: 'openai',
+      assistantModelId: 'gpt-5.6-luna',
+      imageModelId: null,
+      scriptPrompt: '',
+      schedulePrompt: '',
+      zdrAttested: false,
+      zdrGeneration: 0,
+      error: const ProblemError(code: 'transport.connectionTimeout'),
+      accountSub: 'dev-user',
+      apiBase: devAuthConfig.apiBase,
+    );
+
+    test('a Re-check is a NO-OP while a Clean up is deleting the same credentials', () async {
+      await setupContainer();
+      final drafts = container.read(aiConfigDraftsProvider.notifier);
+      drafts.mutate((d) => d.unresolved = unresolvedRecord());
+      final controller = container.read(aiConfigControllerProvider.notifier);
+      expect(container.read(aiConfigControllerProvider).unresolved, isNotNull);
+
+      // The Clean up is held in flight at its DELETE.
+      final released = Completer<void>();
+      repo.destroyGate = released.future;
+      final cleanup = controller.cleanupUnresolved();
+      // A Re-check now would re-read exactly what is being deleted — and its
+      // "unknown" answer would write the record back after the credentials are
+      // gone (issue #1014 review).
+      await controller.recheckUnresolved();
+      expect(drafts.state.unresolved, isNotNull);
+      expect(repo.listCalls, 0, reason: 'the refused Re-check reads nothing');
+
+      released.complete();
+      await cleanup;
+      expect(drafts.state.unresolved, isNull);
+    });
+
+    test(
+      'the fail-closed vision reset never overwrites a NEWER attestation the '
+      'operator made while the save was in flight',
+      () async {
+        await setupContainer(
+          discoveryValue: Right([_config()]),
+          providersValue: Right([
+            _provider('openai', LlmProvider.openai),
+            _provider('ovhcloud', LlmProvider.ovhcloud),
+          ]),
+        );
+        // A REMEMBERED credential for the provider the slot will name …
+        await container
+            .read(aiImportHandoffStoreProvider)
+            .rememberVisionCredential(
+              'dev-user',
+              'ovhcloud',
+              const ProviderCredentialReference(
+                settingsId: 'settings-remembered',
+                settingsVersion: 1,
+                vaultKeyId: 'vk-remembered',
+              ),
+            );
+        container.invalidate(aiImportHandoffProvider);
+        await container.read(aiImportHandoffProvider.future);
+        await container.read(aiProvidersProvider.future);
+        await container.read(aiConfigDiscoveryProvider.future);
+        final drafts = container.read(aiConfigDraftsProvider.notifier);
+        drafts.mutate((d) {
+          d.selectedVisionProviderKey = 'ovhcloud';
+          d.visionProviderTouched = true;
+          d.selectedVisionModelId = 'qwen3-vl-8b';
+          d.visionModelTouched = true;
+        });
+        // … while the DISPATCHED statement was given for a typed key, so the
+        // resolver has to reject it.
+        drafts.mutate((d) {
+          d.visionZdrAttested = true;
+          d.visionZdrCredential = 'ovhcloud|';
+        });
+
+        final pending = container
+            .read(aiConfigControllerProvider.notifier)
+            .edit(
+              providerKey: 'openai',
+              assistantModelId: 'gpt-5.6-luna',
+              imageModelId: null,
+              costDisplayPreference: CostDisplayPreference.token,
+              reasoningEffort: ReasoningEffortChoice.auto,
+              scriptPrompt: '',
+              schedulePrompt: '',
+              decisionProviderKey: null,
+              decisionModelId: null,
+              visionProviderKey: 'ovhcloud',
+              visionModelId: 'qwen3-vl-8b',
+              visionZdrAttested: true,
+              visionZdrAttestedCredential: 'ovhcloud|',
+            );
+        // The dispatch is suspended at the hand-off read, so this NEWER edit
+        // (same box, later generation) lands while the request is in flight.
+        drafts.mutate((d) => d.visionZdrEditGeneration++);
+        final res = await pending;
+        expect(res.isRight(), isTrue);
+        // The save still fails the statement closed for the account it bills …
+        expect(repo.lastUpdateRequest!.visionZdrAttested, isFalse);
+        expect(repo.lastUpdateRequest!.visionVaultKeyId, 'vk-remembered');
+        // … and the OPERATOR'S newer draft survives the reset.
+        final after = container.read(aiConfigDraftsProvider);
+        expect(after.visionZdrAttested, isTrue);
+        expect(after.visionZdrCredential, 'ovhcloud|');
+      },
+    );
   });
 
   group('aiConfigErrorCopy covers every ai-config.* wire code', () {
