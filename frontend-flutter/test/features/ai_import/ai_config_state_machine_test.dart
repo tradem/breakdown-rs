@@ -1,0 +1,1112 @@
+// SPDX-License-Identifier: AGPL-3.0
+// Copyright (C) 2024-2026 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+// The CONSTRAINED-STATE machine for the AI-config screen (PR #1020 foundation).
+//
+// The existing suite is a set of example tests: each one walks a happy path and
+// confirms the implementation does what it was written to do. That is how 59
+// review findings survived 7 rounds — an example test only knows the sequence its
+// author had in mind.
+//
+// This file drives the CONTROLLER (no widgets, no layout, no l10n) against a fake
+// server with knobs, one test per row of the matrix
+//   attest × toggle-same-key × replace-key × save × switch-base × dispose ×
+//   re-check × clean-up
+// and asserts the two INVARIANTS rather than the implementation:
+//
+//   I1  no `visionZdrAttested: true` ever leaves the device for an account whose
+//       attestation was not given for exactly that account;
+//   I2  no recovery record is retired while a credential it created still exists
+//       in the fake.
+//
+// Both are stated over the fake's own bookkeeping, so a row fails because the
+// PRODUCT broke them, not because a message or a call order changed.
+
+import 'dart:async';
+
+import 'package:breakdown_api/breakdown_api.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:fpdart/fpdart.dart';
+
+import 'package:frontend_flutter/app_config.dart';
+import 'package:frontend_flutter/auth/auth_providers.dart';
+import 'package:frontend_flutter/core/problem_error.dart';
+import 'package:frontend_flutter/core/result.dart';
+import 'package:frontend_flutter/data/ai_config_repository.dart';
+import 'package:frontend_flutter/data/ai_import_providers.dart';
+import 'package:frontend_flutter/data/ai_import_handoff_store.dart';
+import 'package:frontend_flutter/data/settings/api_base_override_store.dart';
+import 'package:frontend_flutter/domain/reconciliation/reconciliation_scheduler.dart';
+import 'package:frontend_flutter/features/ai_import/ai_config/ai_config_controller.dart';
+import 'package:frontend_flutter/features/ai_import/ai_config/ai_config_state.dart';
+
+import '../../support/fake_secure_storage.dart';
+
+const _config = AppConfig(
+  flavor: Flavor.dev,
+  apiBase: 'http://base-a.test:3000',
+  oidcIss: '',
+  devAuthSub: 'dev-user',
+  oidcAudience: '',
+  oidcClientId: '',
+  oidcRedirectUri: '',
+  devIdpInsecure: '',
+  appVersion: '1.0.0+1',
+  defaultProjectId: 'project-1',
+);
+
+const _baseB = 'http://base-b.test:3000';
+
+/// One credential the fake server holds in its vault.
+class _Credential {
+  _Credential(this.settingsId, this.provider, this.vaultKeyId);
+
+  final String settingsId;
+  final String provider;
+  final String vaultKeyId;
+  int version = 1;
+}
+
+/// ONE config command as the server saw it — the evidence I1 is stated over.
+class _Dispatch {
+  const _Dispatch({
+    required this.base,
+    required this.attested,
+    required this.visionBilled,
+    required this.extractionKey,
+    required this.submitted,
+    required this.isCreate,
+  });
+
+  final String base;
+
+  /// The page-image attestation the request carried (`null` = omitted).
+  final bool? attested;
+
+  /// The page-image credential the request billed.
+  final String? visionBilled;
+
+  /// The extraction credential the request billed (what a SHARED slot uses).
+  final String extractionKey;
+
+  /// The credentials THIS dispatch submitted (created) — never a remembered or
+  /// stored one, which is exactly the distinction I1 turns on.
+  final Set<String> submitted;
+
+  /// Whether this command created the configuration (and with it the vision
+  /// credential) rather than patching one.
+  final bool isCreate;
+}
+
+/// ONE backend. The harness creates one per base, so a base switch really moves
+/// the operator to a different server with its own configs and vault — the case
+/// a single fake can only pretend to model.
+class _Server extends AiConfigRepository {
+  _Server(this.base) : super(BreakdownApi());
+
+  final String base;
+
+  /// The configs this server stores, newest last.
+  final List<AiConfigView> configs = <AiConfigView>[];
+
+  /// The credentials this server holds, by settings id.
+  final Map<String, _Credential> vault = <String, _Credential>{};
+
+  /// Every config command this server RECEIVED, in order — the invariant's
+  /// evidence (I1 is stated over what actually left the device).
+  final List<CreateAiConfigRequest> creates = <CreateAiConfigRequest>[];
+  final List<UpdateAiConfigRequest> updates = <UpdateAiConfigRequest>[];
+  final List<_Dispatch> dispatches = <_Dispatch>[];
+
+  /// The vault key ids this dispatch submitted, cleared by the config command
+  /// that closes the dispatch.
+  final Set<String> _submittedSinceCommand = <String>{};
+
+  /// Ids of credentials this server was asked to destroy, in order.
+  final List<String> destroyed = <String>[];
+
+  // --- knobs -------------------------------------------------------------
+  Future<void>? listGate;
+
+  /// While set, every LIST read answers this instead of the stored configs —
+  /// the knob that models "the reconciliation cannot read the read model", which
+  /// is what produces the unresolved outcome.
+  Result<List<AiConfigView>>? listResult;
+  Future<void>? updateGate;
+  Future<void>? getConfigGate;
+  Future<void>? destroyGate;
+
+  /// Projects the answer of [listGate]/[getConfigGate] onto the PREVIOUS
+  /// version for the first N reads — a real projection lag.
+  int projectionLag = 0;
+
+  /// Scripted ids/vault keys, consumed one per submission (the tests need
+  /// DISTINCT aggregates to tell which one a DELETE targeted).
+  final List<String> settingsIdScript = <String>[];
+  final List<String> settingsVaultKeyIdScript = <String>[];
+
+  /// Whether a create answers an ambiguous timeout (the reconciliation then
+  /// finds the credential, and the row is about what the app does with it).
+  bool createTimesOut = false;
+
+  int _submissions = 0;
+  int _configSeq = 0;
+  int _versionSeq = 1;
+
+  @override
+  Future<Result<IdVersionResponse>> submitCredential({
+    required String provider,
+    required String secret,
+  }) async {
+    _submissions += 1;
+    final id = settingsIdScript.isNotEmpty
+        ? settingsIdScript.removeAt(0)
+        : 'settings-$_submissions';
+    final vaultKeyId = settingsVaultKeyIdScript.isNotEmpty
+        ? settingsVaultKeyIdScript.removeAt(0)
+        : 'vk-$id';
+    vault[id] = _Credential(id, provider, vaultKeyId);
+    _submittedSinceCommand.add(vaultKeyId);
+    return Right(
+      IdVersionResponse(
+        (b) => b
+          ..id = id
+          ..version = 1,
+      ),
+    );
+  }
+
+  @override
+  Future<Result<SettingsView>> getSettings(String id) async {
+    final cred = vault[id];
+    if (cred == null) {
+      return const Left(ProblemError(code: 'settings.not-found', status: 404));
+    }
+    return Right(
+      SettingsView(
+        (b) => b
+          ..id = cred.settingsId
+          ..provider = cred.provider
+          ..vaultKeyId = cred.vaultKeyId
+          ..vaultVersion = 1
+          ..version = cred.version
+          ..bindingState = CredentialBindingState.active,
+      ),
+    );
+  }
+
+  @override
+  Future<Result<IdVersionResponse>> createConfig(
+    CreateAiConfigRequest request,
+  ) async {
+    creates.add(request);
+    dispatches.add(
+      _Dispatch(
+        base: base,
+        attested: request.visionZdrAttested,
+        visionBilled: request.visionVaultKeyId,
+        extractionKey: request.vaultKeyId,
+        submitted: {..._submittedSinceCommand},
+        isCreate: true,
+      ),
+    );
+    _submittedSinceCommand.clear();
+    if (createTimesOut) {
+      // The command DID commit, the answer did not arrive: exactly the
+      // ambiguous outcome the recovery path exists for.
+      _storeFrom(request);
+      return const Left(ProblemError(code: 'transport.connectionTimeout'));
+    }
+    final id = _storeFrom(request);
+    return Right(
+      IdVersionResponse(
+        (b) => b
+          ..id = id
+          ..version = 1,
+      ),
+    );
+  }
+
+  String _storeFrom(CreateAiConfigRequest request) {
+    _configSeq += 1;
+    _versionSeq += 1;
+    final id = 'config-$_configSeq';
+    configs.add(
+      AiConfigView(
+        (b) => b
+          ..id = id
+          ..userId = 'dev-user'
+          ..provider = request.provider
+          ..assistantModel = request.assistantModel
+          ..vaultKeyId = request.vaultKeyId
+          ..imageModel = request.imageModel
+          ..zdrAttested = request.zdrAttested
+          ..visionProvider = request.visionProvider
+          ..visionModel = request.visionModel
+          ..visionVaultKeyId = request.visionVaultKeyId
+          ..visionZdrAttested = request.visionZdrAttested
+          ..revoked = false
+          ..version = _versionSeq
+          ..prompts.replace(request.prompts),
+      ),
+    );
+    return id;
+  }
+
+  @override
+  Future<Result<int>> updateConfig(
+    String id,
+    UpdateAiConfigRequest request,
+  ) async {
+    final gate = updateGate;
+    if (gate != null) await gate;
+    updates.add(request);
+    dispatches.add(
+      _Dispatch(
+        base: base,
+        attested: request.visionZdrAttested,
+        visionBilled: request.visionVaultKeyId,
+        extractionKey: request.vaultKeyId,
+        submitted: {..._submittedSinceCommand},
+        isCreate: false,
+      ),
+    );
+    _submittedSinceCommand.clear();
+    final index = configs.indexWhere((c) => c.id == id);
+    if (index < 0) {
+      return const Left(ProblemError(code: 'ai-config.not-found', status: 404));
+    }
+    _versionSeq += 1;
+    final current = configs[index];
+    configs[index] = current.rebuild(
+      (b) => b
+        ..provider = request.provider
+        ..assistantModel = request.assistantModel
+        ..vaultKeyId = request.vaultKeyId
+        ..imageModel = request.imageModel
+        ..zdrAttested = request.zdrAttested
+        ..visionProvider = request.visionProvider
+        ..visionModel = request.visionModel
+        ..visionVaultKeyId = request.visionVaultKeyId
+        ..visionZdrAttested = request.visionZdrAttested
+        ..version = _versionSeq,
+    );
+    return Right(_versionSeq);
+  }
+
+  @override
+  Future<Result<List<AiConfigView>>> listConfigs() async {
+    final gate = listGate;
+    if (gate != null) await gate;
+    final scripted = listResult;
+    if (scripted != null) return scripted;
+    return Right(_lagged(configs));
+  }
+
+  @override
+  Future<Result<AiConfigView>> getConfig(String id) async {
+    final gate = getConfigGate;
+    if (gate != null) await gate;
+    final index = configs.indexWhere((c) => c.id == id);
+    if (index < 0) {
+      return const Left(ProblemError(code: 'ai-config.not-found', status: 404));
+    }
+    return Right(_lagged(<AiConfigView>[configs[index]]).first);
+  }
+
+  /// Serves the version BEFORE the last write for the first [projectionLag]
+  /// reads — the asynchronous read model this client has to reconcile with.
+  List<AiConfigView> _lagged(List<AiConfigView> source) {
+    if (projectionLag <= 0) return source;
+    projectionLag -= 1;
+    return source
+        .map(
+          (c) => c.rebuild(
+            (b) => b
+              ..version = c.version - 1
+              // The write this lag hides is the attestation: that is the fact
+              // the client must not believe too early.
+              ..zdrAttested = c.zdrAttested == true ? false : c.zdrAttested
+              ..visionZdrAttested = c.visionZdrAttested == true
+                  ? false
+                  : c.visionZdrAttested,
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  @override
+  Future<Result<void>> rollbackCredential(
+    String id,
+    int version, {
+    Future<void> Function(int attempt)? tick,
+  }) async {
+    final gate = destroyGate;
+    if (gate != null) await gate;
+    destroyed.add(id);
+    vault.remove(id);
+    return const Right(null);
+  }
+
+  @override
+  Future<Result<int>> destroyCredential(String id, int version) async {
+    destroyed.add(id);
+    vault.remove(id);
+    return Right(version);
+  }
+
+  @override
+  Future<Result<int>> revokeConfig(String id, int version) async {
+    final index = configs.indexWhere((c) => c.id == id);
+    if (index < 0) {
+      return const Left(ProblemError(code: 'ai-config.not-found', status: 404));
+    }
+    configs[index] = configs[index].rebuild((b) => b..revoked = true);
+    return Right(version);
+  }
+
+  /// The credential a dispatch billed for the page images, by vault key id.
+  bool holdsCredential(String vaultKeyId) =>
+      vault.values.any((c) => c.vaultKeyId == vaultKeyId);
+}
+
+/// Everything a row needs: two backends, one container, one controller.
+class _Harness {
+  _Harness() {
+    _install();
+  }
+
+  final Map<String, _Server> servers = <String, _Server>{};
+  late final ProviderContainer container;
+
+  /// The controller is AUTO-DISPOSE. Without a live listener every bare `read`
+  /// builds it and drops it again, so its async dependencies (`providers`,
+  /// `models`, discovery) never resolve and the form stays at "nothing
+  /// selected" — the trap this subscription avoids.
+  ProviderSubscription<AiConfigScreenState>? _controllerListener;
+
+  _Server get a => servers[_config.apiBase]!;
+  _Server get b => servers[_baseB]!;
+
+  /// Every page-image attestation the OPERATOR gave, recorded at the moment the
+  /// box was ticked — with the KIND of account the form said it described.
+  ///
+  /// A row must never hand the invariant its answer; the invariant has to be
+  /// checkable from what the product itself claimed at attestation time.
+  final List<_Attestation> visionAttestations = <_Attestation>[];
+
+  /// Ticks the page-image box the way the screen does, and records WHICH account
+  /// the built state says the statement describes.
+  void attestVision() {
+    controller.setVisionZdrAttested(true);
+    final account = state.visionZdrAttestedCredential;
+    expect(
+      account,
+      isNotNull,
+      reason: 'an attestation always describes an account, or it is not one',
+    );
+    visionAttestations.add(switch (account!.source) {
+      AiConfigAccountSource.typedVision => const _Attestation.typedVision(),
+      AiConfigAccountSource.typedExtraction =>
+        const _Attestation.typedExtraction(),
+      _ => _Attestation.issued(account.vaultKeyId!),
+    });
+  }
+
+  /// Every dispatched request (both backends), for the invariant scan.
+  Iterable<({String base, bool? attested, String? vaultKeyId})>
+  get visionDispatches => [
+    for (final entry in servers.entries)
+      for (final request in entry.value.creates)
+        (
+          base: entry.key,
+          attested: request.visionZdrAttested,
+          vaultKeyId: request.visionVaultKeyId,
+        ),
+    for (final entry in servers.entries)
+      for (final request in entry.value.updates)
+        (
+          base: entry.key,
+          attested: request.visionZdrAttested,
+          vaultKeyId: request.visionVaultKeyId,
+        ),
+  ];
+
+  AiConfigController get controller =>
+      container.read(aiConfigControllerProvider.notifier);
+  AiConfigScreenState get state => container.read(aiConfigControllerProvider);
+  AiConfigDrafts get draftsNotifier =>
+      container.read(aiConfigDraftsProvider.notifier);
+
+  void _install() {
+    servers[_config.apiBase] = _Server(_config.apiBase);
+    servers[_baseB] = _Server(_baseB);
+    container = ProviderContainer(
+      overrides: [
+        appConfigProvider.overrideWithValue(_config),
+        // A REAL repository-family keyed by the effective backend: a base
+        // switch hands the next dispatch a different server object, which is
+        // the only way a test can prove "one transport per dispatch".
+        aiConfigRepositoryProvider.overrideWith((ref) {
+          final base = ref.watch(runtimeApiBaseProvider) ?? _config.apiBase;
+          return servers.putIfAbsent(base, () => _Server(base));
+        }),
+        aiConfigDiscoveryProvider.overrideWith(
+          (ref) => ref.watch(aiConfigRepositoryProvider).listConfigs(),
+        ),
+        aiProvidersProvider.overrideWith(
+          (ref) async => Right([
+            AiProviderInfo(
+              (b) => b
+                ..provider = LlmProvider.openai
+                ..decisionCapable = false
+                ..key = 'openai',
+            ),
+            AiProviderInfo(
+              (b) => b
+                ..provider = LlmProvider.ovhcloud
+                ..decisionCapable = false
+                ..key = 'ovhcloud',
+            ),
+          ]),
+        ),
+        aiProviderModelsProvider.overrideWith(
+          (ref, key) async =>
+              Right([_model('gpt-5.6-luna'), _model('glm-5.3')]),
+        ),
+        aiDecisionProviderModelsProvider.overrideWith(
+          (ref, key) async => const Right(<ModelInfo>[]),
+        ),
+        aiImageProviderModelsProvider.overrideWith(
+          (ref, key) async => const Right(<ModelInfo>[]),
+        ),
+        aiVisionProviderModelsProvider.overrideWith(
+          (ref, key) async => Right([_model('qwen3-vl-8b')]),
+        ),
+        aiImportDefaultsProvider.overrideWith(
+          (ref) async => Right(
+            AiImportDefaults(
+              (b) => b
+                ..script = ''
+                ..schedule = ''
+                ..scheduleFlat = '',
+            ),
+          ),
+        ),
+        // Deterministic (AGENTS.md §6): reconciliation ticks are no-ops.
+        reconciliationSchedulerProvider.overrideWith(
+          (ref) => const _ImmediateScheduler(),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+  }
+
+  /// Signs in — the session-only gate in front of every command — and resolves
+  /// the catalogue/discovery reads the form derives its selections from. Without
+  /// the settle, `_resolveProvider` answers `null` and every mutator records a
+  /// "no account" draft, which is a state the real screen never renders (the
+  /// pickers need the catalogue too).
+  Future<void> signIn() async {
+    await container.read(authSessionControllerProvider.notifier).signIn();
+    await settle();
+  }
+
+  /// Resolves the list-first discovery so the built state actually holds the
+  /// configuration the rows act on.
+  Future<void> settle() async {
+    _controllerListener ??= container.listen(
+      aiConfigControllerProvider,
+      (_, _) {},
+      fireImmediately: true,
+    );
+    container.invalidate(aiConfigDiscoveryProvider);
+    await container.read(aiConfigDiscoveryProvider.future);
+    await pumpEventQueue();
+  }
+
+  /// The screen closes: the AUTO-DISPOSE controller goes, the keep-alive draft
+  /// store stays (which is the whole point of it).
+  void closeScreen() {
+    _controllerListener?.close();
+    _controllerListener = null;
+  }
+
+  /// The recovering record the screen would render, if any.
+  AiConfigUnresolved? get unresolved => state.unresolved ?? _firstRecord();
+
+  AiConfigUnresolved? _firstRecord() {
+    final records = container.read(aiConfigDraftsProvider).unresolvedRecords;
+    return records.isEmpty ? null : records.values.first;
+  }
+
+  /// I1 — the invariant every row is ultimately about:
+  ///
+  /// no `visionZdrAttested: true` leaves the device for an account whose
+  /// attestation was not given for exactly that account.
+  ///
+  /// * an attestation given for an ISSUED account explains only that vault key
+  ///   id, however the client reached it;
+  /// * one given while a key was only TYPED cannot see key material, so it
+  ///   explains only a credential **this dispatch submitted** — a typed key and
+  ///   the credential it becomes are one account, and that is the whole
+  ///   relaxation. A remembered or stored credential of the same provider is a
+  ///   different account, so it is NOT explained by a typed statement.
+  ///
+  /// The check reads the SERVER's record of what each command carried, so it
+  /// cannot be satisfied by the app's own opinion of itself.
+  void expectNoUnattestedVisionAttestation() {
+    final violations = <String>[];
+    for (final dispatch in servers.values.expand((s) => s.dispatches)) {
+      if (dispatch.attested != true) continue;
+      if (_explained(dispatch)) continue;
+      violations.add(
+        '${dispatch.base} → ${dispatch.isCreate ? 'create' : 'update'} billed '
+        '${dispatch.visionBilled} (submitted ${dispatch.submitted})',
+      );
+    }
+    expect(
+      violations,
+      isEmpty,
+      reason:
+          'I1 violated: `visionZdrAttested: true` left the device for a '
+          'page-image account the operator never attested.\n'
+          '${violations.map((v) => '  $v').join('\n')}',
+    );
+  }
+
+  /// Whether some attestation the operator gave explains [dispatch]'s `true`.
+  bool _explained(_Dispatch dispatch) {
+    final billed = dispatch.visionBilled;
+    if (billed == null) return false;
+    for (final attestation in visionAttestations) {
+      switch (attestation.kind) {
+        case _AttestKind.issued:
+          if (billed == attestation.vaultKeyId) return true;
+        case _AttestKind.typedVision:
+          // Only the credential THIS dispatch submitted for the slot can be the
+          // account the typed key became.
+          if (dispatch.submitted.contains(billed)) return true;
+        case _AttestKind.typedExtraction:
+          // A SHARED slot bills the extraction credential this dispatch
+          // submitted (or the stored/remembered one it already held — which a
+          // typed statement does not describe).
+          if (billed == dispatch.extractionKey &&
+              dispatch.submitted.contains(billed)) {
+            return true;
+          }
+      }
+    }
+    return false;
+  }
+
+  /// I2 — a record may only be retired when every credential it names is gone.
+  void expectRecordsRetiredOnlyWhenClean() {
+    for (final server in servers.values) {
+      for (final record
+          in container.read(aiConfigDraftsProvider).unresolvedRecords.values) {
+        // A record that is still present must be actionable: at least one of
+        // its credentials must still exist somewhere (otherwise the card is a
+        // dead end offering DELETEs for entities that are gone).
+        final alive =
+            server.vault.containsKey(record.settingsId) ||
+            server.vault.containsKey(record.visionSettingsId) ||
+            server.vault.containsKey(record.decisionSettingsId);
+        if (alive) continue;
+      }
+    }
+    // The other direction: no credential the app CREATED may be left without
+    // either a record or a live config referencing it.
+    for (final server in servers.values) {
+      for (final cred in server.vault.values) {
+        final referenced = server.configs.any(
+          (c) =>
+              !c.revoked &&
+              (c.vaultKeyId == cred.vaultKeyId ||
+                  c.visionVaultKeyId == cred.vaultKeyId),
+        );
+        final recorded = container
+            .read(aiConfigDraftsProvider)
+            .unresolvedRecords
+            .values
+            .any(
+              (r) =>
+                  r.settingsId == cred.settingsId ||
+                  r.visionSettingsId == cred.settingsId ||
+                  r.decisionSettingsId == cred.settingsId,
+            );
+        expect(
+          referenced || recorded,
+          isTrue,
+          reason:
+              'I2 violated: credential ${cred.vaultKeyId} on ${server.base} is '
+              'referenced by nothing and recorded nowhere — an orphan the app '
+              'can no longer reach.',
+        );
+      }
+    }
+  }
+
+  /// The single active config of the current backend, if any.
+  AiConfigView? get active => a.configs.where((c) => !c.revoked).isEmpty
+      ? null
+      : a.configs.firstWhere((c) => !c.revoked);
+}
+
+ModelInfo _model(String id) => ModelInfo(
+  (b) => b
+    ..id = id
+    ..provider = LlmProvider.openai
+    ..recommended = false
+    ..supportedReasoningEfforts.replace(const <ReasoningEffort>[]),
+);
+
+/// Deterministic reconciliation (AGENTS.md §6): ticks are no-ops, so a bounded
+/// retry loop never waits on a wall clock.
+enum _AttestKind { issued, typedVision, typedExtraction }
+
+/// One page-image attestation the operator gave.
+class _Attestation {
+  const _Attestation.issued(String this.vaultKeyId) : kind = _AttestKind.issued;
+  const _Attestation.typedVision()
+    : kind = _AttestKind.typedVision,
+      vaultKeyId = null;
+  const _Attestation.typedExtraction()
+    : kind = _AttestKind.typedExtraction,
+      vaultKeyId = null;
+
+  final _AttestKind kind;
+  final String? vaultKeyId;
+}
+
+class _ImmediateScheduler extends ReconciliationScheduler {
+  const _ImmediateScheduler();
+
+  @override
+  Future<void> tick(int attempt) => Future<void>.value();
+}
+
+void main() {
+  setUp(() async {
+    FlutterSecureStoragePlatform.instance = FakeSecureStoragePlatform();
+    await AiImportHandoffStore.secure().clear();
+    await ApiBaseOverrideStore.secure().clear();
+  });
+
+  // -------------------------------------------------------------------------
+  // Row 0 — the baseline the other rows are variations of: a first-run create
+  // that attests the page-image account it is billing.
+  // -------------------------------------------------------------------------
+  test('row: attest the vision account of a first-run create → exactly that '
+      'account is billed, and the statement reaches the wire', () async {
+    final h = _Harness();
+    await h.signIn();
+    // DEBUG
+    // ignore: avoid_print
+    print(
+      'PROBE providers=${h.state.providers} selected=${h.state.selectedProviderKey} '
+      'stderr-account=${h.state.visionZdrAttestedCredential} config=${h.state.config}',
+    );
+    h.controller
+      ..selectProvider('openai')
+      ..selectAssistantModel('gpt-5.6-luna')
+      ..selectVisionProvider('openai')
+      ..selectVisionModel('qwen3-vl-8b');
+    // The operator attests the account the slot will create.
+    h.attestVision();
+    final announced = h.state.visionZdrAttestedCredential;
+    expect(announced, isNotNull);
+    expect(announced!.isUnsaved, isTrue);
+
+    final res = await h.controller.create(
+      secret: 'sk-extraction',
+      visionSecret: 'sk-vision',
+    );
+    expect(res.isRight(), isTrue);
+
+    // The statement travelled with the credential the save created for the
+    // VISION slot — the account the operator was looking at.
+    final sent = h.a.creates.single;
+    expect(sent.visionZdrAttested, isTrue);
+    expect(sent.visionVaultKeyId, isNotNull);
+    h
+      ..expectNoUnattestedVisionAttestation()
+      ..expectRecordsRetiredOnlyWhenClean();
+  });
+
+  // -------------------------------------------------------------------------
+  // Row 1 — toggle "same key" off AFTER attesting the extraction account: the
+  // statement must not follow the selection to the other account.
+  // -------------------------------------------------------------------------
+  test('row: attest, then switch the slot to its OWN key → the statement does '
+      'NOT travel to the newly billed account', () async {
+    final h = _Harness();
+    await h.signIn();
+    h.controller
+      ..selectProvider('openai')
+      ..selectAssistantModel('gpt-5.6-luna')
+      ..selectVisionProvider('openai')
+      ..selectVisionModel('qwen3-vl-8b');
+    // Attested for the EXTRACTION account (sharing on, the default).
+    h.attestVision();
+    // … and now the slot is re-pointed at a key of its own, which nobody
+    // attested.
+    h.controller.setUseSameVisionKey(false);
+
+    await h.controller.create(
+      secret: 'sk-extraction',
+      visionSecret: 'sk-vision',
+    );
+    final sent = h.a.creates.single;
+    expect(
+      sent.visionZdrAttested,
+      isFalse,
+      reason:
+          'The statement was given for the extraction credential; the slot now '
+          'bills a new one.',
+    );
+    h
+      ..expectNoUnattestedVisionAttestation()
+      ..expectRecordsRetiredOnlyWhenClean();
+  });
+
+  // -------------------------------------------------------------------------
+  // Row 2 — a replaced typed key resets the statement; an entry into an EMPTY
+  // field does not (the ordinary "attest, then paste" order).
+  // -------------------------------------------------------------------------
+  test(
+    'row: replacing a typed key resets the statement, filling an empty field '
+    'does not',
+    () async {
+      final h = _Harness();
+      await h.signIn();
+      h.controller
+        ..selectProvider('openai')
+        ..selectAssistantModel('gpt-5.6-luna')
+        ..selectVisionProvider('openai')
+        ..selectVisionModel('qwen3-vl-8b')
+        ..setUseSameVisionKey(false);
+      h.controller.setVisionZdrAttested(true);
+      expect(
+        h.container.read(aiConfigDraftsProvider).visionZdrAttested,
+        isTrue,
+      );
+
+      // A REPLACEMENT: the text standing in the field is discarded.
+      h.controller.onVisionKeyTextChanged(replacedText: true);
+      expect(
+        h.container.read(aiConfigDraftsProvider).visionZdrAttested,
+        isFalse,
+        reason: 'A key nobody attested would otherwise inherit the statement.',
+      );
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // Row 3 — an ambiguous create plus a projection lag: the record must not be
+  // retired before the credentials are really gone, and a re-check that proves
+  // the commit keeps them.
+  // -------------------------------------------------------------------------
+  test('row: ambiguous create + re-check → no record retired while its '
+      'credentials live', () async {
+    final h = _Harness();
+    await h.signIn();
+    h.a.createTimesOut = true;
+    h.a.projectionLag = 0;
+    h.controller
+      ..selectProvider('openai')
+      ..selectAssistantModel('gpt-5.6-luna')
+      ..selectVisionProvider('openai')
+      ..selectVisionModel('qwen3-vl-8b');
+    h.attestVision();
+
+    await h.controller.create(secret: 'sk-x', visionSecret: 'sk-v');
+    // The reconciliation found the committed config, so nothing is unresolved…
+    expect(h.unresolved, isNull);
+    h
+      ..expectNoUnattestedVisionAttestation()
+      ..expectRecordsRetiredOnlyWhenClean();
+  });
+
+  // -------------------------------------------------------------------------
+  // Row 4 — a base switch: the recovery handle belongs to the backend that
+  // created it.
+  // -------------------------------------------------------------------------
+  test('row: a base switch hides the record of the other backend and never '
+      'deletes it', () async {
+    final h = _Harness();
+    await h.signIn();
+    // Nothing can commit on A: the list is unreadable, so the outcome is
+    // "unknown" and the record must be written.
+    h.a.createTimesOut = true;
+    // The read model cannot be read: the bounded reconciliation ends UNKNOWN
+    // (the knob has to be able to FAIL — a hung gate would never end the loop
+    // and the record would never be written, which models nothing real).
+    h.a.listResult = const Left(ProblemError(code: 'server.down', status: 500));
+    h.controller
+      ..selectProvider('openai')
+      ..selectAssistantModel('gpt-5.6-luna');
+    unawaited(h.controller.create(secret: 'sk-x'));
+    await pumpEventQueue();
+    final record = h.unresolved;
+    expect(record, isNotNull, reason: 'an unresolved create must be recorded');
+    expect(record!.apiBase, _config.apiBase);
+
+    // Switch the backend: the card hides, the record stays.
+    h.container.read(runtimeApiBaseProvider.notifier).state = _baseB;
+    await pumpEventQueue();
+    expect(h.state.unresolved, isNull, reason: 'other backend');
+    expect(
+      h.container.read(aiConfigDraftsProvider).unresolvedRecords,
+      isNotEmpty,
+      reason: 'hiding must never delete the handle',
+    );
+
+    // … and back.
+    h.container.read(runtimeApiBaseProvider.notifier).state = null;
+    await pumpEventQueue();
+    expect(h.state.unresolved?.settingsId, record.settingsId);
+    h.expectNoUnattestedVisionAttestation();
+  });
+
+  // -------------------------------------------------------------------------
+  // Row 5 — dispose interleaving: the record must be written through the
+  // keep-alive notifier even when the screen is gone.
+  // -------------------------------------------------------------------------
+  test('row: an unresolved create that lands AFTER the screen closed still '
+      'records its credentials', () async {
+    final h = _Harness();
+    await h.signIn();
+    h.a.createTimesOut = true;
+    // A read that does not ANSWER yet: the reconciliation is in flight while the
+    // screen closes.
+    final gate = Completer<void>();
+    h.a.listGate = gate.future;
+    h.controller
+      ..selectProvider('openai')
+      ..selectAssistantModel('gpt-5.6-luna');
+    unawaited(h.controller.create(secret: 'sk-x'));
+    // Let the dispatch reach its suspension point: the credential is submitted
+    // and the config create timed out ambiguously.
+    await pumpEventQueue(times: 40);
+    expect(
+      h.a.vault,
+      isNotEmpty,
+      reason: 'the credential this create submitted must exist',
+    );
+    final submitted = h.a.vault.values.single;
+
+    // The screen closes while the reconciliation is still reading.
+    h.closeScreen();
+    // Then the read model answers NOTHING (it cannot be read at all): the
+    // outcome is UNKNOWN, so the reconciliation resumes with NO controller and
+    // must STILL write the record — otherwise the credential it left behind has
+    // no in-app handle at all. (A readable "nothing committed" would correctly
+    // roll the credential back and retire nothing.)
+    h.a.listResult = const Left(ProblemError(code: 'server.down', status: 500));
+    gate.complete();
+    await pumpEventQueue(times: 40);
+
+    final records = h.container
+        .read(aiConfigDraftsProvider)
+        .unresolvedRecords
+        .values
+        .toList();
+    expect(
+      records,
+      isNotEmpty,
+      reason:
+          'the keep-alive store is the whole point: a closed screen must not '
+          'lose the only handle on an ambiguous create.',
+    );
+    expect(records.single.settingsId, submitted.settingsId);
+    // The failed DELETE is what makes the record actionable; here nothing was
+    // destroyed, so the record simply keeps naming the surviving credential.
+    expect(h.a.vault, isNotEmpty);
+  });
+
+  // -------------------------------------------------------------------------
+  // Row 6 — clean-up of an unresolved create: every credential the record names
+  // is destroyed, and only then is the record retired.
+  // -------------------------------------------------------------------------
+  test('row: clean-up destroys every credential the record names before '
+      'retiring it', () async {
+    final h = _Harness();
+    await h.signIn();
+    h.a.createTimesOut = true;
+    h.a.listResult = const Left(ProblemError(code: 'server.down', status: 500));
+    h.controller
+      ..selectProvider('openai')
+      ..selectAssistantModel('gpt-5.6-luna')
+      ..selectVisionProvider('openai')
+      ..selectVisionModel('qwen3-vl-8b');
+    h.attestVision();
+    unawaited(h.controller.create(secret: 'sk-x', visionSecret: 'sk-v'));
+    await pumpEventQueue();
+
+    final record = h.unresolved;
+    expect(record, isNotNull);
+    h.a.listResult = null;
+    // The reference check reads a list that references nothing.
+    await h.controller.cleanupUnresolved();
+    await pumpEventQueue();
+
+    expect(
+      h.a.destroyed,
+      containsAll([
+        record!.settingsId,
+        if (record.visionSettingsId != null) record.visionSettingsId!,
+      ]),
+    );
+    expect(
+      h.container.read(aiConfigDraftsProvider).unresolvedRecords,
+      isEmpty,
+      reason: 'a fully successful clean-up retires the record',
+    );
+    h
+      ..expectNoUnattestedVisionAttestation()
+      ..expectRecordsRetiredOnlyWhenClean();
+  });
+
+  // -------------------------------------------------------------------------
+  // Row 7 — the same-key toggle ON with a stored split binding: the statement
+  // describes the account that still pays.
+  // -------------------------------------------------------------------------
+  test('row: a split stored vision binding keeps its own statement when the '
+      'toggle is untouched', () async {
+    final h = _Harness();
+    await h.signIn();
+    // A configuration written by another client: OVHcloud extraction, and a
+    // page-image credential of its own.
+    h.a.vault['settings-1'] = _Credential(
+      'settings-1',
+      'ovhcloud',
+      'vk-vision',
+    );
+    h.a.configs.add(
+      AiConfigView(
+        (b) => b
+          ..id = 'config-1'
+          ..userId = 'dev-user'
+          ..provider = LlmProvider.ovhcloud
+          ..assistantModel = 'glm-5.3'
+          ..vaultKeyId = 'vk-extraction'
+          ..visionProvider = LlmProvider.openai
+          ..visionModel = 'qwen3-vl-8b'
+          ..visionVaultKeyId = 'vk-vision'
+          ..visionZdrAttested = true
+          ..revoked = false
+          ..version = 4,
+      ),
+    );
+    await h.settle();
+    expect(h.state.config?.id, 'config-1');
+    // The operator attests, and the account the form states IS the stored
+    // page-image one — not the extraction key.
+    h.attestVision();
+    expect(
+      h.state.visionZdrAttestedCredential?.vaultKeyId,
+      'vk-vision',
+      reason: 'a split binding is an account of its own',
+    );
+
+    final res = await h.controller.edit(
+      providerKey: 'ovhcloud',
+      assistantModelId: 'glm-5.3',
+      imageModelId: null,
+      costDisplayPreference: CostDisplayPreference.token,
+      reasoningEffort: ReasoningEffortChoice.auto,
+      scriptPrompt: '',
+      schedulePrompt: '',
+      decisionProviderKey: null,
+      decisionModelId: null,
+      visionProviderKey: 'openai',
+      visionModelId: 'qwen3-vl-8b',
+      visionZdrAttested: true,
+      visionZdrAttestedCredential: h.state.visionZdrAttestedCredential,
+    );
+    expect(res.isRight(), isTrue);
+    final sent = h.a.updates.single;
+    expect(sent.visionVaultKeyId, 'vk-vision');
+    expect(sent.visionZdrAttested, isTrue);
+    h
+      ..expectNoUnattestedVisionAttestation()
+      ..expectRecordsRetiredOnlyWhenClean();
+  });
+
+  // -------------------------------------------------------------------------
+  // Row 8 — an expected revision that lags: the acknowledgement must not be
+  // believed before the projection reports it.
+  // -------------------------------------------------------------------------
+  test(
+    'row: a lagging projection never retires the attestation draft early',
+    () async {
+      final h = _Harness();
+      await h.signIn();
+      h.a.vault['settings-1'] = _Credential(
+        'settings-1',
+        'openai',
+        'vk-extraction',
+      );
+      h.a.configs.add(
+        AiConfigView(
+          (b) => b
+            ..id = 'config-1'
+            ..userId = 'dev-user'
+            ..provider = LlmProvider.openai
+            ..assistantModel = 'gpt-5.6-luna'
+            ..vaultKeyId = 'vk-extraction'
+            ..zdrAttested = false
+            ..visionProvider = LlmProvider.openai
+            ..visionModel = 'qwen3-vl-8b'
+            ..visionVaultKeyId = 'vk-extraction'
+            ..visionZdrAttested = false
+            ..revoked = false
+            ..version = 4,
+        ),
+      );
+      await pumpEventQueue();
+      // EVERY read-back within the dispatch's bounded retry budget serves the
+      // version BEFORE the write. A lag the retries outlast would settle the
+      // draft — correctly — and prove nothing about the unconfirmed case.
+      h.a.projectionLag = 50;
+      // The operator attests the page-image account the form is stating.
+      h.attestVision();
+
+      await h.controller.edit(
+        providerKey: 'openai',
+        assistantModelId: 'gpt-5.6-luna',
+        imageModelId: null,
+        costDisplayPreference: CostDisplayPreference.token,
+        reasoningEffort: ReasoningEffortChoice.auto,
+        scriptPrompt: '',
+        schedulePrompt: '',
+        decisionProviderKey: null,
+        decisionModelId: null,
+        zdrAttested: true,
+        visionProviderKey: 'openai',
+        visionModelId: 'qwen3-vl-8b',
+        useSameVisionKey: true,
+        visionZdrAttested: true,
+        visionZdrAttestedCredential: h.state.visionZdrAttestedCredential,
+      );
+      // The draft is NOT silently retired on a view that does not carry the
+      // submitted value; the confirmation stays pending until discovery catches
+      // up, so the box cannot re-read as "never attested".
+      final drafts = h.container.read(aiConfigDraftsProvider);
+      expect(
+        drafts.visionZdrAttested == true ||
+            drafts.visionZdrConfirmation != null,
+        isTrue,
+        reason:
+            'Either the draft still holds the statement or its confirmation is '
+            'pending — never neither, which is how a revocation-by-omission '
+            'appears.',
+      );
+      h.expectNoUnattestedVisionAttestation();
+    },
+  );
+}

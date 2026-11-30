@@ -2630,12 +2630,22 @@ class AiConfigController extends _$AiConfigController {
       stored.version >= version &&
       stored.zdrAttested == submitted;
 
-  Future<void> _rememberConfigId(String configId) async {
-    final session = await ref.read(authSessionControllerProvider.future);
-    final sub = session?.sub ?? '';
-    final res = await ref
-        .read(aiImportHandoffStoreProvider)
-        .saveConfigId(sub, configId);
+  /// [store] / [accountSub] are the CAPTURED seam of a dispatch (issue #1014
+  /// review): a reconciliation can resume after this auto-dispose controller is
+  /// gone, and `ref.read` there throws. The dispatch already knows the account —
+  /// it captured it at the POST — and the store is a plain object.
+  Future<void> _rememberConfigId(
+    String configId, {
+    AiImportHandoffStore? store,
+    String? accountSub,
+  }) async {
+    final sub =
+        accountSub ??
+        (await ref.read(authSessionControllerProvider.future))?.sub ??
+        '';
+    final AiImportHandoffStore handoff =
+        store ?? ref.read(aiImportHandoffStoreProvider);
+    final res = await handoff.saveConfigId(sub, configId);
     // A hand-off write failure must not fail the create (the list route is
     // authoritative); it surfaces only if the fallback path is ever hit.
     res.getLeft().toNullable();
@@ -2735,13 +2745,19 @@ class AiConfigController extends _$AiConfigController {
 
   Future<void> _rememberCredential(
     String providerKey,
-    ProviderCredentialReference credential,
-  ) async {
-    final session = await ref.read(authSessionControllerProvider.future);
-    final sub = session?.sub ?? '';
-    final res = await ref
-        .read(aiImportHandoffStoreProvider)
-        .rememberCredential(sub, providerKey, credential);
+    ProviderCredentialReference credential, {
+
+    /// The captured dispatch seam; see [_rememberConfigId].
+    AiImportHandoffStore? store,
+    String? accountSub,
+  }) async {
+    final sub =
+        accountSub ??
+        (await ref.read(authSessionControllerProvider.future))?.sub ??
+        '';
+    final AiImportHandoffStore handoff =
+        store ?? ref.read(aiImportHandoffStoreProvider);
+    final res = await handoff.rememberCredential(sub, providerKey, credential);
     // Credential retention is deliberately best effort: a storage failure must
     // not turn a committed config update into a failed command. The secret is
     // never stored here; only opaque references are.
@@ -2827,6 +2843,22 @@ class AiConfigController extends _$AiConfigController {
     final scheduler = dispatch.scheduler;
     final repo = dispatch.repo;
     final drafts = _draftsNotifier;
+    // The hand-off store and the account are captured with the dispatch: the
+    // retentions below run after the reconciliation's awaits, where `ref` may be
+    // gone (issue #1014 review).
+    final handoffStore = ref.read(aiImportHandoffStoreProvider);
+    final handoffSub = dispatch.scopeAccount;
+
+    /// Retains a credential reference through the captured seam, never `ref`.
+    Future<void> rememberCredential(
+      String providerKey,
+      ProviderCredentialReference credential,
+    ) => _rememberCredential(
+      providerKey,
+      credential,
+      store: handoffStore,
+      accountSub: handoffSub,
+    );
     // The page-image credential account a surviving draft is bound to (issue
     // #1014 review). The record carries the provider ENUM since the refactor, so
     // a re-check reconstructs the same account the create recorded.
@@ -2849,10 +2881,14 @@ class AiConfigController extends _$AiConfigController {
     switch (outcome) {
       case ConfigCommitted(:final view):
         // Committed — keep the credential, continue to the config screen.
-        await _rememberConfigId(view.id);
+        await _rememberConfigId(
+          view.id,
+          store: handoffStore,
+          accountSub: dispatch.scopeAccount,
+        );
         final providerKey = snapshot.selectedProviderKey;
         if (providerKey != null) {
-          await _rememberCredential(
+          await rememberCredential(
             providerKey,
             ProviderCredentialReference(
               settingsId: credential.settingsId,
@@ -2863,7 +2899,7 @@ class AiConfigController extends _$AiConfigController {
         }
         if (dispatch.decisionProviderKey != null &&
             dispatch.decisionCredential != null) {
-          await _rememberCredential(
+          await rememberCredential(
             decisionCredentialKey(dispatch.decisionProviderKey!),
             ProviderCredentialReference(
               settingsId: dispatch.decisionCredential!.settingsId,
@@ -2874,7 +2910,7 @@ class AiConfigController extends _$AiConfigController {
         }
         if (dispatch.visionProviderKey != null &&
             dispatch.visionCredential != null) {
-          await _rememberCredential(
+          await rememberCredential(
             visionCredentialKey(dispatch.visionProviderKey!),
             ProviderCredentialReference(
               settingsId: dispatch.visionCredential!.settingsId,
@@ -2921,6 +2957,7 @@ class AiConfigController extends _$AiConfigController {
           credential,
           accountSub: dispatch.scopeAccount,
           apiBase: dispatch.scopeBase,
+          notifier: drafts,
         );
         if (ref.mounted) {
           ref.invalidate(aiConfigDiscoveryProvider);
@@ -2969,6 +3006,7 @@ class AiConfigController extends _$AiConfigController {
             credential,
             accountSub: dispatch.scopeAccount,
             apiBase: dispatch.scopeBase,
+            notifier: drafts,
           );
           return;
         }
@@ -3086,7 +3124,7 @@ class AiConfigController extends _$AiConfigController {
         if (ref.mounted) {
           if (dispatch.decisionProviderKey != null &&
               dispatch.decisionCredential != null) {
-            await _rememberCredential(
+            await rememberCredential(
               decisionCredentialKey(dispatch.decisionProviderKey!),
               ProviderCredentialReference(
                 settingsId: dispatch.decisionCredential!.settingsId,
@@ -3102,7 +3140,7 @@ class AiConfigController extends _$AiConfigController {
           // cannot run.
           if (dispatch.visionProviderKey != null &&
               dispatch.visionCredential != null) {
-            await _rememberCredential(
+            await rememberCredential(
               visionCredentialKey(dispatch.visionProviderKey!),
               ProviderCredentialReference(
                 settingsId: dispatch.visionCredential!.settingsId,
@@ -3132,8 +3170,13 @@ class AiConfigController extends _$AiConfigController {
     CredentialHandoff credential, {
     required String accountSub,
     required String apiBase,
+
+    /// The notifier captured by the reconciliation BEFORE its awaits. Reading it
+    /// through `ref` here threw on a disposed controller — the row
+    /// "an unresolved create that lands AFTER the screen closed" found it.
+    AiConfigDrafts? notifier,
   }) {
-    final drafts = _draftsNotifier;
+    final drafts = notifier ?? _draftsNotifier;
     final current = unresolvedRecordFor(
       drafts.state.unresolvedRecords,
       accountSub: accountSub,
