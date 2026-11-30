@@ -29,6 +29,8 @@ import 'package:frontend_flutter/data/cache/seasons_cache_providers.dart';
 import 'package:frontend_flutter/data/settings/api_base_override_store.dart';
 import 'package:frontend_flutter/features/auth/login_screen.dart';
 import 'package:frontend_flutter/features/auth/sign_out.dart';
+import 'package:frontend_flutter/features/ai_import/ai_config/ai_config_controller.dart';
+import 'package:frontend_flutter/features/ai_import/ai_config/ai_config_state.dart';
 import 'package:frontend_flutter/features/ai_import/import_jobs/jobs_controller.dart';
 import 'package:frontend_flutter/features/ai_import/import_jobs/post_import_report.dart';
 import 'package:frontend_flutter/features/outfits/outfits_controller.dart';
@@ -199,6 +201,56 @@ void main() {
       expect(container.read(aiImportJobsPrevRowsProvider), isEmpty);
       expect(container.read(aiImportJobsView).rows, isEmpty);
     });
+
+    test(
+      'the AI-config drafts do not survive sign-out (issue #1014 review): the '
+      'remembered-config cache is identity-scoped, the ambiguous-create handle '
+      'is not',
+      () async {
+        setupContainer();
+        expect(await session(), isNotNull);
+        final drafts = container.read(aiConfigDraftsProvider.notifier);
+        drafts.mutate((d) {
+          d.fallbackConfig = AiConfigView(
+            (b) => b
+              ..id = 'config-1'
+              ..userId = 'user-1'
+              ..provider = LlmProvider.openai
+              ..assistantModel = 'gpt-5.6-luna'
+              ..vaultKeyId = 'vk-1'
+              ..revoked = false
+              ..version = 3,
+          );
+          d.fallbackConfigOwner = 'user-1';
+          d.scriptPrompt = 'prompt of the previous identity';
+          d.unresolved = const AiConfigUnresolved(
+            settingsId: 'settings-1',
+            settingsVersion: 1,
+            vaultKeyId: 'vk-1',
+            providerKey: 'openai',
+            assistantModelId: 'gpt-5.6-luna',
+            imageModelId: null,
+            scriptPrompt: '',
+            schedulePrompt: '',
+            zdrAttested: false,
+            zdrGeneration: 0,
+            error: ProblemError(code: 'transport.connectionTimeout'),
+          );
+        });
+
+        await container.read(sessionResetProvider.notifier).signOut();
+
+        final after = container.read(aiConfigDraftsProvider);
+        // The cache belongs to the account that read it: a resolved denial for
+        // the NEXT session must not be talked over by this form.
+        expect(after.fallbackConfig, isNull);
+        expect(after.fallbackConfigOwner, isNull);
+        expect(after.scriptPrompt, isEmpty);
+        // The ambiguous create is NOT a draft: its handle is the only in-app
+        // way to re-check or clean up the credential it left behind.
+        expect(after.unresolved, isNotNull);
+      },
+    );
 
     test(
       'the AI-apply report does not survive sign-out (issue #759): the '

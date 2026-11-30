@@ -346,6 +346,59 @@ bool storedDecisionUsesSameKey(AiConfigView? config) =>
     config.decisionVaultKeyId == null ||
     config.decisionVaultKeyId == config.vaultKeyId;
 
+/// Whether the STORED vision key is an account of its OWN for the CURRENT
+/// extraction selection — i.e. the vision slot would bill that stored
+/// credential, not the extraction key the form now selects (issue #1014
+/// review).
+///
+/// A SPLIT binding (`visionVaultKeyId != vaultKeyId`) always is. A SHARED
+/// binding becomes one as soon as the extraction selection no longer names the
+/// STORED extraction provider: a shared key cannot follow a provider change
+/// (the backend refuses a foreign provider's key with
+/// `ai-config.vision-vault-key-mismatch`), so from then on that credential is
+/// the vision slot's alone — and reusing it is what keeps page-image billing on
+/// the account the operator configured, instead of silently moving it to a
+/// remembered key (or demanding a new one).
+///
+/// ONE predicate, three callers, on purpose (issue #1014 review): the save
+/// resolver decides with it whether the stored key is resent, `build` derives
+/// the vision attestation's account from it, and the screen decides with it
+/// whether the vision key field has anything to collect. Duplicating the rule
+/// made the screen offer a key field whose content the resolver then ignored.
+bool storedVisionKeyIsOwnAccount({
+  required AiConfigView? config,
+  required String? visionProviderKey,
+  required String? extractionProviderKey,
+}) {
+  if (config == null) return false;
+  if (config.visionProvider?.name != visionProviderKey) return false;
+  final visionVaultKeyId = config.visionVaultKeyId;
+  if (visionVaultKeyId == null) return false;
+  return visionVaultKeyId != config.vaultKeyId ||
+      config.provider.name != extractionProviderKey;
+}
+
+/// The credential identity (`<provider>|<vault_key_id>`) the STORED page-image
+/// attestation describes — derived from the STORED binding ALONE (issue #1014
+/// review).
+///
+/// A ZDR attestation describes one provider ACCOUNT, so which account it
+/// describes cannot depend on what the form currently selects: a `true`
+/// attested for a split OVHcloud key K2 must never be read as describing the
+/// OpenAI extraction key K1 just because the operator enabled "same key" for
+/// the vision slot. `null` when the configuration has no vision account at all,
+/// and the extraction identity when the slot shares it (a shared binding is
+/// only legal within one provider).
+String? storedVisionCredentialIdentityOf(AiConfigView? config) {
+  final visionProvider = config?.visionProvider;
+  if (config == null || visionProvider == null) return null;
+  final visionVaultKeyId = config.visionVaultKeyId;
+  if (visionVaultKeyId == null || visionVaultKeyId == config.vaultKeyId) {
+    return '${config.provider.name}|${config.vaultKeyId}';
+  }
+  return '${visionProvider.name}|$visionVaultKeyId';
+}
+
 /// Whether the STORED config's VISION binding is the same-key form (issue
 /// #1014): no vision key of its own, or the stored vision key IS the stored
 /// extraction key.

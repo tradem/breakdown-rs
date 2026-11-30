@@ -388,7 +388,7 @@ work nobody intended.
 
 | Element | M3 component | Semantics | Copy key |
 |---|---|---|---|
-| No vision model configured | **Not on this surface any more** (issue #1014 review). The disclosure lives on the SUBMIT screen, which holds the picked file and can therefore tell a PDF schedule (rendered page-by-page) from a CSV one (sent as text). `AiImportPreviewResponse` exposes `document_kind` only and the job row carries no source, so a preview-side card would either false-claim pages for a CSV import or stay silent for a PDF one — `AiVisionModelWarning` renders only with a KNOWN PDF source and is silent here | `aiPreviewVisionModelWarningTitle`, `aiPreviewVisionModelWarningBody`, `aiPreviewVisionModelWarningAction` (rendered by `ai-import-submit.md`) |
+| No vision model configured | — (no card on this surface: the disclosure lives on the SUBMIT screen, issue #1014 review) | Not on this surface anymore. The SUBMIT screen holds the picked file and can therefore tell a PDF schedule (rendered page-by-page) from a CSV one (sent as text). `AiImportPreviewResponse` exposes `document_kind` only and the job row carries no source, so a preview-side card would either false-claim pages for a CSV import or stay silent for a PDF one — `AiVisionModelWarning` renders only with a KNOWN PDF source and is silent here | `aiPreviewVisionModelWarningTitle`, `aiPreviewVisionModelWarningBody`, `aiPreviewVisionModelWarningAction` (rendered by `ai-import-submit.md`) |
 
 Same resolution seam as the Decision Model disclosure (`configuredAiNamingProvider`):
 the caller's newest non-revoked configuration, i.e. the one the import handler

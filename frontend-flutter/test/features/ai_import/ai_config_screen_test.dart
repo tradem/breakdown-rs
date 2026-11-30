@@ -332,6 +332,36 @@ class FakeAiConfigRepository extends AiConfigRepository {
   AiConfigView storedViewFor(String id) {
     final update = lastUpdateRequest;
     final create = lastCreateRequest;
+    // The LATER write is the source as a WHOLE for the SLOT fields (issue #1014
+    // review): a per-field `??` fallback reads an explicit PATCH `null` — a
+    // cleared vision slot — as "no PATCH happened" and answers with the CREATE's
+    // value, so a test that clears a slot could never exercise the clear. A
+    // create-only read-back still echoes the create request.
+    final LlmProvider? decisionProvider = update != null
+        ? update.decisionProvider
+        : create?.decisionProvider;
+    final String? decisionModel = update != null
+        ? update.decisionModel
+        : create?.decisionModel;
+    final String? decisionVaultKeyId = update != null
+        ? update.decisionVaultKeyId
+        : create?.decisionVaultKeyId;
+    final LlmProvider? visionProvider = update != null
+        ? update.visionProvider
+        : create?.visionProvider;
+    final String? visionModel = update != null
+        ? update.visionModel
+        : create?.visionModel;
+    final String? visionVaultKeyId = update != null
+        ? update.visionVaultKeyId
+        : create?.visionVaultKeyId;
+    final bool visionZdrAttested =
+        (update != null
+            ? update.visionZdrAttested
+            : create?.visionZdrAttested) ??
+        false;
+    final bool zdrAttested =
+        (update != null ? update.zdrAttested : create?.zdrAttested) ?? false;
     return AiConfigView(
       (b) => b
         ..id = id
@@ -345,22 +375,19 @@ class FakeAiConfigRepository extends AiConfigRepository {
         // version and echoes another cannot exercise the confirmation logic
         // that compares them (issue #968 review).
         ..version = lastAcknowledgedVersion ?? 2
-        ..decisionProvider =
-            update?.decisionProvider ?? create?.decisionProvider
-        ..decisionModel = update?.decisionModel ?? create?.decisionModel
-        ..decisionVaultKeyId =
-            update?.decisionVaultKeyId ?? create?.decisionVaultKeyId
+        ..decisionProvider = decisionProvider
+        ..decisionModel = decisionModel
+        ..decisionVaultKeyId = decisionVaultKeyId
         // The vision slot is echoed like every other submitted field (issue
-        // #1014): the read-back must report what the PATCH carried.
-        ..visionProvider = update?.visionProvider ?? create?.visionProvider
-        ..visionModel = update?.visionModel ?? create?.visionModel
-        ..visionVaultKeyId =
-            update?.visionVaultKeyId ?? create?.visionVaultKeyId
-        ..visionZdrAttested =
-            update?.visionZdrAttested ?? create?.visionZdrAttested ?? false
+        // #1014): the read-back must report what the PATCH carried — including
+        // the `null`s that CLEAR it.
+        ..visionProvider = visionProvider
+        ..visionModel = visionModel
+        ..visionVaultKeyId = visionVaultKeyId
+        ..visionZdrAttested = visionZdrAttested
         // The attestation is echoed like every other submitted field: the
         // read-back confirms it, which is what retires the draft (issue #968).
-        ..zdrAttested = update?.zdrAttested ?? create?.zdrAttested ?? false,
+        ..zdrAttested = zdrAttested,
     );
   }
 
@@ -391,13 +418,23 @@ class FakeAiConfigRepository extends AiConfigRepository {
             (b) => b
               ..id = id
               ..provider = 'openai'
-              ..vaultKeyId = 'vk-1'
+              ..vaultKeyId = settingsVaultKeyId
               ..vaultVersion = 1
               ..version = 1
               ..bindingState = CredentialBindingState.active,
           ),
         );
   }
+
+  /// The `vault_key_id` the settings read-back serves for a credential this
+  /// fake just created (the second hand-off leg).
+  ///
+  /// Settable because a test that moves the EXTRACTION provider needs the new
+  /// extraction key to be DISTINCT from the stored vision key (issue #1014
+  /// review): with both answering `vk-1`, an assertion on
+  /// `visionVaultKeyId == 'vk-1'` passes even when the resolver wrongly billed
+  /// the page images to the brand-new extraction credential.
+  String settingsVaultKeyId = 'vk-1';
 
   /// Scripted credential DESTRUCTION (`DELETE /v1/settings/{id}`), consumed one
   /// entry per attempt — the seam the bounded rollback retries through
@@ -5530,6 +5567,11 @@ void main() {
             _provider('ovhcloud', LlmProvider.ovhcloud),
           ]),
         );
+        // The new OVHcloud EXTRACTION credential gets its own vault id (issue
+        // #1014 review): answering the shared `vk-1` again would let an
+        // assertion on the vision key pass even if the resolver billed the page
+        // images to the brand-new extraction credential.
+        repo.settingsVaultKeyId = 'vk-ovh-1';
         await pumpScreen(tester, height: 3400);
 
         // Move ONLY the extraction pair.
@@ -5557,6 +5599,13 @@ void main() {
         expect(sent.visionProvider, LlmProvider.openai);
         expect(sent.visionModel, 'qwen3-vl-8b');
         expect(sent.visionVaultKeyId, 'vk-1');
+        // Both ids are asserted (issue #1014 review): the extraction pair moved
+        // to the NEW credential while page-image billing stayed on `vk-1` — the
+        // two must be distinguishable, or the assertion above proves nothing.
+        expect(sent.vaultKeyId, 'vk-ovh-1');
+        // No vision key field was offered either: the save resends `vk-1`, so a
+        // field's content would have been silently ignored (issue #1014 review).
+        expect(find.byKey(const Key('ai-vision-api-key-field')), findsNothing);
         // No vision credential is created just because the extraction moved,
         // and the attestation still describes that same account.
         expect(repo.submitCalls, 1);
@@ -5771,6 +5820,278 @@ void main() {
         expect(sent.visionZdrAttested, isTrue);
       },
     );
+
+    testWidgets(
+      'a resolved authorization denial is RENDERED — the remembered-config '
+      'cache never replaces the "administrator role required" narrative',
+      (tester) async {
+        await setupContainer(
+          // A 403 for THIS account: the credential role was revoked.
+          discoveryValue: const Left(
+            ProblemError(code: 'ai-config.forbidden', status: 403),
+          ),
+        );
+        // A configuration this account COULD read a moment ago — exactly the
+        // cache that used to mask the denial.
+        await container
+            .read(aiImportHandoffStoreProvider)
+            .saveConfigId('dev-user', 'config-1');
+        repo.getConfigResult = Right(_config(zdrAttested: true));
+        await pumpScreen(tester, height: 3400);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('ai-config-discovery-forbidden')),
+          findsOneWidget,
+        );
+        // The denial is not talked over by a cached form: no editor, no save
+        // affordance, no "configured" summary.
+        expect(find.byKey(const Key('ai-config-configured')), findsNothing);
+        expect(find.byKey(const Key('ai-config-edit-save')), findsNothing);
+        expect(find.byKey(const Key('ai-config-first-run')), findsNothing);
+        // Nothing is read for a caller the server refuses — not even the
+        // remembered configuration.
+        expect(repo.getConfigCalls, 0);
+        expect(repo.updateCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'a cached configuration that belongs to ANOTHER account is never '
+      'rendered (the fallback is identity-scoped)',
+      (tester) async {
+        await setupContainer(
+          discoveryValue: const Left(
+            ProblemError(code: 'server.down', status: 500),
+          ),
+        );
+        // Prime the keep-alive cache the way a previous session left it.
+        container.read(aiConfigDraftsProvider.notifier).mutate((d) {
+          d.fallbackConfig = _config(zdrAttested: true);
+          d.fallbackConfigOwner = 'someone-else';
+        });
+        await pumpScreen(tester, height: 3400);
+        await tester.pumpAndSettle();
+
+        // The failed read is stated as such — the other account's form is not
+        // rendered in its place.
+        expect(find.byKey(const Key('ai-config-configured')), findsNothing);
+        expect(
+          find.byKey(const Key('ai-config-discovery-error')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    test('reset() keeps a cached view only for the account that read it, and '
+        'always keeps the unresolved handle', () async {
+      await setupContainer();
+      final drafts = container.read(aiConfigDraftsProvider.notifier);
+      const unresolved = AiConfigUnresolved(
+        settingsId: 'settings-1',
+        settingsVersion: 1,
+        vaultKeyId: 'vk-1',
+        providerKey: 'openai',
+        assistantModelId: 'gpt-5.6-luna',
+        imageModelId: null,
+        scriptPrompt: '',
+        schedulePrompt: '',
+        zdrAttested: false,
+        zdrGeneration: 0,
+        error: ProblemError(code: 'transport.connectionTimeout'),
+      );
+
+      // The form's own account: the cache survives a "discard".
+      drafts.mutate((d) {
+        d.fallbackConfig = _config(zdrAttested: true);
+        d.fallbackConfigOwner = 'dev-user';
+        d.unresolved = unresolved;
+      });
+      drafts.reset();
+      expect(container.read(aiConfigDraftsProvider).fallbackConfig, isNotNull);
+
+      // Another account's cache: dropped, because a discard must not carry
+      // one identity's configuration into the next.
+      drafts.mutate((d) => d.fallbackConfigOwner = 'someone-else');
+      drafts.reset();
+      final after = container.read(aiConfigDraftsProvider);
+      expect(after.fallbackConfig, isNull);
+      expect(after.fallbackConfigOwner, isNull);
+      // The ambiguous create is NOT a draft value: its only in-app handle
+      // survives every reset (it is what Re-check / Clean up act on).
+      expect(after.unresolved, isNotNull);
+    });
+
+    testWidgets(
+      'a save on the remembered-config fallback ADVANCES the cache, so the '
+      'next fallback save does not resend the pre-save version',
+      (tester) async {
+        await setupContainer(
+          discoveryValue: const Left(
+            ProblemError(code: 'server.down', status: 500),
+          ),
+        );
+        // The cache a previous failed discovery left behind, at the version the
+        // PATCH below is going to bump.
+        container.read(aiConfigDraftsProvider.notifier).mutate((d) {
+          d.fallbackConfig = _config(version: 1);
+          d.fallbackConfigOwner = 'dev-user';
+        });
+        await pumpScreen(tester, height: 3400);
+        await tester.pumpAndSettle();
+        expect(repo.getConfigCalls, 0, reason: 'the cache answered');
+
+        await _enterPrompt(tester, 'ai-edit-script-prompt', 'first edit');
+        await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+        await tester.pumpAndSettle();
+        expect(repo.lastUpdateRequest!.version, 1);
+
+        // The cache followed the verified read-back (the fake acknowledges 2 and
+        // echoes it), so the SECOND save dispatches the version the first one
+        // created — a stale cache would send 1 again and take a guaranteed 409
+        // (`ai-config.version-mismatch`).
+        expect(
+          container.read(aiConfigDraftsProvider).fallbackConfig!.version,
+          2,
+        );
+        await _enterPrompt(tester, 'ai-edit-script-prompt', 'second edit');
+        await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+        await tester.pumpAndSettle();
+        expect(repo.lastUpdateRequest!.version, 2);
+      },
+    );
+
+    testWidgets(
+      'the STORED attestation describes the STORED account — enabling "same '
+      'key" does not transfer a split account\'s ZDR statement',
+      (tester) async {
+        await setupContainer(
+          discoveryValue: Right([
+            _config(
+              // Extraction on OpenAI (`vk-1`), page images on a SEPARATE
+              // OVHcloud account (`vk-vision-2`) that IS attested.
+              visionProvider: LlmProvider.ovhcloud,
+              visionModel: 'qwen3-vl-8b',
+              visionVaultKeyId: 'vk-vision-2',
+              visionZdrAttested: true,
+            ),
+          ]),
+          providersValue: visionProviders(),
+        );
+        await pumpScreen(tester, height: 3400);
+
+        // The stored attestation applies while the form still selects ITS
+        // account.
+        expect(
+          tester
+              .widget<CheckboxListTile>(
+                find.byKey(const Key('ai-vision-zdr-attested-toggle')),
+              )
+              .value,
+          isTrue,
+        );
+
+        // Move the VISION slot onto the extraction account: the page images are
+        // now billed to `vk-1`, which nobody attested.
+        await tester.tap(find.byKey(const Key('ai-vision-provider-picker')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('openai').last);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('ai-vision-model-picker')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('qwen3-vl-8b').last);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('ai-vision-same-key-toggle')));
+        await tester.pumpAndSettle();
+
+        expect(
+          tester
+              .widget<CheckboxListTile>(
+                find.byKey(const Key('ai-vision-zdr-attested-toggle')),
+              )
+              .value,
+          isFalse,
+        );
+        await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+        await tester.pumpAndSettle();
+
+        final sent = repo.lastUpdateRequest!;
+        expect(sent.visionProvider, LlmProvider.openai);
+        expect(sent.visionVaultKeyId, 'vk-1');
+        // Fail-closed: the OVHcloud statement never travels with the OpenAI key.
+        expect(sent.visionZdrAttested, isFalse);
+      },
+    );
+
+    testWidgets('a vision DELETE that exhausts its retries KEEPS the unresolved card, '
+        'so the cleanup can be retried', (tester) async {
+      await setupContainer(
+        providersValue: visionProviders(),
+        discoveryValue: const Right(<AiConfigView>[]),
+      );
+      repo.createResult = const Left(
+        ProblemError(code: 'transport.connectionTimeout'),
+      );
+      // The reconciliation cannot read the list → state unknown.
+      repo.listResult = const Left(
+        ProblemError(code: 'server.down', status: 500),
+      );
+      await pumpScreen(tester, height: 3400);
+      await pickProviderAndModel(tester);
+      await tester.tap(find.byKey(const Key('ai-vision-provider-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ovhcloud').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ai-vision-model-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('qwen3-vl-8b').last);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('ai-vision-api-key-field')),
+        'sk-vision-9',
+      );
+      await tester.enterText(
+        find.byKey(const Key('ai-api-key-field')),
+        'sk-extraction',
+      );
+      await tester.ensureVisible(find.byKey(const Key('ai-config-create')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ai-config-create')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('ai-config-unresolved')), findsOneWidget);
+
+      // The EXTRACTION DELETE succeeds, the page-image one exhausts its
+      // bounded retries.
+      repo.destroyScript = [
+        const Right(2),
+        ...List<Result<int>>.generate(
+          kMaxRollbackAttempts,
+          (_) => const Left(ProblemError(code: 'transport.unavailable')),
+        ),
+      ];
+      await tester.tap(find.byKey(const Key('ai-config-unresolved-cleanup')));
+      await tester.pumpAndSettle();
+
+      // The card — and with it the action — SURVIVES the failure (issue #1014
+      // review): clearing it up front left the surviving credential with no
+      // in-app way to destroy it.
+      expect(find.byKey(const Key('ai-config-unresolved')), findsOneWidget);
+      expect(
+        find.byKey(const Key('ai-config-unresolved-cleanup')),
+        findsOneWidget,
+      );
+      expect(
+        container.read(aiConfigControllerProvider).commandError?.code,
+        'ai_config.orphaned_credential',
+      );
+
+      // The retry re-targets both credentials: the extraction one is already
+      // gone, so its DELETE answers 404 — a completed rollback, not a failure.
+      repo.destroyScript = null;
+      await tester.tap(find.byKey(const Key('ai-config-unresolved-cleanup')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('ai-config-unresolved')), findsNothing);
+    });
   });
 
   group('aiConfigErrorCopy covers every ai-config.* wire code', () {

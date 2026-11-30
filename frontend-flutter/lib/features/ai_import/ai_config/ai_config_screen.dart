@@ -115,12 +115,18 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
       return false;
     }
     if (handoff?.visionCredentialFor(visionKey) != null) return false;
-    final config = state.config;
-    final storedSplit =
-        config?.visionProvider?.name == visionKey &&
-        config?.visionVaultKeyId != null &&
-        config?.visionVaultKeyId != config?.vaultKeyId;
-    return !storedSplit;
+    // A stored binding the SAVE RESOLVER will resend unchanged has nothing for
+    // this field to collect — the entered text would be silently ignored. The
+    // two must therefore read ONE rule ([storedVisionKeyIsOwnAccount], issue
+    // #1014 review): with a stored SHARED key, an extraction-only provider move
+    // keeps that key on the vision slot, so no field is offered; while the
+    // providers still match, the field stays available so an explicit same-
+    // provider split can enter a separate key.
+    return !storedVisionKeyIsOwnAccount(
+      config: state.config,
+      visionProviderKey: visionKey,
+      extractionProviderKey: state.selectedProviderKey,
+    );
   }
 
   /// Dispatches the PATCH (edit path). The primary action lives in the sticky

@@ -191,6 +191,7 @@ class AiConfigDraftData {
     this.schedulePromptTouched = false,
     this.unresolved,
     this.fallbackConfig,
+    this.fallbackConfigOwner,
   });
 
   String? selectedProviderKey;
@@ -349,6 +350,16 @@ class AiConfigDraftData {
   /// controller's disposal, since a re-opened screen must render the same
   /// configuration instead of an empty first-run form.
   AiConfigView? fallbackConfig;
+
+  /// The account ([AuthSession.sub]) [fallbackConfig] was read for (issue
+  /// #1014 review).
+  ///
+  /// This store is KEEP-ALIVE, so the cache outlives the session that filled
+  /// it: without the owning account, an account switch would render the
+  /// PREVIOUS user's configuration on the first failed discovery — and, worse,
+  /// the cached form would replace a resolved `ai-config.forbidden` denial. The
+  /// cache is therefore only ever used for the account that produced it.
+  String? fallbackConfigOwner;
 }
 
 /// Maps a wire LEVEL to the choice the picker offers. `ReasoningEffort` is the
@@ -411,6 +422,7 @@ class AiConfigDrafts extends _$AiConfigDrafts {
       schedulePromptTouched: state.schedulePromptTouched,
       unresolved: state.unresolved,
       fallbackConfig: state.fallbackConfig,
+      fallbackConfigOwner: state.fallbackConfigOwner,
     );
     fn(next);
     state = next;
@@ -429,17 +441,33 @@ class AiConfigDrafts extends _$AiConfigDrafts {
   /// resolve (CodeRabbit review, PR #807). The two states can coexist: a
   /// discovery that later finds the config renders the configured form while
   /// the create stays unconfirmed.
-  void reset() => state = AiConfigDraftData(
-    // ADVANCED, never restarted (issue #968 review): a draft created after a
-    // reset must not share the generation of one that predates it, or a
-    // settle could mistake it for the draft it was given for.
-    zdrEditGeneration: state.zdrEditGeneration + 1,
-    visionZdrEditGeneration: state.visionZdrEditGeneration + 1,
-    unresolved: state.unresolved,
-    // Not a draft value but the only in-app handle on the stored configuration
-    // the fallback read (issue #1014 review) — a "discard" must not lose it.
-    fallbackConfig: state.fallbackConfig,
-  );
+  ///
+  /// [AiConfigDraftData.fallbackConfig] is the ONE exception that is
+  /// account-scoped rather than absolute: it survives for the account that read
+  /// it and is dropped for any other (issue #1014 review) — see the body.
+  void reset() {
+    // A "discard" must not lose the remembered-config fallback (issue #1014
+    // review) — it is the only in-app handle on a configuration the list
+    // route could not serve. It must not CARRY it across an identity change
+    // either: the cache belongs to the account that read it, so a reset for
+    // another account (sign-out clears the session before the reset runs)
+    // drops it, and the next failed discovery reads it again for the account
+    // that is actually signed in.
+    final owner = state.fallbackConfigOwner;
+    final currentAccount = ref.read(authSessionControllerProvider).value?.sub;
+    final keepsFallback =
+        owner != null && currentAccount != null && owner == currentAccount;
+    state = AiConfigDraftData(
+      // ADVANCED, never restarted (issue #968 review): a draft created after a
+      // reset must not share the generation of one that predates it, or a
+      // settle could mistake it for the draft it was given for.
+      zdrEditGeneration: state.zdrEditGeneration + 1,
+      visionZdrEditGeneration: state.visionZdrEditGeneration + 1,
+      unresolved: state.unresolved,
+      fallbackConfig: keepsFallback ? state.fallbackConfig : null,
+      fallbackConfigOwner: keepsFallback ? owner : null,
+    );
+  }
 }
 
 /// The bounded read-back's verdict (issue #769): [error] is `null` exactly
@@ -514,6 +542,12 @@ class AiConfigController extends _$AiConfigController {
     final providers = ref.watch(aiProvidersProvider);
     final promptDefaults = ref.watch(aiImportDefaultsProvider);
     final drafts = ref.watch(aiConfigDraftsProvider);
+    // The account this form is rendered FOR (issue #1014 review): the
+    // remembered-config cache below is identity-scoped, and watching the session
+    // is what makes an identity change re-derive the form instead of leaving the
+    // previous account's configuration in place. `null` while the session
+    // resolves or after a sign-out — then no cached view may be used.
+    final accountSub = ref.watch(authSessionControllerProvider).value?.sub;
 
     // List-first with remembered-id fallback (D2): the discovery list is
     // authoritative; an empty list (or one of only revoked configs) is the
@@ -535,15 +569,34 @@ class AiConfigController extends _$AiConfigController {
       case _:
         discoveryError = null;
     }
-    if (config == null && discoveryError != null) {
-      // The fallback view is the CONFIGURATION, not a field patch (issue #1014
-      // review): every selection below is derived from [config], so writing it
-      // into the built state alone left the provider/vision/model fields at
-      // their first-run `null`s — the form rendered a configuration with EMPTY
-      // pickers, and a prompt-only save then dispatched those `null`s, which the
-      // save resolver reads as the explicit "— wie Assistent —" clear.
-      config = drafts.fallbackConfig;
-      if (config == null) unawaited(_loadRememberedConfigFallback());
+    final failedDiscovery = discoveryError;
+    if (config == null && failedDiscovery != null) {
+      // A RESOLVED authorization denial is a RENDERED state, never a cached one
+      // (issue #1014 review): substituting the remembered view here kept
+      // `config` non-null, so the screen's denial branch (`state.config ==
+      // null`) never ran and a caller whose credential role was revoked went on
+      // editing a configuration the server refuses. Nothing is re-read either —
+      // retrying cannot flip a role.
+      if (!isAiConfigAuthzDenied(failedDiscovery)) {
+        // The fallback view is the CONFIGURATION, not a field patch (issue
+        // #1014 review): every selection below is derived from [config], so
+        // writing it into the built state alone left the
+        // provider/vision/model fields at their first-run `null`s — the form
+        // rendered a configuration with EMPTY pickers, and a prompt-only save
+        // then dispatched those `null`s, which the save resolver reads as the
+        // explicit "— wie Assistent —" clear.
+        //
+        // The cache only answers for the account that READ it: this store is
+        // keep-alive and outlives the session, so serving it to the next
+        // account would render the previous user's configuration.
+        final cached = drafts.fallbackConfig;
+        final cacheApplies =
+            cached != null &&
+            accountSub != null &&
+            drafts.fallbackConfigOwner == accountSub;
+        config = cacheApplies ? cached : null;
+        if (config == null) unawaited(_loadRememberedConfigFallback());
+      }
     }
 
     // Deferred attestation confirmation (issue #968 review): a save whose
@@ -675,13 +728,13 @@ class AiConfigController extends _$AiConfigController {
     //     attestation;
     //   * same-key reuse: the EXTRACTION credential pays for the page images;
     //   * a stored binding that is an account of its OWN for this extraction
-    //     selection ([_storedVisionKeyIsOwnAccount]): that account;
+    //     selection ([storedVisionKeyIsOwnAccount]): that account;
     //   * otherwise a credential this save will create (`<provider>|`).
     // A ZDR attestation describes a provider ACCOUNT, not just a provider, so a
     // `true` attested for the split account K2 must never be sent with K1 after
     // the operator enables "same key" — neither the toggle nor the resolver
     // asks for a new confirmation, so the value itself has to fail closed.
-    final storedVisionOwnAccount = _storedVisionKeyIsOwnAccount(
+    final storedVisionOwnAccount = storedVisionKeyIsOwnAccount(
       config: selectedConfig,
       visionProviderKey: visionProviderKeyDraft,
       extractionProviderKey: selectedProviderKey,
@@ -703,21 +756,18 @@ class AiConfigController extends _$AiConfigController {
         drafts.visionZdrCredential != null &&
         drafts.visionZdrCredential == visionCredentialIdentity;
 
-    // The STORED attestation describes the STORED vision account — its own key
-    // when the binding is an account of its own, the extraction credential when
-    // it is shared — and governs only while the form still selects that same
-    // account.
-    final String? storedVisionCredentialIdentity;
+    // The STORED attestation describes the STORED vision account — and which
+    // account that is follows from the STORED binding ALONE (issue #1014
+    // review): its own key when it has one, the extraction credential when it
+    // shares it. Deriving it from the CURRENT selection (via
+    // `storedVisionOwnAccount`) let a form that moved the vision slot onto the
+    // extraction key read the stored OVHcloud attestation as describing
+    // OpenAI's extraction key — and then submit `true` for an account nobody
+    // attested. It governs only while the form still selects that same account.
     final storedConfig = selectedConfig;
-    if (storedConfig?.visionProvider == null) {
-      storedVisionCredentialIdentity = null;
-    } else if (!storedVisionOwnAccount) {
-      storedVisionCredentialIdentity = _credentialIdentityOf(storedConfig);
-    } else {
-      storedVisionCredentialIdentity =
-          '${storedConfig!.visionProvider!.name}|'
-          '${storedConfig.visionVaultKeyId}';
-    }
+    final storedVisionCredentialIdentity = storedVisionCredentialIdentityOf(
+      storedConfig,
+    );
     final storedVisionZdrApplies =
         storedVisionCredentialIdentity != null &&
         storedVisionCredentialIdentity == visionCredentialIdentity;
@@ -1772,34 +1822,10 @@ class AiConfigController extends _$AiConfigController {
       config == null ? null : '${config.provider.name}|${config.vaultKeyId}';
 
   /// Whether the STORED vision key is an account of its OWN for the CURRENT
-  /// extraction selection — i.e. the vision slot would bill that stored
-  /// credential, not the extraction key the form now selects (issue #1014
-  /// review).
-  ///
-  /// A SPLIT binding always is. A SHARED binding becomes one as soon as the
-  /// extraction selection no longer names the STORED extraction provider: a
-  /// shared key cannot follow a provider change (the backend refuses a foreign
-  /// provider's key with `ai-config.vision-vault-key-mismatch`), so from then on
-  /// that credential is the vision slot's alone — and reusing it is what keeps
-  /// page-image billing on the account the operator configured, instead of
-  /// silently moving it to a remembered key (or demanding a new one).
-  ///
-  /// The SAME predicate decides the vision attestation's identity (a ZDR
-  /// attestation describes one provider ACCOUNT), so `build`, the draft-time
-  /// capture and the save resolver cannot disagree about which account the slot
-  /// describes.
-  static bool _storedVisionKeyIsOwnAccount({
-    required AiConfigView? config,
-    required String? visionProviderKey,
-    required String? extractionProviderKey,
-  }) {
-    if (config == null) return false;
-    if (config.visionProvider?.name != visionProviderKey) return false;
-    final visionVaultKeyId = config.visionVaultKeyId;
-    if (visionVaultKeyId == null) return false;
-    return visionVaultKeyId != config.vaultKeyId ||
-        config.provider.name != extractionProviderKey;
-  }
+  /// extraction selection — the shared rule now lives in
+  /// [storedVisionKeyIsOwnAccount] (`ai_config_state.dart`) so the save
+  /// resolver, `build` and the screen's key-field visibility cannot drift apart
+  /// (issue #1014 review).
 
   /// The resolved VISION (page-image) binding of a create/PATCH (issue #1014).
   ///
@@ -1817,30 +1843,20 @@ class AiConfigController extends _$AiConfigController {
     required String extractionVaultKeyId,
     required String? replacementSecret,
 
-    /// The STORED vision binding of the configuration being edited, or `null`
-    /// on the create path. An UNCHANGED stored binding wins over every other
-    /// source (the decision slot's rule, CodeRabbit review on #723): resending
-    /// the key the server already holds is a no-op it does not re-validate,
-    /// whereas preferring a remembered key would silently REPLACE a stored
-    /// binding without any user action.
-    String? storedVisionProviderKey,
-    String? storedVisionVaultKeyId,
-
-    /// The STORED extraction credential's vault key id (`config.vaultKeyId`).
-    /// It tells a stored SHARED vision binding (the page images are paid for by
-    /// the extraction key, `visionVaultKeyId == vaultKeyId`) from a stored
-    /// SPLIT one (issue #1014 review): only a SPLIT binding is "unchanged". A
-    /// shared one is exactly what the same-key toggle governs, so treating it
-    /// as unchanged would ignore a key the operator just entered and keep the
-    /// page-image charges on the account they tried to replace.
-    String? storedExtractionVaultKeyId,
-
-    /// The STORED vision provider enum, used when the provider catalog does not
-    /// list that key (a provider that was curated when the configuration was
-    /// written and is not offered any more). Without it an unrelated edit of
-    /// such a configuration would be refused as an incomplete selection, even
-    /// though the binding is perfectly intact server-side.
-    LlmProvider? storedVisionProvider,
+    /// The STORED configuration being edited, or `null` on the create path.
+    ///
+    /// It carries three facts this resolver must not re-derive on its own: the
+    /// stored vision binding (an UNCHANGED one wins over every other source —
+    /// the decision slot's rule, CodeRabbit review on #723: resending the key
+    /// the server already holds is a no-op it does not re-validate, whereas
+    /// preferring a remembered key would silently REPLACE a stored binding
+    /// without any user action), the STORED extraction key it is compared with
+    /// (it tells a stored SHARED vision binding from a SPLIT one), and the
+    /// stored vision provider ENUM, used when the provider catalog does not
+    /// list that key any more (without it an unrelated edit of such a
+    /// configuration would be refused as an incomplete selection even though
+    /// the binding is intact server-side).
+    AiConfigView? storedConfig,
   }) async {
     if (visionProviderKey == null) {
       // The assistant fallback: the triple is CLEARED, and the attestation with
@@ -1848,6 +1864,9 @@ class AiConfigController extends _$AiConfigController {
       // nothing uses (`ai-config.vision-incomplete`).
       return const _VisionBinding();
     }
+    final storedVisionProviderKey = storedConfig?.visionProvider?.name;
+    final storedVisionVaultKeyId = storedConfig?.visionVaultKeyId;
+    final storedVisionProvider = storedConfig?.visionProvider;
     final provider =
         _resolveProvider(visionProviderKey) ??
         (storedVisionProviderKey == visionProviderKey
@@ -1887,11 +1906,14 @@ class AiConfigController extends _$AiConfigController {
     //     the vision slot's own. Reusing it keeps page-image billing on the
     //     account the operator configured instead of silently rebinding it to a
     //     remembered key — or demanding a brand-new one for an untouched slot.
-    final storedUnchanged =
-        storedVisionProviderKey == visionProviderKey &&
-        storedVisionVaultKeyId != null &&
-        (storedVisionVaultKeyId != storedExtractionVaultKeyId ||
-            provider != extractionProvider);
+    // The rule itself is shared ([storedVisionKeyIsOwnAccount]): the screen's
+    // key-field visibility reads the SAME predicate, so it can never offer a
+    // field whose content this resolver then ignores (issue #1014 review).
+    final storedUnchanged = storedVisionKeyIsOwnAccount(
+      config: storedConfig,
+      visionProviderKey: visionProviderKey,
+      extractionProviderKey: extractionProvider.name,
+    );
     if (storedUnchanged) {
       return _VisionBinding(
         provider: provider,
@@ -2034,7 +2056,7 @@ class AiConfigController extends _$AiConfigController {
   /// * no vision provider = the assistant fallback, so no account;
   /// * same-key reuse = the EXTRACTION credential pays for the page images;
   /// * a stored binding that is an account of its OWN for this extraction
-  ///   selection ([_storedVisionKeyIsOwnAccount]) = that account;
+  ///   selection ([storedVisionKeyIsOwnAccount]) = that account;
   /// * otherwise `provider|` for the credential the hand-off will create.
   String? _visionSelectionCredentialIdentity() {
     final current = state;
@@ -2044,7 +2066,7 @@ class AiConfigController extends _$AiConfigController {
       return _selectionCredentialIdentity();
     }
     final config = current.config;
-    if (_storedVisionKeyIsOwnAccount(
+    if (storedVisionKeyIsOwnAccount(
       config: config,
       visionProviderKey: visionKey,
       extractionProviderKey: current.selectedProviderKey,
@@ -2511,13 +2533,20 @@ class AiConfigController extends _$AiConfigController {
   /// The "clean up" action of the unresolved state: the user explicitly
   /// confirms the credentials were NOT referenced — destroy them (bounded
   /// rollback, orphaned-credential surfacing).
+  ///
+  /// The unresolved record is cleared only once BOTH credentials are gone
+  /// (issue #1014 review). Clearing it up front made a page-image DELETE that
+  /// exhausted its retries unrecoverable: the card with its Clean-up action was
+  /// already gone, and a remembered vault reference restores no action — the
+  /// operator saw an error and had no way to retry the cleanup. A retry
+  /// re-targets the extraction credential too, which is harmless rather than
+  /// wasteful: a `404` proves it is already gone and the repository treats that
+  /// as a completed rollback.
   Future<void> cleanupUnresolved() async {
     final unresolved = state.unresolved;
     if (unresolved == null) return;
-    _draftsNotifier.mutate((d) => d.unresolved = null);
-    ref.invalidateSelf();
     final scheduler = ref.read(reconciliationSchedulerProvider);
-    await _rollbackCredential(
+    final extractionError = await _rollbackCredential(
       CredentialHandoff(
         settingsId: unresolved.settingsId,
         settingsVersion: unresolved.settingsVersion,
@@ -2528,18 +2557,24 @@ class AiConfigController extends _$AiConfigController {
     // The explicit clean-up covers the page-image credential this dispatch
     // created (issue #1014 review): the operator has just confirmed nothing
     // references it, so it must not survive as an orphan.
+    ProblemError? visionError;
     if (unresolved
         case AiConfigUnresolved(
           :final visionSettingsId,
           :final visionSettingsVersion,
         )
         when visionSettingsId != null && visionSettingsVersion != null) {
-      await _rollbackCredentialById(
+      visionError = await _rollbackCredentialById(
         visionSettingsId,
         visionSettingsVersion,
         scheduler,
       );
     }
+    // A surviving credential keeps the record (and with it the action that can
+    // still destroy it); only a fully successful clean-up retires it.
+    if (extractionError != null || visionError != null) return;
+    _draftsNotifier.mutate((d) => d.unresolved = null);
+    ref.invalidateSelf();
   }
 
   /// Edit path: PATCH carries the version echoed from the fetched
@@ -2738,10 +2773,7 @@ class AiConfigController extends _$AiConfigController {
       extractionProvider: provider,
       extractionVaultKeyId: vaultKeyId,
       replacementSecret: visionReplacementSecret,
-      storedVisionProviderKey: config.visionProvider?.name,
-      storedVisionVaultKeyId: config.visionVaultKeyId,
-      storedVisionProvider: config.visionProvider,
-      storedExtractionVaultKeyId: config.vaultKeyId,
+      storedConfig: config,
     );
 
     /// Retains a vision credential this PATCH created, so a retry never asks
@@ -2920,6 +2952,10 @@ class AiConfigController extends _$AiConfigController {
               sequence: saveSequence,
             );
             if (ref.mounted) state = state.copyWith(clearCommandError: true);
+            // The PATCH DID commit (issue #1014 review): the cache the next
+            // failed discovery would serve must not keep the pre-PATCH version,
+            // or the follow-up save dispatches it and takes a guaranteed 409.
+            _advanceFallbackConfig(view);
             return Right<ProblemError, int>(view.version);
           }
         }
@@ -3015,6 +3051,11 @@ class AiConfigController extends _$AiConfigController {
         // reconciled-timeout branch above). A bare family invalidate drops every
         // parameter entry — the extraction and the decision key alike.
         ref.invalidate(aiProviderHealthProvider);
+        // The remembered-config cache follows the verified read-back (issue
+        // #1014 review): a list failure would otherwise serve the PRE-save
+        // version, and the next save would send it — a 409 against the version
+        // this very PATCH created.
+        _advanceFallbackConfig(verdict.stored);
         if (!ref.mounted) {
           return Right<ProblemError, int>(version);
         }
@@ -3039,6 +3080,15 @@ class AiConfigController extends _$AiConfigController {
         return Left<ProblemError, int>(err);
       },
       (version) async {
+        // The cached fallback describes the configuration this command just
+        // REVOKED (issue #1014 review): keeping it would let the next failed
+        // discovery render a form for a configuration that no longer exists,
+        // whose save is refused. The remembered id is kept — `cleanup`/
+        // re-create still resolve through it.
+        _draftsNotifier.mutate((d) {
+          d.fallbackConfig = null;
+          d.fallbackConfigOwner = null;
+        });
         ref.invalidate(aiConfigDiscoveryProvider);
         ref.invalidate(configuredAiNamingProvider);
         if (!ref.mounted) {
@@ -3074,15 +3124,23 @@ class AiConfigController extends _$AiConfigController {
 
   Future<void> _runRememberedConfigFallback() async {
     String? remembered;
+    String? accountSub;
     try {
       final handoff = await ref.read(aiImportHandoffProvider.future);
       remembered = handoff.configId;
+      // The account this read speaks for (issue #1014 review): the cache below
+      // is identity-scoped, so the owner must be recorded WITH the view — the
+      // store is keep-alive and outlives the session that filled it.
+      final session = await ref.read(authSessionControllerProvider.future);
+      accountSub = session?.sub;
     } on Object {
       // The hand-off read failed — no remembered id, no fallback (the
       // list route stays the authority; the retry affordance covers it).
       return;
     }
-    if (remembered == null) return;
+    // A view no account owns can never be used (and must not be cached):
+    // without a session there is nothing to render it for.
+    if (remembered == null || accountSub == null) return;
     final res = await ref
         .read(aiConfigRepositoryProvider)
         .getConfig(remembered);
@@ -3095,10 +3153,31 @@ class AiConfigController extends _$AiConfigController {
       // pickers, and a prompt-only save then dispatched those `null`s, which the
       // save resolver reads as the explicit "— wie Assistent —" clear. A
       // self-invalidate makes the next build derive the whole form from it,
-      // exactly like a discovered configuration.
-      _draftsNotifier.mutate((d) => d.fallbackConfig = view);
+      // exactly like a discovered configuration. The OWNER travels with it, so
+      // a later account switch can never be served this view.
+      _draftsNotifier.mutate((d) {
+        d.fallbackConfig = view;
+        d.fallbackConfigOwner = accountSub;
+      });
       ref.invalidateSelf();
     }
+  }
+
+  /// Advances the remembered-config CACHE to the read-back a successful save
+  /// just verified (issue #1014 review).
+  ///
+  /// The cache exists for "the discovery list failed"; leaving the pre-save
+  /// version in it made the NEXT save dispatch that old aggregate version — a
+  /// guaranteed `409 ai-config.version-mismatch` against a configuration this
+  /// very client had already written. Only the cached configuration itself is
+  /// advanced (same id): a view for another aggregate is not this cache's
+  /// business, and the owner cannot move — the save ran against the account the
+  /// cache was read for.
+  void _advanceFallbackConfig(AiConfigView? stored) {
+    if (stored == null) return;
+    final cached = _draftsNotifier.state.fallbackConfig;
+    if (cached == null || cached.id != stored.id) return;
+    _draftsNotifier.mutate((d) => d.fallbackConfig = stored);
   }
 }
 
