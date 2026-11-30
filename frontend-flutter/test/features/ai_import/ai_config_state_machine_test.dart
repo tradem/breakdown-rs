@@ -152,6 +152,10 @@ class _Server extends AiConfigRepository {
   /// finds the credential, and the row is about what the app does with it).
   bool createTimesOut = false;
 
+  /// Settings ids whose DELETE exhausts its bounded retries — a credential that
+  /// SURVIVES the rollback and therefore has to keep its recovery record.
+  final Set<String> destroyFails = <String>{};
+
   int _submissions = 0;
   int _configSeq = 0;
   int _versionSeq = 1;
@@ -347,6 +351,10 @@ class _Server extends AiConfigRepository {
     final gate = destroyGate;
     if (gate != null) await gate;
     destroyed.add(id);
+    if (destroyFails.contains(id)) {
+      // The credential SURVIVES: it is exactly the orphan the record exists for.
+      return const Left(ProblemError(code: 'transport.unavailable'));
+    }
     vault.remove(id);
     return const Right(null);
   }
@@ -871,6 +879,100 @@ void main() {
     expect(h.state.unresolved?.settingsId, record.settingsId);
     h.expectNoUnattestedVisionAttestation();
   });
+
+  // -------------------------------------------------------------------------
+  // Row 4b — a proven NON-commit whose vision DELETE fails: the surviving
+  // credential must keep its record (PR #1020 review, decision-credential
+  // thread). Without it the operator sees the rollback error and has no Clean up
+  // action for the key that is still in the vault.
+  // -------------------------------------------------------------------------
+  test('row: a rollback that leaves a page-image credential behind WRITES a '
+      'recovery record for it', () async {
+    final h = _Harness();
+    await h.signIn();
+    h.a.createTimesOut = true;
+    // A readable "nothing committed": the reconciliation proves the create did
+    // not land, so it rolls the credentials back.
+    h.a.listResult = const Right(<AiConfigView>[]);
+    // Submission order: extraction = settings-1, page image = settings-2.
+    h.a.settingsIdScript.addAll(['settings-1', 'settings-2']);
+    h.a.destroyFails.add('settings-2');
+    h.controller
+      ..selectProvider('openai')
+      ..selectAssistantModel('gpt-5.6-luna')
+      ..selectVisionProvider('openai')
+      ..selectVisionModel('qwen3-vl-8b')
+      // A page-image credential of its OWN: with same-key reuse there is no
+      // second aggregate to leave behind, and no rollback to fail.
+      ..setUseSameVisionKey(false);
+    h.attestVision();
+    await h.controller.create(secret: 'sk-x', visionSecret: 'sk-v');
+    await pumpEventQueue(times: 40);
+
+    // settings-1 (extraction) is gone, settings-2 (page image) survived.
+    expect(h.a.destroyed, contains('settings-1'));
+    expect(h.a.destroyed, contains('settings-2'));
+    expect(h.a.vault.containsKey('settings-2'), isTrue);
+
+    final record = h.unresolved;
+    expect(
+      record,
+      isNotNull,
+      reason:
+          'a credential that survived its DELETE is exactly the orphan the '
+          'record exists for — without it there is no Clean up action left.',
+    );
+    expect(record!.visionSettingsId, 'settings-2');
+    h.expectRecordsRetiredOnlyWhenClean();
+  });
+
+  // -------------------------------------------------------------------------
+  // Row 4c — an UNKNOWN re-check keeps the record: an unreadable read model is
+  // not evidence that the create failed, so the handle must survive.
+  // -------------------------------------------------------------------------
+  test(
+    'row: a Re-check that cannot read the read model KEEPS the record',
+    () async {
+      final h = _Harness();
+      await h.signIn();
+      h.a.createTimesOut = true;
+      h.a.listResult = const Left(
+        ProblemError(code: 'server.down', status: 500),
+      );
+      h.controller
+        ..selectProvider('openai')
+        ..selectAssistantModel('gpt-5.6-luna')
+        ..selectVisionProvider('openai')
+        ..selectVisionModel('qwen3-vl-8b');
+      h.attestVision();
+      await h.controller.create(secret: 'sk-x', visionSecret: 'sk-v');
+      await pumpEventQueue(times: 40);
+
+      final record = h.unresolved;
+      expect(record, isNotNull);
+
+      // The re-check is just as blind as the original dispatch.
+      h.a.destroyed.clear();
+      await h.controller.recheckUnresolved();
+      await pumpEventQueue(times: 40);
+
+      expect(
+        h.a.destroyed,
+        isEmpty,
+        reason: 'an unknown outcome must delete nothing',
+      );
+      final after = h.unresolved;
+      expect(
+        after?.settingsId,
+        record!.settingsId,
+        reason:
+            'the handle is the only way back to the credential, so an '
+            'inconclusive re-check keeps it.',
+      );
+      expect(h.a.vault, isNotEmpty);
+      h.expectRecordsRetiredOnlyWhenClean();
+    },
+  );
 
   // -------------------------------------------------------------------------
   // Row 5 — dispose interleaving: the record must be written through the
