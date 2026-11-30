@@ -194,6 +194,7 @@ class AiConfigDraftData {
     this.unresolvedRecords = const <AiConfigKey, AiConfigUnresolved>{},
     this.fallbackConfig,
     this.fallbackConfigOwner,
+    this.fallbackConfigBase,
   });
 
   String? selectedProviderKey;
@@ -364,6 +365,14 @@ class AiConfigDraftData {
   /// configuration instead of an empty first-run form.
   AiConfigView? fallbackConfig;
 
+  /// The backend the cached [fallbackConfig] was read FROM (issue #1014 review).
+  ///
+  /// The account alone is not enough: a base switch keeps the signed-in subject,
+  /// so a view fetched from backend A must not render on backend B — its id and
+  /// version belong to a different server, and the next save would send them
+  /// there.
+  String? fallbackConfigBase;
+
   /// The account ([AuthSession.sub]) [fallbackConfig] was read for (issue
   /// #1014 review).
   ///
@@ -462,6 +471,7 @@ class AiConfigDrafts extends _$AiConfigDrafts {
       ),
       fallbackConfig: state.fallbackConfig,
       fallbackConfigOwner: state.fallbackConfigOwner,
+      fallbackConfigBase: state.fallbackConfigBase,
     );
     fn(next);
     state = next;
@@ -496,6 +506,9 @@ class AiConfigDrafts extends _$AiConfigDrafts {
     final currentAccount = ref.read(authSessionControllerProvider).value?.sub;
     final keepsFallback =
         owner != null && currentAccount != null && owner == currentAccount;
+    // The BACKEND travels with the cache for the same reason the owner does
+    // (issue #1014 review): a view from another server is not this screen's.
+    final keptBase = keepsFallback ? state.fallbackConfigBase : null;
     state = AiConfigDraftData(
       // ADVANCED, never restarted (issue #968 review): a draft created after a
       // reset must not share the generation of one that predates it, or a
@@ -510,6 +523,7 @@ class AiConfigDrafts extends _$AiConfigDrafts {
       ),
       fallbackConfig: keepsFallback ? state.fallbackConfig : null,
       fallbackConfigOwner: keepsFallback ? owner : null,
+      fallbackConfigBase: keptBase,
     );
   }
 }
@@ -596,6 +610,8 @@ class AiConfigDispatch {
     required this.zdrGeneration,
     required this.visionZdrGeneration,
     required this.saveSequence,
+    required this.drafts,
+    required this.handoffStore,
     this.extractionProvider,
     this.visionProvider,
     this.visionVaultKeyId,
@@ -615,6 +631,8 @@ class AiConfigDispatch {
     required int zdrGeneration,
     required int? visionZdrGeneration,
     required int saveSequence,
+    required AiConfigDrafts drafts,
+    required AiImportHandoffStore handoffStore,
   }) => AiConfigDispatch._(
     scopeAccount: scopeAccount,
     scopeBase: scopeBase,
@@ -623,6 +641,8 @@ class AiConfigDispatch {
     zdrGeneration: zdrGeneration,
     visionZdrGeneration: visionZdrGeneration,
     saveSequence: saveSequence,
+    drafts: drafts,
+    handoffStore: handoffStore,
   );
 
   /// The account this dispatch ran for, and the backend it ran against — both
@@ -645,6 +665,14 @@ class AiConfigDispatch {
   final int zdrGeneration;
   final int? visionZdrGeneration;
   final int saveSequence;
+
+  /// The KEEP-ALIVE form notifier and the hand-off store — captured with the
+  /// dispatch, BEFORE the POST (issue #1014 review). The recovery record can
+  /// then be written even when the operator leaves while the POST is in flight:
+  /// a reconciliation started on a disposed controller used to throw on its very
+  /// first `ref.read`, losing the only handle on the credentials it created.
+  final AiConfigDrafts drafts;
+  final AiImportHandoffStore handoffStore;
 
   /// The providers and credentials this dispatch resolved (phase two).
   final LlmProvider? extractionProvider;
@@ -678,6 +706,8 @@ class AiConfigDispatch {
     zdrGeneration: zdrGeneration,
     visionZdrGeneration: visionZdrGeneration,
     saveSequence: saveSequence,
+    drafts: drafts,
+    handoffStore: handoffStore,
     extractionProvider: extractionProvider,
     visionProvider: visionProvider,
     visionVaultKeyId: visionVaultKeyId,
@@ -787,7 +817,11 @@ class AiConfigController extends _$AiConfigController {
         final cacheApplies =
             cached != null &&
             accountSub != null &&
-            drafts.fallbackConfigOwner == accountSub;
+            drafts.fallbackConfigOwner == accountSub &&
+            // … and only for the BACKEND that produced it: a base switch keeps
+            // the subject, so the id and version of A must never be served, or
+            // saved, on B (issue #1014 review).
+            drafts.fallbackConfigBase == effectiveApiBase;
         config = cacheApplies ? cached : null;
         if (config == null) unawaited(_loadRememberedConfigFallback());
       }
@@ -1680,6 +1714,17 @@ class AiConfigController extends _$AiConfigController {
     // This dispatch's marker-ownership token (issue #1014 review): the edit
     // generation cannot identify a SAVE, so the settlements below carry this
     // instead.
+    // Captured BEFORE the session await and the POST (issue #1014 review): the
+    // operator may leave while the session resolves or the POST is in flight, and
+    // the recovery record of what this dispatch created must still be writable.
+    // Everything here is a plain read of the container, so it needs no session.
+    final repo = ref.read(aiConfigRepositoryProvider);
+    final scheduler = ref.read(reconciliationSchedulerProvider);
+    final draftsNotifier = _draftsNotifier;
+    final handoffStore = ref.read(aiImportHandoffStoreProvider);
+    // The hand-off state is a FUTURE provider: reading `.future` here starts the
+    // fetch while `ref` is certainly alive, so the later `await` touches no `ref`.
+    final handoffRead = ref.read(aiImportHandoffProvider.future);
     final saveSequence = _nextSaveSequence();
     final providerKey = s.selectedProviderKey;
     final assistantModelId = s.selectedAssistantModelId;
@@ -1705,8 +1750,6 @@ class AiConfigController extends _$AiConfigController {
     // one — and reading the repository after that await could hand the POST a
     // different backend than the reconciliation then reads. One capture, one
     // transport for the hand-offs, the POST, the reconciliation and every DELETE.
-    final repo = ref.read(aiConfigRepositoryProvider);
-    final scheduler = ref.read(reconciliationSchedulerProvider);
     // ONE dispatch object, captured here and used by every later step: the
     // credential hand-offs, the POST, the reconciliation and every DELETE. Its
     // second phase ([AiConfigDispatch.resolved]) is filled in once the save knows
@@ -1720,6 +1763,13 @@ class AiConfigController extends _$AiConfigController {
       zdrGeneration: zdrGeneration,
       visionZdrGeneration: visionZdrGeneration,
       saveSequence: saveSequence,
+      // The recovery dependency travels WITH the dispatch (issue #1014 review):
+      // the operator may leave while the POST is in flight, and the record of
+      // what it created must still be written. Reading the notifier or the store
+      // through `ref` at that point throws on the disposed controller — which is
+      // exactly the case the keep-alive store exists for.
+      drafts: draftsNotifier,
+      handoffStore: handoffStore,
     );
 
     // Steps 1–2: the credential hand-off. A failure AFTER the successful
@@ -1734,7 +1784,12 @@ class AiConfigController extends _$AiConfigController {
     if (outcome case HandoffFailed(:final error, :final created)) {
       if (created != null) {
         unawaited(
-          _rollbackCredentialById(created.id, created.version, scheduler),
+          _rollbackCredentialById(
+            created.id,
+            created.version,
+            scheduler,
+            repo: repo,
+          ),
         );
       }
       if (ref.mounted) state = state.copyWith(commandError: error);
@@ -1772,7 +1827,7 @@ class AiConfigController extends _$AiConfigController {
         // never created, so roll it back instead of leaving it orphaned in
         // the vault (CodeRabbit review).
         const error = ProblemError(code: 'ai_config.incomplete_selection');
-        unawaited(_rollbackCredential(credential, scheduler));
+        unawaited(_rollbackCredential(credential, scheduler, repo: repo));
         state = state.copyWith(commandError: error);
         return const Left(error);
       }
@@ -1782,7 +1837,7 @@ class AiConfigController extends _$AiConfigController {
         // exactly within the same provider).
         decisionVaultKeyId = credential.vaultKeyId;
       } else {
-        final handoffState = await ref.read(aiImportHandoffProvider.future);
+        final handoffState = await handoffRead;
         final remembered = handoffState.decisionCredentialFor(
           decisionProviderKey,
         );
@@ -1793,7 +1848,7 @@ class AiConfigController extends _$AiConfigController {
             // Same orphan risk: the extraction credential exists, the
             // config does not — roll it back (CodeRabbit review).
             const error = ProblemError(code: 'ai_config.decision_key_missing');
-            unawaited(_rollbackCredential(credential, scheduler));
+            unawaited(_rollbackCredential(credential, scheduler, repo: repo));
             state = state.copyWith(commandError: error);
             return const Left(error);
           }
@@ -1807,13 +1862,14 @@ class AiConfigController extends _$AiConfigController {
               createdDecisionCredential = handoff;
               decisionVaultKeyId = handoff.vaultKeyId;
             case HandoffFailed(:final error, :final created):
-              unawaited(_rollbackCredential(credential, scheduler));
+              unawaited(_rollbackCredential(credential, scheduler, repo: repo));
               if (created != null) {
                 unawaited(
                   _rollbackCredentialById(
                     created.id,
                     created.version,
                     scheduler,
+                    repo: repo,
                   ),
                 );
               }
@@ -1830,6 +1886,12 @@ class AiConfigController extends _$AiConfigController {
     // leaving it to a second visit would mean the first import runs on a model
     // nobody chose for it.
     final vision = await _resolveVisionBinding(
+      // The dispatch transport captured at the top of `create()` — the same one
+      // the POST and the reconciliation use, so the page-image secret cannot
+      // land on another backend — and the hand-off read started there, so this
+      // method reads no `ref` at all.
+      repo: repo,
+      handoff: handoffRead,
       visionProviderKey: s.selectedVisionProviderKey,
       visionModelId: s.selectedVisionModelId,
       useSameVisionKey: s.useSameVisionKey,
@@ -1850,14 +1912,21 @@ class AiConfigController extends _$AiConfigController {
       // The config was never created: every credential this call submitted is
       // rolled back, so nothing stays orphaned in the vault (the Decision
       // slot's rule, now with a third credential in play).
-      unawaited(_rollbackCredential(credential, scheduler));
+      unawaited(_rollbackCredential(credential, scheduler, repo: repo));
       if (createdDecisionCredential != null) {
-        unawaited(_rollbackCredential(createdDecisionCredential, scheduler));
+        unawaited(
+          _rollbackCredential(createdDecisionCredential, scheduler, repo: repo),
+        );
       }
       final partial = vision.partial;
       if (partial != null) {
         unawaited(
-          _rollbackCredentialById(partial.id, partial.version, scheduler),
+          _rollbackCredentialById(
+            partial.id,
+            partial.version,
+            scheduler,
+            repo: repo,
+          ),
         );
       }
       state = state.copyWith(commandError: visionError);
@@ -1928,7 +1997,7 @@ class AiConfigController extends _$AiConfigController {
         }
         // Step 6: bounded rollback of the just-created credentialS — the
         // config was never committed, so neither key may stay orphaned.
-        unawaited(_rollbackCredential(credential, scheduler));
+        unawaited(_rollbackCredential(credential, scheduler, repo: repo));
         if (createdDecisionCredential != null) {
           unawaited(
             _rollbackCredentialById(
@@ -1947,6 +2016,7 @@ class AiConfigController extends _$AiConfigController {
               createdVisionCredential.settingsId,
               createdVisionCredential.settingsVersion,
               scheduler,
+              repo: repo,
             ),
           );
         }
@@ -2196,6 +2266,17 @@ class AiConfigController extends _$AiConfigController {
     /// tell "the account that key just became" from a REMEMBERED one.
     required bool extractionKeySubmitted,
 
+    /// The transport of THIS dispatch (issue #1014 review): the vision key
+    /// hand-off is a network call, and reading `ref` here — after the caller's
+    /// awaits — would submit the secret to whatever backend the client moved to,
+    /// or throw on a disposed controller.
+    required AiConfigRepository repo,
+
+    /// The hand-off state, ALREADY STARTED by the caller while its `ref` was
+    /// alive (issue #1014 review). Reading `aiImportHandoffProvider` here would
+    /// read `ref` after the caller's awaits — the same hazard as [repo].
+    required Future<AiImportHandoffState> handoff,
+
     /// The STORED configuration being edited, or `null` on the create path.
     ///
     /// It carries three facts this resolver must not re-derive on its own: the
@@ -2277,7 +2358,7 @@ class AiConfigController extends _$AiConfigController {
       );
     }
 
-    final handoffState = await ref.read(aiImportHandoffProvider.future);
+    final handoffState = await handoff;
     final remembered = handoffState.visionCredentialFor(visionProviderKey);
     // The stored binding is "unchanged" when the form still names it AND that
     // key still pays for the page images (issue #1014 review):
@@ -2342,7 +2423,7 @@ class AiConfigController extends _$AiConfigController {
       );
     }
     final outcome = await submitCredentialWithHandoff(
-      ref.read(aiConfigRepositoryProvider),
+      repo,
       provider: visionProviderKey,
       secret: replacementSecret,
     );
@@ -2877,7 +2958,9 @@ class AiConfigController extends _$AiConfigController {
     // A Re-check that resolves to "unknown" must never RESTORE a record a
     // completed Clean up already deleted (issue #1014 review): the card would
     // come back offering both actions against credentials that are gone.
-    if (_cleanupCompletedFor(credential, drafts)) return;
+    if (_cleanupCompletedFor(credential, drafts, dispatch.scopeBase)) {
+      return;
+    }
     switch (outcome) {
       case ConfigCommitted(:final view):
         // Committed — keep the credential, continue to the config screen.
@@ -3218,6 +3301,8 @@ class AiConfigController extends _$AiConfigController {
             // aggregate, even when the operator has switched elsewhere since.
             scopeAccount: unresolved.accountSub,
             scopeBase: unresolved.apiBase,
+            drafts: drafts,
+            handoffStore: ref.read(aiImportHandoffStoreProvider),
             repo: ref.read(aiConfigRepositoryProvider),
             scheduler: ref.read(reconciliationSchedulerProvider),
             zdrGeneration: unresolved.zdrGeneration,
@@ -3324,9 +3409,21 @@ class AiConfigController extends _$AiConfigController {
   bool _cleanupCompletedFor(
     CredentialHandoff credential,
     AiConfigDrafts drafts,
+    String scopeBase,
   ) =>
       drafts.recovery.cleanedUpDispatch ==
-      '${credential.settingsId}|${credential.settingsVersion}';
+      _dispatchMarker(
+        credential.settingsId,
+        credential.settingsVersion,
+        scopeBase,
+      );
+
+  /// The completed-cleanup marker of ONE dispatch: its backend, its settings
+  /// aggregate and that aggregate's version (issue #1014 review). The backend
+  /// belongs in it — without it a Clean up on backend A suppresses a create on
+  /// backend B that happens to hold the same settings stream at the same version.
+  static String _dispatchMarker(String settingsId, int version, String base) =>
+      '$base|$settingsId|$version';
 
   /// The "clean up" action of the unresolved state: the user explicitly
   /// confirms the credentials were NOT referenced — destroy them (bounded
@@ -3373,6 +3470,10 @@ class AiConfigController extends _$AiConfigController {
   Future<void> _cleanupCredentials(AiConfigUnresolved unresolved) async {
     final scheduler = ref.read(reconciliationSchedulerProvider);
     final transport = ref.read(aiConfigRepositoryProvider);
+    // Captured with them (issue #1014 review): the record must be retired even
+    // when the last DELETE answers AFTER the screen closed, and `_draftsNotifier`
+    // would then read a disposed `ref`.
+    final drafts = _draftsNotifier;
     final extractionError = await _rollbackCredential(
       CredentialHandoff(
         settingsId: unresolved.settingsId,
@@ -3451,11 +3552,18 @@ class AiConfigController extends _$AiConfigController {
     // From here on the record must stay gone (issue #1014 review): a Re-check
     // that was in flight when this finished may still answer "unknown", and its
     // write-back would resurrect a card whose credentials this action deleted.
-    _draftsNotifier
+    drafts
       ..updateRecovery(
         (r) => r.copyWith(
-          cleanedUpDispatch:
-              '${unresolved.settingsId}|${unresolved.settingsVersion}',
+          // The BACKEND is part of the marker (issue #1014 review): a copied or
+          // restored backend can hold the same settings stream at the same
+          // version, and a Clean up on one must not suppress the unknown-outcome
+          // handling of a create on the other.
+          cleanedUpDispatch: _dispatchMarker(
+            unresolved.settingsId,
+            unresolved.settingsVersion,
+            unresolved.apiBase,
+          ),
         ),
       )
       ..mutate(
@@ -3463,7 +3571,7 @@ class AiConfigController extends _$AiConfigController {
             d.unresolvedRecords = {...d.unresolvedRecords}
               ..remove(unresolved.key),
       );
-    ref.invalidateSelf();
+    if (ref.mounted) ref.invalidateSelf();
   }
 
   /// Whether an ACTIVE configuration still bills [vaultKeyId] as its page-image
@@ -3542,6 +3650,16 @@ class AiConfigController extends _$AiConfigController {
     if (config == null) {
       return const Left(ProblemError(code: 'ai_config.not-found'));
     }
+    // ONE transport and scheduler for this dispatch, captured before the first
+    // suspension (issue #1014 review): the hand-offs, the PATCH and every
+    // rollback below must go to the backend the operator was on when they
+    // pressed save, not to whatever the client resolved after an await — and
+    // reading `ref` there throws once the screen is closed.
+    final dispatchRepo = ref.read(aiConfigRepositoryProvider);
+    final scheduler = ref.read(reconciliationSchedulerProvider);
+    // Same for the hand-off state: `.future` is read while `ref` is certainly
+    // alive, so the awaits below never touch it.
+    final handoffRead = ref.read(aiImportHandoffProvider.future);
     // Captured at DISPATCH, before the credential hand-off and the PATCH
     // (issue #968 review): the attestation edit generation this save speaks
     // for. Reading it at settlement would let a flip made while the request was
@@ -3569,7 +3687,7 @@ class AiConfigController extends _$AiConfigController {
     var vaultKeyId = config.vaultKeyId;
     CredentialHandoff? createdCredential;
     if (selectedProviderKey != config.provider.name) {
-      final handoff = await ref.read(aiImportHandoffProvider.future);
+      final handoff = await handoffRead;
       final retained = handoff.credentials[selectedProviderKey];
       if (retained != null) {
         vaultKeyId = retained.vaultKeyId;
@@ -3580,7 +3698,7 @@ class AiConfigController extends _$AiConfigController {
           return const Left(error);
         }
         final outcome = await submitCredentialWithHandoff(
-          ref.read(aiConfigRepositoryProvider),
+          dispatchRepo,
           provider: selectedProviderKey,
           secret: replacementSecret,
         );
@@ -3595,7 +3713,7 @@ class AiConfigController extends _$AiConfigController {
       }
     }
 
-    final repo = ref.read(aiConfigRepositoryProvider);
+    final repo = dispatchRepo;
 
     // A replacement extraction credential created above must be RETAINED
     // even when a later Decision check fails early (same discipline as the
@@ -3659,7 +3777,7 @@ class AiConfigController extends _$AiConfigController {
         // the same provider).
         decisionVaultKeyId = vaultKeyId;
       } else {
-        final handoffState = await ref.read(aiImportHandoffProvider.future);
+        final handoffState = await handoffRead;
         final remembered = handoffState.decisionCredentialFor(
           decisionProviderKey,
         );
@@ -3709,6 +3827,8 @@ class AiConfigController extends _$AiConfigController {
     // backend reads as "clear". Relying on omission would keep a stored pair,
     // which is the opposite of the fallback the operator picked.
     final vision = await _resolveVisionBinding(
+      repo: dispatchRepo,
+      handoff: handoffRead,
       visionProviderKey: visionProviderKey,
       visionModelId: visionModelId,
       useSameVisionKey: useSameVisionKey,
@@ -3796,7 +3916,8 @@ class AiConfigController extends _$AiConfigController {
           : await _rollbackCredentialById(
               partialVision.id,
               partialVision.version,
-              ref.read(reconciliationSchedulerProvider),
+              scheduler,
+              repo: dispatchRepo,
             );
       // The rollback failure WINS the banner when both exist: an orphaned
       // vault credential is the state that needs an operator action (the
@@ -4045,6 +4166,18 @@ class AiConfigController extends _$AiConfigController {
         // version, and the next save would send it — a 409 against the version
         // this very PATCH created. A read-back that lagged behind the
         // ACKNOWLEDGED version drops the cache instead of keeping a stale one.
+        // The ACKNOWLEDGED version is recorded on the NORMAL success path too
+        // (issue #1014 review, thread on the fallback refresh): `_advanceFallback`
+        // can only refuse a lagging view when it has an acknowledgement to
+        // compare against, and only the reconciled-timeout branch used to store
+        // one. Without it a later fallback GET that still serves the pre-save
+        // version is cached, and the next save sends it — a 409 this very PATCH
+        // created.
+        _draftsNotifier.updateRecovery(
+          (r) => r.copyWith(
+            lastAcknowledgedConfig: (id: config.id, version: version),
+          ),
+        );
         _advanceFallbackConfig(verdict.stored, acknowledgedVersion: version);
         if (!ref.mounted) {
           return Right<ProblemError, int>(version);
@@ -4100,6 +4233,7 @@ class AiConfigController extends _$AiConfigController {
     _draftsNotifier.mutate((d) {
       d.fallbackConfig = null;
       d.fallbackConfigOwner = null;
+      d.fallbackConfigBase = null;
     });
     ref.invalidate(aiConfigDiscoveryProvider);
     ref.invalidate(configuredAiNamingProvider);
@@ -4122,6 +4256,10 @@ class AiConfigController extends _$AiConfigController {
   Future<void>? _rememberedFallbackRun;
 
   Future<void> _runRememberedConfigFallback() async {
+    // The backend this read speaks for, captured BEFORE the awaits (issue
+    // #1014 review): the cache is scoped to it, and reading `ref` afterwards
+    // would describe whatever backend the client switched to meanwhile.
+    final base = _effectiveApiBase;
     String? remembered;
     String? accountSub;
     try {
@@ -4166,6 +4304,7 @@ class AiConfigController extends _$AiConfigController {
       _draftsNotifier.mutate((d) {
         d.fallbackConfig = view;
         d.fallbackConfigOwner = accountSub;
+        d.fallbackConfigBase = base;
       });
       ref.invalidateSelf();
     }
@@ -4203,6 +4342,7 @@ class AiConfigController extends _$AiConfigController {
       _draftsNotifier.mutate((d) {
         d.fallbackConfig = null;
         d.fallbackConfigOwner = null;
+        d.fallbackConfigBase = null;
       });
       return;
     }

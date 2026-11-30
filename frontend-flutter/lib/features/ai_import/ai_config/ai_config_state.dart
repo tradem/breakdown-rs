@@ -449,6 +449,19 @@ AiConfigAccount? extractionAccountOf({
       vaultKeyId: config.vaultKeyId,
     );
   }
+  // A FIRST-RUN save never reuses a retained credential: it submits the key the
+  // operator typed. So the account the form describes is that TYPED key, not a
+  // credential the hand-off store happens to hold for the same provider (issue
+  // #1014 review, thread "bind first-run extraction attestation to the typed
+  // key"). Getting this wrong made the form state an account the save would not
+  // send, and the statement was then dropped — or, before the account model,
+  // carried onto the replacement key.
+  if (config == null) {
+    return AiConfigAccount.typed(
+      provider: provider,
+      source: AiConfigAccountSource.typedExtraction,
+    );
+  }
   if (retainedVaultKeyId != null) {
     return AiConfigAccount.retained(
       provider: provider,

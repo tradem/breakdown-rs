@@ -4145,13 +4145,25 @@ void main() {
       });
       expect(_onlyUnresolved(container), isNotNull);
 
+      // The seeded record, captured so the assertion can name the ENTRY rather
+      // than the map (issue #1014 review): `unresolvedRecords` is never null, so
+      // `isNotNull` passed even if `reset()` dropped every record.
+      final seeded = _onlyUnresolved(container)!;
+
       drafts.reset();
 
       final reset = container.read(aiConfigDraftsProvider);
       expect(
+        reset.unresolvedRecords[seeded.key],
+        same(seeded),
+        reason:
+            'the SAME record must survive under its own key — the only in-app '
+            'handle on the ambiguous create.',
+      );
+      expect(
         reset.unresolvedRecords,
-        isNotNull,
-        reason: 'lifecycle state is preserved',
+        hasLength(1),
+        reason: 'and nothing else appears with it',
       );
       expect(
         reset.selectedDecisionProviderKey,
@@ -5932,6 +5944,7 @@ void main() {
         container.read(aiConfigDraftsProvider.notifier).mutate((d) {
           d.fallbackConfig = _config(zdrAttested: true);
           d.fallbackConfigOwner = 'dev-user';
+          d.fallbackConfigBase = devAuthConfig.apiBase;
         });
         await pumpScreen(tester, height: 3400);
         await tester.pumpAndSettle();
@@ -6003,6 +6016,7 @@ void main() {
       drafts.mutate((d) {
         d.fallbackConfig = _config(zdrAttested: true);
         d.fallbackConfigOwner = 'dev-user';
+        d.fallbackConfigBase = devAuthConfig.apiBase;
         _storeRecord(d, unresolved);
       });
       drafts.reset();
@@ -6033,6 +6047,7 @@ void main() {
         container.read(aiConfigDraftsProvider.notifier).mutate((d) {
           d.fallbackConfig = _config(version: 1);
           d.fallbackConfigOwner = 'dev-user';
+          d.fallbackConfigBase = devAuthConfig.apiBase;
         });
         // EVERY read-back serves version 1 — the projection lags through the whole
         // bounded-retry budget — while the PATCH acknowledged version 2. The
@@ -6072,6 +6087,7 @@ void main() {
       draftsNotifier.mutate((d) {
         d.fallbackConfig = _config(version: 1);
         d.fallbackConfigOwner = 'dev-user';
+        d.fallbackConfigBase = devAuthConfig.apiBase;
       });
       // The acknowledged version is recovery BOOKKEEPING: owned by the
       // keep-alive notifier, deliberately outside its watched state.
@@ -6112,6 +6128,7 @@ void main() {
       container.read(aiConfigDraftsProvider.notifier).mutate((d) {
         d.fallbackConfig = _config(version: 1);
         d.fallbackConfigOwner = 'dev-user';
+        d.fallbackConfigBase = devAuthConfig.apiBase;
       });
       await pumpScreen(tester, height: 3400);
       await tester.pumpAndSettle();
@@ -6683,6 +6700,7 @@ void main() {
       container.read(aiConfigDraftsProvider.notifier).mutate((d) {
         d.fallbackConfig = _config(zdrAttested: true);
         d.fallbackConfigOwner = 'dev-user';
+        d.fallbackConfigBase = devAuthConfig.apiBase;
       });
       await pumpScreen(tester, height: 3400);
       await tester.pumpAndSettle();

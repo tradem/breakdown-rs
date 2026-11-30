@@ -707,7 +707,13 @@ class _FirstRunFormState extends ConsumerState<_FirstRunForm> {
         const SizedBox(height: 8),
         Text(l10nOf(context).aiConfigFirstRunBody),
         const SizedBox(height: 16),
-        const _ProviderPicker(),
+        // The first-run picker invalidates the key text exactly like the
+        // configured form's replacement field (issue #1014 review): typed key
+        // material belongs to the provider it was entered for, and `_submit`
+        // would otherwise send an OpenAI secret as an OVHcloud credential — the
+        // new vision slot can even share it. The picker only calls this when the
+        // provider actually CHANGES, so re-selecting the same one keeps the text.
+        _ProviderPicker(onKeyInvalidated: _keyController.clear),
         const SizedBox(height: 16),
         const _ZdrAttestationSwitch(),
         const SizedBox(height: 16),
