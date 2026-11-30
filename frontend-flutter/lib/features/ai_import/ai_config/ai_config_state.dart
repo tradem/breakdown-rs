@@ -770,10 +770,16 @@ class AiConfigRecoveryState {
 
   /// The [action] flag set/cleared for [scope] — the exclusion that keeps a Clean
   /// up from deleting what a Re-check is reading.
-  AiConfigRecoveryState withCleanupInFlight(AiConfigKey scope, {required bool value}) =>
+  AiConfigRecoveryState withCleanupInFlight(
+    AiConfigKey scope, {
+    required bool value,
+  }) =>
       copyWith(cleanupInFlight: _toggle(cleanupInFlight, scope, value: value));
 
-  AiConfigRecoveryState withRecheckInFlight(AiConfigKey scope, {required bool value}) =>
+  AiConfigRecoveryState withRecheckInFlight(
+    AiConfigKey scope, {
+    required bool value,
+  }) =>
       copyWith(recheckInFlight: _toggle(recheckInFlight, scope, value: value));
 
   static Set<AiConfigKey> _toggle(
