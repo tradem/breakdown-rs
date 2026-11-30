@@ -131,6 +131,12 @@ class AiImportSubmitScreen extends ConsumerWidget {
               documentKind: kind == AiImportKind.schedule
                   ? DocumentKind.schedule
                   : DocumentKind.script,
+              // Only a PDF schedule is rendered page-by-page (issue #1014
+              // review): a CSV schedule travels as TEXT, so the card must stay
+              // silent for it instead of claiming pages it never sends. The
+              // source is the pending document's own — the same value the
+              // upload dispatches.
+              scheduleSource: ref.watch(pendingDocumentProvider)?.source,
             ),
             const SizedBox(height: 8),
             _SubmitButton(

@@ -377,6 +377,13 @@ class AiConfigUnresolved {
     required this.zdrAttested,
     required this.zdrGeneration,
     required this.error,
+    this.saveSequence = 0,
+    this.visionZdrAttested = false,
+    this.visionZdrGeneration,
+    this.visionProviderKey,
+    this.visionSettingsId,
+    this.visionSettingsVersion,
+    this.visionVaultKeyId,
   });
 
   final String settingsId;
@@ -399,6 +406,29 @@ class AiConfigUnresolved {
   /// one the draft carries by the time it runs, so a flip made in between is
   /// never mistaken for the create's own.
   final int zdrGeneration;
+
+  /// The save-dispatch token of the ORIGINAL dispatch (issue #1014 review): it
+  /// is the ownership token of the attestation confirmation markers, so a
+  /// re-check settles THIS save's marker and never replaces or clears a marker
+  /// a later save recorded.
+  final int saveSequence;
+
+  /// The page-image attestation this dispatch submitted, and its draft edit
+  /// generation at that dispatch (issue #1014 review) — the page-image twin of
+  /// [zdrAttested] / [zdrGeneration]. Without them a re-check cannot tell the
+  /// submitted value from a later edit, and a surviving draft would mask a
+  /// revocation.
+  final bool visionZdrAttested;
+  final int? visionZdrGeneration;
+
+  /// The page-image credential this dispatch CREATED, and the provider it was
+  /// created for (issue #1014 review). All of them are `null` together: a
+  /// shared, stored or remembered vision binding created no aggregate, so there
+  /// is nothing to re-check, remember or destroy.
+  final String? visionProviderKey;
+  final String? visionSettingsId;
+  final int? visionSettingsVersion;
+  final String? visionVaultKeyId;
   final ProblemError error;
 }
 

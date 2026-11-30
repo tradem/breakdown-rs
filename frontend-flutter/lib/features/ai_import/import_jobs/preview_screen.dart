@@ -97,10 +97,15 @@ class AiPreviewScreen extends ConsumerWidget {
           const AiDecisionModelWarning(),
           // The page images have no vision model of their own (issue #1014): the
           // Drehplan import sends them to the ASSISTANT pair, which the screen
-          // never said. Rendered only for a SCHEDULE job (the only kind that
-          // renders pages) and only for a resolved, non-failed configuration
-          // without a vision slot — a pending or failed read is not the fact
-          // "unset", and a script or merged job sends no page images at all.
+          // never said. Silent for every state that cannot back the claim: a
+          // pending or failed configuration read is not the fact "unset", a
+          // script or merged job sends no page images, and this screen cannot
+          // tell a PDF schedule from a CSV one — the preview payload exposes
+          // `document_kind` only and the job row carries no source field
+          // (issue #1014 review). The disclosure therefore lives on the SUBMIT
+          // path, which holds the picked file and is the moment the wrong model
+          // is still cheap to fix; claiming page images here for a CSV import
+          // would be false.
           AiVisionModelWarning(documentKind: previewDocumentKind),
           const SizedBox(height: 8),
           switch (preview) {

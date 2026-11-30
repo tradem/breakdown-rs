@@ -388,7 +388,7 @@ work nobody intended.
 
 | Element | M3 component | Semantics | Copy key |
 |---|---|---|---|
-| No vision model configured | Non-blocking card (`tertiaryContainer`) next to the Decision Model disclosure, above the payload | Renders ONLY for a **schedule** job (`AiImportPreviewResponse.document_kind` — the job's own wire fact, so a Drehbuch or an unknown kind is silent) AND a RESOLVED, non-failed configuration whose `visionProvider`/`visionModel` are unset. States the two factual consequences: the page images go to the assistant model, and a model without image understanding fails on the first page. The action opens the AI configuration; the import is never blocked. A configured vision slot, an unconfigured account, a pending discovery and a FAILED read render nothing (a failed read is not the fact "unset") | `aiPreviewVisionModelWarningTitle`, `aiPreviewVisionModelWarningBody`, `aiPreviewVisionModelWarningAction` |
+| No vision model configured | **Not on this surface any more** (issue #1014 review). The disclosure lives on the SUBMIT screen, which holds the picked file and can therefore tell a PDF schedule (rendered page-by-page) from a CSV one (sent as text). `AiImportPreviewResponse` exposes `document_kind` only and the job row carries no source, so a preview-side card would either false-claim pages for a CSV import or stay silent for a PDF one — `AiVisionModelWarning` renders only with a KNOWN PDF source and is silent here | `aiPreviewVisionModelWarningTitle`, `aiPreviewVisionModelWarningBody`, `aiPreviewVisionModelWarningAction` (rendered by `ai-import-submit.md`) |
 
 Same resolution seam as the Decision Model disclosure (`configuredAiNamingProvider`):
 the caller's newest non-revoked configuration, i.e. the one the import handler

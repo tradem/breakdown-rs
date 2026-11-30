@@ -348,8 +348,9 @@ void main() {
     expect(find.byKey(const Key('ai-import-pick-file')), findsOneWidget);
   });
 
-  testWidgets('a SCHEDULE import discloses the missing vision slot above the '
-      'submit action; a script import does not (issue #1014)', (tester) async {
+  testWidgets('a PDF SCHEDULE import discloses the missing vision slot above '
+      'the submit action; a CSV schedule and a script import do not '
+      '(issue #1014)', (tester) async {
     await setupContainer();
     await pumpScreen(tester);
 
@@ -362,7 +363,31 @@ void main() {
 
     await tester.tap(find.text('Schedule'));
     await tester.pumpAndSettle();
+    // No file picked yet → the screen cannot tell a PDF from a CSV, and an
+    // unknown input is no basis for a claim about its pages (issue #1014
+    // review).
+    expect(
+      find.byKey(const Key('ai-preview-vision-model-warning-title')),
+      findsNothing,
+    );
 
+    // A CSV schedule travels as TEXT — both facts the card states are false for
+    // it, and it would push the operator into configuring a model this import
+    // never uses.
+    container
+        .read(pendingDocumentProvider.notifier)
+        .set(AiImportDocument.csv('day,scene\n1,12'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('ai-preview-vision-model-warning-title')),
+      findsNothing,
+    );
+
+    // Only a PDF is rendered page-by-page, so only a PDF gets the disclosure.
+    container
+        .read(pendingDocumentProvider.notifier)
+        .set(AiImportDocument.pdf(Uint8List.fromList(const [37, 80, 68, 70])));
+    await tester.pumpAndSettle();
     expect(
       find.byKey(const Key('ai-preview-vision-model-warning-title')),
       findsOneWidget,

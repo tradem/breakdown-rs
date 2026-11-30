@@ -470,6 +470,12 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
                   showVisionKey: _showsVisionKey(state, handoff),
                   busy: _busy,
                   onRevoke: _revoke,
+                  onReplacedKeyText: (replaced) => ref
+                      .read(aiConfigControllerProvider.notifier)
+                      .onExtractionKeyTextChanged(replacedText: replaced),
+                  onReplacedVisionKeyText: (replaced) => ref
+                      .read(aiConfigControllerProvider.notifier)
+                      .onVisionKeyTextChanged(replacedText: replaced),
                 ),
               ],
             ],
@@ -667,17 +673,16 @@ class _FirstRunFormState extends ConsumerState<_FirstRunForm> {
         const SizedBox(height: 16),
         const _ReasoningEffortSelector(),
         const SizedBox(height: 16),
-        TextField(
-          key: const Key('ai-api-key-field'),
+        _SecretKeyField(
+          fieldKey: const Key('ai-api-key-field'),
           controller: _keyController,
-          obscureText: true,
-          autocorrect: false,
-          enableSuggestions: false,
-          autofillHints: const <String>[],
-          decoration: InputDecoration(
-            labelText: l10nOf(context).aiConfigApiKeyLabel,
-            border: const OutlineInputBorder(),
-          ),
+          label: l10nOf(context).aiConfigApiKeyLabel,
+          // A ZDR attestation describes one provider ACCOUNT, and an unsaved
+          // key's identity cannot see the key material (issue #1014 review) —
+          // a REPLACED key text therefore resets the drafted attestation.
+          onReplacedText: (replaced) => ref
+              .read(aiConfigControllerProvider.notifier)
+              .onExtractionKeyTextChanged(replacedText: replaced),
         ),
         const SizedBox(height: 16),
         _DecisionKeyField(
@@ -688,6 +693,9 @@ class _FirstRunFormState extends ConsumerState<_FirstRunForm> {
         _VisionKeyField(
           controller: _visionKeyController,
           visible: _showsVisionKeyField,
+          onReplacedText: (replaced) => ref
+              .read(aiConfigControllerProvider.notifier)
+              .onVisionKeyTextChanged(replacedText: replaced),
         ),
         const SizedBox(height: 16),
         _PromptFields(
@@ -1524,6 +1532,63 @@ class _DecisionModelPicker extends ConsumerWidget {
   }
 }
 
+/// A masked API-key field that reports whether an edit REPLACED existing text
+/// (issue #1014 review).
+///
+/// The distinction matters for the ZDR attestation: it describes one provider
+/// ACCOUNT, but an UNSAVED credential's identity is `<provider>|` — it cannot
+/// see the key MATERIAL — so a replaced key text must invalidate a drafted
+/// attestation, while entering the key into an EMPTY field is the ordinary
+/// "attest, then paste the key" order and must not silently uncheck it.
+///
+/// Masked and read at dispatch time only — the secret never enters provider
+/// state (D6); only the fact that text was replaced leaves this widget.
+class _SecretKeyField extends StatefulWidget {
+  const _SecretKeyField({
+    required this.fieldKey,
+    required this.controller,
+    required this.label,
+    this.onReplacedText,
+  });
+
+  /// The key `find.byKey` callers (and the tests) address the TextField by.
+  final Key fieldKey;
+  final TextEditingController controller;
+  final String label;
+
+  /// Called with `true` exactly when the typed text REPLACED a non-empty value
+  /// (including clearing it), `false` when it only extended an empty field.
+  final ValueChanged<bool>? onReplacedText;
+
+  @override
+  State<_SecretKeyField> createState() => _SecretKeyFieldState();
+}
+
+class _SecretKeyFieldState extends State<_SecretKeyField> {
+  /// The text the previous change left behind: `_previous.isNotEmpty` is what
+  /// separates "a key was already standing here" from "typing the first key".
+  String _previous = '';
+
+  @override
+  Widget build(BuildContext context) => TextField(
+    key: widget.fieldKey,
+    controller: widget.controller,
+    obscureText: true,
+    autocorrect: false,
+    enableSuggestions: false,
+    autofillHints: const <String>[],
+    onChanged: (value) {
+      final replaced = _previous.isNotEmpty;
+      _previous = value;
+      widget.onReplacedText?.call(replaced);
+    },
+    decoration: InputDecoration(
+      labelText: widget.label,
+      border: const OutlineInputBorder(),
+    ),
+  );
+}
+
 /// The masked separate decision API-key field (issue #723). Rendered only
 /// when the decision credential cannot be reused (different provider, or
 /// the same-key toggle is off) and none is remembered — the secret is a
@@ -1560,25 +1625,29 @@ class _DecisionKeyField extends StatelessWidget {
 /// Masked and read at dispatch time only — the secret is a submit-time
 /// parameter and never enters provider state (D6).
 class _VisionKeyField extends StatelessWidget {
-  const _VisionKeyField({required this.controller, required this.visible});
+  const _VisionKeyField({
+    required this.controller,
+    required this.visible,
+    required this.onReplacedText,
+  });
 
   final TextEditingController controller;
   final bool visible;
 
+  /// Reported when a key text is REPLACED, so the controller can reset a
+  /// drafted attestation that no longer describes the account the field is
+  /// entering (issue #1014 review). Entering the first key is not a
+  /// replacement: the attestation is then about the key still to come.
+  final ValueChanged<bool> onReplacedText;
+
   @override
   Widget build(BuildContext context) {
     if (!visible) return const SizedBox.shrink();
-    return TextField(
-      key: const Key('ai-vision-api-key-field'),
+    return _SecretKeyField(
+      fieldKey: const Key('ai-vision-api-key-field'),
       controller: controller,
-      obscureText: true,
-      autocorrect: false,
-      enableSuggestions: false,
-      autofillHints: const <String>[],
-      decoration: InputDecoration(
-        labelText: l10nOf(context).aiConfigVisionApiKeyLabel,
-        border: const OutlineInputBorder(),
-      ),
+      label: l10nOf(context).aiConfigVisionApiKeyLabel,
+      onReplacedText: onReplacedText,
     );
   }
 }
@@ -1974,6 +2043,8 @@ class _ConfiguredForm extends StatelessWidget {
     required this.showVisionKey,
     required this.busy,
     required this.onRevoke,
+    required this.onReplacedKeyText,
+    required this.onReplacedVisionKeyText,
   });
 
   final AiConfigScreenState state;
@@ -1985,6 +2056,14 @@ class _ConfiguredForm extends StatelessWidget {
   final bool showVisionKey;
   final bool busy;
   final VoidCallback onRevoke;
+
+  /// Reported when a typed key REPLACED existing text, i.e. when it could
+  /// change the provider ACCOUNT a drafted ZDR attestation describes (issue
+  /// #1014 review). An unsaved key's credential identity (`<provider>|`) cannot
+  /// see the key material, so the controller resets the draft rather than
+  /// submitting it for a different account.
+  final ValueChanged<bool> onReplacedKeyText;
+  final ValueChanged<bool> onReplacedVisionKeyText;
 
   @override
   Widget build(BuildContext context) {
@@ -2018,17 +2097,11 @@ class _ConfiguredForm extends StatelessWidget {
         const _ProviderPicker(),
         if (showReplacementKey) ...[
           const SizedBox(height: AppSpacing.space12),
-          TextField(
-            key: const Key('ai-config-replacement-api-key-field'),
+          _SecretKeyField(
+            fieldKey: const Key('ai-config-replacement-api-key-field'),
             controller: replacementKeyController,
-            obscureText: true,
-            autocorrect: false,
-            enableSuggestions: false,
-            autofillHints: const <String>[],
-            decoration: InputDecoration(
-              labelText: l10nOf(context).aiConfigApiKeyLabel,
-              border: const OutlineInputBorder(),
-            ),
+            label: l10nOf(context).aiConfigApiKeyLabel,
+            onReplacedText: onReplacedKeyText,
           ),
         ],
         const SizedBox(height: AppSpacing.space12),
@@ -2041,6 +2114,7 @@ class _ConfiguredForm extends StatelessWidget {
         _VisionKeyField(
           controller: visionKeyController,
           visible: showVisionKey,
+          onReplacedText: onReplacedVisionKeyText,
         ),
         const SizedBox(height: AppSpacing.space8),
         const _DecisionSection(),

@@ -3,12 +3,14 @@
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 // Tier-2 widget tests for the "no vision model configured" disclosure of the
-// AI-import preview (issue #1014): the warning renders ONLY for a SCHEDULE job
-// whose configuration has no vision slot, states the two factual consequences,
-// offers the way into the AI configuration, and stays silent for a configured
-// vision slot, an unconfigured account, a pending discovery, a FAILED discovery
-// (a failed read is not the fact "unset"), and a preview whose document kind is
-// not a schedule (a Drehbuch import sends no page images).
+// AI-import path (issue #1014): the warning renders ONLY for a PDF SCHEDULE
+// import whose configuration has no vision slot, states the two factual
+// consequences, offers the way into the AI configuration, and stays silent for a
+// configured vision slot, an unconfigured account, a pending discovery, a FAILED
+// discovery (a failed read is not the fact "unset"), a document kind that is not
+// a schedule (a Drehbuch import sends no page images), a schedule that is not a
+// PDF (a CSV schedule travels as text — issue #1014 review), and an UNKNOWN
+// source (a caller that cannot tell must not claim pages).
 
 import 'dart:async';
 
@@ -19,6 +21,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:frontend_flutter/data/ai_import_providers.dart';
+import 'package:frontend_flutter/data/ai_import_repository.dart';
 import 'package:frontend_flutter/features/ai_import/naming_line.dart';
 import 'package:frontend_flutter/l10n/app_localizations_delegates.dart';
 import 'package:frontend_flutter/l10n/generated/app_localizations.dart';
@@ -49,6 +52,7 @@ Future<void> pumpWarning(
   WidgetTester tester,
   ProviderContainer container, {
   DocumentKind? documentKind = DocumentKind.schedule,
+  AiScheduleSource? scheduleSource = AiScheduleSource.pdf,
   VoidCallback? onConfigure,
 
   /// Pins the rendered locale. Omitted, no delegate is installed and the test
@@ -76,6 +80,7 @@ Future<void> pumpWarning(
         home: Scaffold(
           body: AiVisionModelWarning(
             documentKind: documentKind,
+            scheduleSource: scheduleSource,
             onConfigure: onConfigure,
           ),
         ),
@@ -249,6 +254,42 @@ void main() {
         tester,
         _container(() => _config()),
         documentKind: null,
+      );
+
+      expect(
+        find.byKey(const Key('ai-preview-vision-model-warning-title')),
+        findsNothing,
+      );
+    },
+  );
+
+  // Only a PDF schedule renders pages (issue #1014 review): a CSV schedule
+  // travels as text, so both facts the card states are false for it and it would
+  // invite a vision model the import never uses.
+  testWidgets(
+    'a CSV schedule renders nothing: it sends text, not page images',
+    (tester) async {
+      await pumpWarning(
+        tester,
+        _container(() => _config()),
+        scheduleSource: AiScheduleSource.csv,
+      );
+
+      expect(
+        find.byKey(const Key('ai-preview-vision-model-warning-title')),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'an UNKNOWN schedule source renders nothing: a caller that cannot tell '
+    'must not claim the import sends page images',
+    (tester) async {
+      await pumpWarning(
+        tester,
+        _container(() => _config()),
+        scheduleSource: null,
       );
 
       expect(

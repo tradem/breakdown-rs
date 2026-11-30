@@ -214,17 +214,21 @@ a provider outage that bites an upload is named by the job status screen.
 A schedule import renders every PDF page as an image and sends it to a model.
 Without the configuration's vision slot that model is the ASSISTANT one — the fact
 that made a text-only assistant fail on the first paid page with a generic
-provider error. The disclosure (`AiVisionModelWarning`, shared with the preview)
-renders above the submit action for the **schedule** kind only, because this is
-the moment the wrong model is still cheap to fix: no job exists yet, so switching
-the model costs nothing.
+provider error. The disclosure (`AiVisionModelWarning`) renders above the submit
+action, because this is the moment the wrong model is still cheap to fix: no job
+exists yet, so switching the model costs nothing.
 
 | Element | M3 component | Semantics | Copy key |
 |---|---|---|---|
-| No vision model configured | Non-blocking card (`tertiaryContainer`) directly above the submit button, schedule kind only | Renders ONLY for a RESOLVED, non-failed configuration whose `visionProvider`/`visionModel` are unset. Silent for a configured slot, an unconfigured account, a pending discovery and a FAILED read (a failed read is not the fact "unset"). Never blocks the upload | `aiPreviewVisionModelWarningTitle`, `aiPreviewVisionModelWarningBody`, `aiPreviewVisionModelWarningAction` |
+| No vision model configured | Non-blocking card (`tertiaryContainer`) directly above the submit button, PDF **schedule** only | Renders ONLY for a picked PDF schedule (`AiScheduleSource.pdf` — the pending document's own source) AND a RESOLVED, non-failed configuration whose `visionProvider`/`visionModel` are unset. Silent for a configured slot, an unconfigured account, a pending discovery and a FAILED read (a failed read is not the fact "unset"). Never blocks the upload | `aiPreviewVisionModelWarningTitle`, `aiPreviewVisionModelWarningBody`, `aiPreviewVisionModelWarningAction` |
 
-A script import sends text chunks, never page images, so the card is silent there
-— it is a fact about the page-image path, not about imports in general.
+Two silences are deliberate. A script import sends text chunks, never page
+images, so the card says nothing there. And a **CSV** schedule (or a pick the
+screen cannot attribute yet) travels as TEXT too: "the page images go to the
+assistant model" and "it fails on the first page" would both be false, and the
+card would invite a vision model the import never uses (issue #1014 review). The
+`document_kind` alone cannot tell them apart — only the picked source can, and
+this screen is the one that holds it.
 
 ## Input & Validation
 

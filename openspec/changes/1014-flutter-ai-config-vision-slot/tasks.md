@@ -15,9 +15,11 @@
       capability marker on assistant model rows (hint only).
 - [x] 1.3 `_ConfiguredForm` summary line: generation suffix + the new vision
       suffix `aiConfigVisionSuffix`.
-- [x] 1.4 `AiVisionModelWarning` in `naming_line.dart` + render it in
-      `preview_screen.dart`, gated on `AiImportPreviewResponse.document_kind ==
-      schedule`.
+- [x] 1.4 `AiVisionModelWarning` in `naming_line.dart` + render it on the
+      SUBMIT screen, gated on `DocumentKind.schedule` AND a known
+      `AiScheduleSource.pdf` (issue #1014 review: a CSV schedule sends text, so
+      the page-image claim would be false; the preview cannot tell them apart —
+      `AiImportPreviewResponse` carries `document_kind` only — and is silent).
 - [x] 1.5 ARB keys for the warning (title / body / action).
 
 ## 2. Part B — the fourth slot
