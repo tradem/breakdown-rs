@@ -3200,7 +3200,10 @@ void main() {
           controller.setZdrAttested(true);
           expect(
             container.read(aiConfigDraftsProvider).zdrCredential,
-            'openai|vk-9',
+            AiConfigAccount.retained(
+              provider: LlmProvider.openai,
+              vaultKeyId: 'vk-9',
+            ),
           );
 
           // The create settles now. It must NOT rebind the draft to the
@@ -3210,7 +3213,10 @@ void main() {
           await tester.pumpAndSettle();
           expect(
             container.read(aiConfigDraftsProvider).zdrCredential,
-            'openai|vk-9',
+            AiConfigAccount.retained(
+              provider: LlmProvider.openai,
+              vaultKeyId: 'vk-9',
+            ),
           );
         },
       );
@@ -6255,7 +6261,13 @@ void main() {
       // leftover `false` either.
       final drafts = container.read(aiConfigDraftsProvider);
       expect(drafts.visionZdrAttested, isNull);
-      expect(drafts.visionZdrCredential, 'ovhcloud|vk-remembered');
+      expect(
+        drafts.visionZdrCredential,
+        AiConfigAccount.retained(
+          provider: LlmProvider.ovhcloud,
+          vaultKeyId: 'vk-remembered',
+        ),
+      );
       expect(
         tester
             .widget<CheckboxListTile>(
@@ -6312,7 +6324,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           container.read(aiConfigDraftsProvider).visionZdrCredential,
-          'ovhcloud|$kUnsavedVisionKeyMarker',
+          AiConfigAccount.typed(
+            provider: LlmProvider.ovhcloud,
+            source: AiConfigAccountSource.typedVision,
+          ),
         );
 
         await tester.tap(find.byKey(const Key('ai-config-edit-save')));
@@ -6371,7 +6386,10 @@ void main() {
       // #1014 review).
       expect(
         container.read(aiConfigDraftsProvider).visionZdrCredential,
-        'ovhcloud|vk-remembered',
+        AiConfigAccount.retained(
+          provider: LlmProvider.ovhcloud,
+          vaultKeyId: 'vk-remembered',
+        ),
       );
 
       await tester.tap(find.byKey(const Key('ai-config-edit-save')));
@@ -6707,7 +6725,13 @@ void main() {
       // (issue #1014 review) — otherwise the retry, which reuses the retained
       // credential, would submit `false` for the very key that was attested.
       final drafts = container.read(aiConfigDraftsProvider);
-      expect(drafts.visionZdrCredential, 'ovhcloud|vk-vision-new');
+      expect(
+        drafts.visionZdrCredential,
+        AiConfigAccount.retained(
+          provider: LlmProvider.ovhcloud,
+          vaultKeyId: 'vk-vision-new',
+        ),
+      );
       expect(drafts.visionZdrAttested, isTrue);
 
       // The retry reuses the retained credential and keeps the statement.
@@ -6988,7 +7012,13 @@ void main() {
       // #1014 review) — otherwise the retry, which reuses the retained key,
       // would reject the unsaved marker and send `false`.
       final drafts = container.read(aiConfigDraftsProvider);
-      expect(drafts.visionZdrCredential, 'openai|vk-openai');
+      expect(
+        drafts.visionZdrCredential,
+        AiConfigAccount.retained(
+          provider: LlmProvider.openai,
+          vaultKeyId: 'vk-openai',
+        ),
+      );
       expect(drafts.visionZdrAttested, isTrue);
 
       repo.updateResult = null;
@@ -7915,7 +7945,10 @@ void main() {
       // resolver has to reject it.
       drafts.mutate((d) {
         d.visionZdrAttested = true;
-        d.visionZdrCredential = 'openai|$kUnsavedVisionKeyMarker';
+        d.visionZdrCredential = AiConfigAccount.typed(
+          provider: LlmProvider.openai,
+          source: AiConfigAccountSource.typedVision,
+        );
       });
 
       final pending = container
@@ -7934,7 +7967,10 @@ void main() {
             visionModelId: 'qwen3-vl-8b',
             useSameVisionKey: false,
             visionZdrAttested: true,
-            visionZdrAttestedCredential: 'openai|$kUnsavedVisionKeyMarker',
+            visionZdrAttestedCredential: AiConfigAccount.typed(
+              provider: LlmProvider.openai,
+              source: AiConfigAccountSource.typedVision,
+            ),
           );
       // The dispatch is suspended at the hand-off read, so the operator can
       // still re-point the slot: enabling same-key reuse changes WHICH ACCOUNT
@@ -7954,7 +7990,13 @@ void main() {
       // … and the OPERATOR'S newer draft survives the older reset.
       final after = container.read(aiConfigDraftsProvider);
       expect(after.visionZdrAttested, isTrue);
-      expect(after.visionZdrCredential, 'openai|$kUnsavedVisionKeyMarker');
+      expect(
+        after.visionZdrCredential,
+        AiConfigAccount.typed(
+          provider: LlmProvider.openai,
+          source: AiConfigAccountSource.typedVision,
+        ),
+      );
       // The toggle now bills the EXTRACTION account: a statement given from here
       // on describes `openai|vk-1` (proven through the draft-time capture, which
       // is the same rule `build` applies).
@@ -7963,7 +8005,10 @@ void main() {
           .setVisionZdrAttested(true);
       expect(
         container.read(aiConfigDraftsProvider).visionZdrCredential,
-        'openai|vk-1',
+        AiConfigAccount.retained(
+          provider: LlmProvider.openai,
+          vaultKeyId: 'vk-1',
+        ),
       );
     });
   });

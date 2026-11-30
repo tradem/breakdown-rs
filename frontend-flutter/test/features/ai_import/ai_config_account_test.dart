@@ -17,7 +17,8 @@ import 'package:frontend_flutter/features/ai_import/ai_config/ai_config_account.
 /// re-derived in twenty places.
 void main() {
   group('AiConfigAccount equality (issue #1014 review)', () {
-    test('stored and retained descriptions of one vault key are equal', () {
+    test('stored and retained descriptions of one vault key are THE SAME '
+        'account', () {
       final stored = AiConfigAccount.stored(
         provider: LlmProvider.ovhcloud,
         vaultKeyId: 'k1',
@@ -30,16 +31,14 @@ void main() {
       // The two sources are two ROUTES to one real account, not two accounts:
       // the operator attested the OVHcloud credential, and whether this client
       // learned its vault key id from the stored binding or from the hand-off
-      // store does not change what the statement is about.
+      // store does not change what the statement is about. Equality therefore
+      // ignores the source once a vault key id exists — the alternative would
+      // silently stop applying a draft the moment a save made the other route
+      // able to answer.
       expect(stored.describesSameCredential(retained), isTrue);
-      expect(
-        stored,
-        isNot(retained),
-        reason:
-            'The full identity keeps its source: a draft recorded for one '
-            'route must not silently be reported as the other.',
-      );
-      expect(stored.hashCode, isNot(retained.hashCode));
+      expect(stored, retained);
+      expect(stored.hashCode, retained.hashCode);
+      expect(<AiConfigAccount, String>{stored: 'a'}[retained], 'a');
     });
 
     test('a typed extraction key is a different account from a typed vision '
@@ -103,6 +102,24 @@ void main() {
       expect(k1, isNot(k2));
       expect(k1.describesSameCredential(k2), isFalse);
     });
+
+    test(
+      'an issued account is not equal to a typed one of the same provider',
+      () {
+        expect(
+          AiConfigAccount.stored(
+            provider: LlmProvider.openai,
+            vaultKeyId: 'k1',
+          ),
+          isNot(
+            AiConfigAccount.typed(
+              provider: LlmProvider.openai,
+              source: AiConfigAccountSource.typedExtraction,
+            ),
+          ),
+        );
+      },
+    );
   });
 
   group('AiConfigAccount.isUnsaved (issue #1014 review)', () {

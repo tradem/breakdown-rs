@@ -259,14 +259,13 @@ class AiConfigDraftData {
   /// attestation must be expressible from the app.
   bool? visionZdrAttested;
 
-  /// The credential identity (`<provider>|<vault_key_id>`) the drafted vision
-  /// attestation was given for (issue #1014 review), or `null` when it was
-  /// drafted before any credential existed. A ZDR attestation describes a
-  /// provider ACCOUNT, so the draft is only applied to the credential it
-  /// describes: flipping the "same key" toggle — or picking another vision
-  /// provider — replaces the resolved account, and the attestation must not
-  /// travel with it.
-  String? visionZdrCredential;
+  /// The provider ACCOUNT ([AiConfigAccount]) the drafted vision attestation
+  /// was given for (issue #1014 review), or `null` when it was drafted before
+  /// any credential existed. A ZDR attestation describes a provider ACCOUNT, so
+  /// the draft is only applied to the credential it describes: flipping the
+  /// "same key" toggle — or picking another vision provider — replaces the
+  /// resolved account, and the attestation must not travel with it.
+  AiConfigAccount? visionZdrCredential;
 
   /// Bumped on every vision-attestation EDIT (a flip of the toggle, or the
   /// reset a vision-provider change performs), so a save can tell "nobody
@@ -317,13 +316,13 @@ class AiConfigDraftData {
   /// expressible from the app, and the generated client omits nulls.
   bool? zdrAttested;
 
-  /// The credential identity (`<provider>|<vault_key_id>`) this drafted
-  /// attestation was given for, or `null` when it was drafted before any
-  /// credential existed (issue #968 review). A draft is only ever used for the
-  /// credential it describes: when discovery loads a credential another client
-  /// replaced, the draft no longer applies and the stored (fail-closed) value
-  /// governs until the operator attests the replacement.
-  String? zdrCredential;
+  /// The provider ACCOUNT ([AiConfigAccount]) this drafted attestation was
+  /// given for, or `null` when it was drafted before any credential existed
+  /// (issue #968 review). A draft is only ever used for the credential it
+  /// describes: when discovery loads a credential another client replaced, the
+  /// draft no longer applies and the stored (fail-closed) value governs until
+  /// the operator attests the replacement.
+  AiConfigAccount? zdrCredential;
 
   /// Bumped on every attestation EDIT (a flip of the toggle, or the reset a
   /// provider change performs), so a save can tell "nobody touched it since"
@@ -746,31 +745,41 @@ class AiConfigController extends _$AiConfigController {
         suggestedProviderKey ??
         config?.provider.name;
 
-    // The credential the CURRENT form selection describes: the stored
-    // credential while the selection is the stored provider, otherwise
-    // `<provider>|` for the one the hand-off will create (not yet known).
-    final String? draftCredentialIdentity;
+    // The catalog as the SCREEN sees it (a failed fetch is an error state, not
+    // an empty list). Hoisted ABOVE the credential identities because those need
+    // the provider ENUM, not only the operator-facing key (issue #1014 review).
+    final providersState = switch (providers) {
+      AsyncData(:final value) => value.match(
+        (err) =>
+            AsyncValue<List<AiProviderInfo>>.error(err, StackTrace.current),
+        (rows) => AsyncValue<List<AiProviderInfo>>.data(rows),
+      ),
+      AsyncError(:final error, :final stackTrace) =>
+        AsyncValue<List<AiProviderInfo>>.error(error, stackTrace),
+      _ => const AsyncValue<List<AiProviderInfo>>.loading(),
+    };
+
+    // The credential the CURRENT form selection describes — via the ONE
+    // derivation every mutator shares ([extractionAccountOf], issue #1014
+    // review), so a draft recorded at a toggle press and the value re-derived
+    // here can never drift apart.
     final selectedConfig = config;
-    if (selectedProviderKey == null) {
-      draftCredentialIdentity = null;
-    } else if (selectedConfig != null &&
-        selectedProviderKey == selectedConfig.provider.name) {
-      draftCredentialIdentity = _credentialIdentityOf(selectedConfig);
-    } else {
-      // A replacement credential for the selected provider: the hand-off store may
-      // already hold one (retained after a failed save), and THAT is the account
-      // the next save reuses (issue #1014 review). Read, not watched — see the
-      // vision identity above. Otherwise the key is still unsaved, and the marker
-      // keeps it distinguishable from an unsaved VISION key of the same provider.
-      final retainedExtraction = ref
-          .read(aiImportHandoffProvider)
-          .value
-          ?.credentials[selectedProviderKey]
-          ?.vaultKeyId;
-      draftCredentialIdentity =
-          '$selectedProviderKey|'
-          '${retainedExtraction ?? kUnsavedExtractionKeyMarker}';
-    }
+    final draftCredentialIdentity = extractionAccountOf(
+      providerKey: selectedProviderKey,
+      provider: providerForKey(
+        key: selectedProviderKey,
+        catalog: providersState,
+        storedConfig: selectedConfig,
+      ),
+      config: selectedConfig,
+      retainedVaultKeyId: selectedProviderKey == null
+          ? null
+          : ref
+                .read(aiImportHandoffProvider)
+                .value
+                ?.credentials[selectedProviderKey]
+                ?.vaultKeyId,
+    );
     // A drafted attestation applies only to the credential it was drafted for
     // (issue #968 review): once discovery loads a configuration — or a
     // replacement credential — the draft never described, the stored
@@ -794,23 +803,20 @@ class AiConfigController extends _$AiConfigController {
         : storedVisionUsesSameKey(config);
 
     // The credential the VISION slot's attestation must describe (issue #1014
-    // review) — `<provider>|<vault_key_id>` of the account the form would use
-    // NOW, mirroring [_visionSelectionCredentialIdentity]:
+    // review) — the account the form would use NOW, via the shared derivation
+    // ([visionAccountOf]) that the vision toggle uses too:
     //   * no provider = the assistant fallback, so no account and no
     //     attestation;
     //   * same-key reuse: the EXTRACTION credential pays for the page images;
     //   * a stored binding that is an account of its OWN for this extraction
     //     selection ([storedVisionKeyIsOwnAccount]): that account;
-    //   * otherwise a credential this save will create (`<provider>|`).
+    //   * otherwise a credential this save will create (typed, vision slot).
     // A ZDR attestation describes a provider ACCOUNT, not just a provider, so a
     // `true` attested for the split account K2 must never be sent with K1 after
     // the operator enables "same key" — neither the toggle nor the resolver
     // asks for a new confirmation, so the value itself has to fail closed.
-    final storedVisionOwnAccount = storedVisionKeyIsOwnAccount(
-      config: selectedConfig,
-      visionProviderKey: visionProviderKeyDraft,
-      extractionProviderKey: selectedProviderKey,
-    );
+    // The whole decision lives in [visionAccountOf] now; the stored-own-account
+    // rule it applies is [storedVisionKeyIsOwnAccount].
     // The REMEMBERED page-image credential the hand-off store holds for the
     // provider the slot names (issue #1014 review). Its vault key id is part of
     // the ACCOUNT the slot bills, so it belongs in the identity below — but it is
@@ -824,20 +830,19 @@ class AiConfigController extends _$AiConfigController {
               .value
               ?.visionCredentialFor(visionProviderKeyDraft)
               ?.vaultKeyId;
-    final String? visionCredentialIdentity;
-    if (visionProviderKeyDraft == null) {
-      visionCredentialIdentity = null;
-    } else if (visionProviderKeyDraft == selectedProviderKey &&
-        useSameVisionKeyValue) {
-      visionCredentialIdentity = draftCredentialIdentity;
-    } else if (storedVisionOwnAccount) {
-      visionCredentialIdentity =
-          '$visionProviderKeyDraft|${selectedConfig!.visionVaultKeyId}';
-    } else {
-      visionCredentialIdentity =
-          '$visionProviderKeyDraft|'
-          '${rememberedVisionVaultKeyId ?? kUnsavedVisionKeyMarker}';
-    }
+    final visionCredentialIdentity = visionAccountOf(
+      visionProviderKey: visionProviderKeyDraft,
+      visionProvider: providerForKey(
+        key: visionProviderKeyDraft,
+        catalog: providersState,
+        storedConfig: selectedConfig,
+      ),
+      config: selectedConfig,
+      extractionProviderKey: selectedProviderKey,
+      useSameVisionKey: useSameVisionKeyValue,
+      extractionAccount: draftCredentialIdentity,
+      rememberedVaultKeyId: rememberedVisionVaultKeyId,
+    );
     final draftedVisionZdrApplies =
         drafts.visionZdrAttested != null &&
         drafts.visionZdrCredential != null &&
@@ -846,15 +851,14 @@ class AiConfigController extends _$AiConfigController {
     // The STORED attestation describes the STORED vision account — and which
     // account that is follows from the STORED binding ALONE (issue #1014
     // review): its own key when it has one, the extraction credential when it
-    // shares it. Deriving it from the CURRENT selection (via
-    // `storedVisionOwnAccount`) let a form that moved the vision slot onto the
-    // extraction key read the stored OVHcloud attestation as describing
-    // OpenAI's extraction key — and then submit `true` for an account nobody
-    // attested. It governs only while the form still selects that same account.
+    // shares it. Deriving it from the CURRENT selection let a form that moved the
+    // vision slot onto the extraction key read the stored OVHcloud attestation as
+    // describing OpenAI's extraction key — and then submit `true` for an account
+    // nobody attested. It governs only while the form still selects that same
+    // account, which the equality of two issued accounts decides on the vault key
+    // id alone.
     final storedConfig = selectedConfig;
-    final storedVisionCredentialIdentity = storedVisionCredentialIdentityOf(
-      storedConfig,
-    );
+    final storedVisionCredentialIdentity = storedVisionAccountOf(storedConfig);
     final storedVisionZdrApplies =
         storedVisionCredentialIdentity != null &&
         storedVisionCredentialIdentity == visionCredentialIdentity;
@@ -961,17 +965,6 @@ class AiConfigController extends _$AiConfigController {
         }
       }
     }
-
-    final providersState = switch (providers) {
-      AsyncData(:final value) => value.match(
-        (err) =>
-            AsyncValue<List<AiProviderInfo>>.error(err, StackTrace.current),
-        (rows) => AsyncValue<List<AiProviderInfo>>.data(rows),
-      ),
-      AsyncError(:final error, :final stackTrace) =>
-        AsyncValue<List<AiProviderInfo>>.error(error, stackTrace),
-      _ => const AsyncValue<List<AiProviderInfo>>.loading(),
-    };
 
     final promptDefaultsState = switch (promptDefaults) {
       AsyncData(:final value) => value.match(
@@ -1138,10 +1131,18 @@ class AiConfigController extends _$AiConfigController {
       if (providerChanged) {
         d.zdrAttested = false;
         // The hand-off credential does not exist yet, so the draft describes the
-        // UNSAVED extraction key — exactly the identity `build` derives for that
-        // selection (marker included, issue #1014 review), which keeps the
-        // fail-closed `false` in force.
-        d.zdrCredential = '$key|$kUnsavedExtractionKeyMarker';
+        // UNSAVED extraction key — exactly the account `build` derives for that
+        // selection ([extractionAccountOf], issue #1014 review), which keeps the
+        // fail-closed `false` in force. The provider is resolved from the
+        // catalog the picker just listed; without it no dispatch is possible
+        // either, so `null` is the fail-closed answer.
+        final provider = _resolveProvider(key);
+        d.zdrCredential = provider == null
+            ? null
+            : AiConfigAccount.typed(
+                provider: provider,
+                source: AiConfigAccountSource.typedExtraction,
+              );
         d.zdrEditGeneration++;
       }
     });
@@ -1249,12 +1250,16 @@ class AiConfigController extends _$AiConfigController {
         // `false` and record the identity the draft now describes, exactly like
         // `selectProvider` does for the extraction pair.
         d.visionZdrAttested = false;
-        // The vision slot's OWN unsaved key (marker, not the extraction one):
-        // the two can share a provider and must stay distinguishable
-        // (issue #1014 review).
-        d.visionZdrCredential = key == null
+        // The vision slot's OWN typed key (typedVision, not typedExtraction):
+        // the two can share a provider and are still different accounts
+        // ([AiConfigAccountSource], issue #1014 review).
+        final visionProvider = key == null ? null : _resolveProvider(key);
+        d.visionZdrCredential = visionProvider == null
             ? null
-            : '$key|$kUnsavedVisionKeyMarker';
+            : AiConfigAccount.typed(
+                provider: visionProvider,
+                source: AiConfigAccountSource.typedVision,
+              );
         d.visionZdrEditGeneration++;
       }
     });
@@ -1308,7 +1313,7 @@ class AiConfigController extends _$AiConfigController {
   void setVisionZdrAttested(bool value) {
     _draftsNotifier.mutate((d) {
       d.visionZdrAttested = value;
-      d.visionZdrCredential = _visionSelectionCredentialIdentity();
+      d.visionZdrCredential = _visionSelectionAccount();
       d.visionZdrEditGeneration++;
     });
     state = state.copyWith(visionZdrAttested: value, clearCommandError: true);
@@ -1317,7 +1322,7 @@ class AiConfigController extends _$AiConfigController {
   /// An UNSAVED key text was REPLACED in the vision slot's key field (issue
   /// #1014 review).
   ///
-  /// An unsaved credential's identity is `<provider>|` — it cannot see the key
+  /// An unsaved account carries no vault key id — it cannot see the key
   /// MATERIAL — so an attestation given while one key stood in the field would
   /// otherwise travel to whatever replaces it, and the save would submit
   /// `zdrAttested: true` for an account the operator never attested. The reset
@@ -1331,19 +1336,23 @@ class AiConfigController extends _$AiConfigController {
   /// unchecking it there would silently drop a revocation-by-omission onto a
   /// configuration the operator just attested.
   ///
-  /// A stored credential is never affected: its identity carries the vault key
+  /// A stored credential is never affected: its account carries the vault key
   /// id, so a new key text is a credential this save CREATES, and `build`
-  /// already derives a different identity for it.
+  /// already derives a different account for it.
   void onVisionKeyTextChanged({required bool replacedText}) {
     if (!replacedText) return;
-    final identity = _visionSelectionCredentialIdentity();
-    if (identity == null || !identity.endsWith(kUnsavedVisionKeyMarker)) return;
+    final account = _visionSelectionAccount();
+    if (account == null ||
+        !account.isUnsaved ||
+        account.source != AiConfigAccountSource.typedVision) {
+      return;
+    }
     // Nothing was asserted, so there is nothing to take back — and no generation
     // bump an in-flight save would have to reason about.
     if (_draftsNotifier.state.visionZdrAttested != true) return;
     _draftsNotifier.mutate((d) {
       d.visionZdrAttested = false;
-      d.visionZdrCredential = identity;
+      d.visionZdrCredential = account;
       d.visionZdrEditGeneration++;
     });
     state = state.copyWith(visionZdrAttested: false);
@@ -1404,27 +1413,29 @@ class AiConfigController extends _$AiConfigController {
   void setZdrAttested(bool value) {
     _draftsNotifier.mutate((d) {
       d.zdrAttested = value;
-      d.zdrCredential = _selectionCredentialIdentity();
+      d.zdrCredential = _selectionAccount();
       d.zdrEditGeneration++;
     });
     state = state.copyWith(zdrAttested: value, clearCommandError: true);
   }
 
   /// An UNSAVED extraction key text was REPLACED — the primary pair's
-  /// [onVisionKeyTextChanged], for the same reason: an unsaved `<provider>|<marker>`
-  /// identity cannot see the key material, so an attestation given for the
-  /// previous text must not be submitted for its replacement.
+  /// [onVisionKeyTextChanged], for the same reason: an unsaved account cannot
+  /// see the key material, so an attestation given for the previous text must not
+  /// be submitted for its replacement.
   void onExtractionKeyTextChanged({required bool replacedText}) {
     if (!replacedText) return;
-    final identity = _selectionCredentialIdentity();
-    if (identity == null || !identity.endsWith(kUnsavedExtractionKeyMarker)) {
+    final account = _selectionAccount();
+    if (account == null ||
+        !account.isUnsaved ||
+        account.source != AiConfigAccountSource.typedExtraction) {
       return;
     }
     // The VISION slot can bill that very key (issue #1014 review): `build`
-    // derives the page-image account as the extraction credential, so replacing
+    // derives the page-image account as the extraction account, so replacing
     // the typed text replaces the account a shared statement describes too.
     //
-    // The decision is made on the DRAFT'S OWN identity, never on the sharing
+    // The decision is made on the DRAFT'S OWN account, never on the sharing
     // toggle's CURRENT value: the sequence "attest with sharing on → switch
     // sharing off → replace the key → switch it back on" leaves a draft that
     // describes the replaced key, and a toggle-gated reset skipped it — the old
@@ -1433,17 +1444,17 @@ class AiConfigController extends _$AiConfigController {
     final visionDraft = _draftsNotifier.state;
     final resetVision =
         visionDraft.visionZdrAttested == true &&
-        visionDraft.visionZdrCredential == identity;
+        visionDraft.visionZdrCredential == account;
     if (!resetPrimary && !resetVision) return;
     _draftsNotifier.mutate((d) {
       if (resetPrimary) {
         d.zdrAttested = false;
-        d.zdrCredential = identity;
+        d.zdrCredential = account;
         d.zdrEditGeneration++;
       }
       if (resetVision) {
         d.visionZdrAttested = false;
-        d.visionZdrCredential = identity;
+        d.visionZdrCredential = account;
         d.visionZdrEditGeneration++;
       }
     });
@@ -1681,7 +1692,7 @@ class AiConfigController extends _$AiConfigController {
       // dispatch snapshot as the value above (issue #1014 review), never
       // recomputed after an await, or a selection made while the credential
       // hand-off was in flight would be attributed to this save.
-      attestedCredentialIdentity: s.visionZdrAttestedCredential,
+      attestedAccount: s.visionZdrAttestedCredential,
       // The extraction credential of a create is always submitted by this
       // dispatch, so the same-key branch compares against `<provider>|`.
       extractionKeySubmitted: true,
@@ -1710,7 +1721,7 @@ class AiConfigController extends _$AiConfigController {
     _failClosedVisionAttestationDraft(
       vision,
       s.visionZdrAttested,
-      attestedCredentialIdentity: s.visionZdrAttestedCredential,
+      attestedAccount: s.visionZdrAttestedCredential,
       generation: visionZdrGeneration,
     );
 
@@ -1767,6 +1778,7 @@ class AiConfigController extends _$AiConfigController {
               scopeAccount: dispatchAccountSub,
               scopeBase: dispatchApiBase,
               repo: dispatchRepo,
+              extractionProvider: provider,
             ),
           );
           return Left<ProblemError, IdVersionResponse>(error);
@@ -1863,7 +1875,10 @@ class AiConfigController extends _$AiConfigController {
           s.zdrAttested,
           zdrGeneration,
           sequence: saveSequence,
-          bindCredential: '${provider.name}|${credential.vaultKeyId}',
+          bindCredential: AiConfigAccount.retained(
+            provider: provider,
+            vaultKeyId: credential.vaultKeyId,
+          ),
         );
         // The page-image attestation is settled on the same rule (issue #1014
         // review): the credential this create resolved is what an untouched
@@ -1876,7 +1891,10 @@ class AiConfigController extends _$AiConfigController {
           sequence: saveSequence,
           bindCredential: vision.provider == null || vision.vaultKeyId == null
               ? null
-              : '${vision.provider!.name}|${vision.vaultKeyId}',
+              : AiConfigAccount.retained(
+                  provider: vision.provider!,
+                  vaultKeyId: vision.vaultKeyId!,
+                ),
         );
         if (verdict.error != null) {
           // The authoritative view becomes the rendered configuration — the
@@ -1943,7 +1961,7 @@ class AiConfigController extends _$AiConfigController {
     /// draft — but only while the draft still belongs to THIS dispatch
     /// (issue #968 review): a flip made while the create was in flight describes
     /// the credential the operator was looking at then, not this one.
-    String? bindCredential,
+    AiConfigAccount? bindCredential,
   }) {
     final confirmed =
         stored != null &&
@@ -1990,11 +2008,10 @@ class AiConfigController extends _$AiConfigController {
   /// Retiring a revocation draft on such a view makes `build` fall back to the
   /// stored `true` and the form then shows a revocation that was in fact
   /// submitted — so an unconfirmed read-back keeps the draft pending instead.
-  /// The credential identity a drafted attestation describes:
-  /// `<provider>|<vault_key_id>` of the stored configuration, or `null` before
-  /// any credential exists (first run).
-  static String? _credentialIdentityOf(AiConfigView? config) =>
-      config == null ? null : '${config.provider.name}|${config.vaultKeyId}';
+  ///
+  /// The stored configuration's credential is `AiConfigAccount.stored(...)` now
+  /// (`ai_config_state.dart`): the identity of a drafted attestation is a value,
+  /// never a `<provider>|<vault_key_id>` string built at the call site.
 
   /// Whether the STORED vision key is an account of its OWN for the CURRENT
   /// extraction selection — the shared rule now lives in
@@ -2018,9 +2035,8 @@ class AiConfigController extends _$AiConfigController {
     required String extractionVaultKeyId,
     required String? replacementSecret,
 
-    /// The credential identity the caller's [visionZdrAttested] was given for
-    /// (`<provider>|<vault_key_id>`, or `<provider>|` for a key that has not been
-    /// saved yet), or `null` when nothing was attested (issue #1014 review).
+    /// The provider ACCOUNT the caller's [visionZdrAttested] was given for, or
+    /// `null` when nothing was attested (issue #1014 review).
     ///
     /// A ZDR attestation describes ONE provider ACCOUNT, so it may only travel
     /// with that account. The hand-off read can answer AFTER the operator typed
@@ -2028,8 +2044,9 @@ class AiConfigController extends _$AiConfigController {
     /// `null`, the resolver legitimately falls back to the REMEMBERED credential
     /// — and the attestation, given for a key that was never submitted, would
     /// have described an account nobody attested. Comparing the resolved account
-    /// against this identity is what fails it closed.
-    required String? attestedCredentialIdentity,
+    /// against this one is what fails it closed, and
+    /// [AiConfigAccount.satisfiedBy] is the comparison.
+    required AiConfigAccount? attestedAccount,
 
     /// Whether [extractionVaultKeyId] came from a secret THIS dispatch submitted
     /// (a first-run or replacement extraction key), so the same-key branch can
@@ -2072,42 +2089,47 @@ class AiConfigController extends _$AiConfigController {
       );
     }
 
-    /// Whether the incoming attestation describes the account that pays for
-    /// [vaultKeyId] — the only case in which it may be dispatched (see
-    /// [attestedCredentialIdentity]).
+    /// Whether the incoming attestation was given for EXACTLY the account that
+    /// pays for the resolved credential — the only case in which it may be
+    /// dispatched (see [attestedAccount]).
     ///
-    /// [unsavedSource] is the ONE relaxation, and it exists because an unsaved
-    /// key's identity cannot see key material: `<provider>|<marker>` and
-    /// `<provider>|<vault_key_id>` are then the SAME account seen before and after
-    /// the hand-off, so the ordinary "type the key, attest it, save" order keeps
-    /// its statement. It must name WHICH typed key was marked
-    /// ([kUnsavedExtractionKeyMarker] vs [kUnsavedVisionKeyMarker]): the two can
-    /// share a provider, and accepting either for both let a statement given for
-    /// one slot travel to the other slot's key (issue #1014 review). Remembered
-    /// and stored keys are different accounts, and there the comparison is exact.
-    bool attestedFor(String vaultKeyId, {String? unsavedSource}) {
-      final anchored = attestedCredentialIdentity;
-      if (!visionZdrAttested || anchored == null) return false;
-      final account = '${provider.name}|$vaultKeyId';
-      if (anchored == account) return true;
-      return unsavedSource != null &&
-          anchored == '${provider.name}|$unsavedSource';
+    /// The rule itself is [AiConfigAccount.satisfiedBy]: an issued account is
+    /// satisfied by that vault key and nothing else, and a TYPED account only by
+    /// a credential THIS dispatch submitted for its own slot. [createdByThisDispatch]
+    /// is what keeps the typed relaxation from swallowing a remembered or stored
+    /// credential of the same provider — the finding-4741075025 bug class, where
+    /// a first-run extraction attestation bound a retained key nobody attested.
+    bool attestedFor(
+      AiConfigAccount credential, {
+      required AiConfigSlot slot,
+      required bool createdByThisDispatch,
+    }) {
+      final attested = attestedAccount;
+      if (!visionZdrAttested || attested == null) return false;
+      return attested.satisfiedBy(
+        credential: credential,
+        slot: slot,
+        createdByThisDispatch: createdByThisDispatch,
+      );
     }
 
     if (provider == extractionProvider && useSameVisionKey) {
       // Same-key reuse: legal EXACTLY within one provider (the aggregate
       // refuses a foreign provider's key with
       // `ai-config.vision-vault-key-mismatch`), and the screen only offers the
-      // toggle in that case.
+      // toggle in that case. The billed account is the EXTRACTION one, so a
+      // statement typed for the extraction field is satisfied here.
       return _VisionBinding(
         provider: provider,
         model: model,
         vaultKeyId: extractionVaultKeyId,
         zdrAttested: attestedFor(
-          extractionVaultKeyId,
-          unsavedSource: extractionKeySubmitted
-              ? kUnsavedExtractionKeyMarker
-              : null,
+          AiConfigAccount.retained(
+            provider: provider,
+            vaultKeyId: extractionVaultKeyId,
+          ),
+          slot: AiConfigSlot.extraction,
+          createdByThisDispatch: extractionKeySubmitted,
         ),
       );
     }
@@ -2139,7 +2161,14 @@ class AiConfigController extends _$AiConfigController {
         provider: provider,
         model: model,
         vaultKeyId: storedVisionVaultKeyId,
-        zdrAttested: attestedFor(storedVisionVaultKeyId!),
+        zdrAttested: attestedFor(
+          AiConfigAccount.stored(
+            provider: provider,
+            vaultKeyId: storedVisionVaultKeyId!,
+          ),
+          slot: AiConfigSlot.vision,
+          createdByThisDispatch: false,
+        ),
       );
     }
     if (remembered != null) {
@@ -2147,7 +2176,14 @@ class AiConfigController extends _$AiConfigController {
         provider: provider,
         model: model,
         vaultKeyId: remembered.vaultKeyId,
-        zdrAttested: attestedFor(remembered.vaultKeyId),
+        zdrAttested: attestedFor(
+          AiConfigAccount.retained(
+            provider: provider,
+            vaultKeyId: remembered.vaultKeyId,
+          ),
+          slot: AiConfigSlot.vision,
+          createdByThisDispatch: false,
+        ),
       );
     }
     if (replacementSecret == null || replacementSecret.isEmpty) {
@@ -2173,8 +2209,12 @@ class AiConfigController extends _$AiConfigController {
         model: model,
         vaultKeyId: handoff.vaultKeyId,
         zdrAttested: attestedFor(
-          handoff.vaultKeyId,
-          unsavedSource: kUnsavedVisionKeyMarker,
+          AiConfigAccount.retained(
+            provider: provider,
+            vaultKeyId: handoff.vaultKeyId,
+          ),
+          slot: AiConfigSlot.vision,
+          createdByThisDispatch: true,
         ),
         handoff: handoff,
       ),
@@ -2196,7 +2236,7 @@ class AiConfigController extends _$AiConfigController {
   /// while the request was in flight keeps describing the account they chose.
   void _bindVisionAttestationToCreatedCredential(
     _VisionBinding vision, {
-    required String? dispatchedIdentity,
+    required AiConfigAccount? dispatchedIdentity,
     required int generation,
   }) {
     final provider = vision.provider;
@@ -2204,7 +2244,7 @@ class AiConfigController extends _$AiConfigController {
     if (provider == null || vaultKeyId == null) return;
     _rebindVisionAttestationDraft(
       from: dispatchedIdentity,
-      to: '${provider.name}|$vaultKeyId',
+      to: AiConfigAccount.retained(provider: provider, vaultKeyId: vaultKeyId),
       generation: generation,
     );
   }
@@ -2220,8 +2260,8 @@ class AiConfigController extends _$AiConfigController {
   /// operator attested. Guarded by the identity AND the dispatch generation, so a
   /// statement the operator re-made meanwhile is left alone.
   void _rebindVisionAttestationDraft({
-    required String? from,
-    required String to,
+    required AiConfigAccount? from,
+    required AiConfigAccount to,
     required int generation,
   }) {
     if (from == null) return;
@@ -2261,7 +2301,7 @@ class AiConfigController extends _$AiConfigController {
   void _failClosedVisionAttestationDraft(
     _VisionBinding vision,
     bool submitted, {
-    required String? attestedCredentialIdentity,
+    required AiConfigAccount? attestedAccount,
     required int generation,
   }) {
     if (!submitted || vision.zdrAttested) return;
@@ -2270,13 +2310,19 @@ class AiConfigController extends _$AiConfigController {
     _draftsNotifier.mutate((d) {
       if (d.visionZdrAttested != submitted ||
           d.visionZdrEditGeneration != generation ||
-          d.visionZdrCredential != attestedCredentialIdentity) {
+          d.visionZdrCredential != attestedAccount) {
         return;
       }
       d.visionZdrAttested = false;
+      // The account the slot actually bills, as an ISSUED one: an attestation
+      // for a typed key does not survive into a `true` the next save could
+      // re-apply to the credential this dispatch resolved by other means.
       d.visionZdrCredential = provider == null || vaultKeyId == null
           ? null
-          : '${provider.name}|$vaultKeyId';
+          : AiConfigAccount.retained(
+              provider: provider,
+              vaultKeyId: vaultKeyId,
+            );
     });
   }
 
@@ -2289,8 +2335,8 @@ class AiConfigController extends _$AiConfigController {
   /// would still select the old draft — so the next prompt-only save re-asserts
   /// a ZDR guarantee nobody made for that account any more.
   ///
-  /// [bindCredential] is the credential identity the dispatch established,
-  /// recorded on the draft only while the draft still belongs to THIS dispatch.
+  /// [bindCredential] is the account the dispatch established, recorded on the
+  /// draft only while the draft still belongs to THIS dispatch.
   void _settleVisionZdrAttestation(
     AiConfigView? stored,
     int? version,
@@ -2300,7 +2346,7 @@ class AiConfigController extends _$AiConfigController {
     /// The save-dispatch token this settlement speaks for (issue #1014 review);
     /// see [_settleZdrAttestation].
     int sequence = 0,
-    String? bindCredential,
+    AiConfigAccount? bindCredential,
   }) {
     final confirmed =
         stored != null &&
@@ -2348,64 +2394,65 @@ class AiConfigController extends _$AiConfigController {
     });
   }
 
-  /// The credential identity of the CURRENT form selection, captured when the
-  /// operator flips the toggle: the stored credential while the selection is the
-  /// stored provider, otherwise `provider|` for the credential the hand-off will
-  /// create (issue #968 review).
-  String? _selectionCredentialIdentity() {
+  /// The provider ACCOUNT of the CURRENT form selection, captured when the
+  /// operator flips the toggle (issue #968 review).
+  ///
+  /// A thin reader around the ONE derivation ([extractionAccountOf]) that
+  /// `build` uses, so the account a draft records and the account re-derived for
+  /// every render cannot drift apart — the drift that let a `true` attested for
+  /// one credential be re-read as describing another.
+  AiConfigAccount? _selectionAccount() {
     final current = state;
     final providerKey = current.selectedProviderKey;
     if (providerKey == null) return null;
-    final config = current.config;
-    if (config != null && providerKey == config.provider.name) {
-      return _credentialIdentityOf(config);
-    }
-    // A retained replacement credential is already the account this save reuses;
-    // otherwise the key is still unsaved (issue #1014 review).
-    final retained = ref
-        .read(aiImportHandoffProvider)
-        .value
-        ?.credentials[providerKey]
-        ?.vaultKeyId;
-    return '$providerKey|${retained ?? kUnsavedExtractionKeyMarker}';
+    return extractionAccountOf(
+      providerKey: providerKey,
+      provider: providerForKey(
+        key: providerKey,
+        catalog: current.providers,
+        storedConfig: current.config,
+      ),
+      config: current.config,
+      // A retained replacement credential is already the account this save
+      // reuses; otherwise the key is still unsaved (issue #1014 review).
+      retainedVaultKeyId: ref
+          .read(aiImportHandoffProvider)
+          .value
+          ?.credentials[providerKey]
+          ?.vaultKeyId,
+    );
   }
 
-  /// The credential identity the VISION slot's attestation would describe for
-  /// the CURRENT form selection (issue #1014 review) — the vision counterpart
-  /// of [_selectionCredentialIdentity], and the value `build` derives again for
-  /// every render:
-  ///
-  /// * no vision provider = the assistant fallback, so no account;
-  /// * same-key reuse = the EXTRACTION credential pays for the page images;
-  /// * a stored binding that is an account of its OWN for this extraction
-  ///   selection ([storedVisionKeyIsOwnAccount]) = that account;
-  /// * otherwise `provider|` for the credential the hand-off will create.
-  String? _visionSelectionCredentialIdentity() {
+  /// The provider ACCOUNT the VISION slot's attestation would describe for the
+  /// CURRENT form selection (issue #1014 review) — the vision counterpart of
+  /// [_selectionAccount], through the same shared derivation
+  /// ([visionAccountOf]) that `build` uses.
+  AiConfigAccount? _visionSelectionAccount() {
     final current = state;
     final visionKey = current.selectedVisionProviderKey;
     if (visionKey == null) return null;
-    if (visionKey == current.selectedProviderKey && current.useSameVisionKey) {
-      return _selectionCredentialIdentity();
-    }
-    final config = current.config;
-    if (storedVisionKeyIsOwnAccount(
-      config: config,
-      visionProviderKey: visionKey,
-      extractionProviderKey: current.selectedProviderKey,
-    )) {
-      return '$visionKey|${config!.visionVaultKeyId}';
-    }
     // The account the slot would bill NOW: while the hand-off store already holds
     // a credential for that provider, the attestation the operator ticks is given
-    // for THAT account, not for the anonymous `<provider>|` of a key still to be
-    // created (issue #1014 review) — otherwise the box could never be checked for
-    // a remembered account.
-    final remembered = ref
-        .read(aiImportHandoffProvider)
-        .value
-        ?.visionCredentialFor(visionKey)
-        ?.vaultKeyId;
-    return '$visionKey|${remembered ?? kUnsavedVisionKeyMarker}';
+    // for THAT account, not for the anonymous typed key still to be created
+    // (issue #1014 review) — otherwise the box could never be checked for a
+    // remembered account.
+    return visionAccountOf(
+      visionProviderKey: visionKey,
+      visionProvider: providerForKey(
+        key: visionKey,
+        catalog: current.providers,
+        storedConfig: current.config,
+      ),
+      config: current.config,
+      extractionProviderKey: current.selectedProviderKey,
+      useSameVisionKey: current.useSameVisionKey,
+      extractionAccount: _selectionAccount(),
+      rememberedVaultKeyId: ref
+          .read(aiImportHandoffProvider)
+          .value
+          ?.visionCredentialFor(visionKey)
+          ?.vaultKeyId,
+    );
   }
 
   /// Whether a discovered [stored] view SETTLES a pending confirmation: it
@@ -2666,6 +2713,11 @@ class AiConfigController extends _$AiConfigController {
     required String scopeAccount,
     required String scopeBase,
 
+    /// The EXTRACTION provider this dispatch resolved (issue #1014 review): the
+    /// credential account an attestation draft is bound to is typed by it, and a
+    /// re-check of a persisted record can no longer resolve it from the catalog.
+    LlmProvider? extractionProvider,
+
     /// The vision (page-image) credential this dispatch resolved, used to bind
     /// a surviving attestation draft to the account it now describes.
     LlmProvider? visionProvider,
@@ -2693,10 +2745,12 @@ class AiConfigController extends _$AiConfigController {
     // #1014 review): the create path knows the provider ENUM, a re-check of a
     // persisted unresolved state knows only its catalog key.
     final visionBindIdentity =
-        visionVaultKeyId == null ||
-            (visionProvider == null && visionProviderKey == null)
+        visionProvider == null || visionVaultKeyId == null
         ? null
-        : '${visionProvider?.name ?? visionProviderKey}|$visionVaultKeyId';
+        : AiConfigAccount.retained(
+            provider: visionProvider,
+            vaultKeyId: visionVaultKeyId,
+          );
     final outcome = await reconcileConfigByVaultKey(
       repo,
       vaultKeyId: credential.vaultKeyId,
@@ -2752,8 +2806,14 @@ class AiConfigController extends _$AiConfigController {
           snapshot.zdrAttested,
           zdrGeneration,
           sequence: saveSequence,
-          bindCredential:
-              '${snapshot.selectedProviderKey}|${credential.vaultKeyId}',
+          // This dispatch created the credential, so it IS the billed account —
+          // and its account is typed by the provider enum, never by the key.
+          bindCredential: extractionProvider == null
+              ? null
+              : AiConfigAccount.retained(
+                  provider: extractionProvider,
+                  vaultKeyId: credential.vaultKeyId,
+                ),
         );
         if (visionZdrGeneration case final visionGeneration?) {
           _settleVisionZdrAttestation(
@@ -2840,6 +2900,7 @@ class AiConfigController extends _$AiConfigController {
                 settingsVersion: credential.settingsVersion,
                 vaultKeyId: credential.vaultKeyId,
                 providerKey: snapshot.selectedProviderKey ?? '',
+                provider: extractionProvider,
                 assistantModelId: snapshot.selectedAssistantModelId ?? '',
                 imageModelId: snapshot.selectedImageModelId,
                 scriptPrompt: snapshot.scriptPrompt,
@@ -2848,6 +2909,7 @@ class AiConfigController extends _$AiConfigController {
                 zdrGeneration: zdrGeneration,
                 saveSequence: saveSequence,
                 visionProviderKey: visionProviderKey,
+                visionProvider: visionProvider,
                 visionZdrGeneration: visionZdrGeneration,
                 visionZdrAttested: visionZdrAttestedSubmitted,
                 visionSettingsId: visionCredential?.settingsId,
@@ -2895,6 +2957,7 @@ class AiConfigController extends _$AiConfigController {
                 accountSub: scopeAccount,
                 apiBase: scopeBase,
                 providerKey: snapshot.selectedProviderKey ?? '',
+                provider: extractionProvider,
                 assistantModelId: snapshot.selectedAssistantModelId ?? '',
                 imageModelId: snapshot.selectedImageModelId,
                 scriptPrompt: snapshot.scriptPrompt,
@@ -2912,6 +2975,7 @@ class AiConfigController extends _$AiConfigController {
                 // in-app handle at all.
                 saveSequence: saveSequence,
                 visionProviderKey: visionProviderKey,
+                visionProvider: visionProvider,
                 visionZdrGeneration: visionZdrGeneration,
                 // The SUBMITTED value (issue #1014 review), so a Re-check settles
                 // what the dispatch sent instead of what the form held before the
@@ -3071,7 +3135,9 @@ class AiConfigController extends _$AiConfigController {
             ),
           _ => null,
         },
+        extractionProvider: unresolved.provider,
         visionProviderKey: unresolved.visionProviderKey,
+        visionProvider: unresolved.visionProvider,
         visionCredential: switch (unresolved) {
           AiConfigUnresolved(
             :final visionSettingsId,
@@ -3243,7 +3309,7 @@ class AiConfigController extends _$AiConfigController {
     /// the SAME built state the value came from (issue #1014 review): re-deriving
     /// it here — after the credential hand-offs — would describe whatever the
     /// operator selected while this request was in flight.
-    String? visionZdrAttestedCredential,
+    AiConfigAccount? visionZdrAttestedCredential,
     String? visionReplacementSecret,
   }) async {
     final config = state.config;
@@ -3325,8 +3391,14 @@ class AiConfigController extends _$AiConfigController {
       // retry — which reuses the retained key instead of submitting a secret —
       // still finds the drafted statement applicable.
       _rebindVisionAttestationDraft(
-        from: '$selectedProviderKey|$kUnsavedExtractionKeyMarker',
-        to: '$selectedProviderKey|${created.vaultKeyId}',
+        from: AiConfigAccount.typed(
+          provider: provider,
+          source: AiConfigAccountSource.typedExtraction,
+        ),
+        to: AiConfigAccount.retained(
+          provider: provider,
+          vaultKeyId: created.vaultKeyId,
+        ),
         generation: visionZdrGeneration,
       );
     }
@@ -3415,7 +3487,7 @@ class AiConfigController extends _$AiConfigController {
       visionModelId: visionModelId,
       useSameVisionKey: useSameVisionKey,
       visionZdrAttested: visionZdrAttested,
-      attestedCredentialIdentity: visionZdrAttestedCredential,
+      attestedAccount: visionZdrAttestedCredential,
       // A replacement extraction credential was submitted by THIS dispatch; the
       // stored or remembered one was not.
       extractionKeySubmitted: createdCredential != null,
@@ -3512,7 +3584,7 @@ class AiConfigController extends _$AiConfigController {
     _failClosedVisionAttestationDraft(
       vision,
       visionZdrAttested,
-      attestedCredentialIdentity: visionZdrAttestedCredential,
+      attestedAccount: visionZdrAttestedCredential,
       generation: visionZdrGeneration,
     );
 
@@ -3564,8 +3636,14 @@ class AiConfigController extends _$AiConfigController {
           // review): the retained credential becomes its account, so the retry —
           // which reuses the retained key — still finds it applicable.
           _rebindVisionAttestationDraft(
-            from: '$selectedProviderKey|$kUnsavedExtractionKeyMarker',
-            to: '$selectedProviderKey|${createdCredential!.vaultKeyId}',
+            from: AiConfigAccount.typed(
+              provider: provider,
+              source: AiConfigAccountSource.typedExtraction,
+            ),
+            to: AiConfigAccount.retained(
+              provider: provider,
+              vaultKeyId: createdCredential!.vaultKeyId,
+            ),
             generation: visionZdrGeneration,
           );
         }
@@ -3707,7 +3785,10 @@ class AiConfigController extends _$AiConfigController {
           sequence: saveSequence,
           bindCredential: vision.provider == null || vision.vaultKeyId == null
               ? null
-              : '${vision.provider!.name}|${vision.vaultKeyId}',
+              : AiConfigAccount.retained(
+                  provider: vision.provider!,
+                  vaultKeyId: vision.vaultKeyId!,
+                ),
         );
         if (verdict.error != null) {
           // CodeRabbit review (issue #769): the PATCH DID commit (only its

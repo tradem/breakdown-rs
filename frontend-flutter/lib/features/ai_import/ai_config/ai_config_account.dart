@@ -56,9 +56,17 @@ enum AiConfigSlot { extraction, vision }
 /// One provider credential, as an IDENTITY rather than a string.
 ///
 /// Identity, not transport: two accounts compare equal exactly when they
-/// describe the same statement subject — same provider, same vault key id (or
-/// none) and same [source]. [debugId] is the only string rendering, and it
-/// exists for logs and test failure messages, never for comparisons.
+/// describe the same statement subject — the same provider and the same vault
+/// key id, or — while no key has been issued — the same slot of the same
+/// provider. [debugId] is the only string rendering, and it exists for logs and
+/// test failure messages, never for comparisons.
+///
+/// The SOURCE is deliberately NOT part of an issued account's identity: the same
+/// real credential is reachable through the stored binding and through the
+/// keep-alive hand-off store, and a statement given while only one route could
+/// answer must keep applying once the other can. It IS part of a typed account's
+/// identity, because "a key typed into the vision field" and "a key typed into
+/// the extraction field" are two different accounts even on one provider.
 @immutable
 class AiConfigAccount {
   const AiConfigAccount({
@@ -180,15 +188,29 @@ class AiConfigAccount {
   }
 
   @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is AiConfigAccount &&
-          other.provider == provider &&
-          other.vaultKeyId == vaultKeyId &&
-          other.source == source;
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    if (other is! AiConfigAccount || other.provider != provider) return false;
+    // An ISSUED account's identity is (provider, vault key id): the vault key id
+    // names a real credential, and the route this client took to learn it —
+    // stored binding vs. keep-alive hand-off store — is provenance, not
+    // identity. Two accounts that differ only in source therefore describe one
+    // and the same statement subject, which is what lets a draft recorded from
+    // one route keep applying after a save makes the other route able to answer.
+    if (vaultKeyId != null && other.vaultKeyId != null) {
+      return vaultKeyId == other.vaultKeyId;
+    }
+    // A TYPED account has no server-issued identity yet, so the SLOT the key was
+    // typed into is the only thing that distinguishes it: an extraction key and
+    // a vision key on the same provider are different accounts, and the two
+    // markers this class replaced (`<extraction>` / `<vision>`) existed for
+    // exactly that reason.
+    return vaultKeyId == other.vaultKeyId && source == other.source;
+  }
 
   @override
-  int get hashCode => Object.hash(provider, vaultKeyId, source);
+  int get hashCode =>
+      Object.hash(provider, vaultKeyId, vaultKeyId == null ? source : null);
 
   @override
   String toString() => 'AiConfigAccount($debugId)';

@@ -11,6 +11,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/problem_error.dart';
 import '../../../l10n/generated/app_localizations.dart';
+import 'ai_config_account.dart';
+
+export 'ai_config_account.dart';
 
 /// The AI-import configuration screen state (`flutter-ai-config` task 2.1).
 ///
@@ -104,15 +107,14 @@ class AiConfigScreenState {
   /// nullable tri-state, so a revocation is expressible from the app.
   final bool visionZdrAttested;
 
-  /// The credential identity [visionZdrAttested] was GIVEN FOR — the account the
-  /// statement describes: `<provider>|<vault_key_id>`, or `<provider>|` for a key
-  /// that has been typed but not yet submitted (issue #1014 review).
+  /// The provider ACCOUNT [visionZdrAttested] was GIVEN FOR — the account the
+  /// statement describes, as an [AiConfigAccount].
   ///
   /// The value and its account must travel TOGETHER: a save compares the
   /// account it resolved against this one, and re-deriving it later from the
   /// live form would describe whatever the operator selected while the request
   /// was in flight instead of what was dispatched. `null` = nothing is attested.
-  final String? visionZdrAttestedCredential;
+  final AiConfigAccount? visionZdrAttestedCredential;
 
   /// The optional Decision / Scoring Model configuration (issue #723).
   /// [selectedDecisionProviderKey] is `null` when scoring is disabled
@@ -281,7 +283,7 @@ class AiConfigScreenState {
     bool clearSelectedVisionModel = false,
     bool? useSameVisionKey,
     bool? visionZdrAttested,
-    String? visionZdrAttestedCredential,
+    AiConfigAccount? visionZdrAttestedCredential,
     bool clearVisionZdrAttestedCredential = false,
     String? selectedDecisionProviderKey,
     bool clearSelectedDecisionProvider = false,
@@ -350,6 +352,29 @@ class AiConfigScreenState {
   );
 }
 
+/// The provider ENUM for a provider key (issue #1014 review): the catalog row,
+/// else the stored configuration's own enum when it names that key.
+///
+/// The stored fallback matters: a provider that has been REMOVED from the
+/// deployment's catalog still names a real account in an existing
+/// configuration, and refusing to resolve it would render that account as
+/// unattested — a fail-closed statement about a statement that is intact
+/// server-side.
+LlmProvider? providerForKey({
+  required String? key,
+  required AsyncValue<List<AiProviderInfo>> catalog,
+  AiConfigView? storedConfig,
+}) {
+  if (key == null) return null;
+  for (final info in catalog.value ?? const <AiProviderInfo>[]) {
+    if (info.key == key) return info.provider;
+  }
+  if (storedConfig != null && storedConfig.provider.name == key) {
+    return storedConfig.provider;
+  }
+  return null;
+}
+
 /// Whether the STORED config's Decision binding is the same-key form: no
 /// decision key at all (nothing split), or the stored decision key IS the
 /// stored extraction key. Until the user flips the toggle, this is the value
@@ -394,41 +419,121 @@ bool storedVisionKeyIsOwnAccount({
       config.provider.name != extractionProviderKey;
 }
 
-/// The identity SUFFIX of a credential whose key the form is still TYPING (no
-/// vault key id yet) — one per SLOT, because the two are NOT interchangeable
-/// (issue #1014 review).
-///
-/// An unsaved extraction key and an unsaved vision key can be the same provider,
-/// so a bare `<provider>|` cannot tell them apart: an attestation given for one
-/// would then be accepted for the other, which is exactly the "ZDR statement for
-/// an account nobody attested" class this vocabulary exists to prevent. The
-/// markers never reach the wire — they only make the drafted identity precise
-/// about WHICH typed key it describes.
-const String kUnsavedExtractionKeyMarker = '<extraction>';
-
-/// See [kUnsavedExtractionKeyMarker]: the vision slot's OWN key, which the
-/// operator types into the vision key field (never the extraction field).
-const String kUnsavedVisionKeyMarker = '<vision>';
-
-/// The credential identity (`<provider>|<vault_key_id>`) the STORED page-image
-/// attestation describes — derived from the STORED binding ALONE (issue #1014
+/// The provider ACCOUNT the CURRENT extraction selection describes — the ONE
+/// derivation `build` and every draft-recording mutator share (issue #1014
 /// review).
+///
+/// * the stored credential, while the selection still names the stored
+///   provider ([AiConfigAccountSource.stored]);
+/// * the credential a previous save retained for that provider, when the
+///   hand-off store already holds one ([AiConfigAccountSource.retained]) —
+///   that is the account the next save REUSES;
+/// * otherwise the key is still typed and unsaved
+///   ([AiConfigAccountSource.typedExtraction]).
+///
+/// `null` when there is no selection, or when the provider is not resolved yet
+/// (the catalog has not loaded). That is fail-closed on purpose: no dispatch
+/// can happen without a resolved provider, so the window in which this answers
+/// `null` is a window in which no attestation could reach the wire either.
+AiConfigAccount? extractionAccountOf({
+  required String? providerKey,
+  required LlmProvider? provider,
+  required AiConfigView? config,
+  required String? retainedVaultKeyId,
+}) {
+  if (providerKey == null || provider == null) return null;
+  if (config != null && providerKey == config.provider.name) {
+    return AiConfigAccount.stored(
+      provider: config.provider,
+      vaultKeyId: config.vaultKeyId,
+    );
+  }
+  if (retainedVaultKeyId != null) {
+    return AiConfigAccount.retained(
+      provider: provider,
+      vaultKeyId: retainedVaultKeyId,
+    );
+  }
+  return AiConfigAccount.typed(
+    provider: provider,
+    source: AiConfigAccountSource.typedExtraction,
+  );
+}
+
+/// The provider ACCOUNT the VISION slot's attestation must describe for the
+/// CURRENT form selection (issue #1014 review) — the page-image counterpart of
+/// [extractionAccountOf], and the value `build` derives again for every render:
+///
+/// * no vision provider = the assistant fallback, so no account;
+/// * same-key reuse = the EXTRACTION credential pays for the page images;
+/// * a stored binding that is an account of its OWN for this extraction
+///   selection ([storedVisionKeyIsOwnAccount]) = that account;
+/// * a credential the hand-off store retained for that provider;
+/// * otherwise `<provider>` for the credential this save will create
+///   ([AiConfigAccountSource.typedVision]).
+///
+/// `null` when the slot is unset or the provider is not resolved yet — again
+/// fail-closed: the save refuses an unresolved provider outright.
+AiConfigAccount? visionAccountOf({
+  required String? visionProviderKey,
+  required LlmProvider? visionProvider,
+  required AiConfigView? config,
+  required String? extractionProviderKey,
+  required bool useSameVisionKey,
+  required AiConfigAccount? extractionAccount,
+  required String? rememberedVaultKeyId,
+}) {
+  if (visionProviderKey == null) return null;
+  if (visionProviderKey == extractionProviderKey && useSameVisionKey) {
+    return extractionAccount;
+  }
+  if (storedVisionKeyIsOwnAccount(
+    config: config,
+    visionProviderKey: visionProviderKey,
+    extractionProviderKey: extractionProviderKey,
+  )) {
+    return AiConfigAccount.stored(
+      provider: config!.visionProvider!,
+      vaultKeyId: config.visionVaultKeyId!,
+    );
+  }
+  if (visionProvider == null) return null;
+  if (rememberedVaultKeyId != null) {
+    return AiConfigAccount.retained(
+      provider: visionProvider,
+      vaultKeyId: rememberedVaultKeyId,
+    );
+  }
+  return AiConfigAccount.typed(
+    provider: visionProvider,
+    source: AiConfigAccountSource.typedVision,
+  );
+}
+
+/// The provider ACCOUNT the STORED page-image attestation describes — derived
+/// from the STORED binding ALONE (issue #1014 review).
 ///
 /// A ZDR attestation describes one provider ACCOUNT, so which account it
 /// describes cannot depend on what the form currently selects: a `true`
 /// attested for a split OVHcloud key K2 must never be read as describing the
 /// OpenAI extraction key K1 just because the operator enabled "same key" for
 /// the vision slot. `null` when the configuration has no vision account at all,
-/// and the extraction identity when the slot shares it (a shared binding is
-/// only legal within one provider).
-String? storedVisionCredentialIdentityOf(AiConfigView? config) {
+/// and the extraction account when the slot shares it (a shared binding is only
+/// legal within one provider).
+AiConfigAccount? storedVisionAccountOf(AiConfigView? config) {
   final visionProvider = config?.visionProvider;
   if (config == null || visionProvider == null) return null;
   final visionVaultKeyId = config.visionVaultKeyId;
   if (visionVaultKeyId == null || visionVaultKeyId == config.vaultKeyId) {
-    return '${config.provider.name}|${config.vaultKeyId}';
+    return AiConfigAccount.stored(
+      provider: config.provider,
+      vaultKeyId: config.vaultKeyId,
+    );
   }
-  return '${visionProvider.name}|$visionVaultKeyId';
+  return AiConfigAccount.stored(
+    provider: visionProvider,
+    vaultKeyId: visionVaultKeyId,
+  );
 }
 
 /// Whether the STORED config's VISION binding is the same-key form (issue
@@ -455,6 +560,7 @@ class AiConfigUnresolved {
     required this.settingsVersion,
     required this.vaultKeyId,
     required this.providerKey,
+    this.provider,
     required this.assistantModelId,
     required this.imageModelId,
     required this.scriptPrompt,
@@ -468,6 +574,7 @@ class AiConfigUnresolved {
     this.visionZdrAttested = false,
     this.visionZdrGeneration,
     this.visionProviderKey,
+    this.visionProvider,
     this.visionSettingsId,
     this.visionSettingsVersion,
     this.visionVaultKeyId,
@@ -480,7 +587,16 @@ class AiConfigUnresolved {
   final String settingsId;
   final int settingsVersion;
   final String vaultKeyId;
+
+  /// The catalog KEY of the extraction provider, and the ENUM it resolved to
+  /// (issue #1014 review).
+  ///
+  /// Both travel in the record because a Re-check runs after the controller that
+  /// created it may be gone: it can resolve neither, and an attestation account
+  /// ([AiConfigAccount]) is typed by the enum. The key alone would force the
+  /// string convention this refactor removed.
   final String providerKey;
+  final LlmProvider? provider;
   final String assistantModelId;
   final String? imageModelId;
   final String scriptPrompt;
@@ -517,6 +633,15 @@ class AiConfigUnresolved {
   /// shared, stored or remembered vision binding created no aggregate, so there
   /// is nothing to re-check, remember or destroy.
   final String? visionProviderKey;
+
+  /// The page-image provider ENUM this dispatch resolved (issue #1014 review).
+  ///
+  /// [visionProviderKey] is the catalog key, which is not the same thing: a
+  /// Re-check cannot resolve an enum without the catalog, and an attestation
+  /// account ([AiConfigAccount]) is typed by the enum. Reconstructing the account
+  /// from the key alone would force a permissive string comparison — exactly the
+  /// convention this refactor removed — so the enum travels in the record.
+  final LlmProvider? visionProvider;
   final String? visionSettingsId;
   final int? visionSettingsVersion;
   final String? visionVaultKeyId;
