@@ -21,6 +21,7 @@ import '../../../core/result.dart';
 import '../../../data/ai_config_repository.dart';
 import '../../../data/ai_import_handoff_store.dart';
 import '../../../data/ai_import_providers.dart';
+import '../../../data/settings/api_base_override_store.dart';
 import '../../../domain/reconciliation/reconciliation_scheduler.dart';
 import 'ai_config_state.dart';
 import 'decision_round_trip.dart';
@@ -548,6 +549,11 @@ class AiConfigController extends _$AiConfigController {
     // previous account's configuration in place. `null` while the session
     // resolves or after a sign-out — then no cached view may be used.
     final accountSub = ref.watch(authSessionControllerProvider).value?.sub;
+    // The effective backend (issue #1014 review): WATCHED, so a runtime base
+    // switch re-evaluates the unresolved-scope filter below instead of leaving a
+    // recovery card for a backend this client no longer talks to.
+    ref.watch(runtimeApiBaseProvider);
+    ref.watch(appConfigProvider);
 
     // List-first with remembered-id fallback (D2): the discovery list is
     // authoritative; an empty list (or one of only revoked configs) is the
@@ -1025,11 +1031,14 @@ class AiConfigController extends _$AiConfigController {
       // The ambiguous-create handle outlives the session on purpose, so it is
       // rendered only where it is usable (issue #1014 review): another account —
       // or another backend after a base switch — would offer Re-check / Clean up
-      // for credentials it cannot reach.
+      // for credentials it cannot reach. The base is the EFFECTIVE one (the
+      // runtime override when set, else the flavor's), i.e. the same expression
+      // the API client uses — otherwise a runtime switch would leave the card
+      // visible for a backend it cannot reach.
       unresolved:
           drafts.unresolved?.belongsTo(
                 currentAccount: accountSub,
-                currentBase: ref.watch(appConfigProvider).apiBase,
+                currentBase: _effectiveApiBase,
               ) ==
               true
           ? drafts.unresolved
@@ -1202,6 +1211,14 @@ class AiConfigController extends _$AiConfigController {
     _draftsNotifier.mutate((d) {
       d.useSameVisionKey = value;
       d.useSameVisionKeyTouched = true;
+      // The toggle re-points WHICH ACCOUNT pays for the page images (the
+      // extraction credential instead of the slot's own), so a statement already
+      // in flight describes the previous one — and the toggle is not an
+      // attestation edit, so nothing else would move the generation (issue #1014
+      // review). Advancing it is what stops that older dispatch's settlement
+      // from retiring or rewriting the draft; the VALUE stays, because `build`
+      // re-derives which account it now describes and stops applying it.
+      d.visionZdrEditGeneration++;
     });
     state = state.copyWith(clearCommandError: true);
   }
@@ -1328,13 +1345,37 @@ class AiConfigController extends _$AiConfigController {
     if (!replacedText) return;
     final identity = _selectionCredentialIdentity();
     if (identity == null || !identity.endsWith('|')) return;
-    if (_draftsNotifier.state.zdrAttested != true) return;
+    // The VISION slot can bill that very key (issue #1014 review): with
+    // same-key reuse on the same provider, `build` derives the page-image
+    // account as `<provider>|` — the UNSAVED extraction key — so replacing the
+    // typed text replaces the account the vision attestation describes too. A
+    // reset of the primary slot alone would let that statement travel to the
+    // new key, which nobody attested.
+    final visionBillsTheTypedKey =
+        state.selectedVisionProviderKey != null &&
+        state.selectedVisionProviderKey == state.selectedProviderKey &&
+        state.useSameVisionKey;
+    final resetPrimary = _draftsNotifier.state.zdrAttested == true;
+    final resetVision =
+        visionBillsTheTypedKey &&
+        _draftsNotifier.state.visionZdrAttested == true;
+    if (!resetPrimary && !resetVision) return;
     _draftsNotifier.mutate((d) {
-      d.zdrAttested = false;
-      d.zdrCredential = identity;
-      d.zdrEditGeneration++;
+      if (resetPrimary) {
+        d.zdrAttested = false;
+        d.zdrCredential = identity;
+        d.zdrEditGeneration++;
+      }
+      if (resetVision) {
+        d.visionZdrAttested = false;
+        d.visionZdrCredential = identity;
+        d.visionZdrEditGeneration++;
+      }
     });
-    state = state.copyWith(zdrAttested: false);
+    state = state.copyWith(
+      zdrAttested: resetPrimary ? false : state.zdrAttested,
+      visionZdrAttested: resetVision ? false : state.visionZdrAttested,
+    );
   }
 
   void setScriptPrompt(String value) {
@@ -1637,6 +1678,7 @@ class AiConfigController extends _$AiConfigController {
               visionVaultKeyId: vision.vaultKeyId,
               visionProviderKey: s.selectedVisionProviderKey,
               visionCredential: vision.handoff,
+              visionZdrAttestedSubmitted: vision.zdrAttested,
             ),
           );
           return Left<ProblemError, IdVersionResponse>(error);
@@ -2445,6 +2487,14 @@ class AiConfigController extends _$AiConfigController {
     /// (issue #1014 review).
     int? visionZdrGeneration,
 
+    /// The vision attestation this dispatch ACTUALLY SUBMITTED (issue #1014
+    /// review) — never [snapshot]'s value, which is the pre-resolution one. The
+    /// resolver may have failed a `true` closed (a remembered account answered
+    /// while the operator was typing), and settling the snapshot would then
+    /// retire/bind a draft for a value that never reached the wire — leaving a
+    /// `false` draft that masks a later server-side `true` for that account.
+    required bool visionZdrAttestedSubmitted,
+
     /// The vision (page-image) credential this dispatch resolved, used to bind
     /// a surviving attestation draft to the account it now describes.
     LlmProvider? visionProvider,
@@ -2529,7 +2579,7 @@ class AiConfigController extends _$AiConfigController {
           _settleVisionZdrAttestation(
             view,
             view.version,
-            snapshot.visionZdrAttested,
+            visionZdrAttestedSubmitted,
             visionGeneration,
             sequence: saveSequence,
             bindCredential: visionBindIdentity,
@@ -2600,7 +2650,7 @@ class AiConfigController extends _$AiConfigController {
             // The record's SCOPE (issue #1014 review): the handle belongs to one
             // account on one backend, and it is rendered only there.
             accountSub: owner ?? '',
-            apiBase: ref.read(appConfigProvider).apiBase,
+            apiBase: _effectiveApiBase,
             providerKey: snapshot.selectedProviderKey ?? '',
             assistantModelId: snapshot.selectedAssistantModelId ?? '',
             imageModelId: snapshot.selectedImageModelId,
@@ -2620,6 +2670,10 @@ class AiConfigController extends _$AiConfigController {
             saveSequence: saveSequence,
             visionProviderKey: visionProviderKey,
             visionZdrGeneration: visionZdrGeneration,
+            // The SUBMITTED value (issue #1014 review), so a Re-check settles
+            // what the dispatch sent instead of what the form held before the
+            // hand-off resolved.
+            visionZdrAttested: visionZdrAttestedSubmitted,
             visionSettingsId: visionCredential?.settingsId,
             visionSettingsVersion: visionCredential?.settingsVersion,
             visionVaultKeyId: visionCredential?.vaultKeyId,
@@ -2663,6 +2717,10 @@ class AiConfigController extends _$AiConfigController {
       // (issue #1014 review).
       saveSequence: unresolved.saveSequence,
       visionZdrGeneration: unresolved.visionZdrGeneration,
+      // The value the ORIGINAL dispatch submitted (issue #1014 review): the
+      // record carries it, so the re-check settles the same statement the
+      // create sent instead of a snapshot that may never have reached the wire.
+      visionZdrAttestedSubmitted: unresolved.visionZdrAttested,
       visionProviderKey: unresolved.visionProviderKey,
       visionCredential: switch (unresolved) {
         AiConfigUnresolved(
@@ -2682,6 +2740,14 @@ class AiConfigController extends _$AiConfigController {
       },
     );
   }
+
+  /// The backend this controller talks to: the runtime override when one is
+  /// set, else the flavor's compile-time base — the exact expression the API
+  /// client uses (`runtimeApiBaseProvider ?? config.apiBase`, issue #1014
+  /// review). Reading the compile-time base alone kept a recovery card visible
+  /// for a backend the client had already switched away from.
+  String get _effectiveApiBase =>
+      ref.read(runtimeApiBaseProvider) ?? ref.read(appConfigProvider).apiBase;
 
   /// The account this controller acts for — `null` while the session resolves.
   Future<String?> _accountSub() async {
