@@ -310,10 +310,21 @@ class _Server extends AiConfigRepository {
     return Right(_lagged(configs));
   }
 
+  /// While set, the single-config GET answers this instead of the stored view —
+  /// the knob the projection-lag rows use to serve an OLDER version.
+  Result<AiConfigView>? getConfigResult;
+
+  /// How many single-config GETs this server answered — the seam that proves the
+  /// remembered-id fallback actually ran.
+  int getConfigCalls = 0;
+
   @override
   Future<Result<AiConfigView>> getConfig(String id) async {
+    getConfigCalls += 1;
     final gate = getConfigGate;
     if (gate != null) await gate;
+    final scripted = getConfigResult;
+    if (scripted != null) return scripted;
     final index = configs.indexWhere((c) => c.id == id);
     if (index < 0) {
       return const Left(ProblemError(code: 'ai-config.not-found', status: 404));
@@ -718,12 +729,6 @@ void main() {
       'account is billed, and the statement reaches the wire', () async {
     final h = _Harness();
     await h.signIn();
-    // DEBUG
-    // ignore: avoid_print
-    print(
-      'PROBE providers=${h.state.providers} selected=${h.state.selectedProviderKey} '
-      'stderr-account=${h.state.visionZdrAttestedCredential} config=${h.state.config}',
-    );
     h.controller
       ..selectProvider('openai')
       ..selectAssistantModel('gpt-5.6-luna')
@@ -994,6 +999,12 @@ void main() {
     );
   });
 
+  // -------------------------------------------------------------------------
+  // Row 3c — the FULL fallback flow the review asked for: save → a stale
+  // remembered-id GET → the projection catches up → the next save. The stale
+  // view must never become the cache, and the next save must dispatch the
+  // ACKNOWLEDGED version.
+  // -------------------------------------------------------------------------
   // -------------------------------------------------------------------------
   // Row 4b — a proven NON-commit whose vision DELETE fails: the surviving
   // credential must keep its record (PR #1020 review, decision-credential
