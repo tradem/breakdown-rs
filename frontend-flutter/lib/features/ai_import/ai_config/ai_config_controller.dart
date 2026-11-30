@@ -2554,12 +2554,15 @@ class AiConfigController extends _$AiConfigController {
   }) async {
     final repo = ref.read(aiConfigRepositoryProvider);
     final scheduler = ref.read(reconciliationSchedulerProvider);
-    // The record's SCOPE, captured BEFORE the first await (issue #1014 review):
-    // this controller is auto-dispose, so a base switch or a session change while
-    // the reconciliation waits rebuilds it and UNMOUNTS this `Ref` — a
-    // post-await read would throw, the record would never be assigned, and the
-    // operator would lose the only handle on an ambiguous create whose
-    // credentials still sit in the store.
+    // EVERYTHING the post-await code needs is captured here (issue #1014 review):
+    // this controller is auto-dispose, so a base switch, a session change or a
+    // plain rebuild while the reconciliation waits UNMOUNTS this `Ref`. The draft
+    // NOTIFIER is captured as well — it is keep-alive and owns its own `ref`, so
+    // the recovery record can still be written when this controller is gone, and
+    // the operator does not lose the only handle on an ambiguous create whose
+    // credentials sit in the store.
+    final drafts = _draftsNotifier;
+    // The record's SCOPE, likewise captured before the first await.
     final scopeAccount = _accountSubNow();
     final scopeBase = _effectiveApiBase;
     // The page-image credential identity a surviving draft is bound to (issue
@@ -2575,7 +2578,6 @@ class AiConfigController extends _$AiConfigController {
       vaultKeyId: credential.vaultKeyId,
       tick: (attempt) => scheduler.tick(attempt),
     );
-    if (!ref.mounted) return;
     // A Re-check that resolves to "unknown" must never RESTORE a record a
     // completed Clean up already deleted (issue #1014 review): the card would
     // come back offering both actions against credentials that are gone.
@@ -2651,30 +2653,39 @@ class AiConfigController extends _$AiConfigController {
           state = state.copyWith(clearCommandError: true);
         }
       case ConfigNotCommitted():
-        // Definitively not committed — run the step-6 rollback.
-        await _rollbackCredential(credential, scheduler);
+        // Definitively not committed — run the step-6 rollback. A credential
+        // whose DELETE fails SURVIVES, so the record must survive with it
+        // (issue #1014 review): it is the only action that could still destroy
+        // the orphan.
+        var rollbackFailed =
+            await _rollbackCredential(credential, scheduler) != null;
         if (decisionCredential != null) {
-          await _rollbackCredentialById(
-            decisionCredential.settingsId,
-            decisionCredential.settingsVersion,
-            scheduler,
-          );
+          rollbackFailed =
+              await _rollbackCredentialById(
+                    decisionCredential.settingsId,
+                    decisionCredential.settingsVersion,
+                    scheduler,
+                  ) !=
+                  null ||
+              rollbackFailed;
         }
         // The page-image credential this dispatch created is rolled back too
         // (issue #1014 review): the config does not exist, so nothing can
         // reference it. Leaving it would orphan a vault key the app no longer
         // holds a handle on.
         if (visionCredential != null) {
-          await _rollbackCredentialById(
-            visionCredential.settingsId,
-            visionCredential.settingsVersion,
-            scheduler,
-          );
+          rollbackFailed =
+              await _rollbackCredentialById(
+                    visionCredential.settingsId,
+                    visionCredential.settingsVersion,
+                    scheduler,
+                  ) !=
+                  null ||
+              rollbackFailed;
         }
-        // Proven non-commit: nothing is unknown any more, so a re-check's record
-        // retires (the credentials are gone — the record could only offer
-        // actions against deleted aggregates).
-        _retireUnresolvedFor(credential);
+        // Proven non-commit with every credential destroyed: nothing is unknown
+        // any more, so the record retires. A surviving credential keeps it.
+        if (!rollbackFailed) _retireUnresolvedFor(credential);
       case ConfigUnknown(:final error):
         // Unresolved — the "configuration state unknown — verify" state
         // with both actions offered; the credential is never destroyed
@@ -2706,7 +2717,9 @@ class AiConfigController extends _$AiConfigController {
             ),
           );
         }
-        _draftsNotifier.mutate(
+        // Written through the CAPTURED keep-alive notifier (issue #1014 review):
+        // the controller may be disposed by now, and the record must survive it.
+        drafts.mutate(
           (d) => d.unresolved = AiConfigUnresolved(
             settingsId: credential.settingsId,
             settingsVersion: credential.settingsVersion,
@@ -2767,13 +2780,14 @@ class AiConfigController extends _$AiConfigController {
   /// handle on the credentials, and dropping it would leave them unreachable.
   /// The identity check keeps it honest — only THIS dispatch's record is retired.
   void _retireUnresolvedFor(CredentialHandoff credential) {
-    final current = _draftsNotifier.state.unresolved;
+    final drafts = _draftsNotifier;
+    final current = drafts.state.unresolved;
     if (current == null ||
         current.settingsId != credential.settingsId ||
         current.settingsVersion != credential.settingsVersion) {
       return;
     }
-    _draftsNotifier.mutate((d) => d.unresolved = null);
+    drafts.mutate((d) => d.unresolved = null);
     if (ref.mounted) ref.invalidateSelf();
   }
 
@@ -2881,7 +2895,10 @@ class AiConfigController extends _$AiConfigController {
   /// as a completed rollback.
   Future<void> cleanupUnresolved() async {
     final unresolved = state.unresolved;
-    if (unresolved == null || _cleanupInFlight) return;
+    // Both directions are excluded (issue #1014 review): a Re-check is reading
+    // those credentials right now, and deleting them underneath it would produce
+    // an answer about aggregates this action already destroyed.
+    if (unresolved == null || _cleanupInFlight || _recheckInFlight) return;
     _cleanupInFlight = true;
     try {
       await _cleanupCredentials(unresolved);

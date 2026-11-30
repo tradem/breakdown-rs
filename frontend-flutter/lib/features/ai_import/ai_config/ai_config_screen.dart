@@ -140,16 +140,18 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
       final handoff = ref.read(aiImportHandoffProvider).value;
       // The key TEXTS this dispatch submits (issue #1014 review): the form stays
       // editable while the request and its read-back run, so a field the operator
-      // refills meanwhile holds a NEWER secret — clearing it unconditionally on
-      // success would silently throw that away and make the next save ask again.
-      final submittedKeys = <TextEditingController, String>{
-        for (final entry in <(TextEditingController, bool)>[
-          (_replacementKeyController, _showsReplacementKey(state, handoff)),
-          (_decisionKeyController, _showsDecisionKey(state, handoff)),
-          (_visionKeyController, _showsVisionKey(state, handoff)),
-        ])
-          if (entry.$2) entry.$1: entry.$1.text,
-      };
+      // refills — or re-points at another provider — meanwhile holds a NEWER
+      // secret. Clearing it unconditionally on success would silently throw that
+      // away and make the next save ask again.
+      final replacementSubmitted = _showsReplacementKey(state, handoff)
+          ? _replacementKeyController.text
+          : null;
+      final decisionSubmitted = _showsDecisionKey(state, handoff)
+          ? _decisionKeyController.text
+          : null;
+      final visionSubmitted = _showsVisionKey(state, handoff)
+          ? _visionKeyController.text
+          : null;
       final edited = await controller.edit(
         providerKey: state.selectedProviderKey,
         assistantModelId: state.selectedAssistantModelId,
@@ -192,9 +194,27 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
       // state); Ok refreshes the discovery list. A committed save retires the
       // typed secrets — the hand-off store remembers their references.
       edited.match<void>((_) {}, (_) {
-        for (final entry in submittedKeys.entries) {
-          // Only the field that still holds the submitted text is cleared.
-          if (entry.key.text == entry.value) entry.key.clear();
+        // A field is cleared only while it still describes the account this save
+        // submitted: same text AND the same provider. Re-pointing the slot at
+        // another provider (even re-entering the identical text) means the
+        // credential the save stored belongs to the PREVIOUS one (issue #1014
+        // review).
+        final now = ref.read(aiConfigControllerProvider);
+        if (replacementSubmitted != null &&
+            _replacementKeyController.text == replacementSubmitted &&
+            now.selectedProviderKey == state.selectedProviderKey) {
+          _replacementKeyController.clear();
+        }
+        if (decisionSubmitted != null &&
+            _decisionKeyController.text == decisionSubmitted &&
+            now.selectedDecisionProviderKey ==
+                state.selectedDecisionProviderKey) {
+          _decisionKeyController.clear();
+        }
+        if (visionSubmitted != null &&
+            _visionKeyController.text == visionSubmitted &&
+            now.selectedVisionProviderKey == state.selectedVisionProviderKey) {
+          _visionKeyController.clear();
         }
       });
     } finally {

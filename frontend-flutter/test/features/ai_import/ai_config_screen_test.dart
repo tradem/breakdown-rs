@@ -6721,6 +6721,62 @@ void main() {
       expect(repo.lastCreateRequest!.visionZdrAttested, isFalse);
     });
 
+    testWidgets(
+      'a save does not clear a key that was RE-ENTERED for another provider — '
+      'the same text, a different account',
+      (tester) async {
+        await setupContainer(
+          discoveryValue: Right([_config()]),
+          providersValue: Right([
+            _provider('openai', LlmProvider.openai),
+            _provider('nebius', LlmProvider.nebius),
+            _provider('neuralwatt', LlmProvider.neuralwatt),
+          ]),
+        );
+        await pumpScreen(tester, height: 3400);
+
+        // A replacement extraction key for nebius …
+        await tester.tap(find.byKey(const Key('ai-provider-picker')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('nebius').last);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('ai-config-replacement-api-key-field')),
+          'sk-same-text',
+        );
+        final released = Completer<void>();
+        repo.updateGate = released.future;
+        await tester.tap(find.byKey(const Key('ai-assistant-model-picker')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('gpt-5.6-luna').last);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('ai-config-edit-save')));
+        await tester.pump();
+
+        // … while the save is in flight the operator re-points the slot at
+        // another provider and enters the SAME text: the stored credential
+        // belongs to nebius, so neuralwatt's text must NOT be cleared (issue
+        // #1014 review).
+        await tester.tap(find.byKey(const Key('ai-provider-picker')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('neuralwatt').last);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('ai-config-replacement-api-key-field')),
+          'sk-same-text',
+        );
+        await tester.pump();
+
+        released.complete();
+        await tester.pumpAndSettle();
+
+        final field = tester.widget<TextField>(
+          find.byKey(const Key('ai-config-replacement-api-key-field')),
+        );
+        expect(field.controller?.text, 'sk-same-text');
+      },
+    );
+
     testWidgets('a vision DELETE that exhausts its retries KEEPS the unresolved card, '
         'so the cleanup can be retried', (tester) async {
       await setupContainer(
@@ -6859,6 +6915,68 @@ void main() {
       expect(drafts.state.unresolved, isNull);
     });
 
+    test('the unknown-create record is written even when the controller is REBUILT '
+        'while the reconciliation waits', () async {
+      await setupContainer(discoveryValue: const Right(<AiConfigView>[]));
+      repo.createResult = const Left(
+        ProblemError(code: 'transport.connectionTimeout'),
+      );
+      repo.listResult = const Left(
+        ProblemError(code: 'server.down', status: 500),
+      );
+      final released = Completer<void>();
+      repo.listGate = released.future;
+      final drafts = container.read(aiConfigDraftsProvider.notifier);
+      drafts.mutate((d) {
+        d.selectedProviderKey = 'openai';
+        d.assistantModelTouched = true;
+        d.selectedAssistantModelId = 'gpt-5.6-luna';
+      });
+      await container.read(aiProvidersProvider.future);
+      final subscription = container.listen(
+        aiConfigControllerProvider,
+        (_, _) {},
+        fireImmediately: true,
+      );
+      final controller = container.read(aiConfigControllerProvider.notifier);
+      final creating = controller.create(secret: 'sk-extraction');
+      await pumpEventQueue();
+      expect(
+        repo.listCalls,
+        greaterThan(0),
+        reason: 'the reconciliation started',
+      );
+
+      // The screen is left while the create waits: the auto-dispose controller
+      // loses its last listener and is DISPOSED, so the instance that dispatched
+      // the create has no `Ref` any more when the read answers (issue #1014
+      // review). The record must still be written — the credentials sit in the
+      // store, and it is the only handle on them.
+      subscription.close();
+      await pumpEventQueue();
+      released.complete();
+      await creating;
+      await pumpEventQueue();
+
+      // The record landed through the KEEP-ALIVE draft store, with its dispatch
+      // scope, and a re-opened screen renders it.
+      final recorded = drafts.state.unresolved;
+      expect(recorded, isNotNull);
+      expect(recorded!.accountSub, 'dev-user');
+      expect(recorded.apiBase, devAuthConfig.apiBase);
+      final reopened = container.listen(
+        aiConfigControllerProvider,
+        (_, _) {},
+        fireImmediately: true,
+      );
+      addTearDown(reopened.close);
+      expect(
+        container.read(aiConfigControllerProvider).unresolved,
+        isNotNull,
+        reason: 'a re-opened screen renders the recovery handle',
+      );
+    });
+
     test('the unresolved record keeps the backend scope of its DISPATCH even when '
         'the runtime base changes while the create waits', () async {
       await setupContainer(discoveryValue: const Right(<AiConfigView>[]));
@@ -6938,6 +7056,101 @@ void main() {
       released.complete();
       await cleanup;
       expect(drafts.state.unresolved, isNull);
+    });
+
+    test('a Clean up is a NO-OP while a Re-check is reading the same credentials', () async {
+      await setupContainer(discoveryValue: const Right(<AiConfigView>[]));
+      final drafts = container.read(aiConfigDraftsProvider.notifier);
+      drafts.mutate((d) => d.unresolved = unresolvedRecord());
+      // A screen always subscribes to this auto-dispose controller, so the test
+      // does too — otherwise its Ref dies at the first await.
+      final subscription = container.listen(
+        aiConfigControllerProvider,
+        (_, _) {},
+        fireImmediately: true,
+      );
+      addTearDown(subscription.close);
+      final controller = container.read(aiConfigControllerProvider.notifier);
+      repo.listResult = const Left(
+        ProblemError(code: 'server.down', status: 500),
+      );
+      final released = Completer<void>();
+      repo.listGate = released.future;
+      final pending = controller.recheckUnresolved();
+      await pumpEventQueue();
+      expect(repo.listCalls, greaterThan(0), reason: 'the re-check is reading');
+
+      // Deleting those aggregates underneath the running Re-check would make its
+      // answer describe credentials this action already destroyed (issue #1014
+      // review).
+      await controller.cleanupUnresolved();
+      expect(
+        repo.destroyCalls,
+        0,
+        reason: 'the refused Clean up deletes nothing',
+      );
+      expect(drafts.state.unresolved, isNotNull);
+
+      released.complete();
+      await pending;
+    });
+
+    test('a non-commit whose rollback FAILED keeps the recovery record, so the '
+        'orphaned credential stays destroyable', () async {
+      await setupContainer(discoveryValue: const Right(<AiConfigView>[]));
+      final drafts = container.read(aiConfigDraftsProvider.notifier);
+      drafts.mutate(
+        (d) => d.unresolved = AiConfigUnresolved(
+          settingsId: 'settings-1',
+          settingsVersion: 1,
+          vaultKeyId: 'vk-1',
+          providerKey: 'openai',
+          assistantModelId: 'gpt-5.6-luna',
+          imageModelId: null,
+          scriptPrompt: '',
+          schedulePrompt: '',
+          zdrAttested: false,
+          zdrGeneration: 0,
+          error: const ProblemError(code: 'transport.connectionTimeout'),
+          accountSub: 'dev-user',
+          apiBase: devAuthConfig.apiBase,
+          // The page-image credential this dispatch created — the one whose
+          // DELETE is about to fail.
+          visionProviderKey: 'ovhcloud',
+          visionSettingsId: 'settings-vision',
+          visionSettingsVersion: 1,
+          visionVaultKeyId: 'vk-vision',
+        ),
+      );
+      // The controller is auto-dispose: a screen always subscribes, so the test
+      // does too (the rollback reports through `state`).
+      final subscription = container.listen(
+        aiConfigControllerProvider,
+        (_, _) {},
+        fireImmediately: true,
+      );
+      addTearDown(subscription.close);
+      final controller = container.read(aiConfigControllerProvider.notifier);
+      // The list no longer holds the config → definitively NOT committed …
+      repo.listResult = const Right(<AiConfigView>[]);
+      // … and the page-image DELETE exhausts its bounded retries.
+      repo.destroyScript = [
+        const Right(2),
+        ...List<Result<int>>.generate(
+          kMaxRollbackAttempts,
+          (_) => const Left(ProblemError(code: 'transport.unavailable')),
+        ),
+      ];
+
+      await controller.recheckUnresolved();
+
+      expect(
+        container.read(aiConfigControllerProvider).commandError?.code,
+        'ai_config.orphaned_credential',
+      );
+      // The record survives: it is the only action that can still destroy the
+      // credential whose DELETE failed (issue #1014 review).
+      expect(drafts.state.unresolved, isNotNull);
     });
 
     test('the fail-closed vision reset never overwrites a NEWER attestation the '
