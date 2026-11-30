@@ -5,7 +5,6 @@
 import 'package:breakdown_api/breakdown_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:frontend_flutter/features/ai_import/ai_config/ai_config_account.dart';
 import 'package:frontend_flutter/features/ai_import/ai_config/ai_config_state.dart';
 
 /// The identity vocabulary the AI-config screen uses for a provider ACCOUNT
