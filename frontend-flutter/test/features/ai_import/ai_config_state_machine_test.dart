@@ -1423,6 +1423,88 @@ void main() {
   });
 
   // -------------------------------------------------------------------------
+  // Row 0d — the bypass the review found in the binding itself: a STORED
+  // `true` must be paired with the STORED credential, not with whatever account
+  // the form selects now. Otherwise it follows the operator onto a RETAINED
+  // credential of another provider, and the PATCH check accepts the pair.
+  // -------------------------------------------------------------------------
+  test('row: a STORED attestation does not follow the operator onto a RETAINED '
+      'credential of another provider', () async {
+    final h = _Harness();
+    // The stored configuration is attested, on OVHcloud.
+    h.a.configs.add(
+      AiConfigView(
+        (b) => b
+          ..id = 'config-1'
+          ..userId = 'dev-user'
+          ..provider = LlmProvider.ovhcloud
+          ..assistantModel = 'glm-5.3'
+          ..vaultKeyId = 'vk-ovh'
+          ..zdrAttested = true
+          ..revoked = false
+          ..version = 1,
+      ),
+    );
+    // … and a RETAINED credential exists for the provider the operator moves to.
+    await AiImportHandoffStore.secure().rememberCredential(
+      'dev-user',
+      'openai',
+      const ProviderCredentialReference(
+        settingsId: 'settings-retained',
+        settingsVersion: 1,
+        vaultKeyId: 'vk-retained',
+      ),
+    );
+    await h.signIn();
+    await h.settle();
+
+    // The operator selects another provider — `selectProvider` records the
+    // fail-closed `false` against the TYPED account, so the draft no longer
+    // applies and `build` falls back to the STORED `true`.
+    h.controller
+      ..selectProvider('openai')
+      ..selectAssistantModel('gpt-5.6-luna');
+    expect(
+      h.state.zdrAttested,
+      isTrue,
+      reason: 'the stored attestation is the fallback value',
+    );
+    // … paired with the STORED account, not with the retained one.
+    expect(
+      h.state.zdrAttestedCredential?.vaultKeyId,
+      'vk-ovh',
+      reason:
+          'the statement describes the credential it was given for. Pairing it '
+          'with the selected account is the bypass the review found.',
+    );
+
+    final res = await h.controller.edit(
+      providerKey: 'openai',
+      assistantModelId: 'gpt-5.6-luna',
+      imageModelId: null,
+      costDisplayPreference: CostDisplayPreference.token,
+      reasoningEffort: ReasoningEffortChoice.auto,
+      scriptPrompt: 'edit',
+      schedulePrompt: '',
+      decisionProviderKey: null,
+      decisionModelId: null,
+      zdrAttested: h.state.zdrAttested,
+      zdrAttestedCredential: h.state.zdrAttestedCredential,
+    );
+    expect(res.isRight(), isTrue);
+    final sent = h.a.updates.single;
+    expect(sent.vaultKeyId, 'vk-retained');
+    expect(
+      sent.zdrAttested,
+      isFalse,
+      reason:
+          'the stored statement belongs to vk-ovh; this PATCH bills the retained '
+          'key, so it fails closed.',
+    );
+    h.expectAttestationInvariants();
+  });
+
+  // -------------------------------------------------------------------------
   // Row 4b — a proven NON-commit whose vision DELETE fails: the surviving
   // credential must keep its record (PR #1020 review, decision-credential
   // thread). Without it the operator sees the rollback error and has no Clean up

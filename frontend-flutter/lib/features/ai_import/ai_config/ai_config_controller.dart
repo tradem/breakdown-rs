@@ -1260,10 +1260,18 @@ class AiConfigController extends _$AiConfigController {
       // … and the ACCOUNT it describes travels with it (issue #1014 review):
       // the PATCH resolves the extraction credential itself, so it must be able
       // to check the statement against what it actually sends.
+      // The STORED attestation describes the STORED credential — never the
+      // account the form happens to select now (issue #1014 review): pairing it
+      // with the current selection let a stored `true` follow the operator onto
+      // a RETAINED credential of another provider, and the PATCH check then
+      // accepted that pair.
       zdrAttestedCredential: draftedZdrApplies
           ? drafts.zdrCredential
-          : (config?.zdrAttested == true && draftCredentialIdentity != null
-                ? draftCredentialIdentity
+          : (config?.zdrAttested == true
+                ? AiConfigAccount.stored(
+                    provider: config!.provider,
+                    vaultKeyId: config!.vaultKeyId,
+                  )
                 : null),
       scriptPrompt: drafts.scriptPromptTouched
           ? drafts.scriptPrompt
@@ -3081,7 +3089,13 @@ class AiConfigController extends _$AiConfigController {
           notifier: drafts,
           invalidate: false,
         );
-        if (!ref.mounted) return;
+        // The settlements run BEFORE the mounted guard (issue #1014 review):
+        // they only write the KEEP-ALIVE draft store, with the notifier captured
+        // above. Skipping them on a disposed controller left NO confirmation
+        // marker at all, and `build()` needs one to retire the draft on the next
+        // discovery answer — so a stale `true` could keep masking a revocation
+        // for the same credential.
+        //
         // An unambiguous commit settles the attestation too (issue #968
         // review): the committed view is authoritative, a draft left over from
         // the unresolved state would mask every later refresh, and the binding
@@ -3123,12 +3137,11 @@ class AiConfigController extends _$AiConfigController {
           apiBase: dispatch.scopeBase,
           notifier: drafts,
         );
-        if (ref.mounted) {
-          ref.invalidate(aiConfigDiscoveryProvider);
-          ref.invalidate(configuredAiNamingProvider);
-          ref.invalidate(aiImportHandoffProvider);
-          state = state.copyWith(clearCommandError: true);
-        }
+        if (!ref.mounted) return;
+        ref.invalidate(aiConfigDiscoveryProvider);
+        ref.invalidate(configuredAiNamingProvider);
+        ref.invalidate(aiImportHandoffProvider);
+        state = state.copyWith(clearCommandError: true);
       case ConfigNotCommitted():
         // Definitively not committed — run the step-6 rollback. A credential
         // whose DELETE fails SURVIVES, so the record must survive with it
