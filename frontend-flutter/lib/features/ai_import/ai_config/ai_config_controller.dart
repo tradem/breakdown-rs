@@ -1740,7 +1740,7 @@ class AiConfigController extends _$AiConfigController {
     // operator may leave while the session resolves or the POST is in flight, and
     // the recovery record of what this dispatch created must still be writable.
     // Everything here is a plain read of the container, so it needs no session.
-    final repo = ref.read(aiConfigRepositoryProvider);
+    final baseRepo = ref.read(aiConfigRepositoryProvider);
     final scheduler = ref.read(reconciliationSchedulerProvider);
     // The BACKEND is captured here too (issue #1014 review): it does not depend
     // on the session, so reading it after that await could pair the transport of
@@ -1777,13 +1777,29 @@ class AiConfigController extends _$AiConfigController {
     // one — and reading the repository after that await could hand the POST a
     // different backend than the reconciliation then reads. One capture, one
     // transport for the hand-offs, the POST, the reconciliation and every DELETE.
+    //
+    // The transport is PINNED to that account (issue #1014 review, finding
+    // 10.2): the bearer token is resolved per request otherwise, so a
+    // sign-out/sign-in between any two requests of this save would make the
+    // reconciliation read — and every rollback DELETE — speak for the account
+    // that signed in instead of the one the save was started for.
+    final session = _sessionNow();
+    final repo = session == null
+        ? baseRepo
+        : ref.read(aiConfigTransportPinProvider)(
+            baseRepo,
+            AiConfigAccountPin(
+              accountSub: session.sub,
+              accessToken: session.tokens?.accessToken,
+            ),
+          );
     // ONE dispatch object, captured here and used by every later step: the
     // credential hand-offs, the POST, the reconciliation and every DELETE. Its
     // second phase ([AiConfigDispatch.resolved]) is filled in once the save knows
     // which providers and credentials it ended up creating — and it COPIES the
     // captured half, so completing it re-reads nothing.
     final dispatchCapture = AiConfigDispatch.capture(
-      scopeAccount: _accountSubNow() ?? '',
+      scopeAccount: session?.sub ?? '',
       scopeBase: dispatchBase,
       repo: repo,
       scheduler: scheduler,
@@ -3015,15 +3031,18 @@ class AiConfigController extends _$AiConfigController {
     if (_cleanupCompletedFor(credential, drafts, dispatch.scopeBase)) {
       return;
     }
-    // If the ACCOUNT changed while the read was in flight, the answer belongs to
-    // somebody else: the transport resolves the token per request, so a session
-    // switch makes this list another account's configurations. Treat it as
-    // UNKNOWN and touch nothing — a wrong "not committed" would delete
-    // credentials in the wrong account. The read is guarded because this
-    // controller may already be disposed.
-    // The read is DEFENSIVE: on a disposed controller there is no session to
-    // compare against, and the record still has to be written — so "cannot tell"
-    // must not abort the recovery.
+    // The read itself is account-correct by construction now (issue #1014
+    // review, finding 10.2): the dispatch's transport is PINNED to the account it
+    // was captured for, so a sign-out/sign-in while the read was in flight no
+    // longer makes this list another account's configurations.
+    //
+    // This guard stays, and it is not redundant: the OUTCOME is written under
+    // `dispatch.scopeAccount`, and acting on it (rollback, DELETEs, the recovery
+    // record) belongs to a session that still holds that account. A session that
+    // changed — or one that cannot be read at all, because this auto-dispose
+    // controller is already gone — therefore routes to UNKNOWN and touches
+    // nothing: a wrong "not committed" would delete credentials for an account
+    // the client can no longer speak for.
     String? currentAccount;
     try {
       currentAccount = _accountSubNow();
@@ -3151,48 +3170,55 @@ class AiConfigController extends _$AiConfigController {
         // whose DELETE fails SURVIVES, so the record must survive with it
         // (issue #1014 review): it is the only action that could still destroy
         // the orphan.
-        var rollbackFailed =
-            await _rollbackCredential(credential, scheduler, repo: repo) !=
-            null;
-        if (dispatch.decisionCredential != null) {
-          rollbackFailed =
-              await _rollbackCredentialById(
-                    dispatch.decisionCredential!.settingsId,
-                    dispatch.decisionCredential!.settingsVersion,
-                    scheduler,
-                    repo: repo,
-                  ) !=
-                  null ||
-              rollbackFailed;
-        }
-        // The page-image credential this dispatch created is rolled back too
-        // (issue #1014 review) — but only after ASKING what still references it,
-        // exactly like the Clean up does (finding 4741075053): a Re-check of an
-        // older create runs on a server where a LATER configuration may already
-        // bill that credential, and destroying it would break a live
-        // configuration. It is the same rule in both directions; only the Clean
-        // up implemented it.
-        if (dispatch.visionCredential != null) {
-          final stillReferenced = await _visionCredentialInUse(
-            repo,
-            dispatch.visionCredential!.vaultKeyId,
-            scheduler,
-          );
-          if (stillReferenced != false) {
-            // Kept deliberately (referenced, or the list could not be read), so
-            // the record has to stay: it is the only handle on the credential.
+        //
+        // EVERY credential is rolled back only after ASKING what still
+        // references it (issue #1014 review, finding 10.1). A Re-check of an
+        // older create runs on a server where a LATER, active configuration may
+        // already bill any of the three — the extraction key included — and
+        // destroying one would break a live configuration. The predicate is
+        // symmetric on purpose; the reference check used to guard the page-image
+        // credential only, which is exactly how a running configuration could
+        // end up pointing at a deleted secret.
+        final billed = await _billedVaultKeys(repo);
+        var rollbackFailed = false;
+        // A credential deliberately KEPT (referenced, or the list could not be
+        // read) counts as surviving: the record is the only handle on it.
+        Future<void> rollbackIfUnreferenced(
+          String? vaultKeyId,
+          Future<ProblemError?> Function() delete,
+        ) async {
+          if (!_mayDelete(billed, vaultKeyId)) {
             rollbackFailed = true;
-          } else {
-            rollbackFailed =
-                await _rollbackCredentialById(
-                      dispatch.visionCredential!.settingsId,
-                      dispatch.visionCredential!.settingsVersion,
-                      scheduler,
-                      repo: repo,
-                    ) !=
-                    null ||
-                rollbackFailed;
+            return;
           }
+          rollbackFailed = await delete() != null || rollbackFailed;
+        }
+
+        await rollbackIfUnreferenced(
+          credential.vaultKeyId,
+          () => _rollbackCredential(credential, scheduler, repo: repo),
+        );
+        if (dispatch.decisionCredential case final decisionCredential?) {
+          await rollbackIfUnreferenced(
+            decisionCredential.vaultKeyId,
+            () => _rollbackCredentialById(
+              decisionCredential.settingsId,
+              decisionCredential.settingsVersion,
+              scheduler,
+              repo: repo,
+            ),
+          );
+        }
+        if (dispatch.visionCredential case final visionCredential?) {
+          await rollbackIfUnreferenced(
+            visionCredential.vaultKeyId,
+            () => _rollbackCredentialById(
+              visionCredential.settingsId,
+              visionCredential.settingsVersion,
+              scheduler,
+              repo: repo,
+            ),
+          );
         }
         // Proven non-commit with every credential destroyed: nothing is unknown
         // any more, so the record retires.
@@ -3405,6 +3431,12 @@ class AiConfigController extends _$AiConfigController {
     // the record, so an action on one ambiguous create no longer blocks another.
     final drafts = _draftsNotifier;
     if (drafts.recovery.isBusyFor(unresolved.key)) return;
+    // The record's own account, PINNED (issue #1014 review, finding 10.2).
+    // `null` when this session no longer holds it: the re-check would then read
+    // another account's configurations — and answer a question nobody asked —
+    // so the record stays untouched and actionable for the account that owns it.
+    final recordRepo = _pinnedTransportFor(unresolved.accountSub);
+    if (recordRepo == null) return;
     drafts.updateRecovery(
       (r) => r.withRecheckInFlight(unresolved.key, value: true),
     );
@@ -3418,7 +3450,7 @@ class AiConfigController extends _$AiConfigController {
             scopeBase: unresolved.apiBase,
             drafts: drafts,
             handoffStore: ref.read(aiImportHandoffStoreProvider),
-            repo: ref.read(aiConfigRepositoryProvider),
+            repo: recordRepo,
             scheduler: ref.read(reconciliationSchedulerProvider),
             zdrGeneration: unresolved.zdrGeneration,
             // The ORIGINAL dispatch's page-image generation, or `null` when the
@@ -3513,6 +3545,35 @@ class AiConfigController extends _$AiConfigController {
   String? _accountSubNow() =>
       ref.read(authSessionControllerProvider).value?.sub;
 
+  /// The session this controller acts for, read SYNCHRONOUSLY — the account AND
+  /// its bearer token, taken together so the two can never describe different
+  /// sessions (issue #1014 review, finding 10.2).
+  AuthSession? _sessionNow() => ref.read(authSessionControllerProvider).value;
+
+  /// The transport of ONE account, PINNED to it (issue #1014 review, finding
+  /// 10.2).
+  ///
+  /// [AuthTokenInterceptor] resolves the bearer token per REQUEST, so capturing
+  /// the repository alone is not a pin: a sign-out/sign-in between two requests
+  /// of the same save made the reconciliation read — and every rollback DELETE —
+  /// speak for the account that signed in, not the one the save was started for.
+  ///
+  /// `null` when this session does not hold [accountSub] (signed out, or
+  /// somebody else signed in). A request cannot carry that account any more, and
+  /// "no pin" must mean "no request": a DELETE in another account's name is the
+  /// one outcome the app cannot undo.
+  AiConfigRepository? _pinnedTransportFor(String accountSub) {
+    final session = _sessionNow();
+    if (session == null || session.sub != accountSub) return null;
+    return ref.read(aiConfigTransportPinProvider)(
+      ref.read(aiConfigRepositoryProvider),
+      AiConfigAccountPin(
+        accountSub: accountSub,
+        accessToken: session.tokens?.accessToken,
+      ),
+    );
+  }
+
   /// Whether a completed Clean up already destroyed [credential]'s credentials
   /// (issue #1014 review).
   ///
@@ -3584,25 +3645,47 @@ class AiConfigController extends _$AiConfigController {
   /// switch leaves an orphan nobody can reach.
   Future<void> _cleanupCredentials(AiConfigUnresolved unresolved) async {
     final scheduler = ref.read(reconciliationSchedulerProvider);
-    final transport = ref.read(aiConfigRepositoryProvider);
+    // The record's OWN account, pinned (issue #1014 review, finding 10.2): the
+    // interceptor resolves the bearer token per request, so a sign-out/sign-in
+    // between the two actions of one clean-up would aim a DELETE at whichever
+    // account signed in. `null` = this session does not hold that account any
+    // more: nothing is deleted and the record stays the only handle on it.
+    final transport = _pinnedTransportFor(unresolved.accountSub);
+    if (transport == null) return;
     // Captured with them (issue #1014 review): the record must be retired even
     // when the last DELETE answers AFTER the screen closed, and `_draftsNotifier`
     // would then read a disposed `ref`.
     final drafts = _draftsNotifier;
-    final extractionError = await _rollbackCredential(
-      CredentialHandoff(
-        settingsId: unresolved.settingsId,
-        settingsVersion: unresolved.settingsVersion,
-        vaultKeyId: unresolved.vaultKeyId,
-      ),
-      scheduler,
-      repo: transport,
-    );
+    // What an ACTIVE configuration still bills, read ONCE before the first
+    // DELETE and reused for all three credentials: they belong to ONE create, so
+    // they must be judged against ONE snapshot, and three list reads could
+    // straddle a configuration being written (issue #1014 review, finding 10.1).
+    final billed = await _billedVaultKeys(transport);
+    var keptBecauseReferenced = false;
+    // Every DELETE is preceded by the SAME question (finding 10.1): the
+    // reference check used to guard the page-image credential only, so the
+    // EXTRACTION and DECISION credentials a later, active configuration still
+    // bills could be destroyed by a Clean up — leaving a running configuration
+    // pointing at a secret that no longer exists. That is the one outcome the
+    // app cannot undo, and the asymmetry was an oversight, not a policy.
+    ProblemError? extractionError;
+    if (_mayDelete(billed, unresolved.vaultKeyId)) {
+      extractionError = await _rollbackCredential(
+        CredentialHandoff(
+          settingsId: unresolved.settingsId,
+          settingsVersion: unresolved.settingsVersion,
+          vaultKeyId: unresolved.vaultKeyId,
+        ),
+        scheduler,
+        repo: transport,
+      );
+    } else {
+      keptBecauseReferenced = true;
+    }
     // The explicit clean-up covers the page-image credential this dispatch
     // created (issue #1014 review): the operator has just confirmed nothing
     // references it, so it must not survive as an orphan.
     ProblemError? visionError;
-    var visionKeptBecauseReferenced = false;
     if (unresolved
         case AiConfigUnresolved(
           :final visionSettingsId,
@@ -3610,30 +3693,18 @@ class AiConfigController extends _$AiConfigController {
           :final visionVaultKeyId,
         )
         when visionSettingsId != null && visionSettingsVersion != null) {
-      // Before destroying a credential, ASK THE SERVER what still references it
-      // (issue #1014 review, finding 4741075053). The page-image credential is
-      // the one a *different* active configuration can legitimately be billing:
-      // deleting it because THIS create was ambiguous would break a
-      // configuration that is alive and working — an unrecoverable outcome, and
-      // the opposite of what "clean up the credential nobody references" means.
-      //
-      // Read through the SAME dispatch transport as the DELETE (finding
-      // 4741075089), and fail CLOSED: a list read that does not answer is not
-      // evidence of "nothing references it".
-      final stillReferenced = await _visionCredentialInUse(
-        transport,
-        visionVaultKeyId,
-        scheduler,
-      );
-      if (stillReferenced != false) {
-        visionKeptBecauseReferenced = true;
-      } else {
+      if (_mayDelete(billed, visionVaultKeyId)) {
         visionError = await _rollbackCredentialById(
           visionSettingsId,
           visionSettingsVersion,
           scheduler,
           repo: transport,
         );
+      } else {
+        // Kept deliberately: referenced, or the list could not be read. A
+        // credential that answers "I cannot tell" is never evidence of
+        // "nothing references it".
+        keptBecauseReferenced = true;
       }
     }
     // The separate decision credential this dispatch created goes too (issue
@@ -3644,14 +3715,19 @@ class AiConfigController extends _$AiConfigController {
         case AiConfigUnresolved(
           :final decisionSettingsId,
           :final decisionSettingsVersion,
+          :final decisionVaultKeyId,
         )
         when decisionSettingsId != null && decisionSettingsVersion != null) {
-      decisionError = await _rollbackCredentialById(
-        decisionSettingsId,
-        decisionSettingsVersion,
-        scheduler,
-        repo: transport,
-      );
+      if (_mayDelete(billed, decisionVaultKeyId)) {
+        decisionError = await _rollbackCredentialById(
+          decisionSettingsId,
+          decisionSettingsVersion,
+          scheduler,
+          repo: transport,
+        );
+      } else {
+        keptBecauseReferenced = true;
+      }
     }
     // A surviving credential keeps the record (and with it the action that can
     // still destroy it); only a fully successful clean-up retires it. A
@@ -3661,7 +3737,7 @@ class AiConfigController extends _$AiConfigController {
     if (extractionError != null ||
         visionError != null ||
         decisionError != null ||
-        visionKeptBecauseReferenced) {
+        keptBecauseReferenced) {
       return;
     }
     // From here on the record must stay gone (issue #1014 review): a Re-check
@@ -3689,37 +3765,39 @@ class AiConfigController extends _$AiConfigController {
     if (ref.mounted) ref.invalidateSelf();
   }
 
-  /// Whether an ACTIVE configuration still bills [vaultKeyId] as its page-image
-  /// credential (issue #1014 review, finding 4741075053).
+  /// The vault keys an ACTIVE configuration still bills — read ONCE, in every
+  /// slot (issue #1014 review, finding 10.1).
   ///
-  /// `true` = referenced, `false` = provably unreferenced, `null` = the list
-  /// could not be read. The caller keeps the credential on anything but a
-  /// definitive `false`: a failed read is not evidence that nothing references
-  /// it, and the cost of being wrong is asymmetric — keeping a credential wastes
-  /// a vault entry, deleting a referenced one breaks a working configuration.
-  ///
-  /// Both bindings are checked: a config can reference the key as its own vision
-  /// key, or as the EXTRACTION key the slot shares (the shared binding the backend
-  /// allows within one provider).
-  Future<bool?> _visionCredentialInUse(
-    AiConfigRepository transport,
-    String? vaultKeyId,
-    ReconciliationScheduler scheduler,
-  ) async {
-    if (vaultKeyId == null) return false;
+  /// `null` = the list could not be read. That is NOT evidence of "nothing
+  /// references it": the cost of being wrong is asymmetric — keeping a
+  /// credential wastes a vault entry, deleting a referenced one breaks a
+  /// configuration that is alive and working.
+  Future<Set<String>?> _billedVaultKeys(AiConfigRepository transport) async {
     final res = await transport.listConfigs();
     final configs = res.getRight().toNullable();
     if (configs == null) return null;
-    for (final config in configs) {
-      if (config.revoked) continue;
-      if (config.visionVaultKeyId == vaultKeyId ||
-          // A shared slot bills the extraction credential, so that key is
-          // referenced by this configuration too.
-          (config.visionProvider != null && config.vaultKeyId == vaultKeyId)) {
-        return true;
-      }
-    }
-    return false;
+    return <String>{
+      for (final config in configs)
+        if (!config.revoked) ..._billedSlots(config),
+    };
+  }
+
+  /// Every vault key ONE configuration can bill. A credential is referenced when
+  /// ANY of the three slots names it: the extraction key it was submitted for,
+  /// the page-image key (own, or the shared extraction key), or the decision key.
+  static Iterable<String> _billedSlots(AiConfigView config) => <String>[
+    config.vaultKeyId,
+    ?config.visionVaultKeyId,
+    ?config.decisionVaultKeyId,
+  ];
+
+  /// Whether [vaultKeyId] may be destroyed: only a READABLE list that bills it
+  /// nowhere is evidence. `null` [vaultKeyId] (no credential in that slot) is
+  /// nothing to delete either way.
+  static bool _mayDelete(Set<String>? billed, String? vaultKeyId) {
+    if (billed == null) return false;
+    if (vaultKeyId == null) return true;
+    return !billed.contains(vaultKeyId);
   }
 
   /// Edit path: PATCH carries the version echoed from the fetched

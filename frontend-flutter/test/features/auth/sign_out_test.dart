@@ -202,58 +202,63 @@ void main() {
       expect(container.read(aiImportJobsView).rows, isEmpty);
     });
 
-    test(
-      'the AI-config drafts do not survive sign-out (issue #1014 review): the '
-      'remembered-config cache is identity-scoped, the ambiguous-create handle '
-      'is not',
-      () async {
-        setupContainer();
-        expect(await session(), isNotNull);
-        final drafts = container.read(aiConfigDraftsProvider.notifier);
-        drafts.mutate((d) {
-          d.fallbackConfig = AiConfigView(
-            (b) => b
-              ..id = 'config-1'
-              ..userId = 'user-1'
-              ..provider = LlmProvider.openai
-              ..assistantModel = 'gpt-5.6-luna'
-              ..vaultKeyId = 'vk-1'
-              ..revoked = false
-              ..version = 3,
-          );
-          d.fallbackConfigOwner = 'user-1';
-          d.scriptPrompt = 'prompt of the previous identity';
-          final record = AiConfigUnresolved(
-            settingsId: 'settings-1',
-            settingsVersion: 1,
-            vaultKeyId: 'vk-1',
-            providerKey: 'openai',
-            assistantModelId: 'gpt-5.6-luna',
-            imageModelId: null,
-            scriptPrompt: '',
-            schedulePrompt: '',
-            zdrAttested: false,
-            zdrGeneration: 0,
-            error: const ProblemError(code: 'transport.connectionTimeout'),
-            accountSub: 'user-1',
-            apiBase: realOidcConfig.apiBase,
-          );
-          d.unresolvedRecords[record.key] = record;
-        });
+    test('the AI-config drafts do not survive sign-out (issue #1014 review): the '
+        'remembered-config cache is identity-scoped, the ambiguous-create handle '
+        'is not', () async {
+      setupContainer();
+      expect(await session(), isNotNull);
+      final drafts = container.read(aiConfigDraftsProvider.notifier);
+      drafts.mutate((d) {
+        d.fallbackConfig = AiConfigView(
+          (b) => b
+            ..id = 'config-1'
+            ..userId = 'user-1'
+            ..provider = LlmProvider.openai
+            ..assistantModel = 'gpt-5.6-luna'
+            ..vaultKeyId = 'vk-1'
+            ..revoked = false
+            ..version = 3,
+        );
+        d.fallbackConfigOwner = 'user-1';
+        d.scriptPrompt = 'prompt of the previous identity';
+        final record = AiConfigUnresolved(
+          settingsId: 'settings-1',
+          settingsVersion: 1,
+          vaultKeyId: 'vk-1',
+          providerKey: 'openai',
+          assistantModelId: 'gpt-5.6-luna',
+          imageModelId: null,
+          scriptPrompt: '',
+          schedulePrompt: '',
+          zdrAttested: false,
+          zdrGeneration: 0,
+          error: const ProblemError(code: 'transport.connectionTimeout'),
+          accountSub: 'user-1',
+          apiBase: realOidcConfig.apiBase,
+        );
+        d.unresolvedRecords[record.key] = record;
+      });
 
-        await container.read(sessionResetProvider.notifier).signOut();
+      await container.read(sessionResetProvider.notifier).signOut();
 
-        final after = container.read(aiConfigDraftsProvider);
-        // The cache belongs to the account that read it: a resolved denial for
-        // the NEXT session must not be talked over by this form.
-        expect(after.fallbackConfig, isNull);
-        expect(after.fallbackConfigOwner, isNull);
-        expect(after.scriptPrompt, isEmpty);
-        // The ambiguous create is NOT a draft: its handle is the only in-app
-        // way to re-check or clean up the credential it left behind.
-        expect(after.unresolvedRecords, isNotEmpty);
-      },
-    );
+      final after = container.read(aiConfigDraftsProvider);
+      // The cache belongs to the account that read it: a resolved denial for
+      // the NEXT session must not be talked over by this form.
+      expect(after.fallbackConfig, isNull);
+      expect(after.fallbackConfigOwner, isNull);
+      expect(after.scriptPrompt, isEmpty);
+      // The ambiguous create is NOT a draft: its handle is the only in-app
+      // way to re-check or clean up the credential it left behind. Asserted by
+      // IDENTITY, not by "something survived" (issue #1014 review,
+      // test-strength debt): a record for another account, backend or aggregate
+      // would satisfy a non-emptiness check while losing this one.
+      final surviving = after.unresolvedRecords.values.toList();
+      expect(surviving, hasLength(1));
+      expect(surviving.single.settingsId, 'settings-1');
+      expect(surviving.single.accountSub, 'user-1');
+      expect(surviving.single.apiBase, realOidcConfig.apiBase);
+      expect(surviving.single.vaultKeyId, 'vk-1');
+    });
 
     test(
       'the AI-apply report does not survive sign-out (issue #759): the '

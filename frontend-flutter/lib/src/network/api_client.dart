@@ -4,6 +4,7 @@
 // Co-authored-by: hy3 (opencode-go)
 // Co-authored-by: glm-5.3-flash (opencode-go)
 // Co-authored-by: omen-alpha (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 import 'dart:convert';
 import 'dart:io';
@@ -175,6 +176,35 @@ Dio buildPinnedDio({
   dio.interceptors.add(ActiveBlockInterceptor(activeBlockId));
   dio.interceptors.addAll(debugDioInterceptors);
   return dio;
+}
+
+/// A clone of [base] whose `Authorization` header is FIXED to [accessToken] —
+/// the account pin of ONE dispatch (issue #1014 review, finding 10.2).
+///
+/// [AuthTokenInterceptor] resolves the token from the store on EVERY request,
+/// which is right for the app and wrong for a save: between the config POST and
+/// the reconciliation the operator can sign out and in again, and the
+/// reconciliation read — and every rollback DELETE — would then speak for the
+/// NEW account. Capturing the TRANSPORT is therefore not enough — the transport
+/// is not what picks the identity, the interceptor is — so the pin replaces the
+/// interceptor.
+///
+/// The clone keeps the base's `BaseOptions` (base URL, timeouts), the pinned-CA
+/// [HttpClient] adapter (ADR-024 — a pin that silently lost the CA would be a
+/// far worse bug than the one it fixes) and every non-credential interceptor
+/// (PDF streaming, active-block scope, test instrumentation). A `null`
+/// [accessToken] attaches no `Authorization` header at all — it never falls
+/// back to the store, which would send the CURRENT account's token in the
+/// name of the pinned one.
+Dio pinnedBearerDio(Dio base, String? accessToken) {
+  final clone = Dio(base.options.copyWith())
+    ..httpClientAdapter = base.httpClientAdapter
+    ..transformer = base.transformer;
+  clone.interceptors.addAll(
+    base.interceptors.where((i) => i is! AuthTokenInterceptor),
+  );
+  clone.interceptors.add(AuthTokenInterceptor.pinned(accessToken));
+  return clone;
 }
 
 /// Builds the [Dio] HTTP client for the active flavor with per-flavor CA

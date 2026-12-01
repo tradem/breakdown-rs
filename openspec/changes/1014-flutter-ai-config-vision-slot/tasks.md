@@ -162,16 +162,12 @@ change — Phase 1 is a pure refactor with every test green at each step.
       invariants over the server's own request log rather than the
       implementation. Those rows also found a real post-dispose `ref` use in the
       recovery path, now fixed.
-- [ ] 6.10a **Deferred — account pinning across the save dispatch.** The dispatch
-      captures its transport, but the transport resolves the OAuth token per
-      HTTPS request (`AuthTokenInterceptor.onRequest`). A session change between
-      the config POST and the reconciliation can therefore list ANOTHER account's
-      configurations, read "not committed" and roll the credentials back in that
-      account. The fix is an ACCOUNT-PINNED transport per dispatch (or leaving the
-      outcome unknown when the original account is unavailable), which is a
-      structural change to the network layer — named here so the residual risk is
-      visible rather than implied. Reported by the review; deliberately not
-      patched inside the review round.
+- [x] 6.10a **Account pinning across the save dispatch** (was deferred, closed by
+      `6.11.2`). The dispatch captured its transport, but the transport resolved
+      the OAuth token per HTTPS request (`AuthTokenInterceptor.onRequest`), so a
+      session change between the config POST and the reconciliation could list
+      ANOTHER account's configurations, read "not committed" and roll the
+      credentials back in that account.
 - [ ] 6.10 The remaining review findings, re-validated against the model above:
       `4741075011`, `4741075025`, `4741075041`, `4741075075`, `4741075106`,
       `4741075121`, `4741075145` all have a named regression test that the
@@ -187,3 +183,96 @@ test/features/auth` = 878 green (was 835), and the four dead symbols
 `aiConfigRecoveryGuardProvider`, `unresolvedScopeKeyOf` /
 `unresolvedRecordKeyOf`) return 0 hits under `lib/` — asserted by the catalog,
 not by hand.
+
+## 6.11 The remaining review findings (issue #1014 §10)
+
+PR #1020 shipped Parts A and B plus the foundation refactor. This section closes
+the three blocks the issue still lists; nothing here re-implements anything from
+§1–§6.
+
+### 10.1 The reference check is not symmetric — every DELETE asks first
+
+- [x] 10.1a `_billedVaultKeys(transport)` reads the read model ONCE and
+      `_configBills` / `_billedSlots` match all three slots
+      (`vault_key_id`, `vision_vault_key_id`, `decision_vault_key_id`).
+      `_visionCredentialInUse` (page-image only) is gone; the symmetric predicate
+      is `_mayDelete(billed, vaultKeyId)`.
+- [x] 10.1b Every DELETE is preceded by it: the extraction delete in
+      `_cleanupCredentials`, the decision delete there, and the extraction /
+      decision deletes in the `ConfigNotCommitted` branch of
+      `_reconcileFreshCreate` (the page-image delete already asked).
+- [x] 10.1c Fail-closed direction kept: an UNREADABLE list keeps the credential
+      AND the record — never "delete". A credential deliberately kept counts as
+      surviving, so the record with the action that can still destroy it stays.
+- [x] 10.1d Fixtures that encoded the narrower rule updated
+      (`ai_config_screen_test.dart`, the `4741075053` rows): distinct vault keys
+      per credential via `settingsVaultKeyIdScript`, and the unreadable-list row
+      now asserts that NOTHING is deleted.
+- [x] 10.1e Tests: a Clean up and a Re-check each leave a DECISION credential
+      alone while another active configuration bills it, and destroy it once
+      nothing does (`ai_config_state_machine_test.dart`, rows 8 and 9).
+
+### 10.2 The account is not pinned across a dispatch
+
+- [x] 10.2a `AuthTokenInterceptor.pinned(token)` — a fixed bearer that NEVER
+      falls back to the store (a dev-auth dispatch with no token must not send
+      the account that signed in later), same https-only rule.
+- [x] 10.2b `pinnedBearerDio(base, accessToken)` clones the transport: same
+      `BaseOptions`, same pinned-CA adapter (ADR-024), every non-credential
+      interceptor kept, the store-backed credential interceptor replaced.
+- [x] 10.2c `AiConfigAccountPin` + `AiConfigTransportPin` +
+      `pinAiConfigTransport` (`data/ai_config_repository.dart`, plus
+      `AiConfigRepository.pinned`), exposed as `aiConfigTransportPinProvider` so
+      the pin is one named decision a test can bind to a fake per account.
+- [x] 10.2d The controller captures account + token together (`_sessionNow()`,
+      one synchronous read) and pins: `create()` (hand-offs, POST, reconciliation,
+      every rollback DELETE), `recheckUnresolved()` and `_cleanupCredentials` via
+      `_pinnedTransportFor(record.accountSub)`, which answers `null` when this
+      session no longer holds the record's account — "no pin" means "no request".
+- [x] 10.2e Tests: two fake servers with DISTINCT accounts. A sign-out/sign-in
+      during the POST, during the credential hand-off read and during the
+      reconciliation each leaves the record recoverable, deletes nothing in the
+      wrong account, and pins the account and token captured at dispatch
+      (asserted against the recorded pins and against the other account's own
+      request log). Verified to fail with the pin removed.
+- [x] 10.2f Transport-level tests (`auth_token_interceptor_test.dart`): the
+      pinned token survives a store change, a pinned `null` never falls back, and
+      the UNPINNED transport still follows the store (so the row cannot pass
+      vacuously).
+
+### 10.3 Test-strength debt
+
+- [x] 10.3a Matrix rows assert the branch was REACHED (list / create / DELETE
+      counters as deltas), not only the end state.
+- [x] 10.3b `getConfigCalls`-style counters are scoped to the stage they
+      describe. That exposed a REAL weakness: the "reopened screen" row re-listened
+      in the same event-loop turn, so the auto-dispose controller was never
+      rebuilt and its one-shot fallback guard suppressed the read the row claimed
+      to test. The reopen now lets the disposal happen first.
+- [x] 10.3c The fake's servers issue distinct settings ids and vault keys per
+      (backend, ACCOUNT) — asserted by an intersection check across two backends.
+- [x] 10.3d The "no reset happened" row also exercises the inverse case
+      (`replacedText: false`, a first entry into an empty field).
+- [x] 10.3e `sign_out_test.dart` asserts the surviving record's
+      settings id / account / backend / vault key identity, not `isNotEmpty`.
+- [x] 10.3f Harness rows no longer derive the expected attestation account from
+      `state.zdrAttestedCredential`: the ROW names the account
+      (`_Attestation.typedVision/typedExtraction/issued`), and the product's own
+      claim is asserted separately, never fed to the invariant.
+
+### 10.4 Validation
+
+- [x] 10.4a `dart format --set-exit-if-changed` (lib, test, integration_test)
+- [x] 10.4b `flutter analyze` — 0 errors / 0 warnings (2 pre-existing info
+      diagnostics in generated `lib/l10n/generated/**`)
+- [x] 10.4c `flutter test` — 2736 green (baseline 888 in `test/features/ai_import`
+      + `test/features/auth`; now 909 there)
+- [x] 10.4d `breakdown_lints_runner`: no violations
+- [x] 10.4e `scripts/add-spdx-headers.sh --check`: clean for every touched file
+      (the 10 offenders it reports are untracked, pre-existing `.pi/skills` /
+      `.pi/prompts` files, untouched by this change)
+- [x] 10.4f Client drift: no `backend/openapi.yaml` change, no `vendor/`
+      regeneration, no `CLIENT_VERSION` bump. `build_runner` regenerated
+      `ai_import_providers.g.dart` (the new provider) and refreshed
+      `ai_config_controller.g.dart`, whose committed doc-comment copy had already
+      drifted from the source in #1020.

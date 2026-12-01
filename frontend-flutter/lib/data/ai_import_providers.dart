@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: glm-5.3-flash-flex (neuralwatt)
 // Co-authored-by: omen-alpha (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 import 'package:breakdown_api/breakdown_api.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,6 +21,17 @@ part 'ai_import_providers.g.dart';
 @riverpod
 AiConfigRepository aiConfigRepository(Ref ref) =>
     AiConfigRepository(ref.watch(apiClientProvider));
+
+/// How ONE dispatch's transport is pinned to the account it started for (issue
+/// #1014 review, finding 10.2).
+///
+/// A provider rather than a direct call so the pin is a single named decision
+/// that a test can bind to a fake per account: the interceptor resolves the
+/// bearer token per REQUEST, so a sign-out/sign-in while a save is in flight
+/// would otherwise move its reconciliation read and its rollback DELETEs to the
+/// new account.
+@Riverpod(keepAlive: true)
+AiConfigTransportPin aiConfigTransportPin(Ref ref) => pinAiConfigTransport;
 
 /// AI-import **workflow** repository: owns the raw-body uploads, job
 /// status, preview and apply routes plus the Drift job cache (tasks

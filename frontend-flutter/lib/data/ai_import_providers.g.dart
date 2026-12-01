@@ -64,6 +64,80 @@ final class AiConfigRepositoryProvider
 String _$aiConfigRepositoryHash() =>
     r'8e196cfd9e8f3835fe747367bbc8ce202b395174';
 
+/// How ONE dispatch's transport is pinned to the account it started for (issue
+/// #1014 review, finding 10.2).
+///
+/// A provider rather than a direct call so the pin is a single named decision
+/// that a test can bind to a fake per account: the interceptor resolves the
+/// bearer token per REQUEST, so a sign-out/sign-in while a save is in flight
+/// would otherwise move its reconciliation read and its rollback DELETEs to the
+/// new account.
+
+@ProviderFor(aiConfigTransportPin)
+final aiConfigTransportPinProvider = AiConfigTransportPinProvider._();
+
+/// How ONE dispatch's transport is pinned to the account it started for (issue
+/// #1014 review, finding 10.2).
+///
+/// A provider rather than a direct call so the pin is a single named decision
+/// that a test can bind to a fake per account: the interceptor resolves the
+/// bearer token per REQUEST, so a sign-out/sign-in while a save is in flight
+/// would otherwise move its reconciliation read and its rollback DELETEs to the
+/// new account.
+
+final class AiConfigTransportPinProvider
+    extends
+        $FunctionalProvider<
+          AiConfigTransportPin,
+          AiConfigTransportPin,
+          AiConfigTransportPin
+        >
+    with $Provider<AiConfigTransportPin> {
+  /// How ONE dispatch's transport is pinned to the account it started for (issue
+  /// #1014 review, finding 10.2).
+  ///
+  /// A provider rather than a direct call so the pin is a single named decision
+  /// that a test can bind to a fake per account: the interceptor resolves the
+  /// bearer token per REQUEST, so a sign-out/sign-in while a save is in flight
+  /// would otherwise move its reconciliation read and its rollback DELETEs to the
+  /// new account.
+  AiConfigTransportPinProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'aiConfigTransportPinProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$aiConfigTransportPinHash();
+
+  @$internal
+  @override
+  $ProviderElement<AiConfigTransportPin> $createElement(
+    $ProviderPointer pointer,
+  ) => $ProviderElement(pointer);
+
+  @override
+  AiConfigTransportPin create(Ref ref) {
+    return aiConfigTransportPin(ref);
+  }
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(AiConfigTransportPin value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<AiConfigTransportPin>(value),
+    );
+  }
+}
+
+String _$aiConfigTransportPinHash() =>
+    r'a28e85968e630d523f8a953a376cbcfaacb3f347';
+
 /// AI-import **workflow** repository: owns the raw-body uploads, job
 /// status, preview and apply routes plus the Drift job cache (tasks
 /// 1.2/1.4).

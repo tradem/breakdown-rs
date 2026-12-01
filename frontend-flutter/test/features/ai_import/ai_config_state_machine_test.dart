@@ -33,6 +33,7 @@ import 'package:fpdart/fpdart.dart';
 
 import 'package:frontend_flutter/app_config.dart';
 import 'package:frontend_flutter/auth/auth_providers.dart';
+import 'package:frontend_flutter/auth/token_store.dart';
 import 'package:frontend_flutter/core/problem_error.dart';
 import 'package:frontend_flutter/core/result.dart';
 import 'package:frontend_flutter/data/ai_config_repository.dart';
@@ -114,9 +115,21 @@ class _Dispatch {
 /// the operator to a different server with its own configs and vault — the case
 /// a single fake can only pretend to model.
 class _Server extends AiConfigRepository {
-  _Server(this.base) : super(BreakdownApi());
+  _Server(this.base, this.account) : super(BreakdownApi());
 
   final String base;
+
+  /// The ACCOUNT this server holds data for (issue #1014 review, finding 10.2):
+  /// the harness keeps one server per (backend, account), so a dispatch that
+  /// reads or deletes in the wrong account reaches an EMPTY server instead of a
+  /// friendly one that silently satisfies the assertion.
+  final String account;
+
+  /// The id stem of this server — backend AND account, so no two servers ever
+  /// issue the same aggregate id or vault key (issue #1014 review,
+  /// test-strength debt): with one stem for all of them, "the DELETE targeted
+  /// THAT credential" could be satisfied by the other server's record.
+  String get _stem => '${base == _baseB ? 'b' : 'a'}-$account';
 
   /// The configs this server stores, newest last.
   final List<AiConfigView> configs = <AiConfigView>[];
@@ -146,6 +159,11 @@ class _Server extends AiConfigRepository {
   Result<List<AiConfigView>>? listResult;
   Future<void>? updateGate;
   Future<void>? getConfigGate;
+
+  /// While set, the credential hand-off read (`GET /v1/settings/{id}`) waits —
+  /// the interleaving the account-pin rows need (issue #1014 review, finding
+  /// 10.2).
+  Future<void>? getSettingsGate;
   Future<void>? destroyGate;
 
   /// Projects the answer of [listGate]/[getConfigGate] onto the PREVIOUS
@@ -184,7 +202,7 @@ class _Server extends AiConfigRepository {
     _submissions += 1;
     final id = settingsIdScript.isNotEmpty
         ? settingsIdScript.removeAt(0)
-        : 'settings-$_submissions';
+        : 'settings-$_stem-$_submissions';
     final vaultKeyId = settingsVaultKeyIdScript.isNotEmpty
         ? settingsVaultKeyIdScript.removeAt(0)
         : 'vk-$id';
@@ -201,6 +219,8 @@ class _Server extends AiConfigRepository {
 
   @override
   Future<Result<SettingsView>> getSettings(String id) async {
+    final gate = getSettingsGate;
+    if (gate != null) await gate;
     final cred = vault[id];
     if (cred == null) {
       return const Left(ProblemError(code: 'settings.not-found', status: 404));
@@ -325,6 +345,7 @@ class _Server extends AiConfigRepository {
 
   @override
   Future<Result<List<AiConfigView>>> listConfigs() async {
+    listCalls += 1;
     final gate = listGate;
     if (gate != null) await gate;
     final scripted = listResult;
@@ -339,6 +360,12 @@ class _Server extends AiConfigRepository {
   /// How many single-config GETs this server answered — the seam that proves the
   /// remembered-id fallback actually ran.
   int getConfigCalls = 0;
+
+  /// How many LIST reads this server answered. A row that claims a branch was
+  /// taken (a reconciliation, a re-check, a reference check) asserts this
+  /// DELTA: an end state alone is also reachable by doing nothing (issue #1014
+  /// review, test-strength debt).
+  int listCalls = 0;
 
   @override
   Future<Result<AiConfigView>> getConfig(String id) async {
@@ -420,7 +447,34 @@ class _Harness {
     _install();
   }
 
-  final Map<String, _Server> servers = <String, _Server>{};
+  /// One server per (backend, ACCOUNT) — issue #1014 review, finding 10.2.
+  final Map<({String base, String account}), _Server> servers =
+      <({String base, String account}), _Server>{};
+
+  /// The session the harness signs in with. A row that models an account switch
+  /// sets it through [switchAccount]; every other row keeps the default, so the
+  /// account dimension costs the existing rows nothing.
+  ///
+  /// The default session carries a TOKEN on purpose: the account pin travels as
+  /// a bearer token in production, and a row can only prove "this save kept the
+  /// token it was started with" if there is one to keep.
+  AuthSession account = AuthSession(
+    sub: _defaultAccount,
+    tokens: AuthTokens(
+      accessToken: _defaultToken,
+      refreshToken: 'rt-default',
+      idToken: 'id-default',
+    ),
+  );
+
+  static const String _defaultAccount = 'dev-user';
+  static const String _defaultToken = 'at-default';
+
+  /// Every account pin this harness's transport was asked for, in order — the
+  /// evidence for "the dispatch kept the account it was STARTED for" (issue
+  /// #1014 review, finding 10.2).
+  final List<AiConfigAccountPin> pins = <AiConfigAccountPin>[];
+
   late final ProviderContainer container;
 
   /// The controller is AUTO-DISPOSE. Without a live listener every bare `read`
@@ -430,8 +484,14 @@ class _Harness {
   ProviderSubscription<AiConfigScreenState>? _controllerListener;
   ProviderSubscription<AsyncValue<AiImportHandoffState>>? _handoffListener;
 
-  _Server get a => servers[_config.apiBase]!;
-  _Server get b => servers[_baseB]!;
+  /// The server of one (backend, account) pair, created on first use.
+  _Server serverFor(String base, String account) => servers.putIfAbsent((
+    base: base,
+    account: account,
+  ), () => _Server(base, account)..nextStep = nextStep);
+
+  _Server get a => serverFor(_config.apiBase, _defaultAccount);
+  _Server get b => serverFor(_baseB, _defaultAccount);
 
   /// A monotonic step counter shared by the attestations the operator gives and
   /// the commands the server receives (review finding on this file): without it
@@ -451,24 +511,23 @@ class _Harness {
   final List<_Attestation> visionAttestations = <_Attestation>[];
   final List<_Attestation> extractionAttestations = <_Attestation>[];
 
-  /// Ticks the page-image box the way the screen does, and records WHICH account
-  /// the built state says the statement describes.
-  void attestVision() {
+  /// Ticks the page-image box the way the screen does, and records the account
+  /// the ROW says the statement describes.
+  ///
+  /// The row passes it (issue #1014 review, test-strength debt): deriving the
+  /// expected account from `state.visionZdrAttestedCredential` let the app's own
+  /// opinion satisfy an invariant that exists to check precisely that opinion —
+  /// whatever the product claimed became, by construction, the right answer.
+  /// What the product claims is still asserted here, but as a SEPARATE statement
+  /// about the product, never as the invariant's input.
+  void attestVision(_Attestation attestation) {
     controller.setVisionZdrAttested(true);
-    final account = state.visionZdrAttestedCredential;
     expect(
-      account,
+      state.visionZdrAttestedCredential,
       isNotNull,
       reason: 'an attestation always describes an account, or it is not one',
     );
-    final step = nextStep();
-    visionAttestations.add(
-      switch (account!.source) {
-        AiConfigAccountSource.typedVision => _Attestation.typedVision(),
-        AiConfigAccountSource.typedExtraction => _Attestation.typedExtraction(),
-        _ => _Attestation.issued(account.vaultKeyId!),
-      }.at(step),
-    );
+    visionAttestations.add(attestation.at(nextStep()));
   }
 
   /// Every dispatched request (both backends), for the invariant scan.
@@ -477,14 +536,14 @@ class _Harness {
     for (final entry in servers.entries)
       for (final request in entry.value.creates)
         (
-          base: entry.key,
+          base: entry.key.base,
           attested: request.visionZdrAttested,
           vaultKeyId: request.visionVaultKeyId,
         ),
     for (final entry in servers.entries)
       for (final request in entry.value.updates)
         (
-          base: entry.key,
+          base: entry.key.base,
           attested: request.visionZdrAttested,
           vaultKeyId: request.visionVaultKeyId,
         ),
@@ -497,18 +556,32 @@ class _Harness {
       container.read(aiConfigDraftsProvider.notifier);
 
   void _install() {
-    servers[_config.apiBase] = _Server(_config.apiBase)..nextStep = nextStep;
-    servers[_baseB] = _Server(_baseB)..nextStep = nextStep;
     container = ProviderContainer(
       overrides: [
         appConfigProvider.overrideWithValue(_config),
-        // A REAL repository-family keyed by the effective backend: a base
-        // switch hands the next dispatch a different server object, which is
-        // the only way a test can prove "one transport per dispatch".
+        // A REAL repository-family keyed by the effective backend AND the
+        // current account: a base switch hands the next dispatch a different
+        // server object, which is the only way a test can prove "one transport
+        // per dispatch".
         aiConfigRepositoryProvider.overrideWith((ref) {
           final base = ref.watch(runtimeApiBaseProvider) ?? _config.apiBase;
-          return servers.putIfAbsent(base, () => _Server(base));
+          final session =
+              ref.watch(authSessionControllerProvider).value ?? account;
+          return serverFor(base, session.sub);
         }),
+        // The account pin of one dispatch (issue #1014 review, finding 10.2).
+        // Production fixes the bearer token of the transport; here the pin picks
+        // the fake server of the account it names, so a dispatch that pins the
+        // WRONG account reaches the wrong server and the row sees it.
+        aiConfigTransportPinProvider.overrideWithValue((base, pin) {
+          pins.add(pin);
+          return serverFor((base as _Server).base, pin.accountSub);
+        }),
+        // The session itself is the knob the account-pinning rows turn: the real
+        // controller derives the subject from the IdP, and a row has to be able
+        // to sign out and back in as somebody else BETWEEN two awaits of the
+        // production code.
+        authSessionControllerProvider.overrideWith(() => _HarnessSession(this)),
         aiConfigDiscoveryProvider.overrideWith(
           (ref) => ref.watch(aiConfigRepositoryProvider).listConfigs(),
         ),
@@ -574,6 +647,29 @@ class _Harness {
   Future<void> signIn() async {
     await container.read(authSessionControllerProvider.notifier).signIn();
     await settle();
+  }
+
+  /// The operator signs OUT and back IN as another account — the interleaving
+  /// finding 10.2 is about, taken at whatever `await` the row chooses.
+  ///
+  /// Two state transitions rather than one assignment on purpose: the dispatch
+  /// has to survive a session that briefly holds NOBODY, which is the state a
+  /// token store read in the middle of a save would return.
+  Future<void> switchAccount(String sub, {String? accessToken}) async {
+    account = AuthSession(
+      sub: sub,
+      tokens: accessToken == null
+          ? null
+          : AuthTokens(
+              accessToken: accessToken,
+              refreshToken: 'rt-$sub',
+              idToken: 'id-$sub',
+            ),
+    );
+    final session = container.read(authSessionControllerProvider.notifier);
+    await session.signOut();
+    await session.signIn();
+    await pumpEventQueue();
   }
 
   /// Resolves the list-first discovery so the built state actually holds the
@@ -657,24 +753,16 @@ class _Harness {
     return false;
   }
 
-  /// Ticks the EXTRACTION box the way the screen does, recording which account
-  /// the built state says the statement describes.
-  void attestExtraction() {
+  /// Ticks the EXTRACTION box the way the screen does. The account comes from
+  /// the ROW, for the same reason as [attestVision].
+  void attestExtraction(_Attestation attestation) {
     controller.setZdrAttested(true);
-    final account = state.zdrAttestedCredential;
     expect(
-      account,
+      state.zdrAttestedCredential,
       isNotNull,
       reason: 'an attestation always describes an account, or it is not one',
     );
-    final step = nextStep();
-    extractionAttestations.add(
-      switch (account!.source) {
-        AiConfigAccountSource.typedExtraction => _Attestation.typedExtraction(),
-        AiConfigAccountSource.typedVision => _Attestation.typedVision(),
-        _ => _Attestation.issued(account.vaultKeyId!),
-      }.at(step),
-    );
+    extractionAttestations.add(attestation.at(nextStep()));
   }
 
   /// Both slots, in one call: the invariant is symmetric, so its assertion is.
@@ -799,6 +887,93 @@ class _Harness {
       : a.configs.firstWhere((c) => !c.revoked);
 }
 
+/// The harness's session controller: the real one derives the subject from the
+/// IdP (or `DEV_AUTH_SUB`), which a test cannot change between two `await`s of
+/// the production code. This one reports [harness]'s current account, so a row
+/// can make the operator somebody else mid-save — the exact interleaving
+/// finding 10.2 is about (issue #1014 review).
+class _HarnessSession extends AuthSessionController {
+  _HarnessSession(this.harness);
+
+  final _Harness harness;
+
+  @override
+  Future<AuthSession?> build() async => harness.account;
+
+  @override
+  Future<void> signIn() async {
+    state = AsyncData(harness.account);
+  }
+
+  @override
+  Future<void> signOut() async {
+    state = const AsyncData(null);
+  }
+}
+
+/// An ACTIVE configuration that bills a credential this create left behind —
+/// the "somebody else still pays for this" case the reference check exists for
+/// (issue #1014 review, finding 10.1).
+AiConfigView _laterConfig({String? decisionVaultKeyId}) => AiConfigView(
+  (b) => b
+    ..id = 'config-later'
+    ..userId = 'dev-user'
+    ..provider = LlmProvider.neuralwatt
+    ..assistantModel = 'gpt-5.6-luna'
+    ..vaultKeyId = 'vk-later'
+    ..decisionProvider = decisionVaultKeyId == null
+        ? null
+        : LlmProvider.ovhcloud
+    ..decisionModel = decisionVaultKeyId == null ? null : 'glm-5.3'
+    ..decisionVaultKeyId = decisionVaultKeyId
+    ..revoked = false
+    ..version = 3,
+);
+
+/// No request of the save reached the account that signed in later (issue #1014
+/// review, finding 10.2) — stated over the OTHER server's own bookkeeping, so an
+/// empty assertion is evidence and not an assumption.
+void _expectNothingReachedTheOtherAccount(_Harness h, String stage) {
+  final other = h.serverFor(_config.apiBase, 'dev-user-2');
+  expect(
+    other.creates,
+    isEmpty,
+    reason: 'no config POST reached the new account ($stage)',
+  );
+  expect(
+    other.updates,
+    isEmpty,
+    reason: 'no config PATCH reached the new account ($stage)',
+  );
+  expect(
+    other.destroyed,
+    isEmpty,
+    reason: 'no DELETE was aimed at the new account ($stage)',
+  );
+  expect(
+    other.vault,
+    isEmpty,
+    reason: 'no credential was created in the new account ($stage)',
+  );
+}
+
+/// Every transport pin the save asked for names the account (and token) it was
+/// STARTED with (issue #1014 review, finding 10.2). A pin taken from the live
+/// session would name `dev-user-2` after the switch.
+void _expectPinNamesTheStartingAccount(_Harness h, String stage) {
+  expect(h.pins, isNotEmpty, reason: 'the dispatch pinned its transport');
+  expect(h.pins.map((p) => p.accountSub).toSet(), {
+    'dev-user',
+  }, reason: 'the pin kept the starting account ($stage)');
+  expect(
+    h.pins.map((p) => p.accessToken).toSet(),
+    {'at-default'},
+    reason:
+        'the pin kept the CAPTURED token, not the one the store holds '
+        'later ($stage)',
+  );
+}
+
 ModelInfo _model(String id) => ModelInfo(
   (b) => b
     ..id = id
@@ -866,7 +1041,7 @@ void main() {
       ..selectVisionProvider('openai')
       ..selectVisionModel('qwen3-vl-8b');
     // The operator attests the account the slot will create.
-    h.attestVision();
+    h.attestVision(_Attestation.typedExtraction());
     final announced = h.state.visionZdrAttestedCredential;
     expect(announced, isNotNull);
     expect(announced!.isUnsaved, isTrue);
@@ -947,7 +1122,7 @@ void main() {
       ..selectVisionProvider('openai')
       ..selectVisionModel('qwen3-vl-8b');
     // Attested for the EXTRACTION account (sharing on, the default).
-    h.attestVision();
+    h.attestVision(_Attestation.typedExtraction());
     // … and now the slot is re-pointed at a key of its own, which nobody
     // attested.
     h.controller.setUseSameVisionKey(false);
@@ -998,6 +1173,23 @@ void main() {
         isFalse,
         reason: 'A key nobody attested would otherwise inherit the statement.',
       );
+
+      // … and the INVERSE case the row's name claims (issue #1014 review,
+      // test-strength debt): the ordinary "attest, then paste" order must NOT
+      // reset it, and neither must a first entry into a still-EMPTY field.
+      h.controller.setVisionZdrAttested(true);
+      h.controller.onVisionKeyTextChanged(replacedText: false);
+      expect(
+        h.container.read(aiConfigDraftsProvider).visionZdrAttested,
+        isTrue,
+        reason: 'a FIRST entry into an empty field replaces nothing',
+      );
+      // A second entry over the text now standing there IS a replacement.
+      h.controller.onVisionKeyTextChanged(replacedText: true);
+      expect(
+        h.container.read(aiConfigDraftsProvider).visionZdrAttested,
+        isFalse,
+      );
     },
   );
 
@@ -1017,7 +1209,7 @@ void main() {
       ..selectAssistantModel('gpt-5.6-luna')
       ..selectVisionProvider('openai')
       ..selectVisionModel('qwen3-vl-8b');
-    h.attestVision();
+    h.attestVision(_Attestation.typedExtraction());
 
     await h.controller.create(secret: 'sk-x', visionSecret: 'sk-v');
     // The reconciliation found the committed config, so nothing is unresolved…
@@ -1045,11 +1237,25 @@ void main() {
     h.controller
       ..selectProvider('openai')
       ..selectAssistantModel('gpt-5.6-luna');
+    // The counts are asserted as DELTAS (issue #1014 review, test-strength
+    // debt): an end state alone is also reachable by never dispatching at all.
+    final createsBefore = h.a.creates.length;
+    final listReadsBefore = h.a.listCalls;
     unawaited(h.controller.create(secret: 'sk-x'));
     await pumpEventQueue();
     final record = h.unresolved;
     expect(record, isNotNull, reason: 'an unresolved create must be recorded');
     expect(record!.apiBase, _config.apiBase);
+    expect(
+      h.a.creates.length,
+      greaterThan(createsBefore),
+      reason: 'the branch was REACHED: the POST left for backend A',
+    );
+    expect(
+      h.a.listCalls,
+      greaterThan(listReadsBefore),
+      reason: 'the branch was REACHED: the reconciliation asked backend A',
+    );
 
     // Switch the backend: the card hides, the record stays.
     h.container.read(runtimeApiBaseProvider.notifier).state = _baseB;
@@ -1065,6 +1271,34 @@ void main() {
     h.container.read(runtimeApiBaseProvider.notifier).state = null;
     await pumpEventQueue();
     expect(h.state.unresolved?.settingsId, record.settingsId);
+
+    // A handle on another backend is a DIFFERENT aggregate on a different
+    // server, so it must not share an id with this one (issue #1014 review,
+    // test-strength debt): with one shared id, "the record survived a switch"
+    // could be satisfied by the other backend's record.
+    h.a.createTimesOut = true;
+    unawaited(h.controller.create(secret: 'sk-y'));
+    await pumpEventQueue(times: 40);
+    h.container.read(runtimeApiBaseProvider.notifier).state = _baseB;
+    await pumpEventQueue(times: 40);
+    h.b.createTimesOut = true;
+    h.b.listResult = const Left(ProblemError(code: 'server.down', status: 500));
+    unawaited(h.controller.create(secret: 'sk-z'));
+    await pumpEventQueue(times: 60);
+    final onB = h.b.creates.isEmpty ? null : h.b;
+    expect(onB, isNotNull, reason: 'the POST left for backend B');
+    final idsOnA = h.a.vault.keys.toSet();
+    final idsOnB = h.b.vault.keys.toSet();
+    expect(
+      idsOnA.intersection(idsOnB),
+      isEmpty,
+      reason:
+          'two backends must not issue the same aggregate ids — a record '
+          'for one would satisfy the other\'s assertion',
+    );
+    final keysOnA = h.a.vault.values.map((c) => c.vaultKeyId).toSet();
+    final keysOnB = h.b.vault.values.map((c) => c.vaultKeyId).toSet();
+    expect(keysOnA.intersection(keysOnB), isEmpty);
     h.expectAttestationInvariants();
   });
 
@@ -1249,13 +1483,21 @@ void main() {
       d.fallbackConfigOwner = null;
       d.fallbackConfigBase = null;
     });
+    final getCallsBefore = h.a.getConfigCalls;
     h.closeScreen();
+    // Let the AUTO-DISPOSE actually dispose: a re-listen in the same event-loop
+    // turn keeps the previous instance (and with it its one-shot fallback guard),
+    // so the "reopened screen" would never be a new one — the weakness the
+    // whole-row counter suffered from (issue #1014 review, test-strength debt).
+    await pumpEventQueue();
     await h.settle();
     await pumpEventQueue(times: 60);
     expect(
       h.a.getConfigCalls,
-      greaterThan(0),
-      reason: 'the reopened screen ran the remembered-id read',
+      greaterThan(getCallsBefore),
+      reason:
+          'the reopened screen ran the remembered-id read — asserted as a '
+          'DELTA, so the count cannot be satisfied by an earlier stage',
     );
     expect(
       h.container.read(aiConfigDraftsProvider).fallbackConfig,
@@ -1529,7 +1771,7 @@ void main() {
       // A page-image credential of its OWN: with same-key reuse there is no
       // second aggregate to leave behind, and no rollback to fail.
       ..setUseSameVisionKey(false);
-    h.attestVision();
+    h.attestVision(_Attestation.typedVision());
     await h.controller.create(secret: 'sk-x', visionSecret: 'sk-v');
     await pumpEventQueue(times: 40);
 
@@ -1568,7 +1810,7 @@ void main() {
         ..selectAssistantModel('gpt-5.6-luna')
         ..selectVisionProvider('openai')
         ..selectVisionModel('qwen3-vl-8b');
-      h.attestVision();
+      h.attestVision(_Attestation.typedExtraction());
       await h.controller.create(secret: 'sk-x', visionSecret: 'sk-v');
       await pumpEventQueue(times: 40);
 
@@ -1577,9 +1819,15 @@ void main() {
 
       // The re-check is just as blind as the original dispatch.
       h.a.destroyed.clear();
+      final listReadsBefore = h.a.listCalls;
       await h.controller.recheckUnresolved();
       await pumpEventQueue(times: 40);
 
+      expect(
+        h.a.listCalls,
+        greaterThan(listReadsBefore),
+        reason: 'the branch was REACHED: the re-check read the read model',
+      );
       expect(
         h.a.destroyed,
         isEmpty,
@@ -1669,16 +1917,27 @@ void main() {
       ..selectAssistantModel('gpt-5.6-luna')
       ..selectVisionProvider('openai')
       ..selectVisionModel('qwen3-vl-8b');
-    h.attestVision();
+    h.attestVision(_Attestation.typedExtraction());
     unawaited(h.controller.create(secret: 'sk-x', visionSecret: 'sk-v'));
     await pumpEventQueue();
 
     final record = h.unresolved;
     expect(record, isNotNull);
     h.a.listResult = null;
-    // The reference check reads a list that references nothing.
+    // The create really did NOT commit (the timeout was the truth): the read
+    // model is readable again and holds no configuration, so no credential is
+    // referenced and the clean-up may destroy all of them (issue #1014 review,
+    // finding 10.1 — the reference check now guards every slot, so a committed
+    // configuration would legitimately KEEP them).
+    h.a.configs.clear();
+    final listReadsBefore = h.a.listCalls;
     await h.controller.cleanupUnresolved();
     await pumpEventQueue();
+    expect(
+      h.a.listCalls,
+      greaterThan(listReadsBefore),
+      reason: 'the branch was REACHED: the reference check asked the server',
+    );
 
     expect(
       h.a.destroyed,
@@ -1732,7 +1991,7 @@ void main() {
     expect(h.state.config?.id, 'config-1');
     // The operator attests, and the account the form states IS the stored
     // page-image one — not the extraction key.
-    h.attestVision();
+    h.attestVision(_Attestation.issued('vk-vision'));
     expect(
       h.state.visionZdrAttestedCredential?.vaultKeyId,
       'vk-vision',
@@ -1800,7 +2059,7 @@ void main() {
       // draft — correctly — and prove nothing about the unconfirmed case.
       h.a.projectionLag = 50;
       // The operator attests the page-image account the form is stating.
-      h.attestVision();
+      h.attestVision(_Attestation.issued('vk-extraction'));
 
       await h.controller.edit(
         providerKey: 'openai',
@@ -1835,4 +2094,250 @@ void main() {
       h.expectAttestationInvariants();
     },
   );
+
+  // -------------------------------------------------------------------------
+  // Row 8 — the SYMMETRIC reference check, Clean-up half (issue #1014 review,
+  // finding 10.1). The check used to guard the page-image credential only, so a
+  // Clean up could destroy the DECISION credential a later, ACTIVE configuration
+  // still bills — leaving a working configuration pointing at a secret that no
+  // longer exists.
+  // -------------------------------------------------------------------------
+  test('row: a Clean up never destroys a DECISION credential another active '
+      'configuration still bills — and destroys it once nothing does', () async {
+    final h = _Harness();
+    await h.signIn();
+    // The create commits over the timeout, but the reconciliation cannot read
+    // the read model: the outcome is UNKNOWN and the record names both
+    // credentials the dispatch created.
+    h.a.createTimesOut = true;
+    h.a.listResult = const Left(ProblemError(code: 'server.down', status: 500));
+    h.a.settingsIdScript.addAll(['settings-x', 'settings-d']);
+    h.a.settingsVaultKeyIdScript.addAll(['vk-x', 'vk-d']);
+    h.controller
+      ..selectProvider('openai')
+      ..selectAssistantModel('gpt-5.6-luna')
+      ..selectDecisionProvider('ovhcloud')
+      ..selectDecisionModel('glm-5.3')
+      ..setUseSameDecisionKey(false);
+    await h.controller.create(secret: 'sk-x', decisionSecret: 'sk-d');
+    await pumpEventQueue(times: 60);
+
+    final record = h.unresolved;
+    expect(record, isNotNull);
+    expect(record!.decisionSettingsId, 'settings-d');
+    expect(record.decisionVaultKeyId, 'vk-d');
+
+    // A LATER, active configuration bills the decision credential. The operator
+    // confirms "nothing references this" — and the app has to disagree.
+    h.a.listResult = Right([_laterConfig(decisionVaultKeyId: 'vk-d')]);
+    h.a.destroyed.clear();
+    final listReads = h.a.listCalls;
+    await h.controller.cleanupUnresolved();
+    await pumpEventQueue(times: 40);
+
+    expect(
+      h.a.listCalls,
+      greaterThan(listReads),
+      reason: 'the branch was REACHED: the check asked the server',
+    );
+    expect(h.a.destroyed, [
+      'settings-x',
+    ], reason: 'the extraction credential is billed nowhere and goes');
+    expect(
+      h.a.vault.containsKey('settings-d'),
+      isTrue,
+      reason:
+          'the decision credential is in use: destroying it would break a '
+          'working configuration',
+    );
+    expect(
+      h.container.read(aiConfigDraftsProvider).unresolvedRecords,
+      isNotEmpty,
+      reason:
+          'a credential deliberately KEPT keeps the record that can still '
+          'destroy it',
+    );
+
+    // The later configuration is gone: nothing bills the credential any more, so
+    // the SAME action destroys it and retires the record.
+    h.a.listResult = Right([_laterConfig()]);
+    await h.controller.cleanupUnresolved();
+    await pumpEventQueue(times: 40);
+    expect(h.a.destroyed, contains('settings-d'));
+    expect(
+      h.container.read(aiConfigDraftsProvider).unresolvedRecords,
+      isEmpty,
+      reason: 'a fully successful clean-up retires the record',
+    );
+    h
+      ..expectAttestationInvariants()
+      ..expectRecordsRetiredOnlyWhenClean();
+  });
+
+  // -------------------------------------------------------------------------
+  // Row 9 — the same rule on the Re-check path (issue #1014 review, finding
+  // 10.1). The `ConfigNotCommitted` branch deleted the extraction and decision
+  // credentials unconditionally, so a re-check of an OLDER create could destroy
+  // what a later, active configuration was still billing.
+  // -------------------------------------------------------------------------
+  test('row: a Re-check never destroys a DECISION credential another active '
+      'configuration still bills — and destroys it once nothing does', () async {
+    final h = _Harness();
+    await h.signIn();
+    h.a.createTimesOut = true;
+    h.a.listResult = const Left(ProblemError(code: 'server.down', status: 500));
+    h.a.settingsIdScript.addAll(['settings-x', 'settings-d']);
+    h.a.settingsVaultKeyIdScript.addAll(['vk-x', 'vk-d']);
+    h.controller
+      ..selectProvider('openai')
+      ..selectAssistantModel('gpt-5.6-luna')
+      ..selectDecisionProvider('ovhcloud')
+      ..selectDecisionModel('glm-5.3')
+      ..setUseSameDecisionKey(false);
+    await h.controller.create(secret: 'sk-x', decisionSecret: 'sk-d');
+    await pumpEventQueue(times: 60);
+    final record = h.unresolved;
+    expect(record, isNotNull);
+
+    // The read model answers, and proves the create did NOT commit: no
+    // configuration bills the extraction credential. One DOES bill the decision
+    // credential — a later, active configuration.
+    h.a.listResult = Right([_laterConfig(decisionVaultKeyId: 'vk-d')]);
+    h.a.destroyed.clear();
+    final listReads = h.a.listCalls;
+    await h.controller.recheckUnresolved();
+    await pumpEventQueue(times: 80);
+
+    expect(
+      h.a.listCalls,
+      greaterThan(listReads),
+      reason: 'the branch was REACHED: the re-check read the read model',
+    );
+    expect(h.a.destroyed, ['settings-x']);
+    expect(
+      h.a.vault.containsKey('settings-d'),
+      isTrue,
+      reason: 'a running configuration still bills it',
+    );
+    expect(
+      h.unresolved?.settingsId,
+      record!.settingsId,
+      reason: 'a credential was KEPT, so the handle must stay',
+    );
+
+    // … and with nothing billing it, the same Re-check rolls it back.
+    h.a.listResult = Right([_laterConfig()]);
+    await h.controller.recheckUnresolved();
+    await pumpEventQueue(times: 80);
+    expect(h.a.destroyed, contains('settings-d'));
+    expect(
+      h.container.read(aiConfigDraftsProvider).unresolvedRecords,
+      isEmpty,
+      reason:
+          'a proven non-commit with every credential gone retires the record',
+    );
+    h
+      ..expectAttestationInvariants()
+      ..expectRecordsRetiredOnlyWhenClean();
+  });
+
+  // -------------------------------------------------------------------------
+  // Rows 10a–10c — the ACCOUNT PIN (issue #1014 review, finding 10.2).
+  //
+  // `AuthTokenInterceptor` resolves the bearer token per REQUEST, so capturing
+  // the transport is not a pin: the operator signs out and back in as somebody
+  // else while the save is in flight, and the reconciliation read — and every
+  // rollback DELETE — would speak for the account that signed in. Each row takes
+  // the switch at ONE of the three stages the finding names.
+  // -------------------------------------------------------------------------
+  test('row: an account switch during the POST cannot move the save to the new '
+      'account', () async {
+    final h = _Harness();
+    await h.signIn();
+    final postGate = Completer<void>();
+    h.a.createGate = postGate.future;
+    h.a.createTimesOut = true;
+    h.a.listResult = const Left(ProblemError(code: 'server.down', status: 500));
+    h.controller
+      ..selectProvider('openai')
+      ..selectAssistantModel('gpt-5.6-luna');
+    unawaited(h.controller.create(secret: 'sk-x'));
+    await pumpEventQueue(times: 40);
+    expect(
+      h.a.vault,
+      isNotEmpty,
+      reason: 'the credential was submitted on the pinned transport',
+    );
+
+    // The operator signs out and back in as somebody else, mid-POST.
+    await h.switchAccount('dev-user-2', accessToken: 'at-2');
+    postGate.complete();
+    await pumpEventQueue(times: 100);
+
+    _expectNothingReachedTheOtherAccount(h, 'during the POST');
+    _expectPinNamesTheStartingAccount(h, 'during the POST');
+    final record = h.unresolved;
+    expect(record, isNotNull, reason: 'an unreadable read model is UNKNOWN');
+    expect(record!.accountSub, 'dev-user');
+    h.expectRecordsRetiredOnlyWhenClean();
+  });
+
+  test('row: an account switch during the credential hand-off read cannot move '
+      'the POST to the new account', () async {
+    final h = _Harness();
+    await h.signIn();
+    final handoffGate = Completer<void>();
+    h.a.getSettingsGate = handoffGate.future;
+    h.a.createTimesOut = true;
+    h.a.listResult = const Left(ProblemError(code: 'server.down', status: 500));
+    h.controller
+      ..selectProvider('openai')
+      ..selectAssistantModel('gpt-5.6-luna');
+    unawaited(h.controller.create(secret: 'sk-x'));
+    await pumpEventQueue(times: 40);
+
+    // The hand-off read is in flight; the operator becomes somebody else.
+    await h.switchAccount('dev-user-2', accessToken: 'at-2');
+    handoffGate.complete();
+    await pumpEventQueue(times: 100);
+
+    _expectNothingReachedTheOtherAccount(h, 'during the hand-off read');
+    _expectPinNamesTheStartingAccount(h, 'during the hand-off read');
+    expect(h.a.creates, hasLength(1), reason: 'the POST stayed in account A');
+    expect(h.unresolved?.accountSub, 'dev-user');
+    h.expectRecordsRetiredOnlyWhenClean();
+  });
+
+  test('row: an account switch during the reconciliation cannot move its read '
+      'or its DELETEs to the new account', () async {
+    final h = _Harness();
+    await h.signIn();
+    final listGate = Completer<void>();
+    h.a.listGate = listGate.future;
+    h.a.createTimesOut = true;
+    h.controller
+      ..selectProvider('openai')
+      ..selectAssistantModel('gpt-5.6-luna');
+    unawaited(h.controller.create(secret: 'sk-x'));
+    await pumpEventQueue(times: 60);
+
+    // The reconciliation is reading; the operator becomes somebody else.
+    await h.switchAccount('dev-user-2', accessToken: 'at-2');
+    // The read then proves "nothing committed" — the branch that DELETES.
+    h.a.listResult = const Right(<AiConfigView>[]);
+    listGate.complete();
+    await pumpEventQueue(times: 120);
+
+    _expectNothingReachedTheOtherAccount(h, 'during the reconciliation');
+    _expectPinNamesTheStartingAccount(h, 'during the reconciliation');
+    // A read that cannot be attributed to the save's own account is UNKNOWN: the
+    // credential is kept and the record stays the handle on it.
+    expect(
+      h.a.destroyed,
+      isEmpty,
+      reason: 'another account changed the session',
+    );
+    expect(h.unresolved?.accountSub, 'dev-user');
+    h.expectRecordsRetiredOnlyWhenClean();
+  });
 }

@@ -672,6 +672,12 @@ void main() {
       overrides: [
         appConfigProvider.overrideWithValue(devAuthConfig),
         aiConfigRepositoryProvider.overrideWithValue(repo),
+        // The account pin of one dispatch (issue #1014 review, finding 10.2).
+        // These rows act in ONE account, so the pin has nothing to separate: the
+        // fake IS the account, and pinning it to itself keeps every row a single
+        // transport. The multi-account behaviour is pinned by the state-machine
+        // harness, which routes the pin to one fake server per account.
+        aiConfigTransportPinProvider.overrideWithValue((base, pin) => base),
         aiConfigDiscoveryProvider.overrideWith((ref) async => discovery.value),
         aiProvidersProvider.overrideWith((ref) async => providers.value),
         aiProviderModelsProvider.overrideWith(
@@ -7211,6 +7217,11 @@ void main() {
           ProblemError(code: 'server.down', status: 500),
         );
         repo.settingsIdScript = ['settings-extraction', 'settings-vision'];
+        // DISTINCT vault keys for the two credentials (issue #1014 review,
+        // finding 10.1): the reference check is symmetric now, so one key for both
+        // would make "references the page-image credential" and "references the
+        // extraction credential" indistinguishable.
+        repo.settingsVaultKeyIdScript = ['vk-extraction', 'vk-vision'];
         await pumpScreen(tester, height: 3400);
         await pickProviderAndModel(tester);
         await tester.tap(find.byKey(const Key('ai-vision-provider-picker')));
@@ -7302,7 +7313,9 @@ void main() {
 
         // The list read keeps failing. "I could not read it" is not "nothing
         // references it": keeping a credential wastes a vault entry, deleting a
-        // referenced one breaks a live configuration.
+        // referenced one breaks a live configuration. The check is SYMMETRIC
+        // (issue #1014 review, finding 10.1), so an unreadable list now protects
+        // the EXTRACTION credential as well — nothing is deleted at all.
         repo.listResult = const Left(
           ProblemError(code: 'server.down', status: 500),
         );
@@ -7310,7 +7323,7 @@ void main() {
         await tester.tap(find.byKey(const Key('ai-config-unresolved-cleanup')));
         await tester.pumpAndSettle();
 
-        expect(repo.destroyedIds, ['settings-extraction']);
+        expect(repo.destroyedIds, isEmpty);
         expect(find.byKey(const Key('ai-config-unresolved')), findsOneWidget);
       },
     );
@@ -7696,12 +7709,21 @@ void main() {
       final released = Completer<void>();
       repo.destroyGate = released.future;
       final cleanup = controller.cleanupUnresolved();
+      // The Clean up itself reads the read model ONCE (the symmetric reference
+      // check, issue #1014 review, finding 10.1) before its first DELETE, so the
+      // assertion is scoped to the stage it describes: what must not move is the
+      // count AFTER the clean-up started, not the row's total.
+      final listReadsByCleanup = repo.listCalls;
       // A Re-check now would re-read exactly what is being deleted — and its
       // "unknown" answer would write the record back after the credentials are
       // gone (issue #1014 review).
       await controller.recheckUnresolved();
       expect(_onlyUnresolvedState(drafts), isNotNull);
-      expect(repo.listCalls, 0, reason: 'the refused Re-check reads nothing');
+      expect(
+        repo.listCalls,
+        listReadsByCleanup,
+        reason: 'the refused Re-check reads nothing',
+      );
 
       released.complete();
       await cleanup;
@@ -7949,6 +7971,11 @@ void main() {
         container.read(aiConfigControllerProvider).unresolved?.settingsId,
         'settings-a',
       );
+      // The read model answers again and holds no configuration — the creates
+      // really did not commit. An UNREADABLE list would keep both the
+      // credentials and the record (issue #1014 review, finding 10.1: the check
+      // is symmetric and fail-closed).
+      repo.listResult = const Right(<AiConfigView>[]);
       await controller.cleanupUnresolved();
       expect(drafts.state.unresolvedRecords, hasLength(1));
       expect(
