@@ -3030,7 +3030,11 @@ class AiConfigController extends _$AiConfigController {
     } on Object {
       currentAccount = null;
     }
-    if (currentAccount != null && currentAccount != dispatch.scopeAccount) {
+    // A MISSING account is not "the same account" (issue #1014 review): after a
+    // disposal there is no session to compare, and treating that as agreement
+    // let an unverifiable read decide the fate of another account's credentials.
+    // "Cannot tell" therefore takes the same route as "it changed".
+    if (currentAccount != dispatch.scopeAccount) {
       outcome = ConfigUnknown(
         const ProblemError(code: 'ai_config.state_unknown'),
       );
