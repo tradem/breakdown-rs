@@ -63,8 +63,8 @@ pub use document::{
     MAX_RENDERED_TOTAL_BYTES_LIMIT, NormalizedBBox, PageZone, PageZoneRecord, PlanPage, PlanSource,
     RenderOptions, RenderedPage, StructuralPlan, StructuredDocument, StructuredPage,
     ZoneLabelAnswer, ZoneLabelError, ZoneLabelPage, ZonedLine, classify_document_zones,
-    is_continuation_marker, max_rendered_total_bytes_from_env, normalize_kerning,
-    parse_block_anchor, parse_cast_directory, parse_cast_directory_from_text,
+    is_continuation_marker, is_scene_index_banner, max_rendered_total_bytes_from_env,
+    normalize_kerning, parse_block_anchor, parse_cast_directory, parse_cast_directory_from_text,
     parse_max_rendered_total_bytes, parse_zone_label, zoned_lines,
 };
 pub use error::AiConfigError;
@@ -106,8 +106,8 @@ pub use preview::{
     parse_schedule_date, parse_schedule_scene_ref, parse_script_day, plan_scene_apply,
     render_document_context, render_schedule_carry_over_context, render_schedule_page_spatial_hint,
     resolve_character_category, resolve_schedule_cast_refs, sanitize_meta_summary,
-    scene_beat_lanes, shooting_day_group_refs, stable_draft_ref, verify_draft_outfits,
-    verify_draft_outfits_with_normalized, zero_dialogue_generic_roles,
+    scene_beat_lanes, scene_heading_key, shooting_day_group_refs, stable_draft_ref,
+    verify_draft_outfits, verify_draft_outfits_with_normalized, zero_dialogue_generic_roles,
 };
 pub use provider_health::{BreakerCounters, BreakerDecision, ProviderOutcome};
 pub use reasoning::{

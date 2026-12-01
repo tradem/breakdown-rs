@@ -130,6 +130,8 @@ mod payload_recovery_tests;
 #[cfg(test)]
 mod provider_url_tests;
 #[cfg(test)]
+mod scene_identity_tests;
+#[cfg(test)]
 mod tests;
 
 /// Environment-gated rollout switch. It is off unless explicitly enabled.

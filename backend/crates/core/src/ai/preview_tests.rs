@@ -5843,3 +5843,264 @@ fn the_zone_enum_still_has_a_script_body_variant() {
         1
     );
 }
+
+// ===========================================================================
+// Issue #1023 — the document's `SCRIPT REPORT` scene index is the contract
+// ===========================================================================
+//
+// The real broadcast layout prints the scene NUMBER as its own narrow block in
+// the left margin and every heading in ONE wide block beside it. The number and
+// the heading are therefore never on the same line, which is why the pre-#1023
+// reader produced an empty index — and why every chunk reached the reviewer with
+// `scene_number = None` (measured: 0 of 40 chunks numbered, 71 preview rows for a
+// 40-scene document).
+
+/// The two-block `SCRIPT REPORT` index page: one narrow block per number, and one
+/// wide block carrying the headings with their `Tag n` column.
+fn two_block_index_page(number: u32, scenes: u32) -> StructuredPage {
+    let mut page = StructuredPage::new(number, 595.0, 842.0);
+    // The running header is NOT in the header band in the real documents (its box
+    // ends at 0.095 of the page height), so the reader must drop it by name.
+    page.push_block(
+        BlockKind::PageHeader,
+        NormalizedBBox::new(0.090, 0.026, 0.330, 0.041),
+        "BL98/292 - SCRIPT REPORT",
+    );
+    let mut y = 0.100_f32;
+    for scene in 1..=scenes {
+        page.push_block(
+            BlockKind::Paragraph,
+            NormalizedBBox::new(0.062, y, 0.085, y + 0.020),
+            scene.to_string(),
+        );
+        y += 0.030;
+    }
+    // The printed page number sits in the SAME header band as the page's first
+    // scene number, so only the ascending sequence separates the two.
+    page.push_block(
+        BlockKind::PageHeader,
+        NormalizedBBox::new(0.866, 0.026, 0.876, 0.041),
+        "2",
+    );
+    let mut text = String::new();
+    for scene in 1..=scenes {
+        let day = if scene <= scenes / 2 { 1 } else { 2 };
+        text.push_str(&format!("I/T - KLINIKUM / RAUM {scene}\nTag {day}\n"));
+    }
+    page.push_block(
+        BlockKind::Paragraph,
+        NormalizedBBox::new(0.123, 0.100, 0.805, 0.850),
+        &text,
+    );
+    page
+}
+
+/// A body page whose headings carry NO scene number — the shape the two-block
+/// index page exists to identify.
+fn unnumbered_body_page(number: u32, scenes: impl Iterator<Item = u32>) -> StructuredPage {
+    let mut text = String::new();
+    for scene in scenes {
+        text.push_str(&format!(
+            "I/T - KLINIKUM / RAUM {scene}\nLeyla geht langsam über den Hof und bleibt vor der Tür stehen.\n"
+        ));
+    }
+    zoning_page(number, &text)
+}
+
+#[test]
+fn a_two_block_scene_index_hands_every_chunk_its_number_and_day() {
+    let index = two_block_index_page(1, 6);
+    let body = unnumbered_body_page(2, 1..=6);
+    let document = StructuredDocument::new("poppler-spatial-v1", vec![index, body]);
+    let segmented = extract_scenes_from_structured(&document);
+    assert_eq!(segmented.chunks.len(), 6, "{:?}", segmented.chunks);
+    assert_eq!(
+        segmented.declared_scene_count,
+        Some(6),
+        "the document declares six scenes"
+    );
+    let numbers: Vec<Option<u32>> = segmented
+        .chunks
+        .iter()
+        .map(|chunk| chunk.scene_number)
+        .collect();
+    assert_eq!(
+        numbers,
+        (1..=6).map(Some).collect::<Vec<_>>(),
+        "every chunk carries the number the document prints"
+    );
+    let days: Vec<Option<i32>> = segmented
+        .chunks
+        .iter()
+        .map(|chunk| chunk.shooting_day.as_ref().and_then(|day| day.number))
+        .collect();
+    assert_eq!(
+        days,
+        vec![Some(1), Some(1), Some(1), Some(2), Some(2), Some(2)],
+        "the index day fills a body scene that states none"
+    );
+    assert!(
+        segmented.uncertainties.is_empty(),
+        "a perfectly aligned index is not a doubt: {:?}",
+        segmented.uncertainties
+    );
+}
+
+#[test]
+fn the_printed_page_number_is_not_read_as_a_scene_number() {
+    // Both the page number `2` and the first scene number sit in the header band,
+    // so geometry cannot separate them — the ascending sequence does.
+    let index = two_block_index_page(1, 3);
+    let body = unnumbered_body_page(2, 1..=3);
+    let document = StructuredDocument::new("poppler-spatial-v1", vec![index, body]);
+    let segmented = extract_scenes_from_structured(&document);
+    assert_eq!(segmented.declared_scene_count, Some(3));
+    assert_eq!(segmented.chunks.len(), 3);
+}
+
+#[test]
+fn siblings_merged_into_one_index_line_are_all_read() {
+    // `pdftotext` merges vertically overlapping lines into ONE `<line>`: the real
+    // index pages carry four sibling headings in a single line, which read as 38
+    // entries where the document lists 42.
+    let mut page = StructuredPage::new(1, 595.0, 842.0);
+    page.push_block(
+        BlockKind::PageHeader,
+        NormalizedBBox::new(0.090, 0.026, 0.330, 0.041),
+        "BL98/292 - SCRIPT REPORT",
+    );
+    for (scene, y) in [(1_u32, 0.10_f32), (2, 0.13), (3, 0.16)] {
+        page.push_block(
+            BlockKind::Paragraph,
+            NormalizedBBox::new(0.062, y, 0.085, y + 0.020),
+            scene.to_string(),
+        );
+    }
+    page.push_block(
+        BlockKind::Paragraph,
+        NormalizedBBox::new(0.123, 0.100, 0.805, 0.400),
+        "A/T - VOR KLINIKUM / PARK I/N - KLINIKUM / FLUR VOR CT A+I/T - ERFURT / STRASSE",
+    );
+    let mut text = String::new();
+    for heading in [
+        "A/T - VOR KLINIKUM / PARK",
+        "I/N - KLINIKUM / FLUR VOR CT",
+        "A+I/T - ERFURT / STRASSE",
+    ] {
+        text.push_str(&format!(
+            "{heading}\nLeyla geht langsam über den Hof und bleibt vor der Tür stehen.\n"
+        ));
+    }
+    let document = StructuredDocument::new("poppler-spatial-v1", vec![page, zoning_page(2, &text)]);
+    let segmented = extract_scenes_from_structured(&document);
+    assert_eq!(
+        segmented.declared_scene_count,
+        Some(3),
+        "all three siblings"
+    );
+    assert_eq!(segmented.chunks.len(), 3, "{:?}", segmented.chunks);
+    let numbers: Vec<Option<u32>> = segmented
+        .chunks
+        .iter()
+        .map(|chunk| chunk.scene_number)
+        .collect();
+    assert_eq!(numbers, vec![Some(1), Some(2), Some(3)]);
+}
+
+#[test]
+fn an_index_with_numbers_but_no_headings_is_a_blocking_finding() {
+    // The pre-#1023 reader returned an EMPTY index here, so the reconciliation
+    // that exists exactly for this drift reported nothing at all.
+    let mut page = StructuredPage::new(1, 595.0, 842.0);
+    page.push_block(
+        BlockKind::PageHeader,
+        NormalizedBBox::new(0.090, 0.026, 0.330, 0.041),
+        "BL98/292 - SCRIPT REPORT",
+    );
+    for (scene, y) in [(1_u32, 0.10_f32), (2, 0.13)] {
+        page.push_block(
+            BlockKind::Paragraph,
+            NormalizedBBox::new(0.062, y, 0.085, y + 0.020),
+            scene.to_string(),
+        );
+    }
+    let body = unnumbered_body_page(2, 1..=2);
+    let document = StructuredDocument::new("poppler-spatial-v1", vec![page, body]);
+    let segmented = extract_scenes_from_structured(&document);
+    let finding = segmented
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.field == "scene_number")
+        .unwrap_or_else(|| panic!("no scene_number finding: {:?}", segmented.uncertainties));
+    assert!(
+        finding.note.contains("no scene heading could be read"),
+        "note must name the half-read index: {}",
+        finding.note
+    );
+    assert_eq!(
+        finding.kind,
+        UncertaintyKind::FieldAmbiguity,
+        "a half-read index must block the apply"
+    );
+}
+
+#[test]
+fn a_body_scene_missing_from_the_two_block_index_is_reported_with_its_label() {
+    let index = two_block_index_page(1, 6);
+    // The body skips scene 3: the drift must be named, not absorbed.
+    let body = unnumbered_body_page(2, [1_u32, 2, 4, 5, 6].into_iter());
+    let document = StructuredDocument::new("poppler-spatial-v1", vec![index, body]);
+    let segmented = extract_scenes_from_structured(&document);
+    assert_eq!(segmented.chunks.len(), 5);
+    let missing = segmented
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.suggested_value.as_deref() == Some("3"))
+        .unwrap_or_else(|| {
+            panic!(
+                "scene 3 missing from the index: {:?}",
+                segmented.uncertainties
+            )
+        });
+    assert!(
+        missing.note.contains("missing from the script body"),
+        "note must name the drift: {}",
+        missing.note
+    );
+    assert_eq!(missing.kind, UncertaintyKind::FieldAmbiguity);
+    // The rows around the gap keep the numbers the document prints for them.
+    let numbers: Vec<Option<u32>> = segmented
+        .chunks
+        .iter()
+        .map(|chunk| chunk.scene_number)
+        .collect();
+    assert_eq!(
+        numbers,
+        vec![Some(1), Some(2), Some(4), Some(5), Some(6)],
+        "an off-by-one alignment would shift every later row"
+    );
+}
+
+#[test]
+fn a_scene_heading_key_folds_layout_but_never_words() {
+    assert_eq!(
+        scene_heading_key("12A I/T - KLINIKUM / OP / WASCHRAUM Tag 1"),
+        scene_heading_key("I/T - KLINIKUM / OP / WASCHRAUM"),
+        "label, day column and whitespace are layout"
+    );
+    assert_eq!(
+        scene_heading_key("I/T\u{00A0}-\u{2013} KLINIKUM"),
+        scene_heading_key("I/T -- KLINIKUM"),
+        "invisible Word→PDF look-alikes fold"
+    );
+    assert_ne!(
+        scene_heading_key("I/T - KLINIKUM / OP 1"),
+        scene_heading_key("I/T - KLINIKUM / OP 2"),
+        "a trailing number that is part of the set name is a word, not a day"
+    );
+    assert_ne!(
+        scene_heading_key("1 I/T - KLINIKUM / OP"),
+        scene_heading_key("1 I/T - KLINIKUM / LABOR"),
+        "different sets never compare equal"
+    );
+}

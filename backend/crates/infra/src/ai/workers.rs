@@ -29,8 +29,8 @@ use breakdown_core::ai::{
     mapping_kind, max_rendered_total_bytes_from_env, merge_schedule_to_scenes, neighbor_brackets,
     normalize_kerning, parse_script_day, plan_scene_apply, render_document_context,
     render_schedule_carry_over_context, render_schedule_page_spatial_hint,
-    resolve_character_category, sanitize_meta_summary, scene_beat_lanes, stable_draft_ref,
-    verify_draft_outfits_with_normalized, zero_dialogue_generic_roles,
+    resolve_character_category, sanitize_meta_summary, scene_beat_lanes, scene_heading_key,
+    stable_draft_ref, verify_draft_outfits_with_normalized, zero_dialogue_generic_roles,
 };
 use breakdown_core::character::commands::CreateCharacter;
 use breakdown_core::character::ports::CharacterCommands;
@@ -951,6 +951,12 @@ where
         // and only keeping them apart lets a reviewer compare them before the
         // apply's cross-block guard would refuse the run.
         let script_block = segmented.block_number;
+        // Issue #1023: how many scenes the DOCUMENT declares on its scene-index
+        // pages. `None` for a document without an index — then the chunk count is
+        // the only statement available and stays the fallback.
+        let declared_scene_count = segmented
+            .declared_scene_count
+            .and_then(|declared| u32::try_from(declared).ok());
         let chunk_count = u32::try_from(chunks.len()).map_err(|error| {
             DomainError::validation(format!(
                 "script chunk count exceeds telemetry range: {error}"
@@ -1029,6 +1035,11 @@ where
         // scene.
         let mut scenes_extracted = 0u32;
         let mut scenes_synthesized = 0u32;
+        // Issue #1023: model rows folded back into the first row of their chunk
+        // because they merely restated its heading. Counted so the fold is
+        // observable — a fold happening on every chunk is a prompt/model
+        // regression signal, not a silent repair.
+        let mut scenes_folded = 0u32;
         // Issue #961: a conflicting cast-directory identity is reported ONCE
         // per job, even when several scenes/rows mention the same figure.
         let mut conflict_notified: Vec<String> = Vec::new();
@@ -1318,6 +1329,21 @@ where
                         progress.block_number = Some(block);
                     }
                     for (index_in_chunk, mut scene) in partial.scenes.into_iter().enumerate() {
+                        // Issue #1023: the deterministic chunker cuts exactly one
+                        // block per scene the document declares, so a row beyond
+                        // the first that merely RESTATES the chunk's heading is
+                        // not a second scene. It is the next scene's number
+                        // landing as layout residue at the end of the block
+                        // (`…, "***", "2"`), which used to split one scene into
+                        // eleven rows carrying an identical summary: measured on
+                        // `292.pdf`, 71 preview rows for a 40-scene document.
+                        // The row is folded into the first one and counted;
+                        // `scenes_extracted` keeps counting MODEL ROWS, so the
+                        // fold stays visible instead of being silently undone.
+                        if index_in_chunk > 0 && restates_chunk_heading(&scene, &chunk.heading) {
+                            scenes_folded = scenes_folded.saturating_add(1);
+                            continue;
+                        }
                         scene_ordinal += 1;
                         // Server-side truth beats the model's draft_ref: the
                         // heading comes from the document (extract_scenes) and
@@ -1704,21 +1730,37 @@ where
         // the reviewer sees "detected vs extracted" BEFORE applying and the
         // shortfall cannot hide behind the row count. Server-derived truth, set
         // here rather than taken from the model's answer.
-        context.scenes_detected = chunk_count;
+        // Issue #1023: `scenes_detected` is what the DOCUMENT declares, not what
+        // the chunker happened to cut. The chunk count stays the fallback for a
+        // document that prints no scene index. Before this the two were the same
+        // number by construction, so `40 detected / 71 produced` was visible in
+        // the job row and alarmed nobody.
+        let scenes_detected = declared_scene_count.unwrap_or(chunk_count);
+        context.scenes_detected = scenes_detected;
         context.scenes_extracted = scenes_extracted;
         context.scenes_synthesized = scenes_synthesized;
         // One job-level line for the reconciliation outcome: a nonzero
         // `scenes_synthesized`, or any divergence between the document's
         // heading count and the model's row count, is the prompt/model
         // regression signal an operator can alert on.
-        if scenes_synthesized > 0 || scenes_extracted != chunk_count {
+        if scenes_synthesized > 0 || scenes_extracted != scenes_detected {
             tracing::warn!(
                 job_id = %job.id.as_uuid(),
-                scenes_detected = chunk_count,
+                scenes_detected,
                 scenes_extracted,
                 scenes_synthesized,
+                scenes_folded,
                 preview_rows = context.scenes.len(),
                 "ai-extraction: preview rows diverge from the detected scene headings (issue #758)"
+            );
+        }
+        if scenes_folded > 0 {
+            tracing::warn!(
+                job_id = %job.id.as_uuid(),
+                folded = scenes_folded,
+                scenes_detected,
+                preview_rows = context.scenes.len(),
+                "ai-extraction: folded model rows that repeated their chunk heading (issue #1023)"
             );
         }
         let payload = to_vec(&context).map_err(|error| {
@@ -1780,7 +1822,7 @@ where
                     // Scene reconciliation counters (issue #758): what the
                     // document said, what the model produced, and how many rows
                     // had to be rebuilt from the heading.
-                    scenes_detected: chunk_count,
+                    scenes_detected,
                     scenes_extracted,
                     scenes_synthesized,
                     // Cost snapshot computed from the pricing row active at
@@ -1989,6 +2031,36 @@ async fn compute_cost_snapshot(
 /// so the byte budget must count those same three parts: a budget measured on
 /// the raw document would make the published fraction drift away from the work
 /// that is actually left.
+/// Whether a model row beyond the first merely restates the heading of the chunk
+/// it came from (issue #1023).
+///
+/// The deterministic chunker cuts one block per scene the document declares, so a
+/// row that says nothing but the chunk heading again is the block's own layout
+/// residue being read as a new scene. The comparison runs on the same normalized
+/// key the index alignment uses (`scene_heading_key`: label, day column and
+/// whitespace folded away), and accepts a trailing `(2)` / `(3)` numbering suffix —
+/// the exact shape the measured over-production took
+/// (`65. I/T - KLINIKUM / PATIENTENZIMMER EDDI (2) … (11)`).
+pub(super) fn restates_chunk_heading(scene: &DraftScene, chunk_heading: &str) -> bool {
+    let chunk_key = scene_heading_key(chunk_heading);
+    if chunk_key.is_empty() {
+        return false;
+    }
+    let row_key = scene_heading_key(&scene.draft_ref);
+    if row_key == chunk_key {
+        return true;
+    }
+    row_key.strip_prefix(&chunk_key).is_some_and(|rest| {
+        let rest = rest.trim_start();
+        rest.starts_with('(')
+            && rest
+                .trim_start_matches('(')
+                .chars()
+                .next()
+                .is_some_and(|next| next.is_ascii_digit())
+    })
+}
+
 fn source_text_len(chunk: &breakdown_core::ai::SceneChunk) -> usize {
     chunk
         .heading

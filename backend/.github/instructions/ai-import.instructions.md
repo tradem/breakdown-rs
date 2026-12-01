@@ -320,11 +320,75 @@ into the final one. Pass 0 fixes this before a single token is spent:
   different plan restarts at chunk `0` instead of splicing two plans.
 - **`SceneIndex` reconciliation** compares the index labels with the body labels
   and emits a targeted `scene_number` `FieldAmbiguity` on a mismatch — never a
-  cross-zone text merge.
+  cross-zone text merge. Since issue #1023 the index is the **contract** for the
+  scene set, not a hint (see below).
 - **`CHUNKER_VERSION` is `2`.** Bump it again whenever the segmentation changes
   what a chunk *is*, and remember that a change to the zone rules changes the
   plan for every document (the digest handles that, the version handles the
   chunking).
+
+#### The scene index is the contract (issue #1023)
+
+The real `SCRIPT REPORT` pages print the scene NUMBER as its own narrow block in
+the left margin and every heading in ONE wide block beside it — the number and
+its heading are never on the same line, and the number column is emitted
+**before** the wide block. A reader that looked for a leading label on the
+heading line therefore found **nothing**: measured on five production imports,
+0 of 40/42/43/42/42 chunks carried a `scene_number`, the model filled the gap by
+guessing (`4`, `25`, `40`) or by splitting one chunk into eleven rows, and a
+40-scene document shipped 71 preview rows. Nothing reported the drift.
+
+The rules that follow from it (all in `core::ai::preview`):
+
+- **Two shapes, never mixed.** One-line rows (`1  A/T - ORT  Tag 1`) keep the
+  pre-#1023 path. The two-block shape reads the numeric column and the wide
+  heading column separately and **zips** them, in document order. Sibling
+  headings that `pdftotext` merged into one `<line>` are split at the heading
+  grammar (`split_index_headings`), which is why 38 entries are not read where
+  the document lists 42.
+- **The numeric column is filtered by sequence, not geometry.** The printed page
+  number (`2` on the second index page) sits in the SAME header band as that
+  page's first scene number, so `block_role` cannot separate them; the document's
+  own ascending numbering can. A number that does not continue the run is page
+  furniture.
+- **The banner is dropped by name.** The `BL98/292 - SCRIPT REPORT` running header
+  ends at 0.095 of the page height, i.e. just outside `HEADER_BAND_MAX_Y1` — the
+  band never excluded it, `is_scene_index_banner` does.
+- **Alignment, not geometry.** Body chunks are aligned to the index by a bounded
+  **LCS** over `scene_heading_key` (label, day column, look-alike dashes and
+  whitespace folded away; word content verbatim), and the gaps between two
+  anchors are paired positionally when both sides agree on the count. **No
+  anchors at all means no alignment**: a positional guess there would stamp the
+  index's numbers onto scenes the document never equated, so the single
+  document-level `could not be reconciled` finding stands instead. The LCS table
+  is capped (`INDEX_ALIGNMENT_CELL_BUDGET`), so a crafted 10 000-heading document
+  degrades to positional alignment instead of a quadratic stall.
+- **The index day wins only where the body states none** — same doctrine as the
+  `Ep.:` scan: server truth (the body) first, index second, model last.
+- **A half-read index is a finding, not an empty list.** Numbers without headings,
+  or a count mismatch between the two columns, becomes a blocking
+  `UNCERTAINTY_FIELD_SCENE_NUMBER` `FieldAmbiguity`. `scene_index_uncertainties`
+  may no longer return silently for a document that HAS an index zone.
+- **`declared_scene_count`** (the index entry count) is what the job row reports
+  as `scenes_detected`; the chunk count is only the fallback for a document
+  without an index. `scenes_detected > scenes_extracted` is the shortfall the
+  review panel already claimed to show.
+- **One row per chunk.** The `<scenes>` prompt rule now forbids splitting a block,
+  and the worker enforces it: a model row beyond the first that merely restates
+  its chunk heading (`restates_chunk_heading`, including the observed `(2)` …
+  `(11)` numbering suffix) is folded back and counted in `scenes_folded`.
+  `scenes_extracted` keeps counting MODEL ROWS, so a fold stays visible in the
+  job log instead of being silently undone.
+- **The corpus gate asserts identity, not just the count.**
+  `crates/infra/tests/ai_document_eval_corpus.rs` now also asserts that every
+  script chunk carries a `scene_number`, that the document's index declares the
+  manifest's scene count, and — via the manifest's `labels=1..40` column — that
+  the ordered label sequence matches exactly. The pre-#1023 harness asserted the
+  chunk count and the cast categories only, which is precisely how this
+  regression shipped with a green corpus.
+- **`CHUNKER_VERSION` is unaffected**: chunks are cut exactly as before (the
+  scene *identity* changes, not the cut points), so no `#871` chunk-set
+  invalidation is required.
 
 #### Cast directory & deterministic categories (ADR-041 `D4`, issue #961)
 

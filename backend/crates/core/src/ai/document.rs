@@ -1443,6 +1443,22 @@ fn block_role(bbox: NormalizedBBox, kind: BlockKind) -> LineRole {
 /// Whole-word matching against the trimmed uppercase line: `"PERSONEN/ HAUPTCAST"`
 /// matches `"PERSONEN"` (the next character is a separator), while `"PERSONAL"`
 /// does not, and `"CASTING"` does not match `"CAST"`.
+/// Whether the line names a scene-index page (`"SCRIPT REPORT"`,
+/// `"SZENENÜBERSICHT"`) anywhere in it — the running-header form the observed
+/// documents print (`BL98/292 - SCRIPT REPORT`).
+///
+/// Exported (issue #1023) so the scene-index reader can drop the banner line
+/// itself instead of re-deriving the vocabulary: the banner is NOT reliably in
+/// the header band (its block ends at 0.095 of the page height, above the
+/// `HEADER_BAND_MAX_Y1` cut), so the band cannot exclude it.
+#[must_use]
+pub fn is_scene_index_banner(line: &str) -> bool {
+    let upper = line.trim().to_ascii_uppercase();
+    SCENE_INDEX_BANNERS
+        .iter()
+        .any(|keyword| contains_phrase(&upper, keyword))
+}
+
 fn page_banner(line: &str, banner_slot: bool) -> Option<(PageZone, &'static str)> {
     let upper = line.trim().to_ascii_uppercase();
     // The scene-index banner is matched ANYWHERE on a banner line (running header
