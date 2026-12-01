@@ -5,7 +5,7 @@ license: AGPL-3.0
 compatibility: Requires `gh` CLI authenticated with GitHub and the Flutter/Dart SDK.
 metadata:
   author: breakdown-rs
-  version: "1.0"
+  version: "1.1"
   provenance: |
     Ported from backend/.pi/skills/coderabbitai-review (Rust/cargo
     workflow), adapted to the frontend-flutter conventions in AGENTS.md.
@@ -17,6 +17,7 @@ metadata:
 
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
 <!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
+<!-- Co-authored-by: deepseek-v4.1-flash (opencode-go) -->
 <!-- Co-authored-by: hy3 (opencode-go) -->
 
 # CodeRabbitAI Review Response (Flutter port)
@@ -44,6 +45,102 @@ threaded reply** via the GitHub replies endpoint, prefixed with the status
 vocabulary (`Fixed:` / `Deferred:` / `Not applicable:`). The top-level
 re-review request (Step 6) is **additive** — it is never a substitute for
 per-comment replies.
+
+## Preventing Findings — the rules that actually reduce the count
+
+Seven review rounds produced **99 findings** on one PR. Measured afterwards, the
+findings were not evenly spread: **45 in one file**, **35 about tests**, and
+**34 new findings in the last pass alone** — because that pass reviewed a head
+that had grown by a 12k-line refactor. That is a process signature, not an
+unlucky PR. Six rules attack the causes; the mechanics below are the traps that
+cost the most time.
+
+### 1. The symmetry rule — count the paths, migrate ALL of them
+
+**A typed invariant applied to 2 of 3 call paths is not an invariant; it is the
+next finding.** That PR introduced `AiConfigAccount` (which provider ACCOUNT a
+ZDR statement describes) and checked the page-image slot, but not the extraction
+slot. The next review pass produced a Major for exactly the missing path.
+
+Before committing: list every path the rule must apply to (slot × create / edit /
+recheck), **count** them, migrate them in the SAME commit, and pin the COUNT in a
+test. If the count is not written down, the migration is not verifiable.
+
+### 2. One push per review round — and per approval cycle
+
+CodeRabbit reviews the **head diff**. Every push is a full new review and a new
+batch of findings on the code just added: five pushes → five passes → 34 findings
+in one hour.
+
+Branch protection doubles the cost: `dismiss_stale_reviews: true` means every
+push also **discards existing approvals**. A push is two costs, not one.
+
+Finish locally (`format`, `analyze`, full suite), then push ONCE and answer ONCE.
+Large diffs are fine; **growing** diffs are not.
+
+### 3. Never refactor under open review
+
+A refactor is a new diff under a reviewer that re-derives findings from it. If
+the foundation is wrong, land the refactor on a clean base first (own PR, merged
+fast), then rebase the feature. Feature + debt paydown inside one reviewed PR is
+what turns one PR into eight rounds.
+
+### 4. Tests as a matrix, never as examples
+
+Table-driven state matrices are a fraction of the lines and cannot be carved into
+31 separate threads. 2000 lines of hand-written example tests, written under
+review pressure to close threads, produced 35 findings — the tests had the shape
+of the thread, not of the domain.
+
+A matrix row asserts an **invariant over the state space** ("no `zdrAttested:
+true` leaves the device for an account nobody attested"), read from the fake
+server's own request log — never from the implementation's opinion of itself.
+
+### 5. Push first, then reply
+
+Replying before pushing makes CodeRabbit review the old head; it then reports
+"commit not found" and the thread cannot close for a reason that has nothing to do
+with the code. Push, let the checks run, then reply.
+
+### 6. `Fixed:` only when it is demonstrable
+
+A reply that says "Fixed, but this part is untested" keeps the thread open by
+construction — the reviewer is told the claim is incomplete. Choose exactly one:
+`Fixed:` (with a commit and a named test) or `Deferred:` (with a tracked entry in
+the change's `tasks.md`). Never both in one reply.
+
+## Mechanics that cost the most time
+
+* **`gh api -f body=@file` posts the PATH, not the file.** `-f` is a literal
+  string; file content needs `-F body=@file`. Six empty replies were posted that
+  way and had to be deleted afterwards.
+* **CodeRabbit chat is rate limited** (25 messages/hour per repo owner, and a
+  burst pauses chat for about a minute). Answering 37 threads within five minutes
+  exhausted the budget and stopped the review; the PR then sat silent for ~40
+  minutes with no explanation on our side.
+* **A review thread is resolved by the reviewer or a maintainer, never by the
+  author's reply.** Before treating open threads as a merge blocker, check the
+  branch protection: on this repo `required_conversation_resolution` is `false`,
+  so threads are bookkeeping — the real gate is `required_approving_review_count`
+  plus `require_code_owner_reviews`.
+* **Do not claim a test cannot exist before debugging the harness.** A one-shot
+  fallback looked "impossible to test end to end"; the actual cause was a provider
+  the harness let auto-dispose. That wrong claim was argued on the record for a
+  full round.
+
+## Before You Push (checklist)
+
+- [ ] Every path a new invariant must cover is migrated, and the count is pinned
+      by a test (rule 1).
+- [ ] `dart format --set-exit-if-changed .`, `flutter analyze` and the full test
+      suite are green **before** the push, so the round needs one push, not three
+      (rule 2).
+- [ ] No refactor mixed into a feature PR (rule 3).
+- [ ] New tests are matrix rows over invariants, not more examples (rule 4).
+- [ ] The branch is pushed **before** any reply is posted (rule 5).
+- [ ] Every reply is exactly one of `Fixed:` / `Deferred:` /
+      `Not applicable:`, and `Fixed:` names a test (rule 6).
+- [ ] ≤5 CodeRabbit messages this hour (rate limit).
 
 ## When to Use
 
