@@ -522,10 +522,10 @@ class _Harness {
   /// about the product, never as the invariant's input.
   void attestVision(_Attestation attestation) {
     controller.setVisionZdrAttested(true);
-    expect(
+    _expectAdvertisedAccount(
+      attestation,
       state.visionZdrAttestedCredential,
-      isNotNull,
-      reason: 'an attestation always describes an account, or it is not one',
+      'page-image',
     );
     visionAttestations.add(attestation.at(nextStep()));
   }
@@ -754,15 +754,80 @@ class _Harness {
   }
 
   /// Ticks the EXTRACTION box the way the screen does. The account comes from
-  /// the ROW, for the same reason as [attestVision].
+  /// the ROW, for the same reason as [attestVision] — and it is checked against
+  /// the advertised identity by the same helper, so neither slot can regress to
+  /// a bare `isNotNull`.
   void attestExtraction(_Attestation attestation) {
     controller.setZdrAttested(true);
-    expect(
+    _expectAdvertisedAccount(
+      attestation,
       state.zdrAttestedCredential,
+      'extraction',
+    );
+    extractionAttestations.add(attestation.at(nextStep()));
+  }
+
+  /// **The identity `attestVision`/`attestExtraction` used to leave unchecked**
+  /// (finding 4751610080): the account the form ADVERTISED is compared against
+  /// the account the ROW said the statement describes.
+  ///
+  /// Separate from the wire scan on purpose. The scan reads what each COMMAND
+  /// carried, so an advertised account naming the wrong provider, source or
+  /// vault key satisfied every row — the shared typed-extraction baseline row
+  /// asserted nothing but `isUnsaved`. And the expected value comes from the
+  /// row's own [attestation], never from the state it is asserted about: reading
+  /// it back there made the product's opinion, by construction, the right
+  /// answer.
+  void _expectAdvertisedAccount(
+    _Attestation attestation,
+    AiConfigAccount? advertised,
+    String slot,
+  ) {
+    expect(
+      advertised,
       isNotNull,
       reason: 'an attestation always describes an account, or it is not one',
     );
-    extractionAttestations.add(attestation.at(nextStep()));
+    final account = advertised!;
+    expect(
+      account.provider,
+      attestation.provider,
+      reason:
+          'the $slot statement describes the ROW\'s provider account, not '
+          'whatever credential the form happened to lock onto',
+    );
+    switch (attestation.kind) {
+      case _AttestKind.issued:
+        expect(
+          account.vaultKeyId,
+          attestation.vaultKeyId,
+          reason: 'an issued statement names exactly the ROW\'s vault key',
+        );
+        expect(
+          account.source.isIssued,
+          isTrue,
+          reason: 'a vault key id is an account the server already issued',
+        );
+      case _AttestKind.typedVision:
+        expect(
+          account,
+          AiConfigAccount.typed(
+            provider: attestation.provider,
+            source: AiConfigAccountSource.typedVision,
+          ),
+          reason: 'a key typed into the VISION field is an account of its own',
+        );
+      case _AttestKind.typedExtraction:
+        expect(
+          account,
+          AiConfigAccount.typed(
+            provider: attestation.provider,
+            source: AiConfigAccountSource.typedExtraction,
+          ),
+          reason:
+              'a key typed into the EXTRACTION field is an account of its own ',
+        );
+    }
   }
 
   /// Both slots, in one call: the invariant is symmetric, so its assertion is.
@@ -914,13 +979,23 @@ class _HarnessSession extends AuthSessionController {
 /// An ACTIVE configuration that bills a credential this create left behind —
 /// the "somebody else still pays for this" case the reference check exists for
 /// (issue #1014 review, finding 10.1).
-AiConfigView _laterConfig({String? decisionVaultKeyId}) => AiConfigView(
+///
+/// [visionVaultKeyId] models the page-image slot, which the per-DELETE reference
+/// read exists for (finding 4751610070): a configuration written while a clean-up
+/// is already deleting bills that credential from then on.
+AiConfigView _laterConfig({
+  String? decisionVaultKeyId,
+  String? visionVaultKeyId,
+}) => AiConfigView(
   (b) => b
     ..id = 'config-later'
     ..userId = 'dev-user'
     ..provider = LlmProvider.neuralwatt
     ..assistantModel = 'gpt-5.6-luna'
     ..vaultKeyId = 'vk-later'
+    ..visionProvider = visionVaultKeyId == null ? null : LlmProvider.openai
+    ..visionModel = visionVaultKeyId == null ? null : 'qwen3-vl-8b'
+    ..visionVaultKeyId = visionVaultKeyId
     ..decisionProvider = decisionVaultKeyId == null
         ? null
         : LlmProvider.ovhcloud
@@ -987,21 +1062,28 @@ ModelInfo _model(String id) => ModelInfo(
 enum _AttestKind { issued, typedVision, typedExtraction }
 
 /// One page-image attestation the operator gave.
+///
+/// The PROVIDER is stated by the ROW, exactly like the vault key: it is the
+/// expected half of the advertised-identity check, so it may not be derived from
+/// the state that check exists to catch (finding 4751610080).
 class _Attestation {
-  _Attestation.issued(String this.vaultKeyId)
+  _Attestation.issued(String this.vaultKeyId, this.provider)
     : kind = _AttestKind.issued,
       step = 0;
-  _Attestation.typedVision()
+  _Attestation.typedVision(this.provider)
     : kind = _AttestKind.typedVision,
       vaultKeyId = null,
       step = 0;
-  _Attestation.typedExtraction()
+  _Attestation.typedExtraction(this.provider)
     : kind = _AttestKind.typedExtraction,
       vaultKeyId = null,
       step = 0;
 
   final _AttestKind kind;
   final String? vaultKeyId;
+
+  /// The provider account the row says the statement describes.
+  final LlmProvider provider;
 
   /// When the operator gave it, on the harness's shared step counter.
   int step;
@@ -1041,7 +1123,7 @@ void main() {
       ..selectVisionProvider('openai')
       ..selectVisionModel('qwen3-vl-8b');
     // The operator attests the account the slot will create.
-    h.attestVision(_Attestation.typedExtraction());
+    h.attestVision(_Attestation.typedExtraction(LlmProvider.openai));
     final announced = h.state.visionZdrAttestedCredential;
     expect(announced, isNotNull);
     expect(announced!.isUnsaved, isTrue);
@@ -1122,7 +1204,7 @@ void main() {
       ..selectVisionProvider('openai')
       ..selectVisionModel('qwen3-vl-8b');
     // Attested for the EXTRACTION account (sharing on, the default).
-    h.attestVision(_Attestation.typedExtraction());
+    h.attestVision(_Attestation.typedExtraction(LlmProvider.openai));
     // … and now the slot is re-pointed at a key of its own, which nobody
     // attested.
     h.controller.setUseSameVisionKey(false);
@@ -1209,7 +1291,7 @@ void main() {
       ..selectAssistantModel('gpt-5.6-luna')
       ..selectVisionProvider('openai')
       ..selectVisionModel('qwen3-vl-8b');
-    h.attestVision(_Attestation.typedExtraction());
+    h.attestVision(_Attestation.typedExtraction(LlmProvider.openai));
 
     await h.controller.create(secret: 'sk-x', visionSecret: 'sk-v');
     // The reconciliation found the committed config, so nothing is unresolved…
@@ -1771,7 +1853,7 @@ void main() {
       // A page-image credential of its OWN: with same-key reuse there is no
       // second aggregate to leave behind, and no rollback to fail.
       ..setUseSameVisionKey(false);
-    h.attestVision(_Attestation.typedVision());
+    h.attestVision(_Attestation.typedVision(LlmProvider.openai));
     await h.controller.create(secret: 'sk-x', visionSecret: 'sk-v');
     await pumpEventQueue(times: 40);
 
@@ -1810,7 +1892,7 @@ void main() {
         ..selectAssistantModel('gpt-5.6-luna')
         ..selectVisionProvider('openai')
         ..selectVisionModel('qwen3-vl-8b');
-      h.attestVision(_Attestation.typedExtraction());
+      h.attestVision(_Attestation.typedExtraction(LlmProvider.openai));
       await h.controller.create(secret: 'sk-x', visionSecret: 'sk-v');
       await pumpEventQueue(times: 40);
 
@@ -1917,7 +1999,7 @@ void main() {
       ..selectAssistantModel('gpt-5.6-luna')
       ..selectVisionProvider('openai')
       ..selectVisionModel('qwen3-vl-8b');
-    h.attestVision(_Attestation.typedExtraction());
+    h.attestVision(_Attestation.typedExtraction(LlmProvider.openai));
     unawaited(h.controller.create(secret: 'sk-x', visionSecret: 'sk-v'));
     await pumpEventQueue();
 
@@ -1950,6 +2032,90 @@ void main() {
       h.container.read(aiConfigDraftsProvider).unresolvedRecords,
       isEmpty,
       reason: 'a fully successful clean-up retires the record',
+    );
+    h
+      ..expectAttestationInvariants()
+      ..expectRecordsRetiredOnlyWhenClean();
+  });
+
+  // -------------------------------------------------------------------------
+  // Row 6b — a configuration that starts billing a credential WHILE the
+  // clean-up is deleting it keeps it alive (finding 4751610070): a reference set
+  // read ONCE before the first DELETE is stale by the third, and the backend
+  // destroys the Vault secret of whatever it revokes without asking which
+  // configuration bills it (`revoke_settings` checks ownership only).
+  // -------------------------------------------------------------------------
+  test('row: a configuration that starts billing DURING the clean-up keeps the '
+      'credential it bills', () async {
+    final h = _Harness();
+    await h.signIn();
+    h.a.createTimesOut = true;
+    h.a.listResult = const Left(ProblemError(code: 'server.down', status: 500));
+    h.controller
+      ..selectProvider('openai')
+      ..selectAssistantModel('gpt-5.6-luna')
+      ..selectVisionProvider('openai')
+      ..selectVisionModel('qwen3-vl-8b')
+      // A page-image credential of its own: the second DELETE, i.e. the one the
+      // stale snapshot would still have allowed.
+      ..setUseSameVisionKey(false);
+    unawaited(h.controller.create(secret: 'sk-x', visionSecret: 'sk-v'));
+    await pumpEventQueue();
+
+    final record = h.unresolved;
+    expect(record, isNotNull);
+    final visionSettingsId = record!.visionSettingsId;
+    expect(
+      visionSettingsId,
+      isNotNull,
+      reason: 'the row needs the SECOND credential of the record',
+    );
+    final visionKey = h.a.vault[visionSettingsId!]!.vaultKeyId;
+
+    // The read model is readable again and holds nothing yet, so the set the
+    // clean-up reads first is CLEAN: the row is about the WINDOW, not about a
+    // reference it could have seen up front.
+    h.a.listResult = null;
+    h.a.configs.clear();
+
+    // The first DELETE is held open; while it is in flight another client binds
+    // the page-image credential the record still names.
+    final gate = Completer<void>();
+    h.a.destroyGate = gate.future;
+    final cleanup = h.controller.cleanupUnresolved();
+    await pumpEventQueue();
+    expect(
+      h.a.listCalls,
+      greaterThan(0),
+      reason: 'the clean-up asked for the reference set before its DELETE',
+    );
+    h.a.configs.add(_laterConfig(visionVaultKeyId: visionKey));
+    expect(
+      h.a.destroyed,
+      isEmpty,
+      reason: 'the first DELETE is still held, so nothing is destroyed yet',
+    );
+
+    gate.complete();
+    await cleanup;
+    await pumpEventQueue();
+
+    expect(
+      h.a.destroyed,
+      isNot(contains(visionSettingsId)),
+      reason:
+          'a credential a configuration bills NOW may not be destroyed: the '
+          'backend cannot undo that',
+    );
+    expect(
+      h.a.vault.containsKey(visionSettingsId),
+      isTrue,
+      reason: 'the referenced credential survives its slot\'s DELETE',
+    );
+    expect(
+      h.container.read(aiConfigDraftsProvider).unresolvedRecords,
+      isNotEmpty,
+      reason: 'a deliberately KEPT credential keeps the record that reaches it',
     );
     h
       ..expectAttestationInvariants()
@@ -1991,7 +2157,7 @@ void main() {
     expect(h.state.config?.id, 'config-1');
     // The operator attests, and the account the form states IS the stored
     // page-image one — not the extraction key.
-    h.attestVision(_Attestation.issued('vk-vision'));
+    h.attestVision(_Attestation.issued('vk-vision', LlmProvider.openai));
     expect(
       h.state.visionZdrAttestedCredential?.vaultKeyId,
       'vk-vision',
@@ -2059,7 +2225,7 @@ void main() {
       // draft — correctly — and prove nothing about the unconfirmed case.
       h.a.projectionLag = 50;
       // The operator attests the page-image account the form is stating.
-      h.attestVision(_Attestation.issued('vk-extraction'));
+      h.attestVision(_Attestation.issued('vk-extraction', LlmProvider.openai));
 
       await h.controller.edit(
         providerKey: 'openai',

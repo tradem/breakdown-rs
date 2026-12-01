@@ -3179,7 +3179,15 @@ class AiConfigController extends _$AiConfigController {
         // symmetric on purpose; the reference check used to guard the page-image
         // credential only, which is exactly how a running configuration could
         // end up pointing at a deleted secret.
-        final billed = await _billedVaultKeys(repo);
+        //
+        // Every DELETE re-asks the server IMMEDIATELY before it runs (issue
+        // #1014 review): each DELETE awaits a full round trip, so a set read
+        // before the first one is stale by the third — a configuration that
+        // starts billing a key inside that window would be destroyed under a
+        // live configuration, and the backend cannot catch it (`revoke_settings`
+        // destroys the Vault secret after the revoke and checks OWNERSHIP only,
+        // never which AI configuration bills the key). The same rule guards the
+        // Clean up (`_cleanupCredentials`): both paths, one predicate.
         var rollbackFailed = false;
         // A credential deliberately KEPT (referenced, or the list could not be
         // read) counts as surviving: the record is the only handle on it.
@@ -3187,7 +3195,7 @@ class AiConfigController extends _$AiConfigController {
           String? vaultKeyId,
           Future<ProblemError?> Function() delete,
         ) async {
-          if (!_mayDelete(billed, vaultKeyId)) {
+          if (!_mayDelete(await _billedVaultKeys(repo), vaultKeyId)) {
             rollbackFailed = true;
             return;
           }
@@ -3656,12 +3664,18 @@ class AiConfigController extends _$AiConfigController {
     // when the last DELETE answers AFTER the screen closed, and `_draftsNotifier`
     // would then read a disposed `ref`.
     final drafts = _draftsNotifier;
-    // What an ACTIVE configuration still bills, read ONCE before the first
-    // DELETE and reused for all three credentials: they belong to ONE create, so
-    // they must be judged against ONE snapshot, and three list reads could
-    // straddle a configuration being written (issue #1014 review, finding 10.1).
-    final billed = await _billedVaultKeys(transport);
     var keptBecauseReferenced = false;
+    // Every DELETE asks the server AGAIN, immediately before it runs (issue
+    // #1014 review): one snapshot taken before the first DELETE is stale by the
+    // third — each DELETE awaits a round trip, and a configuration that starts
+    // billing one of these keys inside that window (a reused key is exactly how
+    // these credentials get shared) would be destroyed under a live
+    // configuration. The backend cannot catch it either: `revoke_settings`
+    // destroys the Vault secret after the revoke and checks OWNERSHIP only,
+    // never which AI configuration bills the key. Reading once was cheaper, not
+    // safer; the read is the last thing before the DELETE for that reason.
+    Future<bool> mayDeleteNow(String? vaultKeyId) async =>
+        _mayDelete(await _billedVaultKeys(transport), vaultKeyId);
     // Every DELETE is preceded by the SAME question (finding 10.1): the
     // reference check used to guard the page-image credential only, so the
     // EXTRACTION and DECISION credentials a later, active configuration still
@@ -3669,7 +3683,7 @@ class AiConfigController extends _$AiConfigController {
     // pointing at a secret that no longer exists. That is the one outcome the
     // app cannot undo, and the asymmetry was an oversight, not a policy.
     ProblemError? extractionError;
-    if (_mayDelete(billed, unresolved.vaultKeyId)) {
+    if (await mayDeleteNow(unresolved.vaultKeyId)) {
       extractionError = await _rollbackCredential(
         CredentialHandoff(
           settingsId: unresolved.settingsId,
@@ -3693,7 +3707,7 @@ class AiConfigController extends _$AiConfigController {
           :final visionVaultKeyId,
         )
         when visionSettingsId != null && visionSettingsVersion != null) {
-      if (_mayDelete(billed, visionVaultKeyId)) {
+      if (await mayDeleteNow(visionVaultKeyId)) {
         visionError = await _rollbackCredentialById(
           visionSettingsId,
           visionSettingsVersion,
@@ -3718,7 +3732,7 @@ class AiConfigController extends _$AiConfigController {
           :final decisionVaultKeyId,
         )
         when decisionSettingsId != null && decisionSettingsVersion != null) {
-      if (_mayDelete(billed, decisionVaultKeyId)) {
+      if (await mayDeleteNow(decisionVaultKeyId)) {
         decisionError = await _rollbackCredentialById(
           decisionSettingsId,
           decisionSettingsVersion,
@@ -3765,8 +3779,13 @@ class AiConfigController extends _$AiConfigController {
     if (ref.mounted) ref.invalidateSelf();
   }
 
-  /// The vault keys an ACTIVE configuration still bills — read ONCE, in every
-  /// slot (issue #1014 review, finding 10.1).
+  /// The vault keys an ACTIVE configuration still bills — a symmetric read for
+  /// EVERY slot (issue #1014 review, finding 10.1).
+  ///
+  /// Callers read it immediately before each DELETE, never once per clean-up or
+  /// rollback (finding 4751610070): the awaiting DELETE is exactly the window in
+  /// which a configuration can start billing a key the previous read did not
+  /// contain.
   ///
   /// `null` = the list could not be read. That is NOT evidence of "nothing
   /// references it": the cost of being wrong is asymmetric — keeping a
