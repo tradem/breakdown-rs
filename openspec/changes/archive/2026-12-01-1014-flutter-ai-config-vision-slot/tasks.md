@@ -168,13 +168,18 @@ change — Phase 1 is a pure refactor with every test green at each step.
       session change between the config POST and the reconciliation could list
       ANOTHER account's configurations, read "not committed" and roll the
       credentials back in that account.
-- [ ] 6.10 The remaining review findings, re-validated against the model above:
+- [x] 6.10 The remaining review findings, re-validated against the model above:
       `4741075011`, `4741075025`, `4741075041`, `4741075075`, `4741075106`,
       `4741075121`, `4741075145` all have a named regression test that the
       catalog (`ai_config_regression_catalog_test.dart`) now pins. What is left
       is the PR bookkeeping: one threaded reply per finding on #1020, each either
       `Fixed:` (with the commit) or `Not applicable: made impossible by the
       account/state model`.
+      **Closed:** all ten findings of that review round
+      (`4741075011/25/41/53/75/89/106/121/131/145`) carry a threaded `tradem`
+      reply on #1020 (`Fixed:` / `Not applicable:`), and the one reply that said
+      `Deferred:` (the decision credential a later configuration reuses) is
+      closed by §6.11 / PR #1021 — tasks `10.1a`–`10.1e`.
 
 Validation after 6.1–6.9: `dart format --set-exit-if-changed` clean,
 `flutter analyze` 0 errors / 0 warnings, `flutter test test/features/ai_import
