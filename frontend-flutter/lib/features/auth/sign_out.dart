@@ -17,7 +17,7 @@ import '../../core/problem_error.dart';
 import '../../core/result.dart';
 import '../../data/ai_import_providers.dart';
 import '../../features/ai_import/ai_config/ai_config_controller.dart'
-    show aiImportHandoffProvider;
+    show aiConfigDraftsProvider, aiImportHandoffProvider;
 import '../../features/ai_import/import_jobs/job_status_controller.dart';
 import '../../features/ai_import/import_jobs/jobs_controller.dart';
 import '../../features/ai_import/import_jobs/post_import_report.dart';
@@ -139,6 +139,15 @@ class SessionReset extends _$SessionReset {
     }
     ref.invalidate(aiJobStatusControllerProvider);
     ref.invalidate(aiImportHandoffProvider);
+    // The AI-config DRAFTS are identity-scoped too (issue #1014 review): the
+    // remembered-config fallback is a KEEP-ALIVE cache, so without this reset an
+    // account switch could render the previous user's configuration on a failed
+    // discovery — and, worse, replace a resolved `ai-config.forbidden` denial
+    // with that cached form. `reset()` (not an invalidate) is the right teardown
+    // here: it drops the cache because its owning account is gone, while
+    // PRESERVING `unresolved` — the only in-app handle on an ambiguous create
+    // that the operator can still re-check or clean up.
+    ref.read(aiConfigDraftsProvider.notifier).reset();
     // Issue #547: the retained jobs snapshot is keepAlive controller
     // state — it must NOT survive the identity change (an empty cache
     // seed preserves nonempty state, so without this invalidation the

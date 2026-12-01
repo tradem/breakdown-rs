@@ -61,12 +61,14 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
   /// Masked replacement secrets (D6): read at dispatch time only.
   final _replacementKeyController = TextEditingController();
   final _decisionKeyController = TextEditingController();
+  final _visionKeyController = TextEditingController();
   bool _busy = false;
 
   @override
   void dispose() {
     _replacementKeyController.dispose();
     _decisionKeyController.dispose();
+    _visionKeyController.dispose();
     super.dispose();
   }
 
@@ -100,6 +102,33 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
     return config.decisionProvider?.name != decisionKey;
   }
 
+  /// Whether the separate VISION key field is rendered (issue #1014): the slot
+  /// names a provider, same-key reuse does not apply, no vision credential is
+  /// remembered for it, and the stored binding is not already that provider's.
+  bool _showsVisionKey(
+    AiConfigScreenState state,
+    AiImportHandoffState? handoff,
+  ) {
+    final visionKey = state.selectedVisionProviderKey;
+    if (visionKey == null) return false;
+    if (visionKey == state.selectedProviderKey && state.useSameVisionKey) {
+      return false;
+    }
+    if (handoff?.visionCredentialFor(visionKey) != null) return false;
+    // A stored binding the SAVE RESOLVER will resend unchanged has nothing for
+    // this field to collect — the entered text would be silently ignored. The
+    // two must therefore read ONE rule ([storedVisionKeyIsOwnAccount], issue
+    // #1014 review): with a stored SHARED key, an extraction-only provider move
+    // keeps that key on the vision slot, so no field is offered; while the
+    // providers still match, the field stays available so an explicit same-
+    // provider split can enter a separate key.
+    return !storedVisionKeyIsOwnAccount(
+      config: state.config,
+      visionProviderKey: visionKey,
+      extractionProviderKey: state.selectedProviderKey,
+    );
+  }
+
   /// Dispatches the PATCH (edit path). The primary action lives in the sticky
   /// bar, so it is reachable without scrolling to the end of the form — the
   /// missing affordance behind the unsaved Decision Model change.
@@ -109,6 +138,20 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
       final controller = ref.read(aiConfigControllerProvider.notifier);
       final state = ref.read(aiConfigControllerProvider);
       final handoff = ref.read(aiImportHandoffProvider).value;
+      // The key TEXTS this dispatch submits (issue #1014 review): the form stays
+      // editable while the request and its read-back run, so a field the operator
+      // refills — or re-points at another provider — meanwhile holds a NEWER
+      // secret. Clearing it unconditionally on success would silently throw that
+      // away and make the next save ask again.
+      final replacementSubmitted = _showsReplacementKey(state, handoff)
+          ? _replacementKeyController.text
+          : null;
+      final decisionSubmitted = _showsDecisionKey(state, handoff)
+          ? _decisionKeyController.text
+          : null;
+      final visionSubmitted = _showsVisionKey(state, handoff)
+          ? _visionKeyController.text
+          : null;
       final edited = await controller.edit(
         providerKey: state.selectedProviderKey,
         assistantModelId: state.selectedAssistantModelId,
@@ -132,13 +175,55 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
         decisionReplacementSecret: _showsDecisionKey(state, handoff)
             ? _decisionKeyController.text
             : null,
+        // Vision (page-image) slot (issue #1014): the editor's values, so the
+        // fallback pick (`null` provider) genuinely clears a stored triple.
+        visionProviderKey: state.selectedVisionProviderKey,
+        visionModelId: state.selectedVisionModelId,
+        useSameVisionKey: state.useSameVisionKey,
+        // The extraction statement travels with the ACCOUNT it describes
+        // (issue #1014 review): the PATCH resolves the credential, so the two
+        // must be captured together, exactly like the page-image pair below.
+        zdrAttestedCredential: state.zdrAttestedCredential,
+        visionZdrAttested: state.visionZdrAttested,
+        // The account that statement was given for, from the SAME built state
+        // (issue #1014 review): the save compares the account it resolves against
+        // this one, so the two must be captured together — never re-derived after
+        // the credential hand-offs.
+        visionZdrAttestedCredential: state.visionZdrAttestedCredential,
+        visionReplacementSecret: _showsVisionKey(state, handoff)
+            ? _visionKeyController.text
+            : null,
       );
       // Explicitly consumed: Err renders the code-keyed banner (controller
       // state); Ok refreshes the discovery list. A committed save retires the
       // typed secrets — the hand-off store remembers their references.
       edited.match<void>((_) {}, (_) {
-        _replacementKeyController.clear();
-        _decisionKeyController.clear();
+        // A clean editor may be left while the save waits; the controller can then
+        // still return `Right`. Reading `ref` from a disposed widget throws, so
+        // leave before that (issue #1014 review).
+        if (!mounted) return;
+        // A field is cleared only while it still describes the account this save
+        // submitted: same text AND the same provider. Re-pointing the slot at
+        // another provider (even re-entering the identical text) means the
+        // credential the save stored belongs to the PREVIOUS one (issue #1014
+        // review).
+        final now = ref.read(aiConfigControllerProvider);
+        if (replacementSubmitted != null &&
+            _replacementKeyController.text == replacementSubmitted &&
+            now.selectedProviderKey == state.selectedProviderKey) {
+          _replacementKeyController.clear();
+        }
+        if (decisionSubmitted != null &&
+            _decisionKeyController.text == decisionSubmitted &&
+            now.selectedDecisionProviderKey ==
+                state.selectedDecisionProviderKey) {
+          _decisionKeyController.clear();
+        }
+        if (visionSubmitted != null &&
+            _visionKeyController.text == visionSubmitted &&
+            now.selectedVisionProviderKey == state.selectedVisionProviderKey) {
+          _visionKeyController.clear();
+        }
       });
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -189,6 +274,7 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
     ref.read(aiConfigControllerProvider.notifier).discardDrafts();
     _replacementKeyController.clear();
     _decisionKeyController.clear();
+    _visionKeyController.clear();
   }
 
   /// The Material "discard changes?" dialog shown when the user leaves the
@@ -430,10 +516,18 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
                   state: state,
                   replacementKeyController: _replacementKeyController,
                   decisionKeyController: _decisionKeyController,
+                  visionKeyController: _visionKeyController,
                   showReplacementKey: _showsReplacementKey(state, handoff),
                   showDecisionKey: _showsDecisionKey(state, handoff),
+                  showVisionKey: _showsVisionKey(state, handoff),
                   busy: _busy,
                   onRevoke: _revoke,
+                  onReplacedKeyText: (replaced) => ref
+                      .read(aiConfigControllerProvider.notifier)
+                      .onExtractionKeyTextChanged(replacedText: replaced),
+                  onReplacedVisionKeyText: (replaced) => ref
+                      .read(aiConfigControllerProvider.notifier)
+                      .onVisionKeyTextChanged(replacedText: replaced),
                 ),
               ],
             ],
@@ -506,12 +600,14 @@ class _FirstRunForm extends ConsumerStatefulWidget {
 class _FirstRunFormState extends ConsumerState<_FirstRunForm> {
   final _keyController = TextEditingController();
   final _decisionKeyController = TextEditingController();
+  final _visionKeyController = TextEditingController();
   bool _busy = false;
 
   @override
   void dispose() {
     _keyController.dispose();
     _decisionKeyController.dispose();
+    _visionKeyController.dispose();
     super.dispose();
   }
 
@@ -539,6 +635,12 @@ class _FirstRunFormState extends ConsumerState<_FirstRunForm> {
             decisionSecret: _showsDecisionKeyField
                 ? _decisionKeyController.text
                 : null,
+            // The page-image credential (issue #1014): the vision slot can name
+            // a different account for the SAME provider, so it has its own key
+            // field — read at submit time only, like every other secret (D6).
+            visionSecret: _showsVisionKeyField
+                ? _visionKeyController.text
+                : null,
           );
       // Explicitly consumed: Err is already surfaced by the screen's
       // code-keyed banner (controller state); Ok is already visible as
@@ -562,6 +664,20 @@ class _FirstRunFormState extends ConsumerState<_FirstRunForm> {
     }
     final handoff = ref.read(aiImportHandoffProvider).value;
     return handoff?.decisionCredentialFor(decisionKey) == null;
+  }
+
+  /// Whether the separate VISION API-key field is rendered (issue #1014): the
+  /// slot names a provider, same-key reuse does not apply, and no vision
+  /// credential is remembered for that provider.
+  bool get _showsVisionKeyField {
+    final state = ref.read(aiConfigControllerProvider);
+    final visionKey = state.selectedVisionProviderKey;
+    if (visionKey == null) return false;
+    if (visionKey == state.selectedProviderKey && state.useSameVisionKey) {
+      return false;
+    }
+    final handoff = ref.read(aiImportHandoffProvider).value;
+    return handoff?.visionCredentialFor(visionKey) == null;
   }
 
   /// Non-blocking provenance hint (issue #471): shown only when the prompt
@@ -595,34 +711,49 @@ class _FirstRunFormState extends ConsumerState<_FirstRunForm> {
         const SizedBox(height: 8),
         Text(l10nOf(context).aiConfigFirstRunBody),
         const SizedBox(height: 16),
-        const _ProviderPicker(),
+        // The first-run picker invalidates the key text exactly like the
+        // configured form's replacement field (issue #1014 review): typed key
+        // material belongs to the provider it was entered for, and `_submit`
+        // would otherwise send an OpenAI secret as an OVHcloud credential — the
+        // new vision slot can even share it. The picker only calls this when the
+        // provider actually CHANGES, so re-selecting the same one keeps the text.
+        _ProviderPicker(onKeyInvalidated: _keyController.clear),
         const SizedBox(height: 16),
         const _ZdrAttestationSwitch(),
         const SizedBox(height: 16),
         const _ModelPickers(),
         const SizedBox(height: 16),
-        const _DecisionSection(),
+        _VisionSection(onKeyInvalidated: _visionKeyController.clear),
+        const SizedBox(height: 16),
+        _DecisionSection(onKeyInvalidated: _decisionKeyController.clear),
         const SizedBox(height: 16),
         const _CostDisplayPreferenceSelector(),
         const SizedBox(height: 16),
         const _ReasoningEffortSelector(),
         const SizedBox(height: 16),
-        TextField(
-          key: const Key('ai-api-key-field'),
+        _SecretKeyField(
+          fieldKey: const Key('ai-api-key-field'),
           controller: _keyController,
-          obscureText: true,
-          autocorrect: false,
-          enableSuggestions: false,
-          autofillHints: const <String>[],
-          decoration: InputDecoration(
-            labelText: l10nOf(context).aiConfigApiKeyLabel,
-            border: const OutlineInputBorder(),
-          ),
+          label: l10nOf(context).aiConfigApiKeyLabel,
+          // A ZDR attestation describes one provider ACCOUNT, and an unsaved
+          // key's identity cannot see the key material (issue #1014 review) —
+          // a REPLACED key text therefore resets the drafted attestation.
+          onReplacedText: (replaced) => ref
+              .read(aiConfigControllerProvider.notifier)
+              .onExtractionKeyTextChanged(replacedText: replaced),
         ),
         const SizedBox(height: 16),
         _DecisionKeyField(
           controller: _decisionKeyController,
           visible: _showsDecisionKeyField,
+        ),
+        const SizedBox(height: 16),
+        _VisionKeyField(
+          controller: _visionKeyController,
+          visible: _showsVisionKeyField,
+          onReplacedText: (replaced) => ref
+              .read(aiConfigControllerProvider.notifier)
+              .onVisionKeyTextChanged(replacedText: replaced),
         ),
         const SizedBox(height: 16),
         _PromptFields(
@@ -639,7 +770,12 @@ class _FirstRunFormState extends ConsumerState<_FirstRunForm> {
               : (state.selectedProviderKey != null &&
                         state.selectedAssistantModelId != null &&
                         (state.selectedDecisionProviderKey == null ||
-                            state.selectedDecisionModelId != null)
+                            state.selectedDecisionModelId != null) &&
+                        // A picked vision provider without a model is an
+                        // INCOMPLETE slot the aggregate refuses: the button must
+                        // not offer a save that cannot land (issue #1014).
+                        (state.selectedVisionProviderKey == null ||
+                            state.selectedVisionModelId != null)
                     ? _submit
                     : null),
           child: Text(l10nOf(context).aiConfigSaveConfiguration),
@@ -653,7 +789,12 @@ class _FirstRunFormState extends ConsumerState<_FirstRunForm> {
 /// is honest (loading spinner, error retry, empty list copy) — never an
 /// empty picker masquerading as "no providers exist".
 class _ProviderPicker extends ConsumerWidget {
-  const _ProviderPicker();
+  const _ProviderPicker({this.onKeyInvalidated});
+
+  /// Called when the pick changes the provider, i.e. when the key text standing
+  /// in the replacement field belongs to an account the next save will not submit
+  /// (issue #1014 review).
+  final VoidCallback? onKeyInvalidated;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -688,7 +829,15 @@ class _ProviderPicker extends ConsumerWidget {
                     ),
                 ],
                 onChanged: (key) {
-                  if (key != null) controller.selectProvider(key);
+                  if (key == null) return;
+                  // The text in the replacement field belongs to the provider it
+                  // was typed for (issue #1014 review): carrying it to another
+                  // provider would submit that secret under a key it was never
+                  // entered for.
+                  if (key != state.selectedProviderKey) {
+                    onKeyInvalidated?.call();
+                  }
+                  controller.selectProvider(key);
                 },
               ),
       AsyncError(:final error) => Column(
@@ -749,9 +898,10 @@ class _ModelPickers extends ConsumerWidget {
           AsyncData(:final value) => DropdownButtonFormField<String>(
             key: const Key('ai-assistant-model-picker'),
             initialValue: state.selectedAssistantModelId,
-            // Two-line items (model name + pricing signal, issue #675):
-            // the default 48 px item height would overflow the column.
-            itemHeight: 72,
+            // Up to THREE lines per menu item since issue #1014 (name + price +
+            // the page-image capability marker): the default 48 px item height
+            // would overflow the column.
+            itemHeight: 96,
             isExpanded: true,
             decoration: InputDecoration(
               labelText: l10nOf(context).aiConfigAssistantModelLabel,
@@ -776,6 +926,19 @@ class _ModelPickers extends ConsumerWidget {
                     children: [
                       Text(model.displayName ?? model.id),
                       _modelPriceCaption(model, l10nOf(context)),
+                      // The page-image capability, as a HINT (issue #1014 /
+                      // #1013 `supports_vision`): never a filter and never a
+                      // disable — the backend stays the authority on what a pair
+                      // may do, and the assistant model is a perfectly valid
+                      // choice for text either way. It only matters when the
+                      // assistant pair carries the page images (the vision
+                      // fallback), which the hint states.
+                      if (model.supportsVision != true)
+                        Text(
+                          l10nOf(context).aiConfigModelNoVisionCaption,
+                          key: Key('ai-assistant-model-no-vision-${model.id}'),
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
                     ],
                   ),
                 ),
@@ -808,6 +971,17 @@ class _ModelPickers extends ConsumerWidget {
             child: CircularProgressIndicator(strokeWidth: 2),
           ),
         },
+        const SizedBox(height: 12),
+        // The sentence whose absence produced the reported question (issue
+        // #1014): the Drehplan import sends PAGE IMAGES to the model picked
+        // above, so a text-only assistant fails on the first paid page. Stated
+        // in every state — configured, first run, pending provider — because it
+        // describes the import path, not the current configuration.
+        Text(
+          key: const Key('ai-assistant-vision-hint'),
+          l10nOf(context).aiConfigAssistantVisionHint,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
         const SizedBox(height: 12),
         // The IMAGE-generation catalog (issue #732): its own route and
         // picker — NOT the assistant list — and independent of the
@@ -899,6 +1073,16 @@ class _ImageModelPicker extends ConsumerWidget {
               l10nOf(context).aiConfigNoImageModels,
               style: Theme.of(context).textTheme.bodySmall,
             ),
+          // What this picker is NOT (issue #1014): it configures image
+          // GENERATION (#673), and no worker reads `image_model` for the
+          // Drehplan import — the label alone read as "the image model", which
+          // is the misreading that made the operator ask for a vision slot.
+          const SizedBox(height: 4),
+          Text(
+            key: const Key('ai-image-generation-hint'),
+            l10nOf(context).aiConfigImageGenerationHint,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
         ],
       ),
       AsyncError(:final error) => Text(
@@ -1238,7 +1422,12 @@ String _reasoningEffortLabel(
 /// advertised here immediately instead of drifting against a hardcoded
 /// allowlist.
 class _DecisionSection extends ConsumerWidget {
-  const _DecisionSection();
+  const _DecisionSection({this.onKeyInvalidated});
+
+  /// Called when the pick re-points the slot at another provider, i.e. when the
+  /// typed decision key belongs to an account this save will not submit (issue
+  /// #1014 review).
+  final VoidCallback? onKeyInvalidated;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1327,7 +1516,14 @@ class _DecisionSection extends ConsumerWidget {
                 child: Text(decisionKey),
               ),
           ],
-          onChanged: (key) => controller.selectDecisionProvider(key),
+          onChanged: (key) {
+            // Same rule as the extraction field: the typed decision key belongs
+            // to the provider it was entered for (issue #1014 review).
+            if (key != state.selectedDecisionProviderKey) {
+              onKeyInvalidated?.call();
+            }
+            controller.selectDecisionProvider(key);
+          },
         ),
         if (decisionKey != null) ...[
           const SizedBox(height: 12),
@@ -1419,6 +1615,88 @@ class _DecisionModelPicker extends ConsumerWidget {
   }
 }
 
+/// A masked API-key field that reports whether an edit REPLACED existing text
+/// (issue #1014 review).
+///
+/// The distinction matters for the ZDR attestation: it describes one provider
+/// ACCOUNT, but an UNSAVED credential's identity is `<provider>|` — it cannot
+/// see the key MATERIAL — so a replaced key text must invalidate a drafted
+/// attestation, while entering the key into an EMPTY field is the ordinary
+/// "attest, then paste the key" order and must not silently uncheck it.
+///
+/// Masked and read at dispatch time only — the secret never enters provider
+/// state (D6); only the fact that text was replaced leaves this widget.
+class _SecretKeyField extends StatefulWidget {
+  const _SecretKeyField({
+    required this.fieldKey,
+    required this.controller,
+    required this.label,
+    this.onReplacedText,
+  });
+
+  /// The key `find.byKey` callers (and the tests) address the TextField by.
+  final Key fieldKey;
+  final TextEditingController controller;
+  final String label;
+
+  /// Called with `true` exactly when the typed text REPLACED a non-empty value
+  /// (including clearing it), `false` when it only extended an empty field.
+  final ValueChanged<bool>? onReplacedText;
+
+  @override
+  State<_SecretKeyField> createState() => _SecretKeyFieldState();
+}
+
+class _SecretKeyFieldState extends State<_SecretKeyField> {
+  /// The text the previous change left behind: `_previous.isNotEmpty` is what
+  /// separates "a key was already standing here" from "typing the first key".
+  String _previous = '';
+
+  @override
+  void initState() {
+    super.initState();
+    // A field that REAPPEARS over a buffer that still holds text is not empty
+    // (issue #1014 review): the same-key toggle hides this field without
+    // clearing the controller, so starting from `''` would report the next edit
+    // as a FIRST entry and let a replaced key inherit the earlier statement.
+    _previous = widget.controller.text;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // A field the PICKER emptied is a field with nothing standing in it — and
+    // the picker empties it PROGRAMMATICALLY (`onKeyInvalidated`), which never
+    // reaches [TextField.onChanged], so `_previous` used to keep the previous
+    // provider's key text (issue #1014 review, finding 4741075131).
+    //
+    // The damage was the ordinary order: pick another provider, attest, then
+    // paste the key. The paste was reported as a REPLACEMENT of a value nobody
+    // had typed, which fail-closed the attestation the operator had just given.
+    // Syncing here — on every rebuild, which is exactly what a picker click
+    // causes — makes "empty" mean empty again.
+    if (widget.controller.text.isEmpty) _previous = '';
+    return _textField(context);
+  }
+
+  Widget _textField(BuildContext context) => TextField(
+    key: widget.fieldKey,
+    controller: widget.controller,
+    obscureText: true,
+    autocorrect: false,
+    enableSuggestions: false,
+    autofillHints: const <String>[],
+    onChanged: (value) {
+      final replaced = _previous.isNotEmpty;
+      _previous = value;
+      widget.onReplacedText?.call(replaced);
+    },
+    decoration: InputDecoration(
+      labelText: widget.label,
+      border: const OutlineInputBorder(),
+    ),
+  );
+}
+
 /// The masked separate decision API-key field (issue #723). Rendered only
 /// when the decision credential cannot be reused (different provider, or
 /// the same-key toggle is off) and none is remembered — the secret is a
@@ -1443,6 +1721,313 @@ class _DecisionKeyField extends StatelessWidget {
         labelText: l10nOf(context).aiConfigDecisionApiKeyLabel,
         border: const OutlineInputBorder(),
       ),
+    );
+  }
+}
+
+/// The separate VISION API-key field (issue #1014). Rendered only when the
+/// vision slot names a provider OTHER than the extraction one (a same-provider
+/// slot reuses the extraction key), no vision credential is remembered for it,
+/// and the stored binding is not already that provider's.
+///
+/// Masked and read at dispatch time only — the secret is a submit-time
+/// parameter and never enters provider state (D6).
+class _VisionKeyField extends StatelessWidget {
+  const _VisionKeyField({
+    required this.controller,
+    required this.visible,
+    required this.onReplacedText,
+  });
+
+  final TextEditingController controller;
+  final bool visible;
+
+  /// Reported when a key text is REPLACED, so the controller can reset a
+  /// drafted attestation that no longer describes the account the field is
+  /// entering (issue #1014 review). Entering the first key is not a
+  /// replacement: the attestation is then about the key still to come.
+  final ValueChanged<bool> onReplacedText;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!visible) return const SizedBox.shrink();
+    return _SecretKeyField(
+      fieldKey: const Key('ai-vision-api-key-field'),
+      controller: controller,
+      label: l10nOf(context).aiConfigVisionApiKeyLabel,
+      onReplacedText: onReplacedText,
+    );
+  }
+}
+
+/// The optional VISION (page-image) slot (issue #1014) — the fourth
+/// configuration slot, and the one whose absence made this screen invite the
+/// question it could not answer.
+///
+/// **What it configures.** A Drehplan (schedule PDF) import renders each page as
+/// an image and sends it to a model. Without this slot that model is the
+/// assistant, so a text-only assistant fails on the first paid page and a
+/// vision-capable one is billed at image rates for the 100+ text chunks of a
+/// Drehbuch.
+///
+/// **The fallback is a rendered state, not an absence.** The provider picker's
+/// first entry is "— wie Assistent —" (`null`), which is the contract that keeps
+/// a configuration written before the slot existed behaving exactly as it did.
+/// Picking it CLEARS the triple (the tri-state PATCH sends the JSON nulls the
+/// backend reads as "clear") and renders the consequence instead of hiding it.
+///
+/// **Honest degradation throughout**, mirroring the other catalogs: the model
+/// picker is fed by the dedicated vision route only (never the assistant list
+/// — the #732 bug class), an empty catalog collapses to a hint, and a pending or
+/// failed catalog read renders its own state instead of an empty picker.
+///
+/// **The server stays the authority.** A provider that may not carry page images
+/// is refused at save time (`422 ai-config.vision-provider-unsupported`), and its
+/// localized narrative renders from the problem `code` — the section is never
+/// hidden and never pre-gated on a client-side copy of the egress policy.
+class _VisionSection extends ConsumerWidget {
+  const _VisionSection({this.onKeyInvalidated});
+
+  /// See [_DecisionSection.onKeyInvalidated] — the page-image twin.
+  final VoidCallback? onKeyInvalidated;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.watch(aiConfigControllerProvider);
+    final controller = ref.read(aiConfigControllerProvider.notifier);
+    final l10n = l10nOf(context);
+    final extractionKey = state.selectedProviderKey;
+    // No extraction provider picked yet: the slot's fallback and its same-key
+    // toggle both reference that pair, so the section has nothing to say.
+    if (extractionKey == null) return const SizedBox.shrink();
+    final visionKey = state.selectedVisionProviderKey;
+    final sameProvider = visionKey != null && visionKey == extractionKey;
+    final discovered = switch (state.providers) {
+      AsyncData(:final value) => value,
+      _ => const <AiProviderInfo>[],
+    };
+    final handoff = ref.watch(aiImportHandoffProvider);
+    final remembered = visionKey == null
+        ? null
+        : handoff.value?.visionCredentialFor(visionKey);
+    return Column(
+      key: const Key('ai-vision-section'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          l10n.aiConfigVisionSectionTitle,
+          key: const Key('ai-vision-section-title'),
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          l10n.aiConfigVisionHint,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        const SizedBox(height: 8),
+        DropdownButtonFormField<String?>(
+          key: const Key('ai-vision-provider-picker'),
+          initialValue: visionKey,
+          isExpanded: true,
+          decoration: InputDecoration(
+            labelText: l10n.aiConfigVisionProviderLabel,
+            border: const OutlineInputBorder(),
+          ),
+          items: [
+            DropdownMenuItem<String?>(
+              value: null,
+              key: const Key('ai-vision-provider-fallback'),
+              child: Text(
+                l10n.aiConfigVisionUseAssistant,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            for (final info in discovered)
+              DropdownMenuItem<String?>(
+                value: info.key,
+                key: Key('ai-vision-provider-${info.key}'),
+                child: Text(info.key),
+              ),
+            // A stored vision provider the route no longer reports must still
+            // render, or the Dropdown asserts on the unknown initial value;
+            // guarded so the fallback entry can never duplicate it.
+            if (visionKey != null &&
+                !discovered.any((info) => info.key == visionKey))
+              DropdownMenuItem<String?>(
+                value: visionKey,
+                key: Key('ai-vision-provider-$visionKey'),
+                child: Text(visionKey),
+              ),
+          ],
+          onChanged: (key) {
+            // Same rule for the page-image key: an OVHcloud secret must never be
+            // submitted for an OpenAI slot (issue #1014 review).
+            if (key != state.selectedVisionProviderKey) {
+              onKeyInvalidated?.call();
+            }
+            controller.selectVisionProvider(key);
+          },
+        ),
+        if (visionKey == null)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              key: const Key('ai-vision-missing-hint'),
+              l10n.aiConfigVisionMissingHint,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        if (visionKey != null) ...[
+          const SizedBox(height: 12),
+          _VisionModelPicker(state: state, controller: controller),
+          if (sameProvider)
+            CheckboxListTile(
+              key: const Key('ai-vision-same-key-toggle'),
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              dense: true,
+              value: state.useSameVisionKey,
+              onChanged: (checked) =>
+                  controller.setUseSameVisionKey(checked ?? true),
+              title: Text(l10n.aiConfigVisionSameKey),
+            ),
+          if (!sameProvider && remembered != null)
+            Text(
+              key: Key('ai-vision-key-remembered-$visionKey'),
+              l10n.aiConfigVisionKeyRemembered(visionKey),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          const SizedBox(height: 4),
+          // The attestation describes the VISION provider's account, which is a
+          // different account as soon as the providers differ — hence its own
+          // switch rather than a reuse of the extraction one. It is rendered
+          // whenever the slot names a provider: the backend decides which
+          // providers actually need it, and replicating that policy table here
+          // would be the client-side approximation AGENTS.md §1 forbids.
+          CheckboxListTile(
+            key: const Key('ai-vision-zdr-attested-toggle'),
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            dense: true,
+            value: state.visionZdrAttested,
+            onChanged: (checked) =>
+                controller.setVisionZdrAttested(checked ?? false),
+            title: Text(l10n.aiConfigVisionZdrAttestedLabel),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: AppSpacing.space4),
+            child: Text(
+              key: const Key('ai-vision-zdr-attested-hint'),
+              l10n.aiConfigVisionZdrAttestedHint,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// The vision model picker fed by the selected vision provider's
+/// `GET /ai-import/providers/{key}/vision-models` route (issue #1014).
+///
+/// Deliberately NOT the assistant list: a provider that cannot verify a vision
+/// catalogue serves an EMPTY list, and offering the text models instead is
+/// exactly the #732 bug class (a picker whose catalog cannot do the job the
+/// slot exists for). The empty catalogue therefore collapses to an honest hint.
+///
+/// There is no "— keine —" model entry: a picked vision provider without a model
+/// is an INCOMPLETE slot (the aggregate answers `ai-config.vision-incomplete`),
+/// not an "off" state — the off state is the provider fallback above.
+class _VisionModelPicker extends ConsumerWidget {
+  const _VisionModelPicker({required this.state, required this.controller});
+
+  final AiConfigScreenState state;
+  final AiConfigController controller;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = l10nOf(context);
+    final value = state.visionModels;
+    return switch (value) {
+      AsyncData(value: final models) => _buildPicker(context, models, l10n),
+      AsyncError(:final error) => Text(
+        key: const Key('ai-vision-models-degraded'),
+        error is ProblemError && error.status == 422
+            ? l10n.aiConfigProviderUnavailable
+            : l10n.aiConfigModelCatalogUnavailable,
+      ),
+      _ => const SizedBox(
+        key: Key('ai-vision-models-loading'),
+        height: 24,
+        width: 24,
+        child: CircularProgressIndicator(strokeWidth: 2),
+      ),
+    };
+  }
+
+  Widget _buildPicker(
+    BuildContext context,
+    List<ModelInfo> models,
+    AppLocalizations l10n,
+  ) {
+    final selected = state.selectedVisionModelId;
+    // A stored model the route no longer lists (a catalogue rotation) still
+    // renders — vanishing would show "nothing selected" for a value the next
+    // PATCH sends.
+    final stale = selected != null && !models.any((m) => m.id == selected);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        DropdownButtonFormField<String>(
+          key: const Key('ai-vision-model-picker'),
+          initialValue: selected,
+          // Two-line items (model name + pricing signal, issue #675).
+          itemHeight: 72,
+          isExpanded: true,
+          // Disabled while the provider offers no vision model — the honest
+          // "this provider cannot serve page images" state, not an empty list
+          // that looks like a loading bug.
+          onChanged: models.isEmpty
+              ? null
+              : (id) => controller.selectVisionModel(id),
+          decoration: InputDecoration(
+            labelText: l10n.aiConfigVisionModelLabel,
+            border: const OutlineInputBorder(),
+          ),
+          hint: Text(l10n.aiConfigNoModel),
+          items: [
+            if (stale)
+              DropdownMenuItem<String>(value: selected, child: Text(selected)),
+            for (final model in models)
+              DropdownMenuItem<String>(
+                value: model.id,
+                child: Column(
+                  key: Key('ai-vision-model-item-${model.id}'),
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(model.displayName ?? model.id),
+                    _modelPriceCaption(model, l10n),
+                  ],
+                ),
+              ),
+          ],
+          // The CLOSED field shows the one-line name; the two-line column is
+          // menu-only (the closed display is height-constrained).
+          selectedItemBuilder: (context) => [
+            if (stale) Text(selected),
+            for (final model in models) Text(model.displayName ?? model.id),
+          ],
+        ),
+        if (models.isEmpty)
+          Text(
+            key: const Key('ai-vision-models-none'),
+            l10n.aiConfigNoVisionModels,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+      ],
     );
   }
 }
@@ -1570,19 +2155,33 @@ class _ConfiguredForm extends StatelessWidget {
     required this.state,
     required this.replacementKeyController,
     required this.decisionKeyController,
+    required this.visionKeyController,
     required this.showReplacementKey,
     required this.showDecisionKey,
+    required this.showVisionKey,
     required this.busy,
     required this.onRevoke,
+    required this.onReplacedKeyText,
+    required this.onReplacedVisionKeyText,
   });
 
   final AiConfigScreenState state;
   final TextEditingController replacementKeyController;
   final TextEditingController decisionKeyController;
+  final TextEditingController visionKeyController;
   final bool showReplacementKey;
   final bool showDecisionKey;
+  final bool showVisionKey;
   final bool busy;
   final VoidCallback onRevoke;
+
+  /// Reported when a typed key REPLACED existing text, i.e. when it could
+  /// change the provider ACCOUNT a drafted ZDR attestation describes (issue
+  /// #1014 review). An unsaved key's credential identity (`<provider>|`) cannot
+  /// see the key material, so the controller resets the draft rather than
+  /// submitting it for a different account.
+  final ValueChanged<bool> onReplacedKeyText;
+  final ValueChanged<bool> onReplacedVisionKeyText;
 
   @override
   Widget build(BuildContext context) {
@@ -1602,24 +2201,25 @@ class _ConfiguredForm extends StatelessWidget {
           title: Text(config.assistantModel),
           subtitle: Text(
             '${l10nOf(context).aiConfigProviderPrefix(config.provider.name)}'
-            '${config.imageModel == null ? '' : l10nOf(context).aiConfigImageSuffix(config.imageModel!)}',
+            // "Bildgenerierung", never "Bild": the generation picker has nothing
+            // to do with the Drehplan import (issue #1014), and the old suffix
+            // read as if it were the page-image model.
+            '${config.imageModel == null ? '' : l10nOf(context).aiConfigImageSuffix(config.imageModel!)}'
+            // The page-image pair, when it is NOT the assistant fallback — the
+            // one fact the summary used to omit entirely.
+            '${config.visionModel == null ? '' : l10nOf(context).aiConfigVisionSuffix(config.visionModel!)}'
+            '${config.visionProvider == null || config.visionProvider == config.provider ? '' : ' (${config.visionProvider!.name})'}',
           ),
         ),
         const SizedBox(height: AppSpacing.space8),
-        const _ProviderPicker(),
+        _ProviderPicker(onKeyInvalidated: replacementKeyController.clear),
         if (showReplacementKey) ...[
           const SizedBox(height: AppSpacing.space12),
-          TextField(
-            key: const Key('ai-config-replacement-api-key-field'),
+          _SecretKeyField(
+            fieldKey: const Key('ai-config-replacement-api-key-field'),
             controller: replacementKeyController,
-            obscureText: true,
-            autocorrect: false,
-            enableSuggestions: false,
-            autofillHints: const <String>[],
-            decoration: InputDecoration(
-              labelText: l10nOf(context).aiConfigApiKeyLabel,
-              border: const OutlineInputBorder(),
-            ),
+            label: l10nOf(context).aiConfigApiKeyLabel,
+            onReplacedText: onReplacedKeyText,
           ),
         ],
         const SizedBox(height: AppSpacing.space12),
@@ -1627,7 +2227,15 @@ class _ConfiguredForm extends StatelessWidget {
         const SizedBox(height: AppSpacing.space8),
         const _ModelPickers(),
         const SizedBox(height: AppSpacing.space8),
-        const _DecisionSection(),
+        _VisionSection(onKeyInvalidated: visionKeyController.clear),
+        const SizedBox(height: AppSpacing.space8),
+        _VisionKeyField(
+          controller: visionKeyController,
+          visible: showVisionKey,
+          onReplacedText: onReplacedVisionKeyText,
+        ),
+        const SizedBox(height: AppSpacing.space8),
+        _DecisionSection(onKeyInvalidated: decisionKeyController.clear),
         const SizedBox(height: AppSpacing.space8),
         _DecisionKeyField(
           controller: decisionKeyController,

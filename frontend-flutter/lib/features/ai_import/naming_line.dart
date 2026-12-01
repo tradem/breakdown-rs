@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/ai_import_providers.dart';
+import '../../data/ai_import_repository.dart';
 import '../../l10n/app_localizations_provider.dart';
 import '../../l10n/generated/app_localizations.dart';
 import 'ai_config/ai_config_screen.dart';
@@ -394,6 +395,152 @@ class AiDecisionModelWarning extends ConsumerWidget {
   void _openConfig(BuildContext context) {
     // Fire-and-forget push (no result is consumed), the same seam the season
     // wizard's AI-config entry uses.
+    unawaited(
+      Navigator.of(
+        context,
+      ).push(MaterialPageRoute<void>(builder: (_) => const AiConfigScreen())),
+    );
+  }
+}
+
+/// The non-blocking "the page images have no vision model of their own"
+/// disclosure (issue #1014).
+///
+/// A Drehplan (schedule PDF) import renders every page as an image and sends it
+/// to a model. Without the configuration's vision slot that model is the
+/// ASSISTANT one — a fact the screen used to hide completely: a text-only
+/// assistant failed on the first paid page with a generic provider error, and a
+/// vision-capable assistant silently billed image rates for work nobody
+/// intended it to do.
+///
+/// ## Which configuration it keys off
+///
+/// [configuredAiNamingProvider] — the caller's newest NON-revoked configuration,
+/// i.e. the one the import handler resolves and hands to the worker. A warning
+/// about somebody else's configuration would be worse than none.
+///
+/// ## Which STATES it renders in (the [AiDecisionModelWarning] contract,
+/// verbatim)
+///
+/// - resolved + non-failed discovery, configuration present, NO vision slot →
+///   render;
+/// - a configured vision slot → nothing (the slot is what the warning asks for);
+/// - an unconfigured account (`value == null`) → nothing (there is no
+///   configuration to describe);
+/// - pending discovery → nothing (the naming card above already says "loading");
+/// - FAILED discovery → nothing, because a failed READ is not the fact "no
+///   vision model is set";
+/// - a job that is not a schedule import → nothing: a Drehbuch (script) import
+///   never sends page images, so the disclosure would be noise. [documentKind] is
+///   the job's own wire fact (`AiImportPreviewResponse.document_kind`); `null`
+///   (still loading, or unknown to this build) is silent for the same reason a
+///   failed read is.
+/// - a SCHEDULE import that does not send a PDF → nothing (issue #1014 review):
+///   a CSV schedule (or pasted text) travels as TEXT chunks, so "the page images
+///   go to the assistant model" and "it fails on the first page" are both false
+///   for it. [scheduleSource] is that fact; `null` = the caller cannot tell, and
+///   an unknown input is silent for the same reason an unknown document kind is
+///   — the disclosure may only state what the caller actually knows.
+///
+/// It is a DISCLOSURE, not an error banner and not a blocker: the import runs
+/// either way, and the server stays the authority on what the configured pair may
+/// actually do (`AGENTS.md` §5).
+class AiVisionModelWarning extends ConsumerWidget {
+  const AiVisionModelWarning({
+    required this.documentKind,
+    this.scheduleSource,
+    this.onConfigure,
+    super.key,
+  });
+
+  /// The kind of document the previewed job imported; only a `schedule` job
+  /// sends page images. `null` = unknown (silent).
+  final DocumentKind? documentKind;
+
+  /// How the schedule reached the backend, when the caller knows it (issue
+  /// #1014 review): only a PDF is rendered page-by-page, so only a PDF can send
+  /// page images. `null` = unknown → silent, because the disclosure may not
+  /// claim pages for an input that travels as text.
+  ///
+  /// The submit screen knows it (it holds the picked file); the PREVIEW screen
+  /// does not — the preview payload exposes `document_kind` only, and the job
+  /// row carries no source field — so the preview renders this disclosure never
+  /// rather than falsely. The submit path is where the wrong model is still
+  /// cheap to fix, and it is the surface that states the fact.
+  final AiScheduleSource? scheduleSource;
+
+  /// Opens the AI configuration screen. `null` (the default) pushes
+  /// [AiConfigScreen] itself; tests pass their own callback to observe the tap
+  /// without a route.
+  final VoidCallback? onConfigure;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (documentKind != DocumentKind.schedule) return const SizedBox.shrink();
+    // Only a PDF schedule renders pages (issue #1014 review): a CSV/text
+    // schedule sends text, so the two facts this card states would both be
+    // false — and it would push an operator into configuring a model the import
+    // never uses.
+    if (scheduleSource != AiScheduleSource.pdf) return const SizedBox.shrink();
+    final naming = ref.watch(configuredAiNamingProvider);
+    // No resolved, non-failed read → no claim (see the class doc).
+    if (!naming.hasValue || naming.hasError) return const SizedBox.shrink();
+    final configured = naming.value;
+    if (configured == null) return const SizedBox.shrink();
+    final visionModel = configured.visionModel;
+    if (configured.visionProvider != null &&
+        (visionModel ?? '').trim().isNotEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final l10n = l10nOf(context);
+    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    return Card(
+      color: scheme.tertiaryContainer,
+      margin: const EdgeInsets.only(top: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.image_outlined, size: 20, color: scheme.tertiary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    l10n.aiPreviewVisionModelWarningTitle,
+                    key: const Key('ai-preview-vision-model-warning-title'),
+                    style: theme.textTheme.titleSmall,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              l10n.aiPreviewVisionModelWarningBody,
+              key: const Key('ai-preview-vision-model-warning-body'),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onTertiaryContainer,
+              ),
+            ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                key: const Key('ai-preview-vision-model-warning-action'),
+                onPressed: onConfigure ?? () => _openConfig(context),
+                child: Text(l10n.aiPreviewVisionModelWarningAction),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openConfig(BuildContext context) {
     unawaited(
       Navigator.of(
         context,

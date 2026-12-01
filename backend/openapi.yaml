@@ -296,6 +296,29 @@ components:
           type: string
         version:
           $ref: '#/components/schemas/AggregateVersion'
+        vision_model:
+          type:
+          - string
+          - 'null'
+        vision_provider:
+          oneOf:
+          - $ref: '#/components/schemas/LlmProvider'
+            description: |-
+              Optional Vision slot (issue #1013): the provider, model and vault key
+              that carry PAGE IMAGES. `None`/`None`/`None` means "use the assistant
+              pair", which is the behaviour of every configuration that predates the
+              slot. Additive with `serde(default)`.
+          - type: 'null'
+        vision_vault_key_id:
+          type:
+          - string
+          - 'null'
+        vision_zdr_attested:
+          description: |-
+            The operator's zero-data-retention attestation for the VISION provider
+            account (issue #1013). Additive with `serde(default)`; separate from
+            `zdr_attested` because the vision provider can be a different account.
+          type: boolean
         zdr_attested:
           description: |-
             The operator's zero-data-retention attestation for this provider
@@ -1072,6 +1095,53 @@ components:
           - number
           - 'null'
       type: object
+    AiProviderCredentialView:
+      description: |-
+        One CREDENTIAL the caller holds for `{provider}` and the models it pays for
+        (issue #1013 review).
+
+        A provider can be paid by more than one of the caller's credentials: the
+        assistant pair, a distinct `decision_vault_key_id`, and — since #1013 — a
+        distinct `vision_vault_key_id` whose ACCOUNT serves the page images. They are
+        different accounts even on the same provider, so one verdict cannot answer
+        for all of them; this type is the per-account half of that answer.
+
+        No `vault_key_id` crosses the wire (schema hygiene of this module): a
+        credential is identified by the models it pays for and by the `selected` bit.
+      properties:
+        budget:
+          oneOf:
+          - $ref: '#/components/schemas/AiProviderBudgetView'
+            description: The remaining budget as reported by THIS account.
+          - type: 'null'
+        credential_configured:
+          description: |-
+            Whether this credential could be resolved as an owned Vault binding. A
+            `false` here with a listed model means the reference is stale, foreign or
+            malformed — the state the account verdict cannot express.
+          type: boolean
+        models:
+          description: |-
+            The configured models of `{provider}` this credential pays for, sorted and
+            deduplicated.
+          items:
+            type: string
+          type: array
+        probe_status:
+          $ref: '#/components/schemas/AccountProbeStatus'
+          description: The account-usability verdict measured with THIS credential.
+        selected:
+          description: |-
+            Whether this is the credential `credential_configured`/`probe_status`/
+            `budget` above describe (exactly one entry carries it when the caller has
+            a credential for this provider).
+          type: boolean
+      required:
+      - selected
+      - credential_configured
+      - probe_status
+      - models
+      type: object
     AiProviderHealthView:
       description: 'The provider-health read (issue #942 W4).'
       properties:
@@ -1104,6 +1174,27 @@ components:
             questions — "is a key stored" vs "is the account usable" — and a client
             must never let the first hide a measured answer to the second.
           type: boolean
+        credentials:
+          description: |-
+            Every credential the caller holds for this provider, one entry per
+            distinct Vault binding (issue #1013 review).
+
+            The three fields above describe the `selected` entry only. They cannot
+            describe all of them: since #1013 one config can name a page-image
+            (vision) credential — even on the same provider and the same model id —
+            whose account pays for the images, and a healthy text account would hide
+            a broken vision one. Empty when the caller has no credential for this
+            provider (an answer, not an error).
+
+            `#[serde(default)]`: additive on the wire, the same rule as
+            `AiProviderInfo::decision_capable` — a server that predates the field
+            omits it, so the property is NOT `required` in the contract and a client
+            built from an older spec keeps deserializing. A client must read an absent
+            (or empty) list as "no per-credential detail" and fall back to the
+            top-level verdict, never as "no credential".
+          items:
+            $ref: '#/components/schemas/AiProviderCredentialView'
+          type: array
         probe_status:
           $ref: '#/components/schemas/AccountProbeStatus'
           description: The account-usability verdict of the zero-token read.
@@ -2146,6 +2237,36 @@ components:
             the mistake is still cheap.
         vault_key_id:
           type: string
+        vision_model:
+          type:
+          - string
+          - 'null'
+        vision_provider:
+          oneOf:
+          - $ref: '#/components/schemas/LlmProvider'
+            description: |-
+              Optional Vision slot (issue #1013): the provider/model/credential that
+              carries PAGE IMAGES (page-streaming schedules and the VLM structural
+              zoning pass). Unset = "use the assistant pair", i.e. exactly the
+              behaviour of a configuration written before the slot existed.
+
+              `vision_vault_key_id` MAY equal `vault_key_id` when `vision_provider ==
+              provider` (same-key reuse) or reference a distinct active credential of
+              the vision provider owned by the caller.
+          - type: 'null'
+        vision_vault_key_id:
+          type:
+          - string
+          - 'null'
+        vision_zdr_attested:
+          description: |-
+            Operator attestation that the VISION provider ACCOUNT has zero data
+            retention enabled (issue #968 semantics, vision-scoped). Separate from
+            `zdr_attested` because it describes a different account as soon as the
+            vision provider differs from the extraction provider. A vision provider
+            that cannot carry page images is refused at save time (`422`
+            `ai-config.vision-provider-unsupported`), never on the first paid page.
+          type: boolean
         zdr_attested:
           description: |-
             Operator attestation that this provider ACCOUNT has zero data retention
@@ -3648,6 +3769,18 @@ components:
           items:
             $ref: '#/components/schemas/ReasoningEffort'
           type: array
+        supports_vision:
+          description: |-
+            Whether this model is known to accept **page images** (issue #1013), so
+            a client can filter its vision picker instead of offering a model that
+            will answer `400` on the first page.
+
+            `true` only for a model in a provider's verified vision catalogue
+            (`core::ai::vision::curated_vision_model_ids`). Additive with
+            `serde(default)`: a backend that predates the field, a live provider
+            catalogue this workspace cannot verify, and every text/decision/image
+            model report `false` — an unverified capability is never asserted.
+          type: boolean
       required:
       - id
       - provider
@@ -5694,6 +5827,33 @@ components:
           type: string
         version:
           $ref: '#/components/schemas/AggregateVersion'
+        vision_model:
+          type:
+          - string
+          - 'null'
+        vision_provider:
+          oneOf:
+          - $ref: '#/components/schemas/LlmProvider'
+            description: |-
+              Vision slot (issue #1013), tri-state like the decision slot: an omitted
+              field keeps the stored slot, `null` clears it, a value replaces it. The
+              aggregate resolves the three fields as a WHOLE before validating, so a
+              partial patch cannot persist half a slot.
+          - type: 'null'
+        vision_vault_key_id:
+          type:
+          - string
+          - 'null'
+        vision_zdr_attested:
+          description: |-
+            Attestation for the vision provider account (issue #1013). Omitted keeps
+            the stored attestation **unless this request also replaces the vision
+            credential** — the attestation describes ONE account's `ZDR Mode`, so it
+            does not carry over to a different credential (the aggregate resolves it
+            to `false`; re-assert `true` in the same request to carry it over).
+          type:
+          - boolean
+          - 'null'
         zdr_attested:
           description: |-
             See [`CreateAiConfigRequest::zdr_attested`]. Omitted keeps the stored
@@ -6663,6 +6823,51 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+      tags:
+      - handlers
+  /v1/ai-import/providers/{provider}/vision-models:
+    get:
+      description: |-
+        A provider whose vision catalogue this workspace cannot verify serves an
+        EMPTY 200 list (a local `ollama` tag, an unverifiable reseller) — never the
+        text catalogue, which would offer a model that cannot see.
+      operationId: list_ai_vision_models
+      parameters:
+      - description: Provider key (e.g. ovhcloud, scaleway, nebius)
+        in: path
+        name: provider
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/ModelInfo'
+                type: array
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '422':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+      summary: |-
+        Curated **vision** (page-image) model catalog for one provider (issue
+        #1013). Mirrors `list_ai_decision_models` / `list_ai_image_models` with the
+        vision catalogue: the same credential-role gate, the same pricing
+        enrichment, and `pricing: null` honest degradation on a pricing read-model
+        failure.
       tags:
       - handlers
   /v1/ai-import/schedules:
@@ -12019,6 +12224,36 @@ x-code-registry:
   status: 422
   title: Decision vault key reference must not be empty
   type: https://docs.breakdown.example/problems/ai-config.decision-vault-key-empty
+- code: ai-config.vision-incomplete
+  extensions: []
+  status: 422
+  title: Vision configuration incomplete
+  type: https://docs.breakdown.example/problems/ai-config.vision-incomplete
+- code: ai-config.vision-provider-unsupported
+  extensions: []
+  status: 422
+  title: Vision provider cannot carry page images
+  type: https://docs.breakdown.example/problems/ai-config.vision-provider-unsupported
+- code: ai-config.vision-model-empty
+  extensions: []
+  status: 422
+  title: Vision model must not be empty
+  type: https://docs.breakdown.example/problems/ai-config.vision-model-empty
+- code: ai-config.vision-vault-key-empty
+  extensions: []
+  status: 422
+  title: Vision vault key reference must not be empty
+  type: https://docs.breakdown.example/problems/ai-config.vision-vault-key-empty
+- code: ai-config.vision-vault-key-mismatch
+  extensions: []
+  status: 422
+  title: Vision vault key cannot be reused across providers
+  type: https://docs.breakdown.example/problems/ai-config.vision-vault-key-mismatch
+- code: ai-config.vision-model-unknown
+  extensions: []
+  status: 422
+  title: Vision model not curated for provider
+  type: https://docs.breakdown.example/problems/ai-config.vision-model-unknown
 - code: ai-config.provider-mismatch
   extensions: []
   status: 409

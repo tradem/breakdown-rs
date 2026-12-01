@@ -32,8 +32,54 @@ generated notes are never used.
 
 ## [Unreleased]
 
+### Added
+
+- **AI import: a real vision slot (issue #1013, part 1/4).** The AI
+  configuration can now name the provider/model/credential that carries **page
+  images** (`vision_provider`, `vision_model`, `vision_vault_key_id`,
+  `vision_zdr_attested`), separately from the text assistant pair. Until now the
+  page-streaming schedule extractor rendered a page PNG and sent it to
+  `assistant_model`: a text-only assistant model made every Drehplan import fail
+  on its first paid page call, and a vision-capable one billed the 100+ text
+  chunks of a Drehbuch at image rates. `vision_* = None` keeps today's
+  behaviour byte-identically; a vision provider that cannot legally carry page
+  images is refused at **save** time (`422 ai-config.vision-provider-unsupported`)
+  instead of on the first page. The worker wiring follows in part 2/4.
+  Crate versions: `core` 0.81.0, `infra` 0.92.0, `api` 0.74.0.
+
+### Added
+
+- **AI import: the VLM structural-zoning pass is built (issue #1013, part 4/4).**
+  The seam `DocumentZones::fell_back_to_script_body` named is finally wired: when
+  the deterministic Pass 0 recognises no script page, the worker asks the
+  configured vision pair to label the pages (zone names, confidence and block
+  anchors — never prose, `D3`), bounded by page count and rendered bytes and
+  fail-open on every failure mode. A widened verdict now records a non-blocking
+  `zone_detection` diagnostic instead of widening silently, and a successful plan
+  records `source = vlm` without perturbing the chunk fingerprint.
+  Crate versions: `core` 0.83.0, `infra` 0.95.0.
+- **AI import: a vision catalogue and a declared capability (issue #1013, part
+  3/4).** `GET /v1/ai-import/providers/{provider}/vision-models` serves the
+  models this workspace has verified as image-capable (Scaleway, OVHcloud,
+  Nebius), and every `ModelInfo` now carries `supports_vision` so a picker can
+  filter instead of offering a text model that fails on the first paid page.
+  A configuration naming an uncurated model for a provider WITH a verified
+  catalogue is refused at save time (`422 ai-config.vision-model-unknown`); a
+  provider whose catalogue cannot be verified here (a local `ollama` tag, a
+  reseller) still accepts what the operator names. Crate versions: `core`
+  0.82.0, `infra` 0.94.0, `api` 0.76.0.
+
 ### Changed
 
+- **AI import: the worker sends pages to the vision pair (issue #1013, part
+  2/4).** With a vision slot configured, the page-streaming schedule extractor
+  renders each page and sends it to the VISION provider/model with that
+  account's own attestation; the flat-text path keeps the assistant pair. The
+  `(provider, model)` breaker, the trial token, the billed-call ledger and the
+  cost snapshot all follow the pair that actually billed, so a page outage can
+  never hold a text job (and pages are never priced with the text model's rate
+  card). Without a vision slot nothing changes. Crate versions: `infra` 0.93.0,
+  `api` 0.75.0.
 - **AI catalogue rotation (issue #1007).** The curated assistant-LLM and
   Decision-Model catalogues were re-checked on **2026-11-26 (UTC)** and
   rotated. Verification is not uniform, and the difference matters for the next

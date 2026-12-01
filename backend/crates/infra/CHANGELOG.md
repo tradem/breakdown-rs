@@ -17,6 +17,90 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.95.0] - Unreleased
+### Added (issue #1013)
+
+- The bounded VLM structural-zoning pass in the script worker: when the
+  deterministic Pass 0 recognises no `ScriptBody` page
+  (`DocumentZones::fell_back_to_script_body`), the worker asks the configured
+  vision pair to LABEL the pages — one rendered page at a time, bounded by
+  `AI_IMPORT_MAX_ZONING_PAGES` (default 12, `0` disables) and by
+  `AI_IMPORT_MAX_RENDERED_TOTAL_BYTES`.
+- Fail-open by contract: a denial, a timeout, a rejected answer, an exhausted
+  budget or an adapter that cannot render (`AI_DOCUMENT_PARSER=legacy-pdftotext`
+  refuses `render_page` by name) ends in one `warn!` and today's widened
+  segmentation. A successful plan marks `StructuralPlan::source = vlm`.
+- `chat_vision_zone_labels` implemented in both transports (OpenAI-compatible
+  with the same pre-egress gate as the schedule page path, Ollama local with a
+  fail-closed provider check). `request_vision_decoded` now takes the fallback
+  schema as a parameter, because it serves two answer shapes.
+- The zoning pass runs under the job's `LeaseHeartbeat` and re-checks ownership
+  before every paid page request (`process_with_cast` now covers the extraction
+  and zoning phase, which used to sit between the source-load heartbeat's stop
+  and the chunk loop's own start). A lost claim is the ONE refusal that is not
+  fail-open: it abandons the job with `DomainError::Conflict` instead of
+  widening the segmentation.
+- Each zoning page's usage goes on the job row's billed-call ledger before the
+  loop continues, attributed to the VISION pair, and the usage an error carries
+  is recorded before the fallback runs — so the cost snapshot and the per-model
+  pricing see the zoning spend and a later page's failure cannot discard the
+  pages billed before it.
+- `chat_vision_zone_labels` on the Ollama client now applies the provider
+  breaker before its paid request, like `chat_constrained` and
+  `chat_vision_constrained`; a refusal returns the breaker sentinel with empty
+  usage. The zoning loop has no `ProviderGate` of its own, so without the guard a
+  page the pair already fails on was re-sent once per page.
+
+## [0.94.0] - Unreleased
+### Added (issue #1013)
+
+- `provider_registry::curated_vision_model_ids` / `curated_vision_models` — a
+  THIRD curated list (text / image-generation / vision), a pure re-export of
+  `core::ai::vision`. `curated_image_model_ids` is deliberately not overloaded:
+  a diffusion generator produces images, a vision model reads them.
+- Every `ModelInfo` constructor now sets `supports_vision`: `true` for the
+  vision catalogue, and for a text-catalogue entry only when the model is in the
+  verified vision list (a live `/models` listing never asserts the capability —
+  a provider's response does not say which entries accept images).
+
+## [0.93.0] - Unreleased
+### Changed (issue #1013)
+
+- `AiWorkerConfig` gained `vision: Option<AiWorkerVisionConfig>` — the
+  provider/model/credential that carries PAGE IMAGES, resolved all-or-nothing
+  in `find_worker_config`. A partially-set projection row degrades to `None`
+  with a warning, i.e. the assistant-pair fallback, never a half-configured
+  page client.
+- `ScheduleImportWorker` gained `vision: Option<ScheduleVision>` and the
+  page-streaming path now sends its pages to the VISION pair: the transport
+  (`Arc<dyn LlmClient>`, because the vision provider can have a different
+  concrete client type), the `(provider, model)` breaker gate, the trial token,
+  the billed-call ledger attribution and the request's `zdr_attested` all follow
+  that pair. The flat-text path keeps the assistant pair unchanged.
+- The config's `reasoning_effort` is NOT forwarded to a distinct vision pair:
+  it was validated against the assistant model, so the page call defers to the
+  vision provider's own default instead of risking a `400`.
+- `compute_cost_snapshot` now takes this attempt's requests ALREADY attributed
+  to the pair that billed them (`&[BilledCall]`), so one schedule attempt can
+  span two rate cards — pages priced from the vision row, flat text from the
+  assistant row. An unpriced vision pair degrades the extraction component to
+  `unknown` instead of borrowing the assistant price.
+
+## [0.92.0] - Unreleased
+### Changed (issue #1013)
+
+- Migration `20261127000001_ai_config_vision_slot` adds four nullable/defaulted
+  columns to `ai_import.projection_ai_config` (`vision_provider`,
+  `vision_model`, `vision_vault_key_id`, `vision_zdr_attested`) — the read-model
+  half of the Vision slot. A row without the slot is indistinguishable from a
+  pre-#1013 row.
+- `projectors::ai_config` writes the four columns in both the `Created` upsert
+  and the `Updated` assignment (the aggregate emits the whole resolved slot, so
+  a cleared slot projects as NULL/NULL/NULL + FALSE).
+- `queries::ai_config::{find_by_id, list_for_user}` project the slot back into
+  `AiConfigView`; an unknown `vision_provider` string degrades to `None` with a
+  warning instead of failing the read (same posture as `decision_provider`).
+
 ## [0.91.0] - Unreleased
 ### Changed (issue #1007)
 

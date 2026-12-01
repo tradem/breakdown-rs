@@ -59,6 +59,17 @@ curated vision models:
   opaque `vault_key_id`. A blank or malformed reference fails at the vault read
   (`fetch_key`/`settings_id_from_binding_key`), i.e. before the first provider request — never on
   the first page of a paid import.
+- **The vision slot (issue #1013).** `AiConfig` names the page-image pair separately from the text
+  pair: `vision_provider` + `vision_model` + `vision_vault_key_id` (+ `vision_zdr_attested`),
+  all-or-nothing like the `decision` triple. `vision_* = None` means "use the assistant pair", so a
+  configuration written before the slot existed behaves byte-identically. `image_model` is NOT the
+  vision slot — it is the diffusion *generation* seam (#673) and is read by no worker. Validation
+  happens in `core::ai::aggregate::validate_vision_config` at **save** time: a provider that fails
+  `vision_egress_compliant(vision_egress_policy_for_config(provider, vision_zdr_attested))` is
+  refused with `422 ai-config.vision-provider-unsupported`, and the extraction key may be reused
+  only when the vision provider IS the extraction provider (`422
+  ai-config.vision-vault-key-mismatch` otherwise). The worker wiring (which client serves the page)
+  follows in the next package of the same change.
 - **The ZDR attestation.** `AiConfig.zdr_attested` is the operator's confirmation that the provider
   ACCOUNT keeps no data. It is collected in the client's AI-config screen and persisted with the
   config together with the key reference (never inside the vault: the vault holds secrets only).
@@ -75,6 +86,51 @@ curated vision models:
   the verification date plus its source link in ADR-041 `D2.1`, and only IDs that appear in the
   provider's own catalogue may be curated. `nebius` `/v1/models` requires a paid key, so that check
   is a deployment task in the runbook.
+
+#### The VLM structural-zoning pass (ADR-041 `D3`, issue #1013)
+
+The deterministic Pass 0 is the default and stays the default: for born-digital
+broadcast PDFs it is cheaper, faster and byte-exact where a model would re-type
+prose. The VLM pass exists for the one case the deterministic pass cannot answer:
+
+- **Trigger.** Only when `classify_document_zones` returns a verdict with
+  `fell_back_to_script_body()` (no page was recognised as `ScriptBody`). Never
+  "always on". **The fallback trigger cannot add scene chunks.** The pass only
+  decides *which pages count as body text*, while a chunk still opens only at a
+  line the scene-heading detector recognises as a heading — and
+  `fell_back_to_script_body()` means the document has no recognised heading at
+  all, so the plan cannot invent one. On such a template the pass can therefore
+  spend one page-image call per page (capped by `AI_IMPORT_MAX_ZONING_PAGES`)
+  without changing the chunk list. The trigger correction is a design change,
+  recorded in
+  `openspec/changes/archive/2026-12-01-1013-ai-import-vision-slot/tasks.md` §5 — a
+  contract change, not a behaviour change here.
+- **Input.** One rendered page at a time (`extractor.render_page`) plus its
+  spatial text hint; the PNG is moved into the request and dropped after the
+  page. Bounded twice: by `AI_IMPORT_MAX_ZONING_PAGES` (default `12`, `0`
+  disables the pass) and by `AI_IMPORT_MAX_RENDERED_TOTAL_BYTES`.
+- **Output.** `ZoneLabelAnswer` — zone names, a confidence and block anchors,
+  **never prose** (`D3`). The type has no field for text, so a model that
+  transcribes the page cannot leak it into a chunk; the slicer keeps slicing the
+  document's own bytes, which is what keeps `verify_draft_outfits` verbatim.
+  `ZoneLabelAnswer::validate` refuses an unknown zone, a missing/duplicate page
+  number and an anchor outside the document's `BlockAnchor` space.
+- **Fail-open, never fail-closed.** A provider denial (egress gate), a timeout, a
+  malformed or rejected answer, an exhausted budget or an adapter that cannot
+  render (`AI_DOCUMENT_PARSER=legacy-pdftotext` refuses `render_page` by name) all
+  end in one `warn!` plus today's widened segmentation. A screenplay must never
+  fail to import because the structural helper was unavailable. **One exception:
+  a lost claim.** The pass runs under a `LeaseHeartbeat` and re-checks ownership
+  before every paid page request, so a claim-lost `Conflict` abandons the job
+  instead of falling back — the new owner is already redoing the work. Every
+  page's usage goes on the job row's billed-call ledger, attributed to the
+  **vision** pair, before the loop continues.
+- **Diagnostic.** A widened verdict records ONE non-blocking
+  `Uncertainty { field: "zone_detection" }` in the preview, so the client can say
+  "Zonenerkennung unsicher — Fallback auf Gesamttext" instead of silently
+  shipping a worse scene list. A successful VLM plan marks
+  `StructuralPlan::source = vlm`; the source is diagnostic only and is NOT part
+  of `canonical_form`, so it never perturbs the `#871` chunk fingerprint.
 
 #### Nightly vision smoke (ADR-041 `D2`, issue #974)
 

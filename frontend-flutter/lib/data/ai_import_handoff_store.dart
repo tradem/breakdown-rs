@@ -24,9 +24,20 @@ const int kMaxRememberedJobIds = 20;
 /// [ProviderCredentialReference] shape — never a secret.
 const String kDecisionCredentialKeyPrefix = 'decision:';
 
+/// Key prefix under which a VISION-scoped (page-image) credential reference is
+/// remembered (issue #1014): like the decision slot, the vision slot can name a
+/// different account for the SAME provider — one key pays for the text chunks,
+/// another for the rendered PDF pages — so its reference needs its own slot
+/// (`vision:<provider>`) next to the extraction and decision entries.
+const String kVisionCredentialKeyPrefix = 'vision:';
+
 /// The decision-scoped credentials-map key for [providerKey].
 String decisionCredentialKey(String providerKey) =>
     '$kDecisionCredentialKeyPrefix$providerKey';
+
+/// The vision-scoped credentials-map key for [providerKey] (issue #1014).
+String visionCredentialKey(String providerKey) =>
+    '$kVisionCredentialKeyPrefix$providerKey';
 
 /// The per-user AI-import hand-off state (task 1.3).
 ///
@@ -60,6 +71,11 @@ class AiImportHandoffState {
   /// `null` when none is retained (issue #723 split-billing slot).
   ProviderCredentialReference? decisionCredentialFor(String providerKey) =>
       credentials[decisionCredentialKey(providerKey)];
+
+  /// The remembered VISION credential reference for [providerKey], or `null`
+  /// when none is retained (issue #1014 page-image slot).
+  ProviderCredentialReference? visionCredentialFor(String providerKey) =>
+      credentials[visionCredentialKey(providerKey)];
 
   static const AiImportHandoffState empty = AiImportHandoffState();
 }
@@ -171,6 +187,15 @@ class AiImportHandoffStore {
     String providerKey,
     ProviderCredentialReference reference,
   ) => rememberCredential(sub, decisionCredentialKey(providerKey), reference);
+
+  /// Retains the opaque reference for a VISION-scoped (page-image) credential
+  /// under the `vision:<provider>` slot (issue #1014). Same opaque-reference
+  /// discipline — never a secret.
+  Future<Result<void>> rememberVisionCredential(
+    String sub,
+    String providerKey,
+    ProviderCredentialReference reference,
+  ) => rememberCredential(sub, visionCredentialKey(providerKey), reference);
 
   /// Remembers [jobId] for [sub]: deduplicated, prepended newest-first,
   /// bounded to [kMaxRememberedJobIds] (oldest dropped).

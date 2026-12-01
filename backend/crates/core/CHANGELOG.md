@@ -18,6 +18,84 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.83.0] - Unreleased
+### Added (issue #1013)
+
+- `ai::preview::extract_scenes_with_zones(document, &zones)`: the slicer takes an
+  ALREADY DECIDED zone plan, and `extract_scenes_from_structured` delegates to it.
+  The zoning decision therefore stays outside the pure slicer, so the VLM
+  structural pass is a different PRODUCER of zones, not a second slicer —
+  verbatim block slicing, header/footer/continuation exclusion, `SceneIndex`
+  reconciliation and the cast directory are identical on both paths.
+- `ai::document::{ZoneLabelAnswer, ZoneLabelPage, ZoneLabelError}`: the VLM
+  structural answer. **Labels and anchors only** — the type has no prose field,
+  so a model that transcribes the page cannot leak it into a chunk (`D3`).
+  `validate(&document)` refuses an empty answer, a missing/duplicated/unknown
+  page number, an unknown zone and an anchor outside the document's
+  `BlockAnchor` space; `parse_zone_label` / `parse_block_anchor` are the wire
+  spellings.
+- `StructuralPlan::source` + `PlanSource` (`deterministic` | `vlm`), diagnostic
+  only: deliberately NOT part of `canonical_form`, so the `#871` fingerprint does
+  not change when only the producer changed.
+- A widened verdict now records ONE non-blocking `Uncertainty { field:
+  "zone_detection" }` (`ZONE_DETECTION_FIELD`): the silent widening the issue
+  reports is visible in the preview from now on.
+- `LlmClient::chat_vision_zone_labels` port method (defaulted to a `validation`
+  error, so a client without a vision transport simply cannot answer).
+- `is_scene_heading` is exported: a caller that decides zones outside the slicer
+  must classify with the SAME detector, or the plan and the cuts disagree.
+
+## [0.82.0] - Unreleased
+### Added (issue #1013)
+
+- `ai::vision` — the pure vision (page-image) model catalogue:
+  `curated_vision_model_ids(provider)` lists the models this workspace has
+  VERIFIED as image-capable (Scaleway, OVHcloud, Nebius, evidence per entry in
+  the module docs), `is_curated_vision_model` matches exactly (a provider's IDs
+  are case-sensitive), and `is_vision_model_acceptable` answers the save-time
+  question — a provider with a verified catalogue must name one of its models,
+  while a provider whose catalogue cannot be verified from here (a local
+  `ollama` tag, a reseller upstream) accepts what the operator names. The
+  egress gate stays the unconditional check.
+- `ModelInfo.supports_vision` (`#[serde(default)]`, additive): `true` only for a
+  verified vision model, so a client can filter its vision picker instead of
+  offering a model that answers `400` on the first page. Live provider
+  catalogues never assert it.
+- `AiConfigError::VisionModelUnknown` → `422 ai-config.vision-model-unknown`,
+  raised only for a CHANGED vision model (catalogue-rotation safety: a
+  catalogue update must never brick an unrelated edit of an existing config).
+
+## [0.81.0] - Unreleased
+### Added (issue #1013)
+
+- `AiConfig` gained the **Vision slot**: `vision_provider`, `vision_model`,
+  `vision_vault_key_id` and `vision_zdr_attested`, all-or-nothing like the
+  `decision` triple from #722. It names the provider/model/credential that
+  carries **page images** (the page-streaming schedule extractor and the VLM
+  structural-zoning pass); `vision_* = None` means "use the assistant pair",
+  which is byte-identical to every configuration written before the slot
+  existed. `image_model` is deliberately NOT reused — it is the diffusion
+  *generation* seam (#673) and is read by no worker.
+- `CreateAiConfig` / `UpdateAiConfig` carry the slot (update side tri-state:
+  omitted keeps, `Some(None)` clears, `Some(Some(..))` replaces).
+  `AiConfigEvent::{Created,Updated}` carry it with `#[serde(default)]`, so a
+  pre-#1013 event replays as "no vision slot".
+- `AiConfigError` grew five variants, each mapped to its own registered
+  problem code: `ai-config.vision-incomplete`, `ai-config.vision-model-empty`,
+  `ai-config.vision-vault-key-empty`, `ai-config.vision-vault-key-mismatch`
+  (same-key reuse across providers) and `ai-config.vision-provider-unsupported`
+  (the ADR-041 `D2` egress gate).
+- `validate_vision_config` refuses a non-compliant vision provider at **save**
+  time (`vision_egress_compliant(vision_egress_policy_for_config(..))`), so the
+  refusal arrives before the first paid page call instead of on it. On update
+  the slot is re-validated only when it CHANGED (or the extraction
+  provider/key it references for same-key reuse changed), mirroring the
+  catalogue-rotation safety of `reasoning_effort`/`decision`.
+- The vision attestation is bound to the vision CREDENTIAL: an update that
+  replaces `vision_vault_key_id` (or the vision provider) resolves an omitted
+  `vision_zdr_attested` to `false` — the same #968 rule the extraction
+  attestation already follows.
+
 ## [0.80.0] - Unreleased
 ### Changed (issue #1007)
 

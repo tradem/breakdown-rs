@@ -25,8 +25,8 @@ use breakdown_core::ai::{
     ShootingDayPlan, ShootingSchedule, SourceFormat, StoredChunk, Telemetry, TelemetryApplyState,
     UnappliedOutfit, UnappliedOutfitReason, Uncertainty, UncertaintyAcknowledgement,
     UncertaintyKind, UsageAccumulator, category_conflict_uncertainties, character_mapping_ref,
-    draft_row_ref, ensure_merge_applyable, extract_scenes_from_structured, mapping_kind,
-    max_rendered_total_bytes_from_env, merge_schedule_to_scenes, neighbor_brackets,
+    draft_row_ref, ensure_merge_applyable, extract_scenes_with_zones, is_scene_heading,
+    mapping_kind, max_rendered_total_bytes_from_env, merge_schedule_to_scenes, neighbor_brackets,
     normalize_kerning, parse_script_day, plan_scene_apply, render_document_context,
     render_schedule_carry_over_context, render_schedule_page_spatial_hint,
     resolve_character_category, sanitize_meta_summary, scene_beat_lanes, stable_draft_ref,
@@ -294,6 +294,14 @@ pub struct ScriptImportWorker<Q, C, E = LegacyPdfToTextAdapter> {
     /// pre-#871 path — every attempt starts at chunk 0 — which is also what the
     /// worker test harnesses use.
     pub chunks: Option<Arc<dyn AiImportChunkStore>>,
+    /// The page-image pair, used ONLY by the bounded structural-zoning pass
+    /// (issue #1013). `None` means the deterministic Pass 0 is the only
+    /// producer of zones — the pre-#1013 behaviour.
+    ///
+    /// The same slot serves both document kinds: a schedule sends its pages
+    /// through it, a script asks it to LABEL pages when the deterministic pass
+    /// recognised no script body at all.
+    pub vision: Option<ScheduleVision>,
 }
 
 /// Why a claimed job has — or has not — a Decision Model scoring pass
@@ -386,6 +394,51 @@ pub struct DecisionPass {
     pub client: Arc<dyn DecisionClient>,
     pub provider: breakdown_core::ai::LlmProvider,
     pub model: String,
+}
+
+/// The resolved PAGE-IMAGE pair of one schedule job (issue #1013).
+///
+/// Held as `Arc<dyn LlmClient>` rather than a second generic parameter on
+/// [`ScheduleImportWorker`]: the vision provider can have a different concrete
+/// transport than the text one (`OllamaChatClient` for a local `ollama` vision
+/// model, the OpenAI-compatible client for a hosted one), and a network-bound
+/// dynamic dispatch does not justify threading a second type parameter through
+/// every construction site and test harness. The flat-text path keeps using the
+/// worker's own `client`.
+#[derive(Clone)]
+pub struct ScheduleVision {
+    /// The transport that carries page images (its credential is already
+    /// resolved into it).
+    pub client: Arc<dyn LlmClient>,
+    pub provider: breakdown_core::ai::LlmProvider,
+    pub model: String,
+    /// The attestation of the VISION provider ACCOUNT — a different account
+    /// than the extraction one as soon as the providers differ (issue #968).
+    pub zdr_attested: bool,
+}
+
+/// Whether ONE schedule job streams PAGE IMAGES through the multimodal vision
+/// seam (issues #960/#1013).
+///
+/// **This is the single source of truth for the question, on purpose.** Two
+/// places must agree on it: [`ScheduleImportWorker::process`], which decides
+/// which transport carries the pages, and the worker loop, which decides
+/// whether a page transport has to be RESOLVED at all before the worker is
+/// built. Two copies of the condition would drift, and the drift is not benign
+/// in either direction: a job that streams but resolved no client would send its
+/// pages to the assistant pair, and a job that does NOT stream but resolves one
+/// fails before `process` on a credential it never uses (issue #1013 review).
+///
+/// A page image is only sent for a PDF that goes through the spatial parser:
+/// native CSV is parsed in-process, plain text is one flat request, and the
+/// legacy `pdftotext` rollback target (`AI_DOCUMENT_PARSER=legacy`, #960) keeps
+/// the pre-#960 single flat-text call.
+pub(crate) fn streams_page_images(
+    source_format: breakdown_core::ai::SourceFormat,
+    parser_fingerprint: &str,
+) -> bool {
+    source_format == breakdown_core::ai::SourceFormat::Pdf
+        && parser_fingerprint != super::LEGACY_PARSER_FINGERPRINT
 }
 
 impl<Q, C, E> ScriptImportWorker<Q, C, E>
@@ -595,6 +648,12 @@ where
                 "script worker received a non-script job",
             ));
         }
+        // Issue #1013 (CodeRabbit review, PR #1018): the fetch heartbeat is
+        // stopped before `process` is entered, and the chunk loop's own
+        // heartbeat only starts in `process_segmented_with_cast` — so the PDF
+        // extraction AND the paid VLM zoning pass would run unowned. Cover them
+        // here: a job reclaimed mid-zoning must not keep buying page calls.
+        let heartbeat = self.start_heartbeat(job.id, worker_id);
         // ADR-041 D1/D3 (issues #958/#959): the port returns the structured IR
         // and Pass 0 classifies its pages BEFORE a single chunk is cut. Only
         // `ScriptBody` prose becomes a chunk, so the cast list, the
@@ -605,9 +664,226 @@ where
             .extractor
             .extract(pdf_bytes, breakdown_core::ai::ExtractionOptions::default())
             .await?;
-        let segmented = extract_scenes_from_structured(&document);
+        let segmented = self
+            .segment_with_optional_zones(job, worker_id, pdf_bytes, &document, heartbeat.as_ref())
+            .await?;
+        // The chunk loop renews the same claim from its own heartbeat; two
+        // heartbeats must not renew one claim concurrently.
+        if let Some(heartbeat) = heartbeat {
+            heartbeat.stop();
+        }
         self.process_segmented_with_cast(job, worker_id, &segmented, existing_season_cast)
             .await
+    }
+
+    /// Segment a document, running the bounded VLM structural-zoning pass ONLY
+    /// when the deterministic Pass 0 recognised no script body (issue #1013).
+    ///
+    /// **Fail-open, never fail-closed.** A provider denial (egress gate), a
+    /// timeout, a malformed answer, an exhausted budget or an adapter that
+    /// cannot render pages all end in the same place: one `warn`, today's
+    /// widened segmentation, and the `zone_detection` diagnostic the preview
+    /// renders. A screenplay must never fail to import because the structural
+    /// helper was unavailable.
+    ///
+    /// The pass is skipped entirely for the `legacy-pdftotext` adapter: it
+    /// refuses `render_page` by name, so attempting it would only produce a
+    /// noisy error per page.
+    ///
+    /// Fail-open has exactly ONE exception: a lost claim. Another worker owns
+    /// the job then, so the `Conflict` of [`ensure_claim_holds`] propagates
+    /// instead of being absorbed by the widened fallback (CodeRabbit review, PR
+    /// #1018).
+    async fn segment_with_optional_zones(
+        &self,
+        job: &AiImportJob,
+        worker_id: &str,
+        pdf_bytes: &[u8],
+        document: &breakdown_core::ai::StructuredDocument,
+        heartbeat: Option<&super::heartbeat::LeaseHeartbeat>,
+    ) -> Result<SegmentedScript, DomainError> {
+        let mut zones = breakdown_core::ai::classify_document_zones(document, is_scene_heading);
+        let recognised = zones.has_script_body();
+        if recognised {
+            return Ok(extract_scenes_with_zones(document, &zones));
+        }
+        // The deterministic pass found no script page: this is the seam the VLM
+        // structural pass was designed for.
+        match self
+            .detect_zones_with_vlm(job, worker_id, pdf_bytes, document, heartbeat)
+            .await
+        {
+            Ok(answer) => match answer.validate(document) {
+                Ok(vlm_zones) => {
+                    let mut segmented = extract_scenes_with_zones(document, &vlm_zones);
+                    segmented
+                        .plan
+                        .set_source(breakdown_core::ai::PlanSource::Vlm);
+                    tracing::info!(
+                        worker_id,
+                        job_id = %job.id.as_uuid(),
+                        pages = vlm_zones.pages().len(),
+                        chunks = segmented.chunks.len(),
+                        "ai-import: VLM structural zoning re-zoned an unrecognised template (issue #1013)"
+                    );
+                    return Ok(segmented);
+                }
+                Err(error) => {
+                    // A rejected answer is a BOUNDED validation failure, not a
+                    // retry storm: log once and keep today's widening.
+                    tracing::warn!(
+                        worker_id,
+                        job_id = %job.id.as_uuid(),
+                        reason = %error,
+                        "ai-import: VLM zone answer rejected; falling back to the widened deterministic segmentation (issue #1013)"
+                    );
+                }
+            },
+            // A lost claim is NOT a fail-open condition (CodeRabbit review, PR
+            // #1018): the new owner is already redoing the work, so falling
+            // back would let this worker keep going with no right to the result.
+            Err(error) if matches!(error, DomainError::Conflict { .. }) => return Err(error),
+            Err(error) => {
+                tracing::warn!(
+                    worker_id,
+                    job_id = %job.id.as_uuid(),
+                    %error,
+                    "ai-import: VLM structural zoning unavailable; falling back to the widened deterministic segmentation (issue #1013)"
+                );
+            }
+        }
+        zones.widen_to_script_body();
+        Ok(extract_scenes_with_zones(document, &zones))
+    }
+
+    /// One bounded VLM page-label loop (issue #1013).
+    ///
+    /// Renders, sends and drops ONE page at a time — the same ownership rule the
+    /// schedule path follows, so retained image memory is one page and the
+    /// document-wide byte ceiling still applies. Bounded twice: by page count
+    /// (`AI_IMPORT_MAX_ZONING_PAGES`) and by rendered bytes.
+    ///
+    /// Two further rules come from the schedule page loop, both from the
+    /// CodeRabbit review of PR #1018: the claim is re-checked before every paid
+    /// request (a reclaimed job must not keep buying pages), and every paid
+    /// request goes on the job row's billed-call ledger **before** the loop
+    /// continues — attributed to the VISION pair, because that is who billed it.
+    async fn detect_zones_with_vlm(
+        &self,
+        job: &AiImportJob,
+        worker_id: &str,
+        pdf_bytes: &[u8],
+        document: &breakdown_core::ai::StructuredDocument,
+        heartbeat: Option<&super::heartbeat::LeaseHeartbeat>,
+    ) -> Result<breakdown_core::ai::ZoneLabelAnswer, DomainError> {
+        let Some(vision) = self.vision.as_ref() else {
+            return Err(DomainError::validation(
+                "no vision slot configured for the structural-zoning pass",
+            ));
+        };
+        if self.extractor.parser_fingerprint() == super::LEGACY_PARSER_FINGERPRINT {
+            return Err(DomainError::validation(
+                "the legacy-pdftotext adapter cannot render pages, so the VLM zoning pass is unavailable",
+            ));
+        }
+        let page_count = document.page_count();
+        let max_pages = max_zoning_pages_from_env();
+        if page_count > max_pages {
+            return Err(DomainError::validation(format!(
+                "document has {page_count} pages, more than AI_IMPORT_MAX_ZONING_PAGES ({max_pages}); \
+                 the VLM zoning pass is skipped"
+            )));
+        }
+        let max_rendered_total = max_rendered_total_bytes_from_env();
+        let mut rendered_total = 0_usize;
+        let mut answer = breakdown_core::ai::ZoneLabelAnswer::default();
+        for page in &document.pages {
+            let rendered = self
+                .extractor
+                .render_page(
+                    pdf_bytes,
+                    page.page_number,
+                    RenderOptions::new(
+                        breakdown_core::ai::DEFAULT_TARGET_DPI,
+                        DEFAULT_MAX_RENDER_BYTES,
+                    ),
+                )
+                .await?;
+            rendered_total = rendered_total.saturating_add(rendered.png_bytes.len());
+            if rendered_total > max_rendered_total {
+                return Err(DomainError::validation(format!(
+                    "rendered zoning pages exceed the document-wide byte ceiling \
+                     ({rendered_total} > {max_rendered_total})"
+                )));
+            }
+            // `render_page` awaited, so another worker may own the job by now —
+            // stop BEFORE the paid request instead of buying a page for a job
+            // this worker no longer holds (same rule as the schedule path).
+            ensure_claim_holds(heartbeat, job.id, worker_id)?;
+            let hint = render_schedule_page_spatial_hint(page);
+            let request = breakdown_core::ai::LlmVisionRequest {
+                provider: vision.provider,
+                model: vision.model.clone(),
+                prompt: ZONING_PROMPT.to_owned(),
+                user_context: format!(
+                    "Document: {} pages. Label page {} of {}.",
+                    page_count, page.page_number, page_count
+                ),
+                page: breakdown_core::ai::LlmVisionPageInput {
+                    page_number: page.page_number,
+                    png_bytes: rendered.png_bytes,
+                    spatial_text_hint: hint,
+                },
+                max_tokens: self.bounds.max_tokens_per_req,
+                response_schema: None,
+                // The assistant model's effort choice does not describe this
+                // model (issue #1013 §5.1): defer to the provider default.
+                reasoning_effort: None,
+                zdr_attested: vision.zdr_attested,
+            };
+            let outcome = match vision.client.chat_vision_zone_labels(&request).await {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    // A rejected answer may still have been billed (the adapter
+                    // attaches the usage of a decoded-but-invalid response), so
+                    // persist what it carries before the fail-open fallback.
+                    if let Some(calls) = error.billed_usage() {
+                        append_zoning_usage(
+                            self.queue.as_ref(),
+                            job,
+                            worker_id,
+                            vision.provider,
+                            &vision.model,
+                            calls,
+                        )
+                        .await;
+                    }
+                    return Err(error);
+                }
+            };
+            // The ledger append comes BEFORE the loop continues: a later page's
+            // failure, or a rejected answer, must not discard the paid requests
+            // of the pages before it.
+            append_zoning_usage(
+                self.queue.as_ref(),
+                job,
+                worker_id,
+                vision.provider,
+                &vision.model,
+                outcome.calls(),
+            )
+            .await;
+            answer.pages.extend(outcome.output.pages);
+            // `rendered` is dropped here: the next page renders into a fresh
+            // allocation, so no PNG is retained (same rule as the page loop).
+        }
+        tracing::debug!(
+            worker_id,
+            job_id = %job.id.as_uuid(),
+            pages = answer.pages.len(),
+            "ai-import: VLM zone labels collected"
+        );
+        Ok(answer)
     }
 
     /// Process already extracted **flat text**. This seam keeps PDF subprocess
@@ -1514,13 +1790,11 @@ where
                     cost: Some(
                         compute_cost_snapshot(
                             self.pricing.as_deref(),
-                            self.provider,
-                            &self.model,
                             // Issue #970 round 14: the prior requests keep the
                             // pair that billed them; this attempt's own
                             // requests are priced with this worker's pair.
                             &prior_calls,
-                            &attempt_calls,
+                            &attributed(self.provider, &self.model, &attempt_calls),
                             // Both components, each with its own rate card
                             // (issue #768).
                             decision_cost_input(self.decision.as_ref(), decision_usage),
@@ -1645,10 +1919,12 @@ async fn find_pricing_row(
 /// #794).
 async fn compute_cost_snapshot(
     pricing: Option<&dyn AiModelPricingRepository>,
-    provider: breakdown_core::ai::LlmProvider,
-    model: &str,
     prior: &[BilledCall],
-    attempt_calls: &[LlmCallUsage],
+    // This attempt's paid requests, ALREADY attributed to the pair that billed
+    // them. Attributed rather than assumed since issue #1013: one schedule
+    // attempt can span two pairs (page images on the vision pair, flat text on
+    // the assistant pair), and each group must be priced with its OWN rate card.
+    attempt_calls: &[BilledCall],
     decision: Option<DecisionUsage>,
 ) -> CostBreakdown {
     let decision_component = match decision {
@@ -1669,7 +1945,7 @@ async fn compute_cost_snapshot(
     // several; every group is priced with its OWN rate card and keeps its own
     // per-request energy caps.
     let mut groups: Vec<(LlmProvider, String, Vec<LlmCallUsage>)> = Vec::new();
-    for call in prior {
+    for call in prior.iter().chain(attempt_calls.iter()) {
         match groups
             .iter_mut()
             .find(|(grouped_provider, grouped_model, _)| {
@@ -1679,19 +1955,6 @@ async fn compute_cost_snapshot(
             None => groups.push((call.provider, call.model.clone(), vec![call.usage])),
         }
     }
-    // This attempt's own requests belong to this worker's pair. An empty set adds
-    // no group, so a fully resumed re-drive prices exactly the prior ledger.
-    if !attempt_calls.is_empty() {
-        match groups
-            .iter_mut()
-            .find(|(grouped_provider, grouped_model, _)| {
-                *grouped_provider == provider && grouped_model == model
-            }) {
-            Some((_, _, calls)) => calls.extend_from_slice(attempt_calls),
-            None => groups.push((provider, model.to_owned(), attempt_calls.to_vec())),
-        }
-    }
-
     // Resolve each group's pricing row (one lookup per pair, as before).
     let mut rows: Vec<Option<breakdown_core::ai::ModelPricing>> = Vec::with_capacity(groups.len());
     for (group_provider, group_model, _) in &groups {
@@ -1732,6 +1995,48 @@ fn source_text_len(chunk: &breakdown_core::ai::SceneChunk) -> usize {
         .len()
         .saturating_add(1)
         .saturating_add(chunk.text.len())
+}
+
+/// Append one zoning page's paid requests to the job row's billed-call ledger,
+/// attributed to the pair that billed them (issue #1013, CodeRabbit review PR
+/// #1018).
+///
+/// Deliberately NOT [`record_attempt_usage`]: that helper drops all-zero entries,
+/// which is right where it was introduced (a breaker hold's orphaned usage), but
+/// wrong here — a successful zone answer whose provider reported no usage
+/// metadata is still a **billed call**, and the schedule-page path keeps it too.
+/// Dropping it would turn a call priced at zero into an absent call, and the cost
+/// snapshot relies on that distinction (`calls == 0` means "spent nothing").
+///
+/// The zoning pass is fail-open, so a ledger write must never fail the import: a
+/// write that still fails after the bounded retry is the honest last resort
+/// (`warn`), exactly like [`record_attempt_usage`].
+async fn append_zoning_usage<Q: AiImportQueue + ?Sized>(
+    queue: &Q,
+    job: &AiImportJob,
+    worker_id: &str,
+    provider: LlmProvider,
+    model: &str,
+    calls: &[LlmCallUsage],
+) {
+    if calls.is_empty() {
+        return;
+    }
+    if let Err(error) = append_billed_calls_with_retry(
+        queue,
+        job.id,
+        worker_id,
+        &attributed(provider, model, calls),
+    )
+    .await
+    {
+        tracing::warn!(
+            worker_id,
+            job_id = %job.id.as_uuid(),
+            %error,
+            "ai-import: a zoning page's billed usage could not be persisted (issue #1013)"
+        );
+    }
 }
 
 /// Refuse further billable work when the heartbeat observed a lost claim
@@ -1793,6 +2098,9 @@ pub struct ScheduleImportWorker<Q, C, E = LegacyPdfToTextAdapter> {
     /// See [`ScriptImportWorker::decision`] (issue #767 for the resolution
     /// enum).
     pub decision: Option<DecisionResolution>,
+    /// The PAGE-IMAGE pair (issue #1013). `None` sends pages to the assistant
+    /// pair — the behaviour of every configuration that predates the slot.
+    pub vision: Option<ScheduleVision>,
 }
 
 impl<Q, C, E> ScheduleImportWorker<Q, C, E>
@@ -1945,24 +2253,46 @@ where
         // Issue #970 round 14: this attempt's own requests, priced with this
         // worker's pair at completion (the prior entries keep theirs).
         let mut attempt_calls: Vec<LlmCallUsage> = Vec::new();
+        // Issue #1013: the page requests of this attempt, attributed to the vision
+        // pair (or the assistant pair when no vision slot is configured). Kept
+        // separate from `attempt_calls` so each pair is priced with its own row.
+        let mut page_billed_calls: Vec<BilledCall> = Vec::new();
         let mut decision_usage = UsageAccumulator::default();
         // Rows the schedule scoring request left unscored and whether that
         // request failed (issue #767); both stay empty on the native CSV path,
         // which never scores at all.
         let mut decision_scoring = super::decision_scoring::ScoringReport::default();
+        // Issue #960: a spatial PDF schedule streams PAGE BY PAGE through the
+        // multimodal vision seam with carry-over day state; the legacy-pdftotext
+        // rollback target (`AI_DOCUMENT_PARSER=legacy`) keeps the pre-#960
+        // single flat-text request. The condition lives in
+        // [`streams_page_images`] because the worker loop must ask the SAME
+        // question before it resolves a page transport (issue #1013 review).
+        let page_streaming =
+            streams_page_images(job.source_format, self.extractor.parser_fingerprint());
+        // Issue #1013: the extraction requests of THIS attempt are billed to the
+        // pair that actually serves them — the vision pair when pages stream and
+        // one is configured, otherwise the assistant pair. The breaker consult
+        // below is therefore bound to that same pair: a text outage must not
+        // hold a page-image job (and vice versa), which is the isolation
+        // acceptance criterion of the vision slot.
+        let (extraction_provider, extraction_model) = match (&self.vision, page_streaming) {
+            (Some(vision), true) => (vision.provider, vision.model.as_str()),
+            _ => (self.provider, self.model.as_str()),
+        };
         // Issue #871: the breaker consult for this attempt, bound to the pair the
         // attempt resolved. A schedule job is ONE extraction unit, so this is its
         // only boundary.
         let gate = ProviderGate {
             queue: self.queue.as_ref(),
-            provider: self.provider,
-            model: &self.model,
+            provider: extraction_provider,
+            model: extraction_model,
             threshold: self.bounds.breaker_failure_threshold,
             enabled: self.bounds.breaker_enabled,
             trial: trial_pending(
                 self.queue.as_ref(),
-                self.provider,
-                &self.model,
+                extraction_provider,
+                extraction_model,
                 job.id,
                 self.bounds.breaker_enabled,
             )
@@ -1984,13 +2314,7 @@ where
                 .await?;
                 return Ok(String::new());
             }
-            // Issue #960: a spatial PDF schedule streams PAGE BY PAGE through
-            // the multimodal vision seam with carry-over day state; the
-            // legacy-pdftotext rollback target (`AI_DOCUMENT_PARSER=legacy`)
-            // keeps the pre-#960 single flat-text request.
-            if job.source_format == SourceFormat::Pdf
-                && self.extractor.parser_fingerprint() != super::LEGACY_PARSER_FINGERPRINT
-            {
+            if page_streaming {
                 let (parsed, page_calls) = match self
                     .extract_pdf_pages(
                         job,
@@ -2012,8 +2336,9 @@ where
                             self.queue.as_ref(),
                             job.id,
                             worker_id,
-                            self.provider,
-                            &self.model,
+                            // Issue #1013: the pages billed before the hold belong to the PAGE pair.
+                            extraction_provider,
+                            extraction_model,
                             failure.usage.take(),
                         )
                         .await;
@@ -2038,8 +2363,9 @@ where
                             self.queue.as_ref(),
                             job.id,
                             worker_id,
-                            self.provider,
-                            &self.model,
+                            // Issue #1013: the page ledger is the vision pair's.
+                            extraction_provider,
+                            extraction_model,
                             failure.usage.take(),
                         )
                         .await;
@@ -2051,7 +2377,16 @@ where
                 // append per page) and in this attempt's own ledger (the page
                 // loop fills it); this accumulator covers them so the
                 // completion-time telemetry is complete.
-                attempt_calls.extend_from_slice(&page_calls);
+                //
+                // Issue #1013: the page ledger is kept SEPARATE from the flat
+                // ledger, because the two are priced against different pairs —
+                // folding them together would price the vision model's requests
+                // with the assistant model's rate card.
+                page_billed_calls.extend(attributed(
+                    extraction_provider,
+                    extraction_model,
+                    &page_calls,
+                ));
                 extraction_usage.record_all(&page_calls);
                 parsed
             } else {
@@ -2191,6 +2526,12 @@ where
         if let Some(heartbeat) = heartbeat {
             heartbeat.stop();
         }
+        // Issue #1013: the two ledgers are merged ONLY for pricing, each keeping
+        // the pair that billed it. The flat path contributes the assistant
+        // pair's requests, the page path the vision pair's (which is the
+        // assistant pair again when no vision slot is configured).
+        let mut attempt_billed_calls = attributed(self.provider, &self.model, &attempt_calls);
+        attempt_billed_calls.extend(page_billed_calls);
         self.queue
             .record_worker_telemetry(
                 job.id,
@@ -2224,11 +2565,11 @@ where
                     } else {
                         compute_cost_snapshot(
                             self.pricing.as_deref(),
-                            self.provider,
-                            &self.model,
                             // Issue #970 round 14: see the script worker.
                             &prior_calls,
-                            &attempt_calls,
+                            // Issue #1013: the page requests carry the vision
+                            // pair, the flat requests the assistant pair.
+                            &attempt_billed_calls,
                             decision_cost_input(self.decision.as_ref(), decision_usage),
                         )
                         .await
@@ -2293,6 +2634,24 @@ where
         // round 13): one page attempt may re-request its answer, and the #794
         // energy cap applies to each request.
         let mut page_calls: Vec<LlmCallUsage> = Vec::new();
+        // Issue #1013: which transport and which ACCOUNT carry the pages. The
+        // vision slot is OPTIONAL — without it the assistant pair serves the
+        // pages, which is the pre-#1013 behaviour and stays byte-identical.
+        let page_transport: &dyn LlmClient = match &self.vision {
+            Some(vision) => vision.client.as_ref(),
+            None => self.client.as_ref(),
+        };
+        let page_zdr_attested = match &self.vision {
+            Some(vision) => vision.zdr_attested,
+            None => self.zdr_attested,
+        };
+        // The config's `reasoning_effort` was validated against the ASSISTANT
+        // pair; a different vision model may not accept it, so a page call on a
+        // distinct pair defers to that provider's own default.
+        let page_reasoning_effort = match &self.vision {
+            Some(_) => breakdown_core::ai::ReasoningEffortChoice::Auto,
+            None => self.reasoning_effort,
+        };
         // Issue #942 W1 follow-up, mirrored from the script chunk loop
         // (CodeRabbit review, PR #967 round 8): trial ownership is a fact
         // about the NEXT paid call. A successful page 1 closes the breaker and
@@ -2307,10 +2666,12 @@ where
         for (index, page) in document.pages.iter().enumerate() {
             let page_number = page.page_number;
             if gate.trial {
+                // Issue #1013: the trial token belongs to the PAGE pair, not to
+                // the assistant pair the config's `model` names.
                 let trial = trial_pending(
                     self.queue.as_ref(),
-                    self.provider,
-                    &self.model,
+                    gate.provider,
+                    gate.model,
                     job.id,
                     self.bounds.breaker_enabled,
                 )
@@ -2357,8 +2718,11 @@ where
                 user_context.push_str("\n</spatial-text-hint>");
             }
             let vision_request = LlmVisionRequest {
-                provider: self.provider,
-                model: self.model.clone(),
+                // Issue #1013: the PAGE pair, never the assistant pair. A
+                // text-only assistant model must not receive an image content
+                // part, which is exactly the defect this slot fixes.
+                provider: gate.provider,
+                model: gate.model.to_owned(),
                 prompt: self.prompt.clone(),
                 user_context,
                 page: LlmVisionPageInput {
@@ -2369,17 +2733,18 @@ where
                 max_tokens: self.bounds.max_tokens_per_req,
                 response_schema: None,
                 reasoning_effort: resolved_reasoning_effort(
-                    self.provider,
-                    &self.model,
-                    self.reasoning_effort,
+                    gate.provider,
+                    gate.model,
+                    page_reasoning_effort,
                 )
                 .map(|effort| effort.as_str().to_owned()),
-                // Issue #968: the config's ZDR attestation travels with the
-                // request so the pre-egress gate resolves the effective policy.
-                zdr_attested: self.zdr_attested,
+                // Issue #968: the attestation of the account that will RECEIVE
+                // the image travels with the request. Issue #1013: that can be a
+                // different account than the extraction one.
+                zdr_attested: page_zdr_attested,
             };
             let (extraction, call_calls) = match retry_schedule_page(
-                self.client.as_ref(),
+                page_transport,
                 vision_request,
                 self.bounds.max_attempt_retries as usize,
                 &gate,
@@ -2401,7 +2766,9 @@ where
                 self.queue.as_ref(),
                 job.id,
                 worker_id,
-                &attributed(self.provider, &self.model, &call_calls),
+                // Issue #1013: the page's requests belong to the pair that
+                // billed them, so the ledger prices them with the right row.
+                &attributed(gate.provider, gate.model, &call_calls),
             )
             .await
             .map_err(CallFailure::from)?;
@@ -2435,6 +2802,30 @@ where
     // load, which routes through `fail_payload_load` so an absent payload is
     // distinguished from unreachable storage (issue #181). `process` surfaces
     // its own errors to the caller.
+}
+
+/// Prompt for the bounded VLM structural-zoning pass (issue #1013, ADR-041
+/// `D3`): labels and anchors ONLY — the model must never transcribe the page,
+/// because a re-typed sentence would invalidate every `source_quote`
+/// `verify_draft_outfits` checks.
+const ZONING_PROMPT: &str = "You label the STRUCTURE of one screenplay page. \
+Answer with JSON only: {\"pages\":[{\"page_number\":<n>,\"zone\":\"title_page|cast_list|scene_index|front_matter|script_body\",\"confidence\":\"high|medium|low\",\"anchors\":[\"P<NN>.B<NN>\"]}]}. \
+`zone` classifies the page: a cover/metadata page is title_page, a cast directory is cast_list, \
+a scene manifest (\"SCRIPT REPORT\"/\"DREHPLAN\") is scene_index, narrative front matter \
+(\"SYNOPSIS\", character bios) is front_matter, and the actual screenplay text is script_body. \
+`anchors` lists the blocks where a new scene starts, using the block ids of the supplied spatial hint. \
+NEVER transcribe, paraphrase or summarise the page text: zone names, confidence and anchors only.";
+
+/// How many pages the VLM zoning pass may render, from
+/// `AI_IMPORT_MAX_ZONING_PAGES` (issue #1013 open question O3: bounded by page
+/// COUNT as well as by rendered bytes). Absent or unparsable → the default; a
+/// `0` disables the pass, which is the honest way to say "never spend money on
+/// the structural helper".
+fn max_zoning_pages_from_env() -> usize {
+    std::env::var("AI_IMPORT_MAX_ZONING_PAGES")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(12)
 }
 
 /// Deterministic merge operation. A zero-scene input is explicitly blocked so

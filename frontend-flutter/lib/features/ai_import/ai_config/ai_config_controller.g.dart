@@ -689,6 +689,124 @@ final class AiImageProviderModelsFamily extends $Family
   String toString() => r'aiImageProviderModelsProvider';
 }
 
+/// The selected VISION provider's curated page-image model set (issue #1014):
+/// `GET /v1/ai-import/providers/{key}/vision-models` — a distinct route and
+/// catalog from [aiProviderModels], [aiDecisionProviderModels] and
+/// [aiImageProviderModels]. A provider whose vision catalogue this workspace
+/// cannot verify serves an EMPTY 200 list, so the picker collapses to
+/// "— keine —" instead of offering the assistant (text) list — the #732 bug
+/// class this route exists to prevent.
+
+@ProviderFor(aiVisionProviderModels)
+final aiVisionProviderModelsProvider = AiVisionProviderModelsFamily._();
+
+/// The selected VISION provider's curated page-image model set (issue #1014):
+/// `GET /v1/ai-import/providers/{key}/vision-models` — a distinct route and
+/// catalog from [aiProviderModels], [aiDecisionProviderModels] and
+/// [aiImageProviderModels]. A provider whose vision catalogue this workspace
+/// cannot verify serves an EMPTY 200 list, so the picker collapses to
+/// "— keine —" instead of offering the assistant (text) list — the #732 bug
+/// class this route exists to prevent.
+
+final class AiVisionProviderModelsProvider
+    extends
+        $FunctionalProvider<
+          AsyncValue<Result<List<ModelInfo>>>,
+          Result<List<ModelInfo>>,
+          FutureOr<Result<List<ModelInfo>>>
+        >
+    with
+        $FutureModifier<Result<List<ModelInfo>>>,
+        $FutureProvider<Result<List<ModelInfo>>> {
+  /// The selected VISION provider's curated page-image model set (issue #1014):
+  /// `GET /v1/ai-import/providers/{key}/vision-models` — a distinct route and
+  /// catalog from [aiProviderModels], [aiDecisionProviderModels] and
+  /// [aiImageProviderModels]. A provider whose vision catalogue this workspace
+  /// cannot verify serves an EMPTY 200 list, so the picker collapses to
+  /// "— keine —" instead of offering the assistant (text) list — the #732 bug
+  /// class this route exists to prevent.
+  AiVisionProviderModelsProvider._({
+    required AiVisionProviderModelsFamily super.from,
+    required String super.argument,
+  }) : super(
+         retry: null,
+         name: r'aiVisionProviderModelsProvider',
+         isAutoDispose: true,
+         dependencies: null,
+         $allTransitiveDependencies: null,
+       );
+
+  @override
+  String debugGetCreateSourceHash() => _$aiVisionProviderModelsHash();
+
+  @override
+  String toString() {
+    return r'aiVisionProviderModelsProvider'
+        ''
+        '($argument)';
+  }
+
+  @$internal
+  @override
+  $FutureProviderElement<Result<List<ModelInfo>>> $createElement(
+    $ProviderPointer pointer,
+  ) => $FutureProviderElement(pointer);
+
+  @override
+  FutureOr<Result<List<ModelInfo>>> create(Ref ref) {
+    final argument = this.argument as String;
+    return aiVisionProviderModels(ref, argument);
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return other is AiVisionProviderModelsProvider &&
+        other.argument == argument;
+  }
+
+  @override
+  int get hashCode {
+    return argument.hashCode;
+  }
+}
+
+String _$aiVisionProviderModelsHash() =>
+    r'69ef2c76c89dc71a7ed9995dcccac1744782beb7';
+
+/// The selected VISION provider's curated page-image model set (issue #1014):
+/// `GET /v1/ai-import/providers/{key}/vision-models` — a distinct route and
+/// catalog from [aiProviderModels], [aiDecisionProviderModels] and
+/// [aiImageProviderModels]. A provider whose vision catalogue this workspace
+/// cannot verify serves an EMPTY 200 list, so the picker collapses to
+/// "— keine —" instead of offering the assistant (text) list — the #732 bug
+/// class this route exists to prevent.
+
+final class AiVisionProviderModelsFamily extends $Family
+    with $FunctionalFamilyOverride<FutureOr<Result<List<ModelInfo>>>, String> {
+  AiVisionProviderModelsFamily._()
+    : super(
+        retry: null,
+        name: r'aiVisionProviderModelsProvider',
+        dependencies: null,
+        $allTransitiveDependencies: null,
+        isAutoDispose: true,
+      );
+
+  /// The selected VISION provider's curated page-image model set (issue #1014):
+  /// `GET /v1/ai-import/providers/{key}/vision-models` — a distinct route and
+  /// catalog from [aiProviderModels], [aiDecisionProviderModels] and
+  /// [aiImageProviderModels]. A provider whose vision catalogue this workspace
+  /// cannot verify serves an EMPTY 200 list, so the picker collapses to
+  /// "— keine —" instead of offering the assistant (text) list — the #732 bug
+  /// class this route exists to prevent.
+
+  AiVisionProviderModelsProvider call(String key) =>
+      AiVisionProviderModelsProvider._(argument: key, from: this);
+
+  @override
+  String toString() => r'aiVisionProviderModelsProvider';
+}
+
 /// `GET /v1/ai-import/defaults` (issue #471): the deployment's single-source
 /// prompt defaults (script/schedule). Feeds the first-run prompt prefill; a
 /// failure degrades to empty editable fields — never a blocking error state.
@@ -780,7 +898,7 @@ final class AiConfigDraftsProvider
   }
 }
 
-String _$aiConfigDraftsHash() => r'2de5020924de155c0b439f50bb8cd92f67b8e44e';
+String _$aiConfigDraftsHash() => r'59f809d35677ad49ca2d59acc2df22015a303f16';
 
 /// Ephemeral draft store: mutations go through [mutate] so watchers (the
 /// controller's build) rebuild on every draft change.
@@ -811,6 +929,15 @@ abstract class _$AiConfigDrafts extends $Notifier<AiConfigDraftData> {
 /// it. The only client-side gate here is the authenticated session
 /// (session-only); a 403 renders the localized "administrator role
 /// required" narrative — the call itself is denied server-side.
+///
+/// **Instance state: exactly one field, on purpose.** Everything a save or a
+/// recovery needs past a suspension comes from an [AiConfigDispatch] or from the
+/// KEEP-ALIVE form notifier (drafts, recovery state, save token). The single
+/// exception is `_rememberedFallbackRun`, the one-shot guard of the
+/// remembered-id fallback read, and it must stay per-instance: a static (or a
+/// keep-alive) guard makes the SECOND screen that needs the fallback skip it, and
+/// a re-opened screen could never retry a read that failed a moment ago — which
+/// is exactly what a review round of #1014 established.
 
 @ProviderFor(AiConfigController)
 final aiConfigControllerProvider = AiConfigControllerProvider._();
@@ -823,6 +950,15 @@ final aiConfigControllerProvider = AiConfigControllerProvider._();
 /// it. The only client-side gate here is the authenticated session
 /// (session-only); a 403 renders the localized "administrator role
 /// required" narrative — the call itself is denied server-side.
+///
+/// **Instance state: exactly one field, on purpose.** Everything a save or a
+/// recovery needs past a suspension comes from an [AiConfigDispatch] or from the
+/// KEEP-ALIVE form notifier (drafts, recovery state, save token). The single
+/// exception is `_rememberedFallbackRun`, the one-shot guard of the
+/// remembered-id fallback read, and it must stay per-instance: a static (or a
+/// keep-alive) guard makes the SECOND screen that needs the fallback skip it, and
+/// a re-opened screen could never retry a read that failed a moment ago — which
+/// is exactly what a review round of #1014 established.
 final class AiConfigControllerProvider
     extends $NotifierProvider<AiConfigController, AiConfigScreenState> {
   /// The AI-import configuration controller (`flutter-ai-config` task 2.1).
@@ -833,6 +969,15 @@ final class AiConfigControllerProvider
   /// it. The only client-side gate here is the authenticated session
   /// (session-only); a 403 renders the localized "administrator role
   /// required" narrative — the call itself is denied server-side.
+  ///
+  /// **Instance state: exactly one field, on purpose.** Everything a save or a
+  /// recovery needs past a suspension comes from an [AiConfigDispatch] or from the
+  /// KEEP-ALIVE form notifier (drafts, recovery state, save token). The single
+  /// exception is `_rememberedFallbackRun`, the one-shot guard of the
+  /// remembered-id fallback read, and it must stay per-instance: a static (or a
+  /// keep-alive) guard makes the SECOND screen that needs the fallback skip it, and
+  /// a re-opened screen could never retry a read that failed a moment ago — which
+  /// is exactly what a review round of #1014 established.
   AiConfigControllerProvider._()
     : super(
         from: null,
@@ -861,7 +1006,7 @@ final class AiConfigControllerProvider
 }
 
 String _$aiConfigControllerHash() =>
-    r'392533cce97dbd1875735cb5486d86412f61bca9';
+    r'0eb082544b2b5ceb5469ba7b8cc1d4f89c13ef86';
 
 /// The AI-import configuration controller (`flutter-ai-config` task 2.1).
 ///
@@ -871,6 +1016,15 @@ String _$aiConfigControllerHash() =>
 /// it. The only client-side gate here is the authenticated session
 /// (session-only); a 403 renders the localized "administrator role
 /// required" narrative — the call itself is denied server-side.
+///
+/// **Instance state: exactly one field, on purpose.** Everything a save or a
+/// recovery needs past a suspension comes from an [AiConfigDispatch] or from the
+/// KEEP-ALIVE form notifier (drafts, recovery state, save token). The single
+/// exception is `_rememberedFallbackRun`, the one-shot guard of the
+/// remembered-id fallback read, and it must stay per-instance: a static (or a
+/// keep-alive) guard makes the SECOND screen that needs the fallback skip it, and
+/// a re-opened screen could never retry a read that failed a moment ago — which
+/// is exactly what a review round of #1014 established.
 
 abstract class _$AiConfigController extends $Notifier<AiConfigScreenState> {
   AiConfigScreenState build();

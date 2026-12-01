@@ -53,6 +53,17 @@ class AiPreviewScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final preview = ref.watch(aiPreviewProvider(jobId));
+    // The previewed job's DOCUMENT KIND (issue #1014): the warning about page
+    // images keys off the job's own wire fact, never a client-side guess about
+    // what the payload looks like. `null` while loading or when the kind is
+    // unknown to this build — silent, like every other unresolved state.
+    final previewDocumentKind = switch (preview) {
+      AsyncData(:final value) => value.match(
+        (_) => null,
+        (response) => response.documentKind,
+      ),
+      _ => null,
+    };
 
     return Scaffold(
       appBar: BreakdownAppBar(title: l10nOf(context).aiPreviewTitle),
@@ -84,6 +95,18 @@ class AiPreviewScreen extends ConsumerWidget {
           // when a Decision Model is configured, while the discovery is
           // pending, or when the read failed (a failed read is not "unset").
           const AiDecisionModelWarning(),
+          // The page images have no vision model of their own (issue #1014): the
+          // Drehplan import sends them to the ASSISTANT pair, which the screen
+          // never said. Silent for every state that cannot back the claim: a
+          // pending or failed configuration read is not the fact "unset", a
+          // script or merged job sends no page images, and this screen cannot
+          // tell a PDF schedule from a CSV one — the preview payload exposes
+          // `document_kind` only and the job row carries no source field
+          // (issue #1014 review). The disclosure therefore lives on the SUBMIT
+          // path, which holds the picked file and is the moment the wrong model
+          // is still cheap to fix; claiming page images here for a CSV import
+          // would be false.
+          AiVisionModelWarning(documentKind: previewDocumentKind),
           const SizedBox(height: 8),
           switch (preview) {
             AsyncData(:final value) => value.match(

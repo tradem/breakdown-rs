@@ -6,9 +6,11 @@
 
 import 'package:breakdown_api/breakdown_api.dart';
 import 'package:fpdart/fpdart.dart';
+import 'package:meta/meta.dart';
 
 import '../core/problem_error.dart';
 import '../core/result.dart';
+import '../src/network/api_client.dart';
 import 'base_repository.dart';
 
 /// Bounded retry budget for the credential rollback (`DELETE
@@ -41,6 +43,18 @@ const int kMaxRollbackAttempts = 3;
 ///   (`revokeSettings`); bounded retry, orphaned-credential surfacing.
 class AiConfigRepository extends BaseRepository {
   const AiConfigRepository(super.api);
+
+  /// [base]'s transport, PINNED to one account (issue #1014 review, finding
+  /// 10.2): every request of the save — the credential hand-offs, the config
+  /// POST, the reconciliation read and every rollback DELETE — carries the
+  /// token captured at dispatch time instead of whatever the token store holds
+  /// when that request happens to run.
+  factory AiConfigRepository.pinned(
+    AiConfigRepository base,
+    String? accessToken,
+  ) => AiConfigRepository(
+    BreakdownApi(dio: pinnedBearerDio(base.api.dio, accessToken)),
+  );
 
   // --- Discovery ------------------------------------------------------------
 
@@ -83,6 +97,22 @@ class AiConfigRepository extends BaseRepository {
   Future<Result<List<ModelInfo>>> listImageModels(String providerKey) =>
       runList(
         () => api.getHandlersApi().listAiImageModels(provider: providerKey),
+        dtoInvalidCode: 'ai_config.dto_invalid',
+      );
+
+  /// `GET /v1/ai-import/providers/{provider}/vision-models` — the per-provider
+  /// curated VISION (page-image) model catalog (issue #1013, consumed by the
+  /// client since issue #1014).
+  ///
+  /// Deliberately a separate route from [listModels] / [listDecisionModels] /
+  /// [listImageModels]: the page-image catalog is its own server-side set, and
+  /// a provider whose vision catalogue this workspace cannot verify serves an
+  /// EMPTY 200 list — never the text catalogue, which would offer a model that
+  /// cannot see. That is exactly the #732 bug class the client must not
+  /// reintroduce by falling back to the assistant list.
+  Future<Result<List<ModelInfo>>> listVisionModels(String providerKey) =>
+      runList(
+        () => api.getHandlersApi().listAiVisionModels(provider: providerKey),
         dtoInvalidCode: 'ai_config.dto_invalid',
       );
 
@@ -468,3 +498,42 @@ class HandoffFailed extends CredentialHandoffOutcome {
   final ProblemError error;
   final IdVersionResponse? created;
 }
+
+/// The ACCOUNT one dispatch's transport is pinned to (issue #1014 review,
+/// finding 10.2).
+///
+/// Captured ONCE, before the first `await` of a save, together with the backend
+/// and the dispatch tokens: the controller is auto-dispose and its `Ref` dies
+/// with it, so re-reading the session later is either a lie (the operator
+/// signed out and back in) or a throw.
+@immutable
+class AiConfigAccountPin {
+  const AiConfigAccountPin({required this.accountSub, this.accessToken});
+
+  /// The subject the dispatch acts for. It is the SCOPE of the recovery record
+  /// (which account may see the card) and of every request the save makes.
+  final String accountSub;
+
+  /// The bearer token of exactly that account, or `null` in dev-auth mode (the
+  /// backend skips verification for `DEV_AUTH_SUB`, so there is no token to
+  /// hold). `null` means "send no Authorization header", never "send the
+  /// current one".
+  final String? accessToken;
+}
+
+/// Pins an AI-config transport to ONE account (issue #1014 review, finding
+/// 10.2). A seam, not an abstraction: production binds it to
+/// [pinAiConfigTransport], and a test can bind the same dispatch to a fake
+/// per account — which is the only way to prove that a sign-out/sign-in in the
+/// middle of a save does not move its requests to somebody else's account.
+typedef AiConfigTransportPin = AiConfigRepository Function(
+  AiConfigRepository base,
+  AiConfigAccountPin pin,
+);
+
+/// The production pin: the same repository routes over a [Dio] whose bearer is
+/// fixed to the captured token (see `pinnedBearerDio`).
+AiConfigRepository pinAiConfigTransport(
+  AiConfigRepository base,
+  AiConfigAccountPin pin,
+) => AiConfigRepository.pinned(base, pin.accessToken);

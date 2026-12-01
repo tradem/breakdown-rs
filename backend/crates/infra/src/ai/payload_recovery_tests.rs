@@ -261,6 +261,7 @@ fn script_worker(
         bounds: AiImportBounds::default(),
         pricing: None,
         decision: None,
+        vision: None,
     }
 }
 
@@ -285,6 +286,7 @@ fn schedule_worker(
         bounds: AiImportBounds::default(),
         pricing: None,
         decision: None,
+        vision: None,
     }
 }
 
