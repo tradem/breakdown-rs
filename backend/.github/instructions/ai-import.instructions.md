@@ -102,7 +102,8 @@ prose. The VLM pass exists for the one case the deterministic pass cannot answer
   all, so the plan cannot invent one. On such a template the pass can therefore
   spend one page-image call per page (capped by `AI_IMPORT_MAX_ZONING_PAGES`)
   without changing the chunk list. The trigger correction is a design change,
-  recorded in `openspec/changes/1013-ai-import-vision-slot/tasks.md` §5 — a
+  recorded in
+  `openspec/changes/archive/2026-12-01-1013-ai-import-vision-slot/tasks.md` §5 — a
   contract change, not a behaviour change here.
 - **Input.** One rendered page at a time (`extractor.render_page`) plus its
   spatial text hint; the PNG is moved into the request and dropped after the
