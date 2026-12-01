@@ -689,6 +689,124 @@ final class AiImageProviderModelsFamily extends $Family
   String toString() => r'aiImageProviderModelsProvider';
 }
 
+/// The selected VISION provider's curated page-image model set (issue #1014):
+/// `GET /v1/ai-import/providers/{key}/vision-models` — a distinct route and
+/// catalog from [aiProviderModels], [aiDecisionProviderModels] and
+/// [aiImageProviderModels]. A provider whose vision catalogue this workspace
+/// cannot verify serves an EMPTY 200 list, so the picker collapses to
+/// "— keine —" instead of offering the assistant (text) list — the #732 bug
+/// class this route exists to prevent.
+
+@ProviderFor(aiVisionProviderModels)
+final aiVisionProviderModelsProvider = AiVisionProviderModelsFamily._();
+
+/// The selected VISION provider's curated page-image model set (issue #1014):
+/// `GET /v1/ai-import/providers/{key}/vision-models` — a distinct route and
+/// catalog from [aiProviderModels], [aiDecisionProviderModels] and
+/// [aiImageProviderModels]. A provider whose vision catalogue this workspace
+/// cannot verify serves an EMPTY 200 list, so the picker collapses to
+/// "— keine —" instead of offering the assistant (text) list — the #732 bug
+/// class this route exists to prevent.
+
+final class AiVisionProviderModelsProvider
+    extends
+        $FunctionalProvider<
+          AsyncValue<Result<List<ModelInfo>>>,
+          Result<List<ModelInfo>>,
+          FutureOr<Result<List<ModelInfo>>>
+        >
+    with
+        $FutureModifier<Result<List<ModelInfo>>>,
+        $FutureProvider<Result<List<ModelInfo>>> {
+  /// The selected VISION provider's curated page-image model set (issue #1014):
+  /// `GET /v1/ai-import/providers/{key}/vision-models` — a distinct route and
+  /// catalog from [aiProviderModels], [aiDecisionProviderModels] and
+  /// [aiImageProviderModels]. A provider whose vision catalogue this workspace
+  /// cannot verify serves an EMPTY 200 list, so the picker collapses to
+  /// "— keine —" instead of offering the assistant (text) list — the #732 bug
+  /// class this route exists to prevent.
+  AiVisionProviderModelsProvider._({
+    required AiVisionProviderModelsFamily super.from,
+    required String super.argument,
+  }) : super(
+         retry: null,
+         name: r'aiVisionProviderModelsProvider',
+         isAutoDispose: true,
+         dependencies: null,
+         $allTransitiveDependencies: null,
+       );
+
+  @override
+  String debugGetCreateSourceHash() => _$aiVisionProviderModelsHash();
+
+  @override
+  String toString() {
+    return r'aiVisionProviderModelsProvider'
+        ''
+        '($argument)';
+  }
+
+  @$internal
+  @override
+  $FutureProviderElement<Result<List<ModelInfo>>> $createElement(
+    $ProviderPointer pointer,
+  ) => $FutureProviderElement(pointer);
+
+  @override
+  FutureOr<Result<List<ModelInfo>>> create(Ref ref) {
+    final argument = this.argument as String;
+    return aiVisionProviderModels(ref, argument);
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return other is AiVisionProviderModelsProvider &&
+        other.argument == argument;
+  }
+
+  @override
+  int get hashCode {
+    return argument.hashCode;
+  }
+}
+
+String _$aiVisionProviderModelsHash() =>
+    r'69ef2c76c89dc71a7ed9995dcccac1744782beb7';
+
+/// The selected VISION provider's curated page-image model set (issue #1014):
+/// `GET /v1/ai-import/providers/{key}/vision-models` — a distinct route and
+/// catalog from [aiProviderModels], [aiDecisionProviderModels] and
+/// [aiImageProviderModels]. A provider whose vision catalogue this workspace
+/// cannot verify serves an EMPTY 200 list, so the picker collapses to
+/// "— keine —" instead of offering the assistant (text) list — the #732 bug
+/// class this route exists to prevent.
+
+final class AiVisionProviderModelsFamily extends $Family
+    with $FunctionalFamilyOverride<FutureOr<Result<List<ModelInfo>>>, String> {
+  AiVisionProviderModelsFamily._()
+    : super(
+        retry: null,
+        name: r'aiVisionProviderModelsProvider',
+        dependencies: null,
+        $allTransitiveDependencies: null,
+        isAutoDispose: true,
+      );
+
+  /// The selected VISION provider's curated page-image model set (issue #1014):
+  /// `GET /v1/ai-import/providers/{key}/vision-models` — a distinct route and
+  /// catalog from [aiProviderModels], [aiDecisionProviderModels] and
+  /// [aiImageProviderModels]. A provider whose vision catalogue this workspace
+  /// cannot verify serves an EMPTY 200 list, so the picker collapses to
+  /// "— keine —" instead of offering the assistant (text) list — the #732 bug
+  /// class this route exists to prevent.
+
+  AiVisionProviderModelsProvider call(String key) =>
+      AiVisionProviderModelsProvider._(argument: key, from: this);
+
+  @override
+  String toString() => r'aiVisionProviderModelsProvider';
+}
+
 /// `GET /v1/ai-import/defaults` (issue #471): the deployment's single-source
 /// prompt defaults (script/schedule). Feeds the first-run prompt prefill; a
 /// failure degrades to empty editable fields — never a blocking error state.
@@ -780,7 +898,7 @@ final class AiConfigDraftsProvider
   }
 }
 
-String _$aiConfigDraftsHash() => r'2de5020924de155c0b439f50bb8cd92f67b8e44e';
+String _$aiConfigDraftsHash() => r'3c69d588a7cfb2af7bc8a0041020a29fa956de0c';
 
 /// Ephemeral draft store: mutations go through [mutate] so watchers (the
 /// controller's build) rebuild on every draft change.
@@ -861,7 +979,7 @@ final class AiConfigControllerProvider
 }
 
 String _$aiConfigControllerHash() =>
-    r'392533cce97dbd1875735cb5486d86412f61bca9';
+    r'e811974adefe7de9af88b9a52172c224122fb9f7';
 
 /// The AI-import configuration controller (`flutter-ai-config` task 2.1).
 ///

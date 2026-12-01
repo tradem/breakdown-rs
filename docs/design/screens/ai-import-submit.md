@@ -209,6 +209,30 @@ The honest pre-warn is a provider-health endpoint with its own caching contract;
 it belongs to a separate change. Until then the jobs list carries the signal, and
 a provider outage that bites an upload is named by the job status screen.
 
+## The missing vision slot, stated before the job exists (issue #1014)
+
+A schedule import renders every PDF page as an image and sends it to a model.
+Without the configuration's vision slot that model is the ASSISTANT one — the fact
+that made a text-only assistant fail on the first paid page with a generic
+provider error. The disclosure (`AiVisionModelWarning`) renders above the submit
+action, because this is the moment the wrong model is still cheap to fix: no job
+exists yet, so switching the model costs nothing.
+
+| Element | M3 component | Semantics | Copy key |
+|---|---|---|---|
+| No vision model configured | Non-blocking card (`tertiaryContainer`) directly above the submit button, PDF **schedule** only | Renders ONLY for a picked PDF schedule (`AiScheduleSource.pdf` — the pending document's own source) AND a RESOLVED, non-failed configuration. The card is SUPPRESSED only when the slot is complete — `visionProvider` set AND `visionModel` non-blank — so a provider without a model (and a model that is empty or whitespace) counts as MISSING. Silent for a complete slot, an unconfigured account, a pending discovery and a FAILED read (a failed read is not the fact "unset"). Never blocks the upload | `aiPreviewVisionModelWarningTitle`, `aiPreviewVisionModelWarningBody`, `aiPreviewVisionModelWarningAction` |
+
+Two silences are deliberate. A script import sends text chunks, never page
+images, so the card says nothing there. A **CSV** schedule is sent as TEXT as
+well: "the page images go to the assistant model" and "it fails on the first
+page" would both be false, and the card would invite a vision model the import
+never uses (issue #1014 review). An **unattributable** pick is a different
+silence with a different reason: `scheduleSource` is `null`, so the screen cannot
+determine whether that import uses page images at all — it makes no claim rather
+than guessing one, which is not the same statement as "it is sent as text".
+`document_kind` alone can never distinguish the three cases — only the picked
+source can, and this screen is the one that holds it.
+
 ## Input & Validation
 
 No free-text fields. The dispatch guards, in order: no document → `aiImportDocMissing`

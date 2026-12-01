@@ -559,6 +559,22 @@ class AppLocalizationsDe extends AppLocalizations {
       'Dieser Anbieter kann kein Decision-Modell bewerten. Wähle einen anderen Anbieter oder deaktiviere das Decision-Modell.';
 
   @override
+  String get aiConfigErrorVisionIncomplete =>
+      'Die Vision-Konfiguration ist unvollständig. Anbieter, Modell und Schlüssel gehören zusammen — oder wähle „— wie Assistent —“.';
+
+  @override
+  String get aiConfigErrorVisionProviderUnsupported =>
+      'Dieser Anbieter darf keine Seitenbilder verarbeiten. Wähle einen anderen Vision-Anbieter oder „— wie Assistent —“.';
+
+  @override
+  String get aiConfigErrorVisionModelUnknown =>
+      'Dieses Modell ist für den gewählten Vision-Anbieter nicht freigegeben. Wähle ein anderes Vision-Modell.';
+
+  @override
+  String get aiConfigErrorVisionVaultKeyMismatch =>
+      'Der Extraktions-Schlüssel lässt sich nur übernehmen, wenn der Vision-Anbieter derselbe ist. Hinterlege einen eigenen Schlüssel.';
+
+  @override
   String get aiConfigProvidersUnavailable =>
       'Anbieter konnten nicht geladen werden.';
 
@@ -597,7 +613,22 @@ class AppLocalizationsDe extends AppLocalizations {
   String get aiConfigAssistantModelLabel => 'Assistentenmodell';
 
   @override
-  String get aiConfigImageModelLabel => 'Bildmodell (optional)';
+  String get aiConfigImageModelLabel => 'Bildgenerierung (optional)';
+
+  @override
+  String get aiConfigImageGenerationHint =>
+      'Erzeugt Bilder (Figuren-Vorschläge). Wird für den Drehplan-Import nicht verwendet.';
+
+  @override
+  String get aiConfigAssistantVisionHint =>
+      'Drehplan-Importe (PDF) senden Seitenbilder an dieses Modell. Ohne separates Vision-Modell muss der Assistent Bilder lesen können.';
+
+  @override
+  String get aiConfigModelNoVisionCaption => 'Ohne Bildverständnis';
+
+  @override
+  String get aiConfigVisionMissingHint =>
+      'Kein Vision-Modell konfiguriert — der Assistent wird auch für Seitenbilder verwendet.';
 
   @override
   String get aiConfigNoModel => '— keine —';
@@ -637,7 +668,12 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String aiConfigImageSuffix(Object image) {
-    return ' · Bild: $image';
+    return ' · Bildgenerierung: $image';
+  }
+
+  @override
+  String aiConfigVisionSuffix(Object model) {
+    return ' · Vision: $model';
   }
 
   @override
@@ -3514,6 +3550,17 @@ class AppLocalizationsDe extends AppLocalizations {
   String get aiPreviewDecisionModelWarningAction => 'Jetzt konfigurieren';
 
   @override
+  String get aiPreviewVisionModelWarningTitle =>
+      'Drehplan-Import ohne eigenes Vision-Modell';
+
+  @override
+  String get aiPreviewVisionModelWarningBody =>
+      'Die Seitenbilder des Drehplans gehen an das Assistentenmodell. Ein Modell ohne Bildverständnis scheitert an der ersten Seite — ein eigenes Vision-Modell lässt sich in der KI-Konfiguration hinterlegen.';
+
+  @override
+  String get aiPreviewVisionModelWarningAction => 'Jetzt konfigurieren';
+
+  @override
   String get aiPreviewAiBanner => 'KI-extrahierter Inhalt – sorgfältig prüfen';
 
   @override
@@ -4063,6 +4110,50 @@ class AppLocalizationsDe extends AppLocalizations {
   @override
   String get shootingDayErrorEpisodeMismatch =>
       'Die Drehtage gehören zu verschiedenen Episoden.';
+
+  @override
+  String get aiConfigVisionSectionTitle => 'Vision-Modell (Seitenbilder)';
+
+  @override
+  String get aiConfigVisionHint =>
+      'Drehplan-PDFs werden seitenweise als Bild gelesen. Ohne eigene Auswahl liest das Assistentenmodell die Seitenbilder.';
+
+  @override
+  String get aiConfigVisionProviderLabel => 'Vision-Anbieter';
+
+  @override
+  String get aiConfigVisionUseAssistant => '— wie Assistent —';
+
+  @override
+  String get aiConfigVisionModelLabel => 'Vision-Modell';
+
+  @override
+  String get aiConfigNoVisionModels =>
+      'Dieser Anbieter bietet keine Vision-Modelle.';
+
+  @override
+  String get aiConfigVisionSameKey =>
+      'Gleichen API-Schlüssel wie Extraktion verwenden';
+
+  @override
+  String get aiConfigVisionApiKeyLabel => 'API-Schlüssel für das Vision-Modell';
+
+  @override
+  String aiConfigVisionKeyRemembered(Object provider) {
+    return 'Gespeicherter Vision-Schlüssel für $provider wird verwendet.';
+  }
+
+  @override
+  String get aiConfigVisionZdrAttestedLabel =>
+      'Zero Data Retention ist für dieses Vision-Konto aktiviert';
+
+  @override
+  String get aiConfigVisionZdrAttestedHint =>
+      'Hebt ausschließlich das ZDR-Kriterium dieses einen Vision-Anbieters auf — nie die No-Training- oder EU-Anforderungen. Ohne Bestätigung bleiben Seitenbilder für Anbieter gesperrt, deren ZDR eine Kontoeinstellung ist.';
+
+  @override
+  String get aiConfigVisionKeyMissing =>
+      'Bitte gib einen API-Schlüssel für das Vision-Modell ein oder wähle „Gleichen API-Schlüssel wie Extraktion verwenden“.';
 
   @override
   String get aiConfigDecisionSectionTitle => 'Decision-Modell (Bewertung)';

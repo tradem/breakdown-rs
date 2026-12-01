@@ -106,7 +106,7 @@ final class SessionResetProvider extends $NotifierProvider<SessionReset, void> {
   }
 }
 
-String _$sessionResetHash() => r'70f7634ddfeb8e73a53a3a4a6ab0103762802447';
+String _$sessionResetHash() => r'dd73da34a39b1347ac78aaf353f743f1ddc7e0be';
 
 /// Session-reset coordinator (tasks 4.2/6.3): the single ordered path for
 /// sign-out AND runtime backend switches.

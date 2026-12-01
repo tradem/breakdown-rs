@@ -120,6 +120,25 @@ class AiImportSubmitScreen extends ConsumerWidget {
             // fact that decides where every imported row lands.
             _ImportTargetCard(seasonId: targetSeasonId, resolution: resolution),
             const SizedBox(height: 24),
+            // The page images have no vision model of their own (issue #1014) —
+            // stated HERE, on the submit path, because this is the moment the
+            // wrong model is still cheap to fix. Only a SCHEDULE import renders
+            // PDF pages; a Drehbuch sends text chunks, so the card stays silent
+            // for it. Silence also covers a configured slot, an unconfigured
+            // account, a pending discovery and a failed read (same contract as
+            // the preview's disclosure).
+            AiVisionModelWarning(
+              documentKind: kind == AiImportKind.schedule
+                  ? DocumentKind.schedule
+                  : DocumentKind.script,
+              // Only a PDF schedule is rendered page-by-page (issue #1014
+              // review): a CSV schedule travels as TEXT, so the card must stay
+              // silent for it instead of claiming pages it never sends. The
+              // source is the pending document's own — the same value the
+              // upload dispatches.
+              scheduleSource: ref.watch(pendingDocumentProvider)?.source,
+            ),
+            const SizedBox(height: 8),
             _SubmitButton(
               seasonId: targetSeasonId,
               target: target,

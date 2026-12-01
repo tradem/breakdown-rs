@@ -998,6 +998,30 @@ abstract class AppLocalizations {
   /// **'Dieser Anbieter kann kein Decision-Modell bewerten. Wähle einen anderen Anbieter oder deaktiviere das Decision-Modell.'**
   String get aiConfigErrorDecisionProviderUnsupported;
 
+  /// No description provided for @aiConfigErrorVisionIncomplete.
+  ///
+  /// In de, this message translates to:
+  /// **'Die Vision-Konfiguration ist unvollständig. Anbieter, Modell und Schlüssel gehören zusammen — oder wähle „— wie Assistent —“.'**
+  String get aiConfigErrorVisionIncomplete;
+
+  /// No description provided for @aiConfigErrorVisionProviderUnsupported.
+  ///
+  /// In de, this message translates to:
+  /// **'Dieser Anbieter darf keine Seitenbilder verarbeiten. Wähle einen anderen Vision-Anbieter oder „— wie Assistent —“.'**
+  String get aiConfigErrorVisionProviderUnsupported;
+
+  /// No description provided for @aiConfigErrorVisionModelUnknown.
+  ///
+  /// In de, this message translates to:
+  /// **'Dieses Modell ist für den gewählten Vision-Anbieter nicht freigegeben. Wähle ein anderes Vision-Modell.'**
+  String get aiConfigErrorVisionModelUnknown;
+
+  /// No description provided for @aiConfigErrorVisionVaultKeyMismatch.
+  ///
+  /// In de, this message translates to:
+  /// **'Der Extraktions-Schlüssel lässt sich nur übernehmen, wenn der Vision-Anbieter derselbe ist. Hinterlege einen eigenen Schlüssel.'**
+  String get aiConfigErrorVisionVaultKeyMismatch;
+
   /// No description provided for @aiConfigProvidersUnavailable.
   ///
   /// In de, this message translates to:
@@ -1067,8 +1091,32 @@ abstract class AppLocalizations {
   /// No description provided for @aiConfigImageModelLabel.
   ///
   /// In de, this message translates to:
-  /// **'Bildmodell (optional)'**
+  /// **'Bildgenerierung (optional)'**
   String get aiConfigImageModelLabel;
+
+  /// No description provided for @aiConfigImageGenerationHint.
+  ///
+  /// In de, this message translates to:
+  /// **'Erzeugt Bilder (Figuren-Vorschläge). Wird für den Drehplan-Import nicht verwendet.'**
+  String get aiConfigImageGenerationHint;
+
+  /// No description provided for @aiConfigAssistantVisionHint.
+  ///
+  /// In de, this message translates to:
+  /// **'Drehplan-Importe (PDF) senden Seitenbilder an dieses Modell. Ohne separates Vision-Modell muss der Assistent Bilder lesen können.'**
+  String get aiConfigAssistantVisionHint;
+
+  /// No description provided for @aiConfigModelNoVisionCaption.
+  ///
+  /// In de, this message translates to:
+  /// **'Ohne Bildverständnis'**
+  String get aiConfigModelNoVisionCaption;
+
+  /// No description provided for @aiConfigVisionMissingHint.
+  ///
+  /// In de, this message translates to:
+  /// **'Kein Vision-Modell konfiguriert — der Assistent wird auch für Seitenbilder verwendet.'**
+  String get aiConfigVisionMissingHint;
 
   /// No description provided for @aiConfigNoModel.
   ///
@@ -1133,8 +1181,14 @@ abstract class AppLocalizations {
   /// No description provided for @aiConfigImageSuffix.
   ///
   /// In de, this message translates to:
-  /// **' · Bild: {image}'**
+  /// **' · Bildgenerierung: {image}'**
   String aiConfigImageSuffix(Object image);
+
+  /// No description provided for @aiConfigVisionSuffix.
+  ///
+  /// In de, this message translates to:
+  /// **' · Vision: {model}'**
+  String aiConfigVisionSuffix(Object model);
 
   /// No description provided for @aiConfigSaveChanges.
   ///
@@ -5712,6 +5766,24 @@ abstract class AppLocalizations {
   /// **'Jetzt konfigurieren'**
   String get aiPreviewDecisionModelWarningAction;
 
+  /// No description provided for @aiPreviewVisionModelWarningTitle.
+  ///
+  /// In de, this message translates to:
+  /// **'Drehplan-Import ohne eigenes Vision-Modell'**
+  String get aiPreviewVisionModelWarningTitle;
+
+  /// No description provided for @aiPreviewVisionModelWarningBody.
+  ///
+  /// In de, this message translates to:
+  /// **'Die Seitenbilder des Drehplans gehen an das Assistentenmodell. Ein Modell ohne Bildverständnis scheitert an der ersten Seite — ein eigenes Vision-Modell lässt sich in der KI-Konfiguration hinterlegen.'**
+  String get aiPreviewVisionModelWarningBody;
+
+  /// No description provided for @aiPreviewVisionModelWarningAction.
+  ///
+  /// In de, this message translates to:
+  /// **'Jetzt konfigurieren'**
+  String get aiPreviewVisionModelWarningAction;
+
   /// No description provided for @aiPreviewAiBanner.
   ///
   /// In de, this message translates to:
@@ -6551,6 +6623,78 @@ abstract class AppLocalizations {
   /// In de, this message translates to:
   /// **'Die Drehtage gehören zu verschiedenen Episoden.'**
   String get shootingDayErrorEpisodeMismatch;
+
+  /// No description provided for @aiConfigVisionSectionTitle.
+  ///
+  /// In de, this message translates to:
+  /// **'Vision-Modell (Seitenbilder)'**
+  String get aiConfigVisionSectionTitle;
+
+  /// No description provided for @aiConfigVisionHint.
+  ///
+  /// In de, this message translates to:
+  /// **'Drehplan-PDFs werden seitenweise als Bild gelesen. Ohne eigene Auswahl liest das Assistentenmodell die Seitenbilder.'**
+  String get aiConfigVisionHint;
+
+  /// No description provided for @aiConfigVisionProviderLabel.
+  ///
+  /// In de, this message translates to:
+  /// **'Vision-Anbieter'**
+  String get aiConfigVisionProviderLabel;
+
+  /// No description provided for @aiConfigVisionUseAssistant.
+  ///
+  /// In de, this message translates to:
+  /// **'— wie Assistent —'**
+  String get aiConfigVisionUseAssistant;
+
+  /// No description provided for @aiConfigVisionModelLabel.
+  ///
+  /// In de, this message translates to:
+  /// **'Vision-Modell'**
+  String get aiConfigVisionModelLabel;
+
+  /// No description provided for @aiConfigNoVisionModels.
+  ///
+  /// In de, this message translates to:
+  /// **'Dieser Anbieter bietet keine Vision-Modelle.'**
+  String get aiConfigNoVisionModels;
+
+  /// No description provided for @aiConfigVisionSameKey.
+  ///
+  /// In de, this message translates to:
+  /// **'Gleichen API-Schlüssel wie Extraktion verwenden'**
+  String get aiConfigVisionSameKey;
+
+  /// No description provided for @aiConfigVisionApiKeyLabel.
+  ///
+  /// In de, this message translates to:
+  /// **'API-Schlüssel für das Vision-Modell'**
+  String get aiConfigVisionApiKeyLabel;
+
+  /// No description provided for @aiConfigVisionKeyRemembered.
+  ///
+  /// In de, this message translates to:
+  /// **'Gespeicherter Vision-Schlüssel für {provider} wird verwendet.'**
+  String aiConfigVisionKeyRemembered(Object provider);
+
+  /// No description provided for @aiConfigVisionZdrAttestedLabel.
+  ///
+  /// In de, this message translates to:
+  /// **'Zero Data Retention ist für dieses Vision-Konto aktiviert'**
+  String get aiConfigVisionZdrAttestedLabel;
+
+  /// No description provided for @aiConfigVisionZdrAttestedHint.
+  ///
+  /// In de, this message translates to:
+  /// **'Hebt ausschließlich das ZDR-Kriterium dieses einen Vision-Anbieters auf — nie die No-Training- oder EU-Anforderungen. Ohne Bestätigung bleiben Seitenbilder für Anbieter gesperrt, deren ZDR eine Kontoeinstellung ist.'**
+  String get aiConfigVisionZdrAttestedHint;
+
+  /// No description provided for @aiConfigVisionKeyMissing.
+  ///
+  /// In de, this message translates to:
+  /// **'Bitte gib einen API-Schlüssel für das Vision-Modell ein oder wähle „Gleichen API-Schlüssel wie Extraktion verwenden“.'**
+  String get aiConfigVisionKeyMissing;
 
   /// No description provided for @aiConfigDecisionSectionTitle.
   ///
