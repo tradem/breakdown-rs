@@ -898,7 +898,7 @@ final class AiConfigDraftsProvider
   }
 }
 
-String _$aiConfigDraftsHash() => r'3c69d588a7cfb2af7bc8a0041020a29fa956de0c';
+String _$aiConfigDraftsHash() => r'59f809d35677ad49ca2d59acc2df22015a303f16';
 
 /// Ephemeral draft store: mutations go through [mutate] so watchers (the
 /// controller's build) rebuild on every draft change.
@@ -929,6 +929,15 @@ abstract class _$AiConfigDrafts extends $Notifier<AiConfigDraftData> {
 /// it. The only client-side gate here is the authenticated session
 /// (session-only); a 403 renders the localized "administrator role
 /// required" narrative — the call itself is denied server-side.
+///
+/// **Instance state: exactly one field, on purpose.** Everything a save or a
+/// recovery needs past a suspension comes from an [AiConfigDispatch] or from the
+/// KEEP-ALIVE form notifier (drafts, recovery state, save token). The single
+/// exception is `_rememberedFallbackRun`, the one-shot guard of the
+/// remembered-id fallback read, and it must stay per-instance: a static (or a
+/// keep-alive) guard makes the SECOND screen that needs the fallback skip it, and
+/// a re-opened screen could never retry a read that failed a moment ago — which
+/// is exactly what a review round of #1014 established.
 
 @ProviderFor(AiConfigController)
 final aiConfigControllerProvider = AiConfigControllerProvider._();
@@ -941,6 +950,15 @@ final aiConfigControllerProvider = AiConfigControllerProvider._();
 /// it. The only client-side gate here is the authenticated session
 /// (session-only); a 403 renders the localized "administrator role
 /// required" narrative — the call itself is denied server-side.
+///
+/// **Instance state: exactly one field, on purpose.** Everything a save or a
+/// recovery needs past a suspension comes from an [AiConfigDispatch] or from the
+/// KEEP-ALIVE form notifier (drafts, recovery state, save token). The single
+/// exception is `_rememberedFallbackRun`, the one-shot guard of the
+/// remembered-id fallback read, and it must stay per-instance: a static (or a
+/// keep-alive) guard makes the SECOND screen that needs the fallback skip it, and
+/// a re-opened screen could never retry a read that failed a moment ago — which
+/// is exactly what a review round of #1014 established.
 final class AiConfigControllerProvider
     extends $NotifierProvider<AiConfigController, AiConfigScreenState> {
   /// The AI-import configuration controller (`flutter-ai-config` task 2.1).
@@ -951,6 +969,15 @@ final class AiConfigControllerProvider
   /// it. The only client-side gate here is the authenticated session
   /// (session-only); a 403 renders the localized "administrator role
   /// required" narrative — the call itself is denied server-side.
+  ///
+  /// **Instance state: exactly one field, on purpose.** Everything a save or a
+  /// recovery needs past a suspension comes from an [AiConfigDispatch] or from the
+  /// KEEP-ALIVE form notifier (drafts, recovery state, save token). The single
+  /// exception is `_rememberedFallbackRun`, the one-shot guard of the
+  /// remembered-id fallback read, and it must stay per-instance: a static (or a
+  /// keep-alive) guard makes the SECOND screen that needs the fallback skip it, and
+  /// a re-opened screen could never retry a read that failed a moment ago — which
+  /// is exactly what a review round of #1014 established.
   AiConfigControllerProvider._()
     : super(
         from: null,
@@ -979,7 +1006,7 @@ final class AiConfigControllerProvider
 }
 
 String _$aiConfigControllerHash() =>
-    r'e811974adefe7de9af88b9a52172c224122fb9f7';
+    r'0eb082544b2b5ceb5469ba7b8cc1d4f89c13ef86';
 
 /// The AI-import configuration controller (`flutter-ai-config` task 2.1).
 ///
@@ -989,6 +1016,15 @@ String _$aiConfigControllerHash() =>
 /// it. The only client-side gate here is the authenticated session
 /// (session-only); a 403 renders the localized "administrator role
 /// required" narrative — the call itself is denied server-side.
+///
+/// **Instance state: exactly one field, on purpose.** Everything a save or a
+/// recovery needs past a suspension comes from an [AiConfigDispatch] or from the
+/// KEEP-ALIVE form notifier (drafts, recovery state, save token). The single
+/// exception is `_rememberedFallbackRun`, the one-shot guard of the
+/// remembered-id fallback read, and it must stay per-instance: a static (or a
+/// keep-alive) guard makes the SECOND screen that needs the fallback skip it, and
+/// a re-opened screen could never retry a read that failed a moment ago — which
+/// is exactly what a review round of #1014 established.
 
 abstract class _$AiConfigController extends $Notifier<AiConfigScreenState> {
   AiConfigScreenState build();
