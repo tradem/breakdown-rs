@@ -411,6 +411,7 @@ class _Harness {
   /// `models`, discovery) never resolve and the form stays at "nothing
   /// selected" — the trap this subscription avoids.
   ProviderSubscription<AiConfigScreenState>? _controllerListener;
+  ProviderSubscription<AsyncValue<AiImportHandoffState>>? _handoffListener;
 
   _Server get a => servers[_config.apiBase]!;
   _Server get b => servers[_baseB]!;
@@ -550,6 +551,15 @@ class _Harness {
   Future<void> settle() async {
     _controllerListener ??= container.listen(
       aiConfigControllerProvider,
+      (_, _) {},
+      fireImmediately: true,
+    );
+    // The remembered-id fallback reads this provider AFTER `build` returns. In
+    // the app the widget tree keeps it alive; here nothing would, so an
+    // auto-dispose would kill it mid-read and the fallback would silently bail
+    // (that looked like "the fallback never runs" until it was traced).
+    _handoffListener ??= container.listen(
+      aiImportHandoffProvider,
       (_, _) {},
       fireImmediately: true,
     );
@@ -1052,6 +1062,170 @@ void main() {
     expect(records.single.accountSub, 'dev-user');
     expect(records.single.apiBase, _config.apiBase);
     h.expectRecordsRetiredOnlyWhenClean();
+  });
+
+  // -------------------------------------------------------------------------
+  // Row 3c — the END-TO-END fallback flow the review asked for: save → a stale
+  // remembered-id GET → the projection catches up → the next save. One test,
+  // because each leg alone can pass while the handover is broken.
+  // -------------------------------------------------------------------------
+  test('row: save → stale fallback GET → next save dispatches the acknowledged '
+      'version', () async {
+    final h = _Harness();
+    // The remembered id is stored before the screen opens; the fallback is a
+    // one-shot per controller instance, so the screen has to be FRESH (the real
+    // app reopens it too).
+    h.a.vault['settings-1'] = _Credential('settings-1', 'openai', 'vk-a');
+    h.a.configs.add(
+      AiConfigView(
+        (b) => b
+          ..id = 'config-1'
+          ..userId = 'dev-user'
+          ..provider = LlmProvider.openai
+          ..assistantModel = 'gpt-5.6-luna'
+          ..vaultKeyId = 'vk-a'
+          ..revoked = false
+          ..version = 1,
+      ),
+    );
+    await AiImportHandoffStore.secure().saveConfigId('dev-user', 'config-1');
+    h.a.listResult = const Left(ProblemError(code: 'server.down', status: 500));
+    // No `getConfigResult` script here: the GET must answer the STORED view, so
+    // the PATCH below (which bumps it to v2) is visible to the read-back.
+    await h.signIn();
+    await pumpEventQueue(times: 60);
+    expect(h.state.config?.version, 1, reason: 'the fallback served it');
+    expect(
+      h.container.read(aiConfigDraftsProvider).fallbackConfigBase,
+      _config.apiBase,
+    );
+
+    // 1. A SAVE. The fake acknowledges version 2 and the cache follows the
+    //    verified read-back.
+    final first = await h.controller.edit(
+      providerKey: 'openai',
+      assistantModelId: 'gpt-5.6-luna',
+      imageModelId: null,
+      costDisplayPreference: CostDisplayPreference.token,
+      reasoningEffort: ReasoningEffortChoice.auto,
+      scriptPrompt: 'first edit',
+      schedulePrompt: '',
+      decisionProviderKey: null,
+      decisionModelId: null,
+    );
+    expect(first.isRight(), isTrue);
+    expect(h.a.updates.single.version, 1);
+    final drafts = h.container.read(aiConfigDraftsProvider.notifier);
+    expect(drafts.recovery.lastAcknowledgedConfig?.version, 2);
+    expect(
+      h.container.read(aiConfigDraftsProvider).fallbackConfig?.version,
+      2,
+      reason: 'the cache advances from the verified read-back',
+    );
+
+    // 2. A STALE FALLBACK GET. The projection falls behind, the screen is
+    //    reopened, and the remembered-id read serves version 1 — which is OLDER
+    //    than the acknowledgement, so it must not become the cache.
+    h.a.configs[0] = h.a.configs[0].rebuild((b) => b..version = 2);
+    h.a.getConfigResult = Right(h.a.configs[0].rebuild((b) => b..version = 1));
+    drafts.mutate((d) {
+      d.fallbackConfig = null;
+      d.fallbackConfigOwner = null;
+      d.fallbackConfigBase = null;
+    });
+    h.closeScreen();
+    await h.settle();
+    await pumpEventQueue(times: 60);
+    expect(
+      h.a.getConfigCalls,
+      greaterThan(0),
+      reason: 'the reopened screen ran the remembered-id read',
+    );
+    expect(
+      h.container.read(aiConfigDraftsProvider).fallbackConfig,
+      isNull,
+      reason:
+          'a view older than the acknowledgement is not a usable fallback — it '
+          'is left uncached so a Refresh retries.',
+    );
+
+    // 3. THE PROJECTION CATCHES UP and the next save dispatches the version the
+    //    first one created — a stale cache would send 1 again (a 409).
+    h.a.listResult = null;
+    h.a.getConfigResult = Right(h.a.configs[0]);
+    h.closeScreen();
+    await h.settle();
+    await pumpEventQueue(times: 60);
+    expect(h.state.config?.version, 2);
+    final second = await h.controller.edit(
+      providerKey: 'openai',
+      assistantModelId: 'gpt-5.6-luna',
+      imageModelId: null,
+      costDisplayPreference: CostDisplayPreference.token,
+      reasoningEffort: ReasoningEffortChoice.auto,
+      scriptPrompt: 'second edit',
+      schedulePrompt: '',
+      decisionProviderKey: null,
+      decisionModelId: null,
+    );
+    expect(second.isRight(), isTrue);
+    expect(h.a.updates, hasLength(2));
+    expect(
+      h.a.updates.last.version,
+      2,
+      reason: 'a stale cache would dispatch 1 again — a guaranteed 409',
+    );
+  });
+
+  // -------------------------------------------------------------------------
+  // Row 3d — a proven NON-commit whose reconciliation finishes after the screen
+  // closed: the DECISION credential it created must still be deleted (review
+  // thread on the disposal case).
+  // -------------------------------------------------------------------------
+  test('row: a disposed controller still deletes the DECISION credential of a '
+      'proven non-commit', () async {
+    final h = _Harness();
+    await h.signIn();
+    // A decision slot of its own, so the dispatch creates a third credential.
+    h.controller
+      ..selectProvider('openai')
+      ..selectAssistantModel('gpt-5.6-luna')
+      ..selectDecisionProvider('ovhcloud')
+      ..selectDecisionModel('glm-5.3')
+      ..setUseSameDecisionKey(false);
+    h.a.createTimesOut = true;
+    // Submission order: extraction, decision.
+    h.a.settingsIdScript.addAll(['settings-x', 'settings-d']);
+    // The reconciliation read is GATED, so the screen can close while it waits.
+    final gate = Completer<void>();
+    h.a.listGate = gate.future;
+    await h.controller.create(secret: 'sk-x', decisionSecret: 'sk-d');
+    await pumpEventQueue(times: 40);
+    expect(
+      h.a.vault.keys,
+      containsAll(['settings-x', 'settings-d']),
+      reason: 'the dispatch created both credentials',
+    );
+
+    // The operator leaves; then the read answers "nothing committed".
+    h.closeScreen();
+    h.a.listResult = const Right(<AiConfigView>[]);
+    gate.complete();
+    await pumpEventQueue(times: 80);
+
+    expect(
+      h.a.destroyed,
+      containsAll(['settings-x', 'settings-d']),
+      reason:
+          'a proven non-commit destroys every credential the dispatch created, '
+          'even when the answer arrives after the screen closed — otherwise the '
+          'decision key stays in the vault with no in-app handle.',
+    );
+    expect(
+      h.container.read(aiConfigDraftsProvider).unresolvedRecords,
+      isEmpty,
+      reason: 'nothing survived, so nothing has to stay recoverable',
+    );
   });
 
   // -------------------------------------------------------------------------
