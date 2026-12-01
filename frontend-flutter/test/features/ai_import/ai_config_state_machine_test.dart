@@ -75,6 +75,7 @@ class _Dispatch {
   const _Dispatch({
     required this.base,
     required this.attested,
+    required this.extractionAttested,
     required this.visionBilled,
     required this.extractionKey,
     required this.submitted,
@@ -86,6 +87,9 @@ class _Dispatch {
 
   /// The page-image attestation the request carried (`null` = omitted).
   final bool? attested;
+
+  /// The EXTRACTION attestation the request carried.
+  final bool? extractionAttested;
 
   /// The page-image credential the request billed.
   final String? visionBilled;
@@ -225,6 +229,7 @@ class _Server extends AiConfigRepository {
       _Dispatch(
         base: base,
         attested: request.visionZdrAttested,
+        extractionAttested: request.zdrAttested,
         visionBilled: request.visionVaultKeyId,
         extractionKey: request.vaultKeyId,
         submitted: {..._submittedSinceCommand},
@@ -287,6 +292,7 @@ class _Server extends AiConfigRepository {
       _Dispatch(
         base: base,
         attested: request.visionZdrAttested,
+        extractionAttested: request.zdrAttested,
         visionBilled: request.visionVaultKeyId,
         extractionKey: request.vaultKeyId,
         submitted: {..._submittedSinceCommand},
@@ -443,6 +449,7 @@ class _Harness {
   /// A row must never hand the invariant its answer; the invariant has to be
   /// checkable from what the product itself claimed at attestation time.
   final List<_Attestation> visionAttestations = <_Attestation>[];
+  final List<_Attestation> extractionAttestations = <_Attestation>[];
 
   /// Ticks the page-image box the way the screen does, and records WHICH account
   /// the built state says the statement describes.
@@ -604,6 +611,76 @@ class _Harness {
   AiConfigUnresolved? _firstRecord() {
     final records = container.read(aiConfigDraftsProvider).unresolvedRecords;
     return records.isEmpty ? null : records.values.first;
+  }
+
+  /// **I1 for the EXTRACTION slot** — the symmetry half that was missing.
+  ///
+  /// The page-image slot has been checked against the resolved credential since
+  /// the account model landed; the extraction slot was not, and a PATCH could
+  /// therefore send `zdrAttested: true` for a credential the operator never
+  /// attested (retained key, replacement key). One rule, both slots: a
+  /// dispatched `true` must be explained by an attestation given at or before
+  /// that dispatch, for exactly the credential the request bills.
+  void expectNoUnattestedExtractionAttestation() {
+    final violations = <String>[];
+    for (final dispatch in servers.values.expand((s) => s.dispatches)) {
+      if (dispatch.extractionAttested != true) continue;
+      if (_explainedExtraction(dispatch)) continue;
+      violations.add(
+        '${dispatch.base} → ${dispatch.isCreate ? 'create' : 'update'} billed '
+        '${dispatch.extractionKey} (submitted ${dispatch.submitted})',
+      );
+    }
+    expect(
+      violations,
+      isEmpty,
+      reason:
+          'I1 violated for the EXTRACTION slot: `zdrAttested: true` left the '
+          'device for a credential the operator never attested.\n'
+          '${violations.map((v) => '  $v').join('\n')}',
+    );
+  }
+
+  bool _explainedExtraction(_Dispatch dispatch) {
+    final billed = dispatch.extractionKey;
+    for (final attestation in extractionAttestations) {
+      if (attestation.step > dispatch.step) continue;
+      switch (attestation.kind) {
+        case _AttestKind.issued:
+          if (billed == attestation.vaultKeyId) return true;
+        case _AttestKind.typedExtraction:
+          if (dispatch.submitted.contains(billed)) return true;
+        case _AttestKind.typedVision:
+          break;
+      }
+    }
+    return false;
+  }
+
+  /// Ticks the EXTRACTION box the way the screen does, recording which account
+  /// the built state says the statement describes.
+  void attestExtraction() {
+    controller.setZdrAttested(true);
+    final account = state.zdrAttestedCredential;
+    expect(
+      account,
+      isNotNull,
+      reason: 'an attestation always describes an account, or it is not one',
+    );
+    final step = nextStep();
+    extractionAttestations.add(
+      switch (account!.source) {
+        AiConfigAccountSource.typedExtraction => _Attestation.typedExtraction(),
+        AiConfigAccountSource.typedVision => _Attestation.typedVision(),
+        _ => _Attestation.issued(account.vaultKeyId!),
+      }.at(step),
+    );
+  }
+
+  /// Both slots, in one call: the invariant is symmetric, so its assertion is.
+  void expectAttestationInvariants() {
+    expectNoUnattestedVisionAttestation();
+    expectNoUnattestedExtractionAttestation();
   }
 
   /// I1 — the invariant every row is ultimately about:
@@ -806,7 +883,7 @@ void main() {
     expect(sent.visionZdrAttested, isTrue);
     expect(sent.visionVaultKeyId, isNotNull);
     h
-      ..expectNoUnattestedVisionAttestation()
+      ..expectAttestationInvariants()
       ..expectRecordsRetiredOnlyWhenClean();
   });
 
@@ -888,7 +965,7 @@ void main() {
           'bills a new one.',
     );
     h
-      ..expectNoUnattestedVisionAttestation()
+      ..expectAttestationInvariants()
       ..expectRecordsRetiredOnlyWhenClean();
   });
 
@@ -946,7 +1023,7 @@ void main() {
     // The reconciliation found the committed config, so nothing is unresolved…
     expect(h.unresolved, isNull);
     h
-      ..expectNoUnattestedVisionAttestation()
+      ..expectAttestationInvariants()
       ..expectRecordsRetiredOnlyWhenClean();
   });
 
@@ -988,7 +1065,7 @@ void main() {
     h.container.read(runtimeApiBaseProvider.notifier).state = null;
     await pumpEventQueue();
     expect(h.state.unresolved?.settingsId, record.settingsId);
-    h.expectNoUnattestedVisionAttestation();
+    h.expectAttestationInvariants();
   });
 
   // -------------------------------------------------------------------------
@@ -1268,6 +1345,84 @@ void main() {
   });
 
   // -------------------------------------------------------------------------
+  // Row 0c — the SYMMETRY case the review found: a PATCH whose extraction
+  // credential resolution lands on a key the operator did NOT attest (the
+  // retained one), while the form still says "attested".
+  // -------------------------------------------------------------------------
+  test('row: a PATCH bills the RETAINED extraction key while the form still '
+      'describes a TYPED one — the statement must not travel', () async {
+    final h = _Harness();
+    // The hand-off store already holds a credential for the provider the save
+    // moves TO, so the PATCH reuses it instead of submitting a secret.
+    await AiImportHandoffStore.secure().rememberCredential(
+      'dev-user',
+      'openai',
+      const ProviderCredentialReference(
+        settingsId: 'settings-retained',
+        settingsVersion: 1,
+        vaultKeyId: 'vk-retained',
+      ),
+    );
+    await h.signIn();
+    // A configuration on ANOTHER provider, so this save replaces the credential.
+    h.a.configs.add(
+      AiConfigView(
+        (b) => b
+          ..id = 'config-1'
+          ..userId = 'dev-user'
+          ..provider = LlmProvider.ovhcloud
+          ..assistantModel = 'glm-5.3'
+          ..vaultKeyId = 'vk-ovh'
+          ..zdrAttested = false
+          ..revoked = false
+          ..version = 1,
+      ),
+    );
+    await h.settle();
+    h.controller
+      ..selectProvider('openai')
+      ..selectAssistantModel('gpt-5.6-luna');
+
+    // THE RACE the review describes: the form captured the account while the
+    // hand-off read was still pending, so it describes the key the operator was
+    // TYPING. By the time the PATCH resolves, the read has answered with a
+    // RETAINED credential — a different account.
+    final staleFormView = AiConfigAccount.typed(
+      provider: LlmProvider.openai,
+      source: AiConfigAccountSource.typedExtraction,
+    );
+    final res = await h.controller.edit(
+      providerKey: 'openai',
+      assistantModelId: 'gpt-5.6-luna',
+      imageModelId: null,
+      costDisplayPreference: CostDisplayPreference.token,
+      reasoningEffort: ReasoningEffortChoice.auto,
+      scriptPrompt: 'edit',
+      schedulePrompt: '',
+      decisionProviderKey: null,
+      decisionModelId: null,
+      zdrAttested: true,
+      zdrAttestedCredential: staleFormView,
+    );
+    expect(res.isRight(), isTrue);
+    final sent = h.a.updates.single;
+    expect(
+      sent.vaultKeyId,
+      'vk-retained',
+      reason: 'the retained credential is what this PATCH reuses',
+    );
+    expect(
+      sent.zdrAttested,
+      isFalse,
+      reason:
+          'the statement describes a key that was never submitted; this dispatch '
+          'bills the RETAINED one — sending `true` would attest an account nobody '
+          'checked. Extraction twin of the vision rule.',
+    );
+    h.expectAttestationInvariants();
+  });
+
+  // -------------------------------------------------------------------------
   // Row 4b — a proven NON-commit whose vision DELETE fails: the surviving
   // credential must keep its record (PR #1020 review, decision-credential
   // thread). Without it the operator sees the rollback error and has no Clean up
@@ -1456,7 +1611,7 @@ void main() {
       reason: 'a fully successful clean-up retires the record',
     );
     h
-      ..expectNoUnattestedVisionAttestation()
+      ..expectAttestationInvariants()
       ..expectRecordsRetiredOnlyWhenClean();
   });
 
@@ -1522,7 +1677,7 @@ void main() {
     expect(sent.visionVaultKeyId, 'vk-vision');
     expect(sent.visionZdrAttested, isTrue);
     h
-      ..expectNoUnattestedVisionAttestation()
+      ..expectAttestationInvariants()
       ..expectRecordsRetiredOnlyWhenClean();
   });
 
@@ -1595,7 +1750,7 @@ void main() {
             'pending — never neither, which is how a revocation-by-omission '
             'appears.',
       );
-      h.expectNoUnattestedVisionAttestation();
+      h.expectAttestationInvariants();
     },
   );
 }

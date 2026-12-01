@@ -1257,6 +1257,14 @@ class AiConfigController extends _$AiConfigController {
       zdrAttested: draftedZdrApplies
           ? drafts.zdrAttested!
           : (config?.zdrAttested ?? false),
+      // … and the ACCOUNT it describes travels with it (issue #1014 review):
+      // the PATCH resolves the extraction credential itself, so it must be able
+      // to check the statement against what it actually sends.
+      zdrAttestedCredential: draftedZdrApplies
+          ? drafts.zdrCredential
+          : (config?.zdrAttested == true && draftCredentialIdentity != null
+                ? draftCredentialIdentity
+                : null),
       scriptPrompt: drafts.scriptPromptTouched
           ? drafts.scriptPrompt
           : promptSeed('script', scriptDefault),
@@ -1967,6 +1975,22 @@ class AiConfigController extends _$AiConfigController {
       decisionCredential: createdDecisionCredential,
     );
 
+    // The statement describes ONE credential, and this dispatch is about to bill
+    // the one it just created: bind them here, exactly like the edit path
+    // (issue #1014 review). A statement given for a retained or stored
+    // credential must not travel to the replacement this create submits.
+    final extractionZdrAttested =
+        s.zdrAttested &&
+        (s.zdrAttestedCredential?.satisfiedBy(
+              credential: AiConfigAccount.retained(
+                provider: provider,
+                vaultKeyId: credential.vaultKeyId,
+              ),
+              slot: AiConfigSlot.extraction,
+              createdByThisDispatch: true,
+            ) ??
+            false);
+
     // Step 3: the config create carrying ONLY the opaque vault key id.
     final created = await repo.createConfig(
       CreateAiConfigRequest(
@@ -1976,7 +2000,7 @@ class AiConfigController extends _$AiConfigController {
           ..vaultKeyId = credential.vaultKeyId
           ..imageModel = s.selectedImageModelId
           ..costDisplayPreference = s.costDisplayPreference
-          ..zdrAttested = s.zdrAttested
+          ..zdrAttested = extractionZdrAttested
           // Always sent, and always a value: `auto` is how the app expresses
           // "no explicit level", which a nullable field could never do (the
           // generated client omits nulls).
@@ -3696,6 +3720,13 @@ class AiConfigController extends _$AiConfigController {
     /// only keeps the stored value when the field is OMITTED (which the
     /// generated client never does for a non-null Dart field).
     bool zdrAttested = false,
+
+    /// The provider ACCOUNT [zdrAttested] was given for (issue #1014 review) —
+    /// the extraction twin of [visionZdrAttestedCredential], and the reason the
+    /// slot can be checked at all: this method RESOLVES the extraction
+    /// credential (stored / retained / newly submitted), so a statement taken
+    /// from the form can describe a different account than the one it sends.
+    AiConfigAccount? zdrAttestedCredential,
     required String scriptPrompt,
     required String schedulePrompt,
     String? replacementSecret,
@@ -4009,6 +4040,24 @@ class AiConfigController extends _$AiConfigController {
       generation: visionZdrGeneration,
     );
 
+    // The statement may only be dispatched for the credential it DESCRIBES
+    // (issue #1014 review, and the extraction twin of the vision rule): this
+    // dispatch resolves the credential, so the account the operator attested and
+    // the credential about to be billed are compared HERE, not assumed equal.
+    // An issued statement is satisfied by exactly that vault key; a typed one
+    // only by a credential THIS dispatch submitted.
+    final extractionZdrAttested =
+        zdrAttested &&
+        (zdrAttestedCredential?.satisfiedBy(
+              credential: AiConfigAccount.retained(
+                provider: provider,
+                vaultKeyId: vaultKeyId,
+              ),
+              slot: AiConfigSlot.extraction,
+              createdByThisDispatch: createdCredential != null,
+            ) ??
+            false);
+
     final res = await repo.updateConfig(
       config.id,
       UpdateAiConfigRequest(
@@ -4020,7 +4069,7 @@ class AiConfigController extends _$AiConfigController {
           ..imageModel = imageModelId
           ..costDisplayPreference = costDisplayPreference
           ..reasoningEffort = reasoningEffort
-          ..zdrAttested = zdrAttested
+          ..zdrAttested = extractionZdrAttested
           ..decisionProvider = decisionProvider
           ..decisionModel = decisionProviderKey == null ? null : decisionModelId
           ..decisionVaultKeyId = decisionVaultKeyId

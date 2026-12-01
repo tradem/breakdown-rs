@@ -42,6 +42,7 @@ class AiConfigScreenState {
     this.selectedVisionModelId,
     this.useSameVisionKey = true,
     this.visionZdrAttested = false,
+    this.zdrAttestedCredential,
     this.visionZdrAttestedCredential,
     this.selectedDecisionProviderKey,
     this.selectedDecisionModelId,
@@ -107,6 +108,17 @@ class AiConfigScreenState {
   /// account: attesting one says nothing about the other. A VALUE rather than a
   /// nullable tri-state, so a revocation is expressible from the app.
   final bool visionZdrAttested;
+
+  /// The provider ACCOUNT [zdrAttested] was GIVEN FOR — the extraction twin of
+  /// [visionZdrAttestedCredential] (issue #1014 review).
+  ///
+  /// A PATCH resolves the extraction credential at dispatch time (stored,
+  /// retained, or newly submitted), so the statement and the account it
+  /// describes must travel TOGETHER to the controller: sending the form's
+  /// `true` for a credential it does not describe is the whole bug class this
+  /// model exists to prevent — and the extraction slot carried no such account
+  /// until now. `null` = nothing is attested.
+  final AiConfigAccount? zdrAttestedCredential;
 
   /// The provider ACCOUNT [visionZdrAttested] was GIVEN FOR — the account the
   /// statement describes, as an [AiConfigAccount].
@@ -284,6 +296,8 @@ class AiConfigScreenState {
     bool clearSelectedVisionModel = false,
     bool? useSameVisionKey,
     bool? visionZdrAttested,
+    AiConfigAccount? zdrAttestedCredential,
+    bool clearZdrAttestedCredential = false,
     AiConfigAccount? visionZdrAttestedCredential,
     bool clearVisionZdrAttestedCredential = false,
     String? selectedDecisionProviderKey,
@@ -324,6 +338,9 @@ class AiConfigScreenState {
         : (selectedVisionModelId ?? this.selectedVisionModelId),
     useSameVisionKey: useSameVisionKey ?? this.useSameVisionKey,
     visionZdrAttested: visionZdrAttested ?? this.visionZdrAttested,
+    zdrAttestedCredential: clearZdrAttestedCredential
+        ? null
+        : (zdrAttestedCredential ?? this.zdrAttestedCredential),
     visionZdrAttestedCredential: clearVisionZdrAttestedCredential
         ? null
         : (visionZdrAttestedCredential ?? this.visionZdrAttestedCredential),

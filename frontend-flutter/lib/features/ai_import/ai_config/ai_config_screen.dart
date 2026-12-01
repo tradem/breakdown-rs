@@ -180,6 +180,10 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
         visionProviderKey: state.selectedVisionProviderKey,
         visionModelId: state.selectedVisionModelId,
         useSameVisionKey: state.useSameVisionKey,
+        // The extraction statement travels with the ACCOUNT it describes
+        // (issue #1014 review): the PATCH resolves the credential, so the two
+        // must be captured together, exactly like the page-image pair below.
+        zdrAttestedCredential: state.zdrAttestedCredential,
         visionZdrAttested: state.visionZdrAttested,
         // The account that statement was given for, from the SAME built state
         // (issue #1014 review): the save compares the account it resolves against
