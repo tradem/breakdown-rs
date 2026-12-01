@@ -84,6 +84,14 @@
 
 ## 6. Foundation refactor (PR #1020 review debt)
 
+> **§6.11 — acknowledged, not yet acted on.** The fresh review of the refactored
+> code produced a batch of findings about the NEW TESTS being weaker than they
+> look (a row that can pass without reaching the branch it names, an assertion
+> that also accepts the case it means to exclude, a fake whose two backends issue
+> the same ids). Those are valid and are listed here so the residual test-debt is
+> visible instead of implied. The code findings in that batch were fixed in
+> `3a652a91`/`87633c48`; the test-strength ones are the remainder.
+
 The vision slot's review rounds (7 rounds, 59 findings, ~22 distinct root
 causes) showed the AI-config screen was carrying an **implicit credential
 identity**: a ZDR attestation belongs to exactly one provider ACCOUNT, and that

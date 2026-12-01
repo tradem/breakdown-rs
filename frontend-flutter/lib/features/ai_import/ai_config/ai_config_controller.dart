@@ -4336,6 +4336,10 @@ class AiConfigController extends _$AiConfigController {
     // meanwhile — the read would come from B and be cached as A's.
     final base = _effectiveApiBase;
     final transport = ref.read(aiConfigRepositoryProvider);
+    // The form notifier is captured with them (issue #1014 review): the read
+    // below runs after two awaits, and `_draftsNotifier` would then resolve a
+    // disposed `ref`.
+    final drafts = _draftsNotifier;
     String? remembered;
     String? accountSub;
     try {
@@ -4360,7 +4364,7 @@ class AiConfigController extends _$AiConfigController {
     // #1014 review): the projection can lag behind the write, and caching it makes
     // the next save dispatch that stale version — a guaranteed 409. It is left
     // uncached, so a Refresh retries instead.
-    final acknowledged = _draftsNotifier.recovery.lastAcknowledgedConfig;
+    final acknowledged = drafts.recovery.lastAcknowledgedConfig;
     final behindAcknowledged =
         acknowledged != null &&
         acknowledged.id == view?.id &&
@@ -4375,12 +4379,12 @@ class AiConfigController extends _$AiConfigController {
       // self-invalidate makes the next build derive the whole form from it,
       // exactly like a discovered configuration. The OWNER travels with it, so
       // a later account switch can never be served this view.
-      _draftsNotifier.mutate((d) {
+      drafts.mutate((d) {
         d.fallbackConfig = view;
         d.fallbackConfigOwner = accountSub;
         d.fallbackConfigBase = base;
       });
-      ref.invalidateSelf();
+      if (ref.mounted) ref.invalidateSelf();
     }
   }
 
@@ -4403,6 +4407,11 @@ class AiConfigController extends _$AiConfigController {
     // another aggregate is not this cache's business.
     if (cached == null) return;
     if (stored != null && stored.id != cached.id) return;
+    // … and only on the backend that produced it (issue #1014 review): a restored
+    // or copied backend can hold a configuration with the SAME id, and advancing
+    // its version onto A's cached view would make the next A-save dispatch a
+    // version B invented.
+    if (_draftsNotifier.state.fallbackConfigBase != _effectiveApiBase) return;
     // A read-back that never reached the ACKNOWLEDGED version is not an advance
     // (issue #1014 review): the projection can lag through every retry while the
     // Decision Model triple already matches, so the "verified" view may still be

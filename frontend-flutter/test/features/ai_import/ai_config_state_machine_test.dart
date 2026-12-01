@@ -79,6 +79,7 @@ class _Dispatch {
     required this.extractionKey,
     required this.submitted,
     required this.isCreate,
+    required this.step,
   });
 
   final String base;
@@ -99,6 +100,10 @@ class _Dispatch {
   /// Whether this command created the configuration (and with it the vision
   /// credential) rather than patching one.
   final bool isCreate;
+
+  /// Where the command sits on the harness's step counter. An attestation given
+  /// AFTER it may not explain it.
+  final int step;
 }
 
 /// ONE backend. The harness creates one per base, so a base switch really moves
@@ -160,6 +165,10 @@ class _Server extends AiConfigRepository {
   Future<void>? createGate;
 
   int _submissions = 0;
+
+  /// The harness's shared step counter, so a command and an attestation can be
+  /// ordered against each other.
+  int Function()? nextStep;
   int _configSeq = 0;
   int _versionSeq = 1;
 
@@ -220,6 +229,7 @@ class _Server extends AiConfigRepository {
         extractionKey: request.vaultKeyId,
         submitted: {..._submittedSinceCommand},
         isCreate: true,
+        step: nextStep?.call() ?? 0,
       ),
     );
     _submittedSinceCommand.clear();
@@ -281,6 +291,7 @@ class _Server extends AiConfigRepository {
         extractionKey: request.vaultKeyId,
         submitted: {..._submittedSinceCommand},
         isCreate: false,
+        step: nextStep?.call() ?? 0,
       ),
     );
     _submittedSinceCommand.clear();
@@ -416,8 +427,18 @@ class _Harness {
   _Server get a => servers[_config.apiBase]!;
   _Server get b => servers[_baseB]!;
 
+  /// A monotonic step counter shared by the attestations the operator gives and
+  /// the commands the server receives (review finding on this file): without it
+  /// an attestation given LATER in the row "explains" a `true` sent earlier,
+  /// which is exactly the bug I1 exists to catch.
+  int _step = 0;
+
+  /// The next step. Bumped by an attestation and by every config command.
+  int nextStep() => ++_step;
+
   /// Every page-image attestation the OPERATOR gave, recorded at the moment the
-  /// box was ticked — with the KIND of account the form said it described.
+  /// box was ticked — with the KIND of account the form said it described and the
+  /// STEP it happened at.
   ///
   /// A row must never hand the invariant its answer; the invariant has to be
   /// checkable from what the product itself claimed at attestation time.
@@ -433,12 +454,14 @@ class _Harness {
       isNotNull,
       reason: 'an attestation always describes an account, or it is not one',
     );
-    visionAttestations.add(switch (account!.source) {
-      AiConfigAccountSource.typedVision => const _Attestation.typedVision(),
-      AiConfigAccountSource.typedExtraction =>
-        const _Attestation.typedExtraction(),
-      _ => _Attestation.issued(account.vaultKeyId!),
-    });
+    final step = nextStep();
+    visionAttestations.add(
+      switch (account!.source) {
+        AiConfigAccountSource.typedVision => _Attestation.typedVision(),
+        AiConfigAccountSource.typedExtraction => _Attestation.typedExtraction(),
+        _ => _Attestation.issued(account.vaultKeyId!),
+      }.at(step),
+    );
   }
 
   /// Every dispatched request (both backends), for the invariant scan.
@@ -467,8 +490,8 @@ class _Harness {
       container.read(aiConfigDraftsProvider.notifier);
 
   void _install() {
-    servers[_config.apiBase] = _Server(_config.apiBase);
-    servers[_baseB] = _Server(_baseB);
+    servers[_config.apiBase] = _Server(_config.apiBase)..nextStep = nextStep;
+    servers[_baseB] = _Server(_baseB)..nextStep = nextStep;
     container = ProviderContainer(
       overrides: [
         appConfigProvider.overrideWithValue(_config),
@@ -623,6 +646,9 @@ class _Harness {
     final billed = dispatch.visionBilled;
     if (billed == null) return false;
     for (final attestation in visionAttestations) {
+      // An attestation given AFTER this command cannot explain it: that would
+      // let a later tick excuse a `true` that left the device unattested.
+      if (attestation.step > dispatch.step) continue;
       switch (attestation.kind) {
         case _AttestKind.issued:
           if (billed == attestation.vaultKeyId) return true;
@@ -710,16 +736,29 @@ enum _AttestKind { issued, typedVision, typedExtraction }
 
 /// One page-image attestation the operator gave.
 class _Attestation {
-  const _Attestation.issued(String this.vaultKeyId) : kind = _AttestKind.issued;
-  const _Attestation.typedVision()
+  _Attestation.issued(String this.vaultKeyId)
+    : kind = _AttestKind.issued,
+      step = 0;
+  _Attestation.typedVision()
     : kind = _AttestKind.typedVision,
-      vaultKeyId = null;
-  const _Attestation.typedExtraction()
+      vaultKeyId = null,
+      step = 0;
+  _Attestation.typedExtraction()
     : kind = _AttestKind.typedExtraction,
-      vaultKeyId = null;
+      vaultKeyId = null,
+      step = 0;
 
   final _AttestKind kind;
   final String? vaultKeyId;
+
+  /// When the operator gave it, on the harness's shared step counter.
+  int step;
+
+  /// Stamps the step and returns this attestation.
+  _Attestation at(int value) {
+    step = value;
+    return this;
+  }
 }
 
 class _ImmediateScheduler extends ReconciliationScheduler {

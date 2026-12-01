@@ -275,7 +275,12 @@ void main() {
       final missing = <String>[];
       for (final entry in _catalog) {
         final source = sources[entry.source] ??= File(entry.source)
-            .readAsStringSync();
+            .readAsStringSync()
+            // A name left behind in a COMMENT does not run (review finding on
+            // this test): only code counts.
+            .split('\n')
+            .where((line) => !line.trimLeft().startsWith('//'))
+            .join('\n');
         if (!source.contains(entry.nameFragment)) {
           missing.add(
             '${entry.finding}: "${entry.nameFragment}" is gone from '
@@ -315,7 +320,14 @@ void main() {
       for (final entity in libDir.listSync(recursive: true)) {
         if (entity is! File || !entity.path.endsWith('.dart')) continue;
         if (entity.path.endsWith('.g.dart')) continue;
-        final text = entity.readAsStringSync();
+        // Comments are stripped first (review finding on this test): a doc
+        // comment that EXPLAINS why an identifier was removed must not fail the
+        // suite — only a real USE of it may.
+        final text = entity
+            .readAsStringSync()
+            .split('\n')
+            .where((line) => !line.trimLeft().startsWith('//'))
+            .join('\n');
         for (final dead in const [
           'kUnsavedVisionKeyMarker',
           'kUnsavedExtractionKeyMarker',

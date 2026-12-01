@@ -56,7 +56,9 @@ void main() {
       // only strings could tell apart, so a statement given for one field was
       // accepted for the other.
       expect(typedExtraction, isNot(typedVision));
-      expect(typedExtraction.hashCode, isNot(typedVision.hashCode));
+      // NOT asserting unequal hashCodes: Dart guarantees that equal objects
+      // share one, never the converse, so such an assertion can only fail a
+      // valid implementation (review finding).
       expect(typedExtraction.debugId, isNot(typedVision.debugId));
     });
 
