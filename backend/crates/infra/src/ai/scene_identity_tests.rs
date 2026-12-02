@@ -536,3 +536,80 @@ fn a_folded_meta_summary_never_beats_a_real_one() {
         "the surviving summary is the real one"
     );
 }
+
+#[test]
+fn a_folded_outfit_grounds_its_description_in_both_quote_orders() {
+    // Review round 7: the pieces followed the grounding decision, the DESCRIPTIONS did
+    // not — an unsupported extraction's notes survived under the other one's quote.
+    use breakdown_core::ai::{DraftOutfit, DraftPiece};
+
+    let outfit = |quote: &str, notes: &str| DraftOutfit {
+        character_name: "Leyla".to_owned(),
+        name: "OP-Kleidung".to_owned(),
+        pieces: vec![DraftPiece {
+            name: "OP-Kasack".to_owned(),
+            ..DraftPiece::default()
+        }],
+        notes: Some(notes.to_owned()),
+        source_quote: quote.to_owned(),
+        ..DraftOutfit::default()
+    };
+    let chunk = (
+        "I/T - KLINIKUM / OP\nLeyla im OP-Kasack.",
+        "I/T - KLINIKUM / OP\nLeyla im OP-Kasack.",
+    );
+    let heading = "I/T - KLINIKUM / OP";
+
+    // Order 1: the retained quote is grounded → its description stays, the folded one is
+    // named.
+    let mut base = row_with(heading, "Leyla wartet.");
+    base.outfits = vec![outfit("Leyla im OP-Kasack", "Kasack, frisch gebügelt")];
+    let mut extra = row_with(heading, "Leyla wartet.");
+    extra.outfits = vec![outfit(
+        "Leyla im OP-Kasack und der Haube",
+        "Kasack mit Haube",
+    )];
+    let kept = fold_chunk_rows(vec![base, extra], heading, chunk, true);
+    let retained = kept
+        .rows
+        .first()
+        .and_then(|row| row.outfits.first())
+        .unwrap_or_else(|| panic!("the look must survive"));
+    assert_eq!(retained.notes.as_deref(), Some("Kasack, frisch gebügelt"));
+    assert!(
+        kept.conflicts
+            .iter()
+            .any(|conflict| conflict.contains("Kasack mit Haube")),
+        "the dropped description is named: {:?}",
+        kept.conflicts
+    );
+
+    // Order 2: the FOLDED quote is the grounded one → its description wins, and the
+    // retained one is named.
+    let mut base = row_with(heading, "Leyla wartet.");
+    base.outfits = vec![outfit(
+        "Leyla im OP-Kasack und der Haube",
+        "Kasack mit Haube",
+    )];
+    let mut extra = row_with(heading, "Leyla wartet.");
+    extra.outfits = vec![outfit("Leyla im OP-Kasack", "Kasack, frisch gebügelt")];
+    let repaired = fold_chunk_rows(vec![base, extra], heading, chunk, true);
+    let retained = repaired
+        .rows
+        .first()
+        .and_then(|row| row.outfits.first())
+        .unwrap_or_else(|| panic!("the look must survive"));
+    assert_eq!(
+        retained.notes.as_deref(),
+        Some("Kasack, frisch gebügelt"),
+        "the supported extraction's description is the look"
+    );
+    assert!(
+        repaired
+            .conflicts
+            .iter()
+            .any(|conflict| conflict.contains("Kasack mit Haube")),
+        "the unsupported description is named: {:?}",
+        repaired.conflicts
+    );
+}

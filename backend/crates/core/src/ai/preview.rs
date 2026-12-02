@@ -4964,10 +4964,13 @@ fn strippable_run_end(line: &str, from: usize) -> usize {
 /// inside a bounded slice, so the normalization copy is bounded while the verdict
 /// stays the full-line verdict.
 fn heading_window(line: &str, offset: usize, run_end: usize) -> &str {
-    let mut end = line.len().min(
-        run_end
-            .max(offset)
-            .saturating_add(INDEX_HEADING_CANDIDATE_LIMIT),
+    let mut end = boundary_floor(
+        line,
+        line.len().min(
+            run_end
+                .max(offset)
+                .saturating_add(INDEX_HEADING_CANDIDATE_LIMIT),
+        ),
     );
     loop {
         let window = line.get(offset..end).unwrap_or("");
@@ -4986,9 +4989,11 @@ fn heading_window(line: &str, offset: usize, run_end: usize) -> &str {
         if next_end <= end {
             return window;
         }
-        end = line
-            .len()
-            .min(next_end.saturating_add(INDEX_HEADING_CANDIDATE_LIMIT));
+        end = boundary_floor(
+            line,
+            line.len()
+                .min(next_end.saturating_add(INDEX_HEADING_CANDIDATE_LIMIT)),
+        );
     }
 }
 
@@ -5935,6 +5940,18 @@ fn german_space_form_prefix(normalized: &str) -> Option<&'static str> {
         .iter()
         .copied()
         .find(|prefix| normalized.starts_with(*prefix))
+}
+
+/// `end`, moved DOWN to the nearest character boundary of `line` (issue #1023 review:
+/// a window end computed by adding a byte budget can land inside a multi-byte
+/// character, and slicing there yields no window at all — the candidate would be judged
+/// on an empty slice instead of the line in front of it).
+fn boundary_floor(line: &str, end: usize) -> usize {
+    let mut end = end.min(line.len());
+    while end > 0 && !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
 }
 
 /// The byte offset of the line's LAST lowercase letter, or `None` when it has none.

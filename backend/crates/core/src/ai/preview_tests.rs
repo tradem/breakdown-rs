@@ -6809,3 +6809,35 @@ fn one_unscoped_index_entry_cannot_satisfy_two_chunks() {
     );
     assert_eq!(findings[0].kind, UncertaintyKind::FieldAmbiguity);
 }
+
+#[test]
+fn the_candidate_window_never_lands_inside_a_character() {
+    // `run_end + INDEX_HEADING_CANDIDATE_LIMIT` can fall INSIDE a multi-byte character
+    // (each `Ä` is two bytes, so an odd leading width lands the budget mid-character).
+    // Slicing there used to yield NO window, and the heading behind it was judged on an
+    // empty slice.
+    let line = format!("A/T - X{}", "Ä".repeat(400));
+    assert!(is_scene_heading(&line), "the full detector accepts the row");
+    assert!(
+        !line.is_char_boundary(INDEX_HEADING_CANDIDATE_LIMIT),
+        "the fixture must land the budget mid-character"
+    );
+    let last_lowercase = last_lowercase_offset(&line);
+    let run_end = strippable_run_end(&line, 0);
+    let window = heading_window(&line, 0, run_end);
+    assert!(
+        !window.is_empty(),
+        "the window must cover the line in front of it"
+    );
+    assert!(
+        is_scene_heading_candidate(&line, 0, run_end, last_lowercase),
+        "the heading is read through the snapped window"
+    );
+    // The structural bound: the strippable run (which MUST be covered, however long)
+    // plus the growth budget after it.
+    assert!(
+        window.len() <= run_end + 2 * INDEX_HEADING_CANDIDATE_LIMIT,
+        "window {} for run end {run_end}",
+        window.len()
+    );
+}
