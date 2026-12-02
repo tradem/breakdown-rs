@@ -4680,7 +4680,7 @@ impl SceneIndex {
 /// Read the `SceneIndex` pages: every listed scene with the episode and the
 /// shooting day its row states (issue #959).
 ///
-/// Two shapes reach this reader and they must not be mixed:
+/// Two shapes reach this reader:
 ///
 /// 1. **One-line rows** (`1  A/T - ORT  Tag 1`): the number sits on the heading
 ///    line, so each row can be read on its own. This is the pre-#1023 shape and
@@ -4690,95 +4690,128 @@ impl SceneIndex {
 ///    block. The number and its heading are therefore never on the same line —
 ///    and the number column is emitted BEFORE the wide block, so no single
 ///    ordered pass can pair them. The columns are read separately and zipped.
+///
+/// The shape is decided PER PAGE (issue #1030), never for the whole document: a
+/// document may print one-line rows on one index page and two blocks on another,
+/// and a document-wide verdict dropped every row of the shape it did not pick —
+/// those scenes then reached the preview with `scene_number = None` and no finding
+/// was raised for them.
 fn scene_index_entries(lines: &[ZonedLine<'_>]) -> SceneIndex {
-    // Whether the document even HAS a scene-index page: a page that carries the banner
-    // but yields no readable row is a broken index, not an absent one (issue #1023
-    // review).
-    let has_index_page = lines.iter().any(|line| line.zone == PageZone::SceneIndex);
-    let inline = inline_index_entries(lines);
-    let (labels, headings) = index_columns(lines);
-    // Which shape this page is, decided from the ROWS rather than from one stray
-    // number (issue #1023 review): the printed page number of an index page is
-    // itself a standalone number, so a single label must not discard a complete
-    // one-line index — the observed case (`3` plus two inline scenes) declared
-    // ONE scene and then reported every other row as a reconciliation failure. A
-    // real number column either lists several scenes, or pairs its single label
-    // with the only heading the page carries.
-    let column_shape = labels.len() >= 2 || (inline.is_empty() && !headings.is_empty());
-    if !column_shape {
-        if inline.is_empty() && !labels.is_empty() {
-            // A scene label whose heading did not read: one row, nothing to pair it
-            // with. Reporting it keeps the document from looking index-less (issue
-            // #1023 review).
-            return SceneIndex {
-                entries: Vec::new(),
-                findings: vec![format!(
-                    "the scene index lists {} scene number(s) but no scene heading could be read from it",
-                    labels.len()
-                )],
-                declared: labels.len(),
-            };
-        }
-        if inline.is_empty() && has_index_page {
-            // A `SCRIPT REPORT` page was recognised and NOT ONE row could be read: the
-            // document declares a scene list the import cannot see, so staying silent
-            // would send unnumbered scenes to the reviewer with no explanation (issue
-            // #1023 review).
-            return SceneIndex {
-                entries: Vec::new(),
-                declared: 0,
-                findings: vec![
-                    "a scene index page was recognised but no scene row could be read from it"
-                        .to_owned(),
-                ],
-            };
-        }
-        return SceneIndex {
-            declared: inline.len(),
-            entries: inline,
-            findings: Vec::new(),
-        };
-    }
-    // The label count is the declared count; a half-read number column still
-    // states at least the headings the page printed (issue #1023 review: a page
-    // whose numbers could not be read used to declare nothing at all, so the
-    // reviewer's "detected vs produced" comparison lost its reference and no
-    // blocking finding was raised for the unreadable numbers).
-    let declared = labels.len().max(headings.len());
-    let mut findings: Vec<String> = Vec::new();
-    if headings.is_empty() {
-        findings.push(format!(
-            "the scene index lists {declared} scene number(s) but no scene heading could be read from it"
-        ));
+    let pages = index_page_numbers(lines);
+    // No `SceneIndex` page at all: an absent index is not a broken one, so nothing
+    // here may turn into a finding.
+    if pages.is_empty() {
         return SceneIndex {
             entries: Vec::new(),
-            findings,
-            declared,
+            findings: Vec::new(),
+            declared: 0,
         };
     }
-    if labels.len() != headings.len() {
-        findings.push(format!(
-            "the scene index lists {} scene number(s) but {} scene heading(s), so its rows \
-             could not be paired",
-            labels.len(),
-            headings.len()
+    let inline = inline_index_entries(lines);
+    let columns = index_columns(lines);
+    let mut index = SceneIndex {
+        entries: Vec::new(),
+        findings: Vec::new(),
+        declared: 0,
+    };
+    // Both reads and the page list are in document order, so every page takes its
+    // rows with one forward cursor per read.
+    let mut inline_rows = inline.into_iter().peekable();
+    let mut column_pages = columns.into_iter().peekable();
+    for page in pages {
+        let mut page_inline: Vec<SceneIndexEntry> = Vec::new();
+        while inline_rows.peek().map(|(row_page, _)| *row_page) == Some(page) {
+            if let Some((_, entry)) = inline_rows.next() {
+                page_inline.push(entry);
+            }
+        }
+        let column_page = match column_pages.peek() {
+            Some(grouped) if grouped.page == page => column_pages.next(),
+            _ => None,
+        };
+        let (labels, headings) = column_page.map_or_else(
+            || (Vec::new(), Vec::new()),
+            |grouped| (grouped.labels, grouped.headings),
+        );
+        // Which shape THIS page is, decided from the ROWS rather than from one stray
+        // number (issue #1023 review): the printed page number of an index page is
+        // itself a standalone number, so a single label must not discard a complete
+        // one-line index — the observed case (`3` plus two inline scenes) declared
+        // ONE scene and then reported every other row as a reconciliation failure. A
+        // real number column either lists several scenes, or pairs its single label
+        // with the only heading the page carries.
+        let column_shape = labels.len() >= 2 || (page_inline.is_empty() && !headings.is_empty());
+        if !column_shape {
+            if page_inline.is_empty() && !labels.is_empty() {
+                // A scene label whose heading did not read: one row, nothing to pair it
+                // with. Reporting it keeps the document from looking index-less (issue
+                // #1023 review).
+                index.declared += labels.len();
+                index.findings.push(format!(
+                    "the scene index lists {} scene number(s) but no scene heading could be read from it",
+                    labels.len()
+                ));
+            } else {
+                index.declared += page_inline.len();
+                index.entries.extend(page_inline);
+            }
+            continue;
+        }
+        // The label count is the declared count; a half-read number column still
+        // states at least the headings the page printed (issue #1023 review: a page
+        // whose numbers could not be read used to declare nothing at all, so the
+        // reviewer's "detected vs produced" comparison lost its reference and no
+        // blocking finding was raised for the unreadable numbers).
+        let declared = labels.len().max(headings.len());
+        index.declared += declared;
+        if headings.is_empty() {
+            index.findings.push(format!(
+                "the scene index lists {declared} scene number(s) but no scene heading could be read from it"
+            ));
+            continue;
+        }
+        if labels.len() != headings.len() {
+            index.findings.push(format!(
+                "the scene index lists {} scene number(s) but {} scene heading(s), so its rows \
+                 could not be paired",
+                labels.len(),
+                headings.len()
+            ));
+        }
+        index.entries.extend(labels.into_iter().zip(headings).map(
+            |((label, episode), heading)| SceneIndexEntry {
+                label,
+                heading: heading.text,
+                episode,
+                day: heading.day,
+            },
         ));
     }
-    let entries = labels
-        .into_iter()
-        .zip(headings)
-        .map(|((label, episode), heading)| SceneIndexEntry {
-            label,
-            heading: heading.text,
-            episode,
-            day: heading.day,
-        })
-        .collect();
-    SceneIndex {
-        entries,
-        findings,
-        declared,
+    if index.entries.is_empty() && index.declared == 0 && index.findings.is_empty() {
+        // A `SCRIPT REPORT` page was recognised and NOT ONE row could be read ANYWHERE:
+        // the document declares a scene list the import cannot see, so staying silent
+        // would send unnumbered scenes to the reviewer with no explanation (issue #1023
+        // review). Document-level and not per page, because a page without a row of its
+        // own is usually a continuation — the absence of the WHOLE list is what the
+        // reviewer cannot see.
+        index.findings.push(
+            "a scene index page was recognised but no scene row could be read from it".to_owned(),
+        );
     }
+    index
+}
+
+/// The page numbers that carry a `SceneIndex` zone, in document order (issue
+/// #1030): the unit the layout verdict is taken for.
+fn index_page_numbers(lines: &[ZonedLine<'_>]) -> Vec<u32> {
+    let mut pages: Vec<u32> = Vec::new();
+    for line in lines {
+        if line.zone != PageZone::SceneIndex || pages.contains(&line.page_number) {
+            continue;
+        }
+        pages.push(line.page_number);
+    }
+    pages
 }
 
 /// One heading row of the index's wide block (issue #1023).
@@ -4787,8 +4820,39 @@ struct IndexHeading {
     day: Option<DraftShootingDay>,
 }
 
+/// The two-block rows ONE index page printed (issue #1030).
+///
+/// The label column and the heading column stay separate PER PAGE, so a page whose
+/// number column is a row short cannot shift the pairing of the pages after it.
+struct IndexColumnsPage {
+    page: u32,
+    labels: Vec<(String, Option<String>)>,
+    headings: Vec<IndexHeading>,
+}
+
+/// The [`IndexColumnsPage`] of `page`, created by the first row the page prints
+/// (issue #1030).
+///
+/// A page's rows accumulate in `groups`, so a WRAPPED heading or a day column the
+/// page start carries still reaches the heading it belongs to — which may sit on
+/// the page before.
+fn index_page_group(
+    groups: &mut Vec<IndexColumnsPage>,
+    page: u32,
+) -> Option<&mut IndexColumnsPage> {
+    if groups.last().map(|group| group.page) != Some(page) {
+        groups.push(IndexColumnsPage {
+            page,
+            labels: Vec::new(),
+            headings: Vec::new(),
+        });
+    }
+    groups.last_mut()
+}
+
 /// Read the two-block `SCRIPT REPORT` index shape: the numeric label column and
-/// the wide heading/day column, each in document order (issue #1023).
+/// the wide heading/day column, each in document order and grouped by page (issue
+/// #1023, grouped since #1030).
 ///
 /// The numeric column is filtered by **sequence**, not by geometry: the printed
 /// page number (`2` on the second index page) sits in exactly the same header
@@ -4797,9 +4861,8 @@ struct IndexHeading {
 /// ASCENDING scene numbers — so a number that does not continue the run is page
 /// furniture and is dropped. The heading column needs no such rule: page
 /// furniture there is the banner (dropped by name) and the footer.
-fn index_columns(lines: &[ZonedLine<'_>]) -> (Vec<(String, Option<String>)>, Vec<IndexHeading>) {
-    let mut labels: Vec<(String, Option<String>)> = Vec::new();
-    let mut headings: Vec<IndexHeading> = Vec::new();
+fn index_columns(lines: &[ZonedLine<'_>]) -> Vec<IndexColumnsPage> {
+    let mut groups: Vec<IndexColumnsPage> = Vec::new();
     let mut current_episode: Option<DraftEpisode> = None;
     let mut run_episode: Option<String> = None;
     let mut last_label: Option<String> = None;
@@ -4839,7 +4902,9 @@ fn index_columns(lines: &[ZonedLine<'_>]) -> (Vec<(String, Option<String>)>, Vec
                 .as_deref()
                 .is_none_or(|last| scene_label_order(last) < scene_label_order(&label))
             {
-                labels.push((label.clone(), episode));
+                if let Some(group) = index_page_group(&mut groups, line.page_number) {
+                    group.labels.push((label.clone(), episode));
+                }
                 last_label = Some(label);
             }
             continue;
@@ -4851,7 +4916,10 @@ fn index_columns(lines: &[ZonedLine<'_>]) -> (Vec<(String, Option<String>)>, Vec
         {
             // A day column labels the row ABOVE it (`… / WASCHRAUM`, then
             // `Tag1`), exactly like the one-line shape's trailing column.
-            if let Some(heading) = headings.last_mut() {
+            if let Some(heading) = groups
+                .last_mut()
+                .and_then(|group| group.headings.last_mut())
+            {
                 heading.day = Some(day);
             }
             continue;
@@ -4862,15 +4930,17 @@ fn index_columns(lines: &[ZonedLine<'_>]) -> (Vec<(String, Option<String>)>, Vec
             // `VOR OP`). A line without a single letter is not prose — it is the
             // leader/dot furniture of the column and continues nothing (issue #1023
             // review).
-            if let Some(heading) = headings.last_mut()
+            if let Some(heading) = groups
+                .last_mut()
+                .and_then(|group| group.headings.last_mut())
                 && trimmed.chars().any(char::is_alphabetic)
             {
                 heading.text.push(' ');
                 heading.text.push_str(trimmed);
             }
-        } else {
+        } else if let Some(group) = index_page_group(&mut groups, line.page_number) {
             for piece in pieces {
-                headings.push(IndexHeading {
+                group.headings.push(IndexHeading {
                     text: piece.to_owned(),
                     // The wide column may print the day ON the heading line
                     // (`I/T - OP Tag 2`); a day row below still overrides it (issue
@@ -4880,7 +4950,7 @@ fn index_columns(lines: &[ZonedLine<'_>]) -> (Vec<(String, Option<String>)>, Vec
             }
         }
     }
-    (labels, headings)
+    groups
 }
 
 /// Split one index line into the scene headings it carries (issue #1023).
@@ -5153,8 +5223,11 @@ fn standalone_scene_label(line: &str) -> Option<String> {
 /// Tag 1"`) or on the line right below it (the observed broadcast layout: heading,
 /// then `Tag 1`); the trailing form is attached to the entry above it, so the day
 /// a scene really belongs to never depends on reading order luck.
-fn inline_index_entries(lines: &[ZonedLine<'_>]) -> Vec<SceneIndexEntry> {
-    let mut entries: Vec<SceneIndexEntry> = Vec::new();
+///
+/// Every entry carries the page it was read on: the layout verdict is taken per
+/// page (issue #1030), so the caller has to know which rows belong to which page.
+fn inline_index_entries(lines: &[ZonedLine<'_>]) -> Vec<(u32, SceneIndexEntry)> {
+    let mut entries: Vec<(u32, SceneIndexEntry)> = Vec::new();
     let mut current_episode: Option<DraftEpisode> = None;
     let mut current_day: Option<DraftShootingDay> = None;
     // The entry a trailing day column belongs to (the row directly above it).
@@ -5195,17 +5268,20 @@ fn inline_index_entries(lines: &[ZonedLine<'_>]) -> Vec<SceneIndexEntry> {
             let episode = current_episode.as_ref().and_then(DraftEpisode::group_key);
             if entries
                 .iter()
-                .any(|entry| entry.matches(&label, episode.as_deref()))
+                .any(|(_, entry)| entry.matches(&label, episode.as_deref()))
             {
                 open_entry = None;
                 continue;
             }
-            entries.push(SceneIndexEntry {
-                label,
-                heading: trimmed.to_owned(),
-                episode,
-                day: current_day.clone(),
-            });
+            entries.push((
+                line.page_number,
+                SceneIndexEntry {
+                    label,
+                    heading: trimmed.to_owned(),
+                    episode,
+                    day: current_day.clone(),
+                },
+            ));
             open_entry = Some(entries.len() - 1);
         } else if has_stated_day {
             // A day column on its own line labels the row ABOVE it. It OVERRIDES
@@ -5213,7 +5289,7 @@ fn inline_index_entries(lines: &[ZonedLine<'_>]) -> Vec<SceneIndexEntry> {
             // observed layout every row prints its own column, so inheriting
             // would leave row 2 on row 1's day.
             if let Some(index) = open_entry {
-                entries[index].day = current_day.clone();
+                entries[index].1.day = current_day.clone();
             }
             open_entry = None;
         } else {

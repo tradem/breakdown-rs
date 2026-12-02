@@ -6890,3 +6890,163 @@ fn the_candidate_window_never_lands_inside_a_character() {
         window.len()
     );
 }
+
+// ===========================================================================
+// Issue #1030 — the scene index is read PER PAGE (mixed layouts)
+// ===========================================================================
+//
+// The reader used to pick ONE layout for the whole document, so a document that
+// printed the one-line shape on one index page and the two-block shape on another
+// lost every row of the layout it did not pick: those scenes reached the preview
+// with `scene_number = None` and no finding was raised. The layout decision is a
+// property of the PAGE, so it is taken inside the page loop.
+
+/// A one-line index page: `1 I/T - KLINIKUM / RAUM 1 Tag 1` per listed scene.
+fn inline_index_page(number: u32, scenes: impl Iterator<Item = u32>) -> StructuredPage {
+    let mut text = String::from("SCRIPT REPORT\n");
+    for scene in scenes {
+        text.push_str(&format!("{scene} I/T - KLINIKUM / RAUM {scene} Tag 1\n"));
+    }
+    zoning_page(number, &text)
+}
+
+/// A two-block index page whose number column lists exactly `scenes` and whose
+/// wide block prints the headings that belong to them, in the same order.
+fn two_block_page_listing(number: u32, scenes: impl Iterator<Item = u32>) -> StructuredPage {
+    let scenes: Vec<u32> = scenes.collect();
+    let mut page = StructuredPage::new(number, 595.0, 842.0);
+    page.push_block(
+        BlockKind::PageHeader,
+        NormalizedBBox::new(0.090, 0.026, 0.330, 0.041),
+        "BL98/292 - SCRIPT REPORT",
+    );
+    let mut y = 0.100_f32;
+    for scene in &scenes {
+        page.push_block(
+            BlockKind::Paragraph,
+            NormalizedBBox::new(0.062, y, 0.085, y + 0.020),
+            scene.to_string(),
+        );
+        y += 0.030;
+    }
+    let mut text = String::new();
+    for scene in &scenes {
+        text.push_str(&format!("I/T - KLINIKUM / RAUM {scene}\nTag 1\n"));
+    }
+    page.push_block(
+        BlockKind::Paragraph,
+        NormalizedBBox::new(0.123, 0.100, 0.805, 0.850),
+        &text,
+    );
+    page
+}
+
+/// The three facts the ticket's test table pins for every layout mix: the number
+/// of entries the index yields, the `scene_number` of every chunk, and that a
+/// readable index raised no doubt at all.
+fn assert_every_row_is_read(document: StructuredDocument, scenes: u32) {
+    let segmented = extract_scenes_from_structured(&document);
+    assert_eq!(
+        segmented.chunks.len(),
+        scenes as usize,
+        "{:?}",
+        segmented.chunks
+    );
+    assert_eq!(
+        segmented.declared_scene_count,
+        Some(scenes as usize),
+        "every index row is an entry: {:?}",
+        segmented.uncertainties
+    );
+    let numbers: Vec<Option<u32>> = segmented
+        .chunks
+        .iter()
+        .map(|chunk| chunk.scene_number)
+        .collect();
+    assert_eq!(
+        numbers,
+        (1..=scenes).map(Some).collect::<Vec<_>>(),
+        "{:?}",
+        segmented.chunks
+    );
+    assert!(
+        segmented.uncertainties.is_empty(),
+        "a fully read index is not a doubt: {:?}",
+        segmented.uncertainties
+    );
+}
+
+#[test]
+fn an_inline_only_index_is_read_per_page() {
+    // The row that must keep working: the pre-#1023 one-line shape, read on its
+    // own page.
+    let document = StructuredDocument::new(
+        "poppler-spatial-v1",
+        vec![inline_index_page(1, 1..=3), unnumbered_body_page(2, 1..=3)],
+    );
+    assert_every_row_is_read(document, 3);
+}
+
+#[test]
+fn a_two_block_only_index_is_read_per_page() {
+    let document = StructuredDocument::new(
+        "poppler-spatial-v1",
+        vec![
+            two_block_page_listing(1, 1..=3),
+            unnumbered_body_page(2, 1..=3),
+        ],
+    );
+    assert_every_row_is_read(document, 3);
+}
+
+#[test]
+fn an_inline_page_then_a_two_block_page_loses_no_row() {
+    // Today the two-block page's single row is dropped, because the one-line rows
+    // of page 1 decided the shape for the whole document.
+    let document = StructuredDocument::new(
+        "poppler-spatial-v1",
+        vec![
+            inline_index_page(1, 1..=2),
+            two_block_page_listing(2, 3..=3),
+            unnumbered_body_page(3, 1..=3),
+        ],
+    );
+    assert_every_row_is_read(document, 3);
+}
+
+#[test]
+fn a_two_block_page_then_an_inline_page_loses_no_row() {
+    // The mirror image: the number column of page 1 selects the two-block shape and
+    // the one-line row of page 2 disappears.
+    let document = StructuredDocument::new(
+        "poppler-spatial-v1",
+        vec![
+            two_block_page_listing(1, 1..=2),
+            inline_index_page(2, 3..=3),
+            unnumbered_body_page(3, 1..=3),
+        ],
+    );
+    assert_every_row_is_read(document, 3);
+}
+
+#[test]
+fn a_stray_page_number_on_one_index_page_keeps_the_other_layout() {
+    // Both layouts in one document AND the printed page number: the number is page
+    // furniture (the one-line rule), not evidence of a number column, so it must not
+    // flip its own page nor swallow the other page's rows.
+    let mut inline = inline_index_page(1, 1..=2);
+    inline.push_block(
+        BlockKind::Paragraph,
+        NormalizedBBox::new(0.866, 0.026, 0.876, 0.041),
+        "2",
+    );
+    let document = StructuredDocument::new(
+        "poppler-spatial-v1",
+        vec![
+            inline,
+            two_block_page_listing(2, 3..=4),
+            unnumbered_body_page(3, 1..=4),
+        ],
+    );
+    assert_every_row_is_read(document, 4);
+}
