@@ -2308,12 +2308,12 @@ fn merge_folded_outfit(
     draft_ref: &str,
     conflicts: &mut Vec<String>,
 ) {
-    // The QUOTE is decided FIRST, while both sides are still whole: it is what keeps
-    // a look alive — `verify_draft_outfits_with_normalized` drops an outfit whose
-    // quote the chunk does not state (issue #1023 review), so the merge keeps the
-    // quote the CHUNK supports. A folded row must not be able to ground a look the
-    // retained row could not (nor the other way round), and a swap that merely
-    // REPAIRS an ungrounded value is not an ambiguity.
+    // Grounding decides whose CONTENT the look keeps (issue #1023 review): the quote is
+    // what keeps the outfit alive (`verify_draft_outfits_with_normalized` drops an
+    // outfit whose quote the chunk never states), and a garment list belongs to the
+    // quote that supports it — an unsupported extraction must not smuggle its pieces in
+    // under the other one's quote. The check stays at the OUTFIT level (a piece carries
+    // no quote of its own); what is left out is always named.
     let quotes_differ = retained.source_quote != extra.source_quote;
     let (retained_grounded, extra_grounded) = if quotes_differ {
         (
@@ -2323,10 +2323,40 @@ fn merge_folded_outfit(
     } else {
         (true, true)
     };
-    for piece in extra.pieces {
-        if !retained.pieces.iter().any(|known| known.name == piece.name) {
-            retained.pieces.push(piece);
+    // Both supported (or neither — the later verification reports the drop): the two
+    // extractions describe one look, so their pieces are additive. Exactly one
+    // supported: only ITS pieces are, and the other side's are named.
+    let (keep_retained_pieces, keep_extra_pieces) = match (retained_grounded, extra_grounded) {
+        (true, false) => (true, false),
+        (false, true) => (false, true),
+        _ => (true, true),
+    };
+    // The kept side's pieces are the look; the other side's are set aside first so a
+    // garment the kept extraction ALSO grounds is not reported as lost.
+    let unsupported_retained = if keep_retained_pieces {
+        Vec::new()
+    } else {
+        std::mem::take(&mut retained.pieces)
+    };
+    let unsupported_extra = if keep_extra_pieces {
+        for piece in extra.pieces {
+            if !retained.pieces.iter().any(|known| known.name == piece.name) {
+                retained.pieces.push(piece);
+            }
         }
+        Vec::new()
+    } else {
+        extra.pieces
+    };
+    for piece in unsupported_retained.into_iter().chain(unsupported_extra) {
+        if retained.pieces.iter().any(|known| known.name == piece.name) {
+            continue;
+        }
+        conflicts.push(format!(
+            "a folded row of {draft_ref:?} agreed on the outfit {:?} of {:?}, but its quote is \
+             not in the chunk text; the garment {:?} of that extraction was not merged",
+            retained.name, retained.character_name, piece.name
+        ));
     }
     merge_scalar(
         &mut retained.notes,
@@ -2337,7 +2367,7 @@ fn merge_folded_outfit(
     );
     if quotes_differ {
         if !retained_grounded && extra_grounded {
-            retained.source_quote = extra.source_quote.clone();
+            retained.source_quote = extra.source_quote;
         } else if retained_grounded {
             conflicts.push(format!(
                 "a folded row of {draft_ref:?} quoted the outfit {:?} of {:?} as {:?}; the row \

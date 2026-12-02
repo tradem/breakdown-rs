@@ -339,3 +339,116 @@ fn a_folded_outfit_takes_the_quote_the_chunk_supports() {
         repaired.conflicts
     );
 }
+
+#[test]
+fn a_merged_look_passes_the_final_grounding_check_in_both_quote_orders() {
+    // Review round 5: the pieces were unioned regardless of grounding, so the
+    // unsupported extraction's garments rode along under the supported quote — and
+    // the final `verify_draft_outfits_with_normalized` could not see it. The check
+    // stays at the outfit level; the pieces of an unsupported extraction are named
+    // instead of merged.
+    use breakdown_core::ai::{DraftOutfit, DraftPiece, verify_draft_outfits_with_normalized};
+
+    let outfit = |quote: &str, piece: &str| DraftOutfit {
+        character_name: "Leyla".to_owned(),
+        name: "OP-Kleidung".to_owned(),
+        pieces: vec![DraftPiece {
+            name: piece.to_owned(),
+            ..DraftPiece::default()
+        }],
+        source_quote: quote.to_owned(),
+        ..DraftOutfit::default()
+    };
+    // The chunk states exactly one of the two quotes.
+    let chunk = (
+        "I/T - KLINIKUM / OP\nLeyla im OP-Kasack.",
+        "I/T - KLINIKUM / OP\nLeyla im OP-Kasack.",
+    );
+    let heading = "I/T - KLINIKUM / OP";
+    let row = |quote: &str, piece: &str| {
+        let mut scene = row_with(heading, "Leyla wartet.");
+        scene.characters = vec!["Leyla".into()];
+        scene.outfits = vec![outfit(quote, piece)];
+        scene
+    };
+
+    // Order 1: the RETAINED quote is the supported one.
+    let folded = fold_chunk_rows(
+        vec![
+            row("Leyla im OP-Kasack", "OP-Kasack"),
+            row("Leyla im OP-Kasack und der Haube", "OP-Haube"),
+        ],
+        heading,
+        chunk,
+        true,
+    );
+    let mut merged = folded
+        .rows
+        .first()
+        .cloned()
+        .unwrap_or_else(|| panic!("the chunk's row must survive"));
+    assert!(
+        verify_draft_outfits_with_normalized(&mut merged, chunk.0, chunk.1).is_empty(),
+        "the look survives the final grounding check"
+    );
+    assert_eq!(
+        pieces_of(&merged),
+        vec!["OP-Kasack"],
+        "the unsupported extraction's garment did not ride along"
+    );
+    assert!(
+        folded
+            .conflicts
+            .iter()
+            .any(|conflict| conflict.contains("OP-Haube")),
+        "and it is named: {:?}",
+        folded.conflicts
+    );
+
+    // Order 2 (the repair): the FOLDED quote is the supported one.
+    let folded = fold_chunk_rows(
+        vec![
+            row("Leyla im OP-Kasack und der Haube", "OP-Haube"),
+            row("Leyla im OP-Kasack", "OP-Kasack"),
+        ],
+        heading,
+        chunk,
+        true,
+    );
+    let mut merged = folded
+        .rows
+        .first()
+        .cloned()
+        .unwrap_or_else(|| panic!("the chunk's row must survive"));
+    assert!(
+        verify_draft_outfits_with_normalized(&mut merged, chunk.0, chunk.1).is_empty(),
+        "the repaired look survives too"
+    );
+    assert_eq!(
+        pieces_of(&merged),
+        vec!["OP-Kasack"],
+        "the supported extraction's garment is the look"
+    );
+    assert!(
+        folded
+            .conflicts
+            .iter()
+            .any(|conflict| conflict.contains("OP-Haube")),
+        "the unsupported garment is named here as well: {:?}",
+        folded.conflicts
+    );
+}
+
+/// The garment names of the row's first outfit.
+fn pieces_of(row: &DraftScene) -> Vec<&str> {
+    row.outfits
+        .first()
+        .map(|outfit| {
+            outfit
+                .pieces
+                .iter()
+                .map(|piece| piece.name.as_str())
+                .collect()
+        })
+        .unwrap_or_default()
+}
