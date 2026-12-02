@@ -659,3 +659,33 @@ fn a_grounded_look_never_takes_an_ungrounded_description() {
         folded.conflicts
     );
 }
+
+#[test]
+fn several_rows_without_the_chunk_heading_are_an_ambiguity() {
+    // The document declares ONE scene for the block and the model answered two rows,
+    // NEITHER of which restates the heading: which row carries the document's scene
+    // number would be decided by answer order.
+    let folded = fold_chunk_rows(
+        vec![
+            row_with("I/T - KLINIKUM / LABOR", "Matteo kommt."),
+            row_with("I/T - KLINIKUM / KÜCHE", "Leyla wartet."),
+        ],
+        "I/T - KLINIKUM / OP",
+        ("", ""),
+        true,
+    );
+    assert!(
+        folded.heading_unmatched,
+        "neither row restates the chunk heading"
+    );
+    assert_eq!(folded.rows.len(), 1);
+    // ONE row is not an ambiguity: the document's number lands on it whatever the model
+    // called it.
+    let single = fold_chunk_rows(
+        vec![row_with("I/T - KLINIKUM / LABOR", "Matteo kommt.")],
+        "I/T - KLINIKUM / OP",
+        ("", ""),
+        true,
+    );
+    assert!(!single.heading_unmatched);
+}

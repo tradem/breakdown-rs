@@ -1370,6 +1370,26 @@ where
                             candidates: Vec::new(),
                         });
                     }
+                    if folded.heading_unmatched {
+                        // The document declares ONE scene for this block, and the model
+                        // restated no heading of it: which row carries the document's
+                        // scene number is then decided by answer ORDER — a blocking
+                        // ambiguity, not a silent choice (issue #1023 review).
+                        context.uncertainties.push(Uncertainty {
+                            scene_index: chunk_first_scene,
+                            field: UNCERTAINTY_FIELD_SCENE_NUMBER.to_owned(),
+                            note: format!(
+                                "none of the model's {} rows restates the heading {:?} of the scene \
+                                 the document declares once, so which row carries its scene number \
+                                 is decided by answer order",
+                                folded.folded + 1,
+                                chunk.heading
+                            ),
+                            suggested_value: None,
+                            kind: UncertaintyKind::FieldAmbiguity,
+                            candidates: Vec::new(),
+                        });
+                    }
                     for conflict in &folded.conflicts {
                         context.uncertainties.push(Uncertainty {
                             scene_index: chunk_first_scene,
@@ -2158,6 +2178,10 @@ pub(super) struct FoldedChunkRows {
     /// Folded rows whose value CONFLICTED with the retained row's (the retained
     /// one wins; the other is named here so the loss is visible).
     pub(super) conflicts: Vec<String>,
+    /// The chunk declares ONE scene, answered with SEVERAL rows, and none of them
+    /// restates its heading: response order decided which row carries the document's
+    /// scene number (issue #1023 review).
+    pub(super) heading_unmatched: bool,
 }
 
 /// The scene number a preview row carries when the DOCUMENT states one for the
@@ -2206,10 +2230,15 @@ pub(super) fn fold_chunk_rows(
     // one the model happened to answer (`[LABOR, OP]` for a chunk headed `OP` must keep
     // `OP`, because the document's scene number is stamped onto the retained row; issue
     // #1023 review). With no restating row the first one stays the anchor.
-    let primary = rows
+    let matched = rows
         .iter()
-        .position(|row| restates_chunk_heading(row, chunk_heading))
-        .unwrap_or(0);
+        .position(|row| restates_chunk_heading(row, chunk_heading));
+    // Only a MULTI-row answer has an identity to decide: with one row the document's
+    // scene number lands on it whatever the model called it (a paraphrase is a prompt
+    // miss, not an ambiguity), while several non-matching rows leave the choice to
+    // answer ORDER.
+    let heading_unmatched = one_scene_per_block && rows.len() > 1 && matched.is_none();
+    let primary = matched.unwrap_or(0);
     let mut surviving: Vec<DraftScene> = Vec::with_capacity(original_len);
     if rows.is_empty() {
         return FoldedChunkRows {
@@ -2218,6 +2247,7 @@ pub(super) fn fold_chunk_rows(
             folded: 0,
             unreconciled: Vec::new(),
             conflicts: Vec::new(),
+            heading_unmatched: false,
         };
     }
     let primary_row = rows.remove(primary);
@@ -2255,6 +2285,7 @@ pub(super) fn fold_chunk_rows(
         folded,
         unreconciled,
         conflicts,
+        heading_unmatched,
     }
 }
 
