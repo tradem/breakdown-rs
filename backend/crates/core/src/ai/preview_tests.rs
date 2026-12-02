@@ -6778,3 +6778,83 @@ fn an_index_row_that_merges_set_fragments_still_identifies_its_scene() {
         segmented.uncertainties
     );
 }
+
+#[test]
+fn a_recognised_index_page_without_a_readable_row_is_a_blocking_finding() {
+    // A `SCRIPT REPORT` banner with rows the reader cannot parse: the document declares a
+    // scene list, and staying silent sent unnumbered scenes to the reviewer unexplained.
+    let mut page = StructuredPage::new(1, 595.0, 842.0);
+    page.push_block(
+        BlockKind::PageHeader,
+        NormalizedBBox::new(0.090, 0.026, 0.330, 0.041),
+        "BL98/292 - SCRIPT REPORT",
+    );
+    page.push_block(
+        BlockKind::Paragraph,
+        NormalizedBBox::new(0.123, 0.100, 0.805, 0.850),
+        "IN DER KÜCHE SITZT EINE FIGUR UND ERZÄHLT ETWAS.",
+    );
+    let document = StructuredDocument::new(
+        "poppler-spatial-v1",
+        vec![page, unnumbered_body_page(2, 1..=2)],
+    );
+    let segmented = extract_scenes_from_structured(&document);
+    let finding = segmented
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.note.contains("no scene row could be read"))
+        .unwrap_or_else(|| panic!("no finding: {:?}", segmented.uncertainties));
+    assert_eq!(finding.kind, UncertaintyKind::FieldAmbiguity);
+}
+
+#[test]
+fn a_scene_heading_key_strips_every_day_spelling_the_index_accepts() {
+    // `day_marker` accepts `Day 1` / `Drehtag 3` too, but the heading key only knew
+    // `Tag`, so an index printing `Day 2` never anchored to the same body heading.
+    let bare = scene_heading_key("I/T - KLINIKUM / OP");
+    for spelled in [
+        "I/T - KLINIKUM / OP Tag 2",
+        "I/T - KLINIKUM / OP Tag2",
+        "I/T - KLINIKUM / OP Day 2",
+        "I/T - KLINIKUM / OP Day2",
+        "I/T - KLINIKUM / OP Drehtag 2",
+    ] {
+        assert_eq!(scene_heading_key(spelled), bare, "{spelled:?}");
+    }
+    // Text that merely CONTAINS a day word is not a column.
+    assert_ne!(scene_heading_key("I/T - KLINIKUM / OP DAY SHIFT"), bare);
+}
+
+#[test]
+fn the_candidate_window_never_lands_inside_a_character() {
+    // `run_end + INDEX_HEADING_CANDIDATE_LIMIT` is a BYTE budget and can fall inside a
+    // multi-byte character (each `Ä` is two bytes, so an odd leading width lands it
+    // mid-character). Slicing there used to yield NO window, and a heading behind it was
+    // judged on an empty slice. The fixture is LONGER than the asserted bound, so
+    // returning the whole remaining suffix would fail the length check too.
+    let line = format!("A/T - X{}", "Ä".repeat(600));
+    assert!(is_scene_heading(&line), "the full detector accepts the row");
+    assert!(
+        !line.is_char_boundary(INDEX_HEADING_CANDIDATE_LIMIT),
+        "the fixture must land the budget mid-character"
+    );
+    let last_lowercase = last_lowercase_offset(&line);
+    let run_end = strippable_run_end(&line, 0);
+    let window = heading_window(&line, 0, run_end);
+    assert!(
+        !window.is_empty(),
+        "the window must cover the line in front of it"
+    );
+    assert!(
+        is_scene_heading_candidate(&line, 0, run_end, last_lowercase),
+        "the heading is read through the snapped window"
+    );
+    // The structural bound: the strippable run (which MUST be covered, however long)
+    // plus the growth budget after it. The fixture is longer than this, so a full-suffix
+    // answer fails here.
+    assert!(
+        window.len() <= run_end + 2 * INDEX_HEADING_CANDIDATE_LIMIT,
+        "window {} for run end {run_end}",
+        window.len()
+    );
+}

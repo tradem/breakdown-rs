@@ -4691,6 +4691,10 @@ impl SceneIndex {
 ///    and the number column is emitted BEFORE the wide block, so no single
 ///    ordered pass can pair them. The columns are read separately and zipped.
 fn scene_index_entries(lines: &[ZonedLine<'_>]) -> SceneIndex {
+    // Whether the document even HAS a scene-index page: a page that carries the banner
+    // but yields no readable row is a broken index, not an absent one (issue #1023
+    // review).
+    let has_index_page = lines.iter().any(|line| line.zone == PageZone::SceneIndex);
     let inline = inline_index_entries(lines);
     let (labels, headings) = index_columns(lines);
     // Which shape this page is, decided from the ROWS rather than from one stray
@@ -4713,6 +4717,20 @@ fn scene_index_entries(lines: &[ZonedLine<'_>]) -> SceneIndex {
                     labels.len()
                 )],
                 declared: labels.len(),
+            };
+        }
+        if inline.is_empty() && has_index_page {
+            // A `SCRIPT REPORT` page was recognised and NOT ONE row could be read: the
+            // document declares a scene list the import cannot see, so staying silent
+            // would send unnumbered scenes to the reviewer with no explanation (issue
+            // #1023 review).
+            return SceneIndex {
+                entries: Vec::new(),
+                declared: 0,
+                findings: vec![
+                    "a scene index page was recognised but no scene row could be read from it"
+                        .to_owned(),
+                ],
             };
         }
         return SceneIndex {
@@ -5003,26 +5021,32 @@ fn heading_window(line: &str, offset: usize, run_end: usize) -> &str {
 /// Only a COMPLETE marker counts — the last token (`Tag2`) or the last two (`Tag 2`)
 /// — so a heading whose text merely starts with a day word is not re-dated.
 fn trailing_day_marker(line: &str) -> Option<DraftShootingDay> {
+    trailing_day_marker_words(line).map(|(day, _width)| day)
+}
+
+/// The trailing day column of `line` together with HOW MANY words it occupies (1 for the
+/// glued `Tag2`, 2 for `Tag 2` / `Day 1` / `Drehtag 3`), or `None`.
+///
+/// A marker is complete only when its token(s) glue to the marker's own label, so
+/// `Tag2abc`, `Tag 2 war schlimm.` and a heading word that merely precedes a marker
+/// (`OP Tag2` → `Tag2` alone) resolve correctly (issue #1023 review).
+fn trailing_day_marker_words(line: &str) -> Option<(DraftShootingDay, usize)> {
     let tokens: Vec<&str> = line.split_whitespace().collect();
-    // The marker must be the COMPLETE tail — nothing after it — and it is complete
-    // exactly when the token(s) glue to the marker's own label (`Tag2` == `Tag 2`), so
-    // `Tag2abc` and `Tag 2 war schlimm.` are not markers (issue #1023 review).
-    if tokens.len() >= 2
-        && let Some(day) = day_marker(&format!(
+    if tokens.len() >= 2 {
+        let candidate = format!(
             "{} {}",
-            tokens[tokens.len() - 2],
-            tokens[tokens.len() - 1]
-        ))
-        && is_standalone_day_marker(
-            &format!("{} {}", tokens[tokens.len() - 2], tokens[tokens.len() - 1]),
-            &day,
-        )
-    {
-        return Some(day);
+            tokens[tokens.len().saturating_sub(2)],
+            tokens[tokens.len().saturating_sub(1)]
+        );
+        if let Some(day) = day_marker(&candidate)
+            && is_standalone_day_marker(&candidate, &day)
+        {
+            return Some((day, 2));
+        }
     }
     let last = tokens.last()?;
     let day = day_marker(last)?;
-    is_standalone_day_marker(last, &day).then_some(day)
+    is_standalone_day_marker(last, &day).then_some((day, 1))
 }
 
 /// The scene label of a line that carries NOTHING but the label (`"28"`,
@@ -5305,21 +5329,38 @@ pub fn scene_heading_key(line: &str) -> String {
     let normalized = normalize_for_heading_detection(line);
     let stripped = strip_leading_scene_label(normalized.trim());
     let mut words: Vec<&str> = stripped.split_whitespace().collect();
-    if let Some(last) = words.last() {
-        let glued_day = last
-            .to_ascii_lowercase()
-            .strip_prefix("tag")
-            .is_some_and(|rest| {
-                !rest.is_empty() && rest.chars().all(|digit| digit.is_ascii_digit())
-            });
-        let split_day = words.len() >= 2
-            && last.chars().all(|digit| digit.is_ascii_digit())
-            && words[words.len() - 2].eq_ignore_ascii_case("tag");
-        if glued_day {
+    // The day column is stripped with the SAME parser the index uses, so every spelling
+    // it accepts (`Tag 2`, `Tag2`, `Day 1`, `Drehtag 3`) leaves the key — a key that only
+    // knew `Tag` left those index rows unreconcilable with the body (issue #1023 review).
+    // A heading whose text merely contains a day word (`DAY SHIFT`) is untouched, because
+    // only a COMPLETE trailing marker counts.
+    loop {
+        // Prefer the TWO-word reading (`Tag 2`), fall back to the glued one (`Tag2`); the
+        // width tells how many words the column occupies.
+        let width = if words.len() >= 2 {
+            let candidate = format!(
+                "{} {}",
+                words[words.len().saturating_sub(2)],
+                words[words.len().saturating_sub(1)]
+            );
+            trailing_day_marker_words(&candidate).map(|(_, width)| width)
+        } else {
+            None
+        }
+        .or_else(|| {
+            words
+                .last()
+                .and_then(|word| trailing_day_marker_words(word))
+                .map(|(_, width)| width)
+        });
+        let Some(width) = width else {
+            break;
+        };
+        for _ in 0..width {
             words.pop();
-        } else if split_day {
-            words.pop();
-            words.pop();
+        }
+        if words.is_empty() {
+            break;
         }
     }
     words.join(" ").to_ascii_uppercase()
