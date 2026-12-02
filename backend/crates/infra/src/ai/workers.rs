@@ -1526,9 +1526,17 @@ where
                         // then finds `None` — the rewrite signal (#722) rides along so the
                         // telemetry counter and the scoring penalty stay honest (issue #1023
                         // review).
-                        let sanitized = sanitize_meta_summary(&mut scene)
-                            || (index_in_chunk == 0 && summary_rewritten);
-                        if sanitized {
+                        // The TELEMETRY counter and the SCORING guard are two facts, not one
+                        // (issue #1023 review): a meta-summary that the fold replaced with a
+                        // VALID summary is still a prompt regression worth counting, but the
+                        // surviving summary must not be scored `0.0` like a lost one.
+                        let just_rewritten = sanitize_meta_summary(&mut scene);
+                        let (rewritten, penalize) = summary_signals(
+                            just_rewritten,
+                            index_in_chunk == 0 && summary_rewritten,
+                            scene.summary.is_some(),
+                        );
+                        if rewritten {
                             meta_rewrites += 1;
                             tracing::warn!(
                                 job_id = %job.id.as_uuid(),
@@ -1536,7 +1544,7 @@ where
                                 "ai-extraction: meta-summary rewritten to null — model violated the #607 prompt ban (issue #668)"
                             );
                         }
-                        sanitized_flags.push(sanitized);
+                        sanitized_flags.push(penalize);
                         // Server-side truth beats the prompt too (design D5): a
                         // prompt forbids inventing an outfit, but a prompt is an
                         // instruction, not a guarantee. Everything the check drops
@@ -2514,6 +2522,25 @@ fn outfit_quote_is_grounded(outfit: &DraftOutfit, chunk_text: (&str, &str)) -> b
         ..DraftScene::default()
     };
     verify_draft_outfits_with_normalized(&mut probe, chunk_text.0, chunk_text.1).is_empty()
+}
+
+/// The two signals a row's summary sanitize produces (issue #722, issue #1023 review):
+/// the TELEMETRY rewrite counter and the SCORING guard flag.
+///
+/// `just_rewritten` — the guard nulled a meta-summary in this row now.
+/// `folded_rewrite` — the fold already dropped one of the row's candidates.
+/// `summary_survives` — the row ends up with a usable summary (a valid one may have
+/// REPLACED the meta-summary).
+///
+/// Returns `(count_as_rewrite, penalize_score)`: counting follows any rewrite (the model
+/// violated the prompt ban), penalising only follows a row that LOST its summary.
+pub(super) fn summary_signals(
+    just_rewritten: bool,
+    folded_rewrite: bool,
+    summary_survives: bool,
+) -> (bool, bool) {
+    let rewritten = just_rewritten || folded_rewrite;
+    (rewritten, rewritten && !summary_survives)
 }
 
 /// The summary a row may keep: [`sanitize_meta_summary`] nulls a meta-summary, and the

@@ -716,3 +716,19 @@ fn a_folded_meta_summary_rewrite_stays_visible() {
         "and the rewrite is still reported"
     );
 }
+
+#[test]
+fn a_meta_summary_rewrite_counts_but_only_a_lost_summary_is_penalised() {
+    // Review round 9: carrying the fold's rewrite into the SCORING flag penalised a valid
+    // summary with `0.0`. Telemetry and scoring are two facts.
+    use super::workers::summary_signals;
+
+    // A valid summary that replaced a meta-summary: counted, not penalised.
+    assert_eq!(summary_signals(false, true, true), (true, false));
+    // The fold left NO summary: counted and penalised.
+    assert_eq!(summary_signals(false, true, false), (true, true));
+    // The guard fired now (it nulls the value): counted and penalised.
+    assert_eq!(summary_signals(true, false, false), (true, true));
+    // Nothing rewritten: neither.
+    assert_eq!(summary_signals(false, false, true), (false, false));
+}
