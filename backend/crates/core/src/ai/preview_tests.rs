@@ -6600,6 +6600,29 @@ fn a_labelled_row_behind_a_leader_still_reads_its_heading() {
 }
 
 // ===========================================================================
+// Issue #1031 — the splitter's boundary rules
+// ===========================================================================
+
+#[test]
+fn a_label_behind_a_leader_hides_no_heading() {
+    // Issue #1031, defect 1: the leader run consumes `---- 12` and stops at `A`, so the
+    // candidate AT the leader reads `A-EXT. STREET` and the verdict of the whole run is
+    // reused for the label behind it. The label parses to a different heading start
+    // (`EXT.`), so it gets a verdict of its own — and the entry appears.
+    let pieces = split_index_headings("INT. HOF ---- 12A-EXT. STREET");
+    assert_eq!(pieces, ["INT. HOF", "12A-EXT. STREET"], "{pieces:?}");
+}
+
+#[test]
+fn a_number_of_the_previous_heading_is_not_a_boundary() {
+    // Issue #1031, defect 2: the candidate at `7` reaches `I/N - FLUR` only through its
+    // own label strip, and that heading prefix has a candidate of its own — one
+    // boundary per heading prefix keeps `RAUM 7` inside the heading it belongs to.
+    let pieces = split_index_headings("I/T - RAUM 7 I/N - FLUR");
+    assert_eq!(pieces, ["I/T - RAUM 7", "I/N - FLUR"], "{pieces:?}");
+}
+
+// ===========================================================================
 // Issue #1023 — review round 6
 // ===========================================================================
 

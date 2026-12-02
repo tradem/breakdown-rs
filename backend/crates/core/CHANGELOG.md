@@ -18,6 +18,24 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.84.1] - Unreleased
+### Fixed (issue #1031)
+
+- **One boundary per heading prefix in the merged index line.** Two boundary
+  rules of `split_index_headings` were wrong in opposite directions. A label
+  behind a leader hid the heading printed behind it — `INT. HOF ---- 12A-EXT.
+  STREET` read as ONE entry, because the run's verdict (taken at the leader,
+  where the strip stops at `A`) was reused for the label, whose own parse stops at
+  `EXT.`. And a number ending the previous heading became a boundary of its own —
+  `I/T - RAUM 7 I/N - FLUR` produced the pieces `["I/T - RAUM", "7", "I/N -
+  FLUR"]`, which shifted the number/heading column pairing by one row and removed
+  the room number from its heading. A candidate now reuses a run's verdict only
+  when its label parse lands on the same heading start, a candidate whose strip
+  stops at a word start yields to the candidate that word starts, and a boundary
+  that sits INSIDE a strippable run leaves that run's leading part (the leader in
+  front of the entry's label) out of both pieces. No public API change; the
+  Golden Corpus is unchanged (6/6 ok).
+
 ## [0.84.0] - Unreleased
 ### Changed (issue #1023)
 

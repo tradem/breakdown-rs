@@ -4895,43 +4895,78 @@ fn index_columns(lines: &[ZonedLine<'_>]) -> (Vec<(String, Option<String>)>, Vec
 /// boundaries are tried), so it cannot disagree with it about what a heading is.
 /// A line with no heading at all yields an empty vector — the caller then treats
 /// it as a wrapped continuation.
+///
+/// Two boundary rules keep the piece list equal to the document's ROW list, which
+/// the index reader pairs with its number column BY POSITION (issue #1031):
+///
+/// - **One boundary per heading prefix.** A candidate whose label strip stops at a
+///   word start is the layout in front of that word, not an entry of its own: the
+///   heading it reaches is printed as its own candidate, and that one owns the
+///   boundary. This is what keeps the room number inside the heading it belongs to
+///   (`I/T - RAUM 7 I/N - FLUR` is TWO rows, not three).
+/// - **A run's verdict is reused only for the label parse it was judged with.** The
+///   strip normally consumes a whole strippable run, but a label with a suffix stops
+///   EARLIER inside it: from `---- 12A-` the run's own start strips `---- 12` (to
+///   `A-EXT.`), while the label strips `12A-` (to `EXT.`). Different parses, so
+///   different verdicts.
 fn split_index_headings(line: &str) -> Vec<&str> {
-    let mut starts: Vec<usize> = Vec::new();
+    // One boundary with the offset where the piece BEFORE it ends — the two differ
+    // when the boundary sits INSIDE a strippable run: the run's leading part is the
+    // layout in front of the entry's label, so it belongs to neither piece
+    // (issue #1031: `INT. HOF ---- 12A-EXT. STREET` ends its first piece at `HOF`).
+    let mut starts: Vec<(usize, usize)> = Vec::new();
     // Where the line's LAST lowercase letter sits (issue #1023 review): the German
     // space-form rule asks "is anything after the prefix lowercase?", which is a
     // SUFFIX property — one scan answers it for every candidate, so the check costs
     // O(1) per candidate instead of rescanning each remaining suffix.
     let last_lowercase = last_lowercase_offset(line);
-    // One verdict per maximal strippable run (issue #1023 review): every candidate
-    // INSIDE such a run resolves identically — the strip consumes to the same end and
-    // the run holds no lowercase letter — and measuring the run once keeps a leader of
-    // any length linear instead of quadratic.
     let mut run_end = 0usize;
-    let mut run_judged = false;
+    let mut run_start = 0usize;
+    // The heading start and verdict this run was judged with (issue #1023 review kept
+    // one verdict per run; issue #1031 makes the reuse conditional on the label
+    // parse, because one run can hold more than one of them).
+    let mut run_verdict: Option<(usize, bool)> = None;
     for (offset, _) in line.char_indices() {
         if offset >= run_end {
             run_end = strippable_run_end(line, offset);
-            run_judged = false;
+            run_start = offset;
+            run_verdict = None;
         }
         let at_word_start = offset == 0 || line[..offset].ends_with(char::is_whitespace);
-        if !at_word_start || run_judged {
+        if !at_word_start {
             continue;
         }
-        if run_end > offset {
-            run_judged = true;
+        let heading_start = heading_start_offset(line, offset, run_end);
+        // One boundary per heading prefix (issue #1031): when the strip stops at a WORD
+        // START, the text it leaves behind is a candidate of its own — a later, deeper
+        // offset that reads the very same heading. That one owns the boundary; this
+        // offset is the label/layout in front of it (the `7` of `I/T - RAUM 7`).
+        if heading_start > offset && line[..heading_start].ends_with(char::is_whitespace) {
+            continue;
         }
         // The detector NORMALIZES AND COPIES the string it is handed, so judging
         // every word boundary on its full remaining suffix is quadratic in the line
         // length (issue #1023 review: a one-megabyte extracted line meant tens of
         // gigabytes of copying). The window of [`heading_window`] bounds the copy
         // without changing the verdict.
-        if is_scene_heading_candidate(line, offset, run_end, last_lowercase) {
-            starts.push(offset);
+        let accepted = match run_verdict {
+            Some((judged_start, verdict)) if judged_start == heading_start => verdict,
+            _ => {
+                let accepted = is_scene_heading_candidate(line, offset, run_end, last_lowercase);
+                run_verdict = Some((heading_start, accepted));
+                accepted
+            }
+        };
+        if accepted {
+            starts.push((offset, run_start));
         }
     }
     let mut pieces = Vec::with_capacity(starts.len());
-    for (position, start) in starts.iter().enumerate() {
-        let end = starts.get(position + 1).copied().unwrap_or(line.len());
+    for (position, (start, _)) in starts.iter().enumerate() {
+        let end = starts
+            .get(position + 1)
+            .map_or(line.len(), |(_, cut)| *cut)
+            .clamp(*start, line.len());
         let piece = line[*start..end].trim();
         // A heading states a SLUG after its label, so a piece the label strip consumes
         // entirely is layout — the LEADER in front of the next heading (`……`, `----`),
@@ -4961,6 +4996,34 @@ fn is_strippable_prefix_char(ch: char) -> bool {
         || ch == '-'
         || matches!(ch, '\u{2011}' | '\u{2013}' | '\u{2014}' | '\u{2212}')
         || ch.is_whitespace()
+}
+
+/// The line offset at which the candidate at `offset` starts being HEADING text —
+/// the offset [`strip_leading_scene_label`] leaves behind (issue #1031).
+///
+/// A candidate that does not begin with a digit is stripped to exactly the end of its
+/// strippable run: the label-boundary suffix rule (`12A`, `12b`) is the only way the
+/// strip reaches past a run, and it needs a leading digit. That fast path keeps a
+/// line of words at zero extra cost; only a digit-led candidate pays for the bounded
+/// window, which [`heading_window`] already grows until it holds the strip's answer.
+fn heading_start_offset(line: &str, offset: usize, run_end: usize) -> usize {
+    if !line
+        .as_bytes()
+        .get(offset)
+        .is_some_and(|byte| byte.is_ascii_digit())
+    {
+        return run_end;
+    }
+    let window = heading_window(line, offset, run_end);
+    let normalized_window = normalize_for_heading_detection(window);
+    let after_strip = strip_leading_scene_label(&normalized_window);
+    // Normalization is a 1:1 character map, so the consumed character count maps back
+    // onto the line exactly.
+    let consumed = normalized_window
+        .chars()
+        .count()
+        .saturating_sub(after_strip.chars().count());
+    offset.saturating_add(offset_after_chars(window, consumed))
 }
 
 /// The first byte offset at or after `from` that the leading strip would NOT
