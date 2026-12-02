@@ -215,3 +215,50 @@ fn the_document_scene_number_beats_a_disagreeing_model_number() {
     );
     assert_eq!(retained_scene_number(None, None), None);
 }
+
+#[test]
+fn a_folded_outfit_unions_its_pieces_and_names_a_differing_quote() {
+    // Review round 2: a same-name outfit was deduplicated WHOLE, so the second
+    // extraction's garments and quote vanished without a trace.
+    use breakdown_core::ai::{DraftOutfit, DraftPiece};
+
+    let outfit = |quote: &str, piece: &str| DraftOutfit {
+        character_name: "Leyla".to_owned(),
+        name: "OP-Kleidung".to_owned(),
+        pieces: vec![DraftPiece {
+            name: piece.to_owned(),
+            ..DraftPiece::default()
+        }],
+        source_quote: quote.to_owned(),
+        ..DraftOutfit::default()
+    };
+    let mut base = row_with("I/T - KLINIKUM / OP", "Leyla wartet.");
+    base.outfits = vec![outfit("Leyla im OP-Kasack", "OP-Kasack")];
+    let mut extra = row_with("I/T - KLINIKUM / OP (2)", "Leyla wartet.");
+    extra.outfits = vec![outfit("Leyla im OP-Kasack und der Haube", "OP-Haube")];
+
+    let folded = fold_chunk_rows(vec![base, extra], "I/T - KLINIKUM / OP", true);
+    let retained = folded
+        .rows
+        .first()
+        .unwrap_or_else(|| panic!("the chunk's row must survive"));
+    assert_eq!(retained.outfits.len(), 1, "one look, not two");
+    let pieces: Vec<&str> = retained.outfits[0]
+        .pieces
+        .iter()
+        .map(|piece| piece.name.as_str())
+        .collect();
+    assert_eq!(
+        pieces,
+        vec!["OP-Kasack", "OP-Haube"],
+        "the garments of both extractions survive"
+    );
+    assert!(
+        folded
+            .conflicts
+            .iter()
+            .any(|conflict| conflict.contains("OP-Kasack und der Haube")),
+        "the differing quote is named: {:?}",
+        folded.conflicts
+    );
+}

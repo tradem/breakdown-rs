@@ -4854,7 +4854,7 @@ fn split_index_headings(line: &str) -> Vec<&str> {
         // the line length (issue #1023 review: a one-megabyte extracted line meant
         // tens of gigabytes of copying). A real heading is short, so the candidate
         // is bounded — the grammar is unchanged, only the inspected window is.
-        if at_word_start && is_scene_heading(heading_candidate(&line[offset..])) {
+        if at_word_start && is_scene_heading_candidate(&line[offset..]) {
             starts.push(offset);
         }
     }
@@ -5078,6 +5078,27 @@ fn scene_index_uncertainties(index: &[SceneIndexEntry], chunks: &[SceneChunk]) -
             field: UNCERTAINTY_FIELD_SCENE_NUMBER.to_owned(),
             note: format!("scene {label} appears in the script body but not in the scene index"),
             suggested_value: Some(label.clone()),
+            kind: UncertaintyKind::FieldAmbiguity,
+            candidates: Vec::new(),
+        });
+    }
+    // A chunk with NO scene number is invisible to both loops above — they compare
+    // LABELS — so a mixed body (numbered chunks plus one unnumbered row) used to
+    // reach the reviewer as a scene without an identity and without a doubt (issue
+    // #1023 review). The all-unnumbered body is already covered once, by the
+    // document-level finding above; here every remaining row is named.
+    for chunk in chunks {
+        if chunk.scene_number.is_some() {
+            continue;
+        }
+        uncertainties.push(Uncertainty {
+            scene_index: chunk.index,
+            field: UNCERTAINTY_FIELD_SCENE_NUMBER.to_owned(),
+            note: format!(
+                "scene {:?} carries no scene number: the scene index could not be aligned to it",
+                chunk.heading
+            ),
+            suggested_value: None,
             kind: UncertaintyKind::FieldAmbiguity,
             candidates: Vec::new(),
         });
@@ -5508,7 +5529,17 @@ fn merge_duplicate_scene_numbers(
                 if existing.episode.is_none() {
                     existing.episode = chunk.episode;
                 }
-                if existing.shooting_day.is_none() {
+                // The day: the occurrence that STATES it for this scene owns it,
+                // even when the other occurrence carried a day it only INHERITED
+                // (issue #1023 review — `is_none()` kept the inherited day while
+                // the flag below then claimed the row stated it, freezing a wrong
+                // day against the index). Otherwise the first KNOWN day stays.
+                let existing_stated = merged_stated.get(existing_index).copied().unwrap_or(false);
+                if stated && !existing_stated {
+                    if chunk.shooting_day.is_some() {
+                        existing.shooting_day = chunk.shooting_day;
+                    }
+                } else if existing.shooting_day.is_none() {
                     existing.shooting_day = chunk.shooting_day;
                 }
                 if stated && let Some(slot) = merged_stated.get_mut(existing_index) {
@@ -5686,10 +5717,67 @@ pub fn is_scene_heading(line: &str) -> bool {
     // behavior; the stored heading stays verbatim (see `extract_scenes`).
     let trimmed = strip_leading_scene_label(&normalize_for_heading_detection(line)).to_owned();
     let normalized = trimmed.to_ascii_uppercase();
+    heading_verdict(&normalized, &trimmed)
+}
+
+/// The heading grammar over an already normalized, label-stripped candidate.
+///
+/// `trimmed` keeps the ORIGINAL case: the German space form is only a heading when
+/// its place name is printed in caps.
+fn heading_verdict(normalized: &str, trimmed: &str) -> bool {
     ENGLISH_HEADING_PREFIXES
         .iter()
         .any(|prefix| normalized.starts_with(prefix))
-        || is_german_scene_heading(&normalized, &trimmed)
+        || is_german_scene_heading(normalized, trimmed)
+}
+
+/// The spelled-out German prefix a candidate starts with, if any.
+fn german_space_form_prefix(normalized: &str) -> Option<&'static str> {
+    GERMAN_SPACE_HEADING_PREFIXES
+        .iter()
+        .copied()
+        .find(|prefix| normalized.starts_with(*prefix))
+}
+
+/// The heading verdict for a candidate inside a longer line (issue #1023 review).
+///
+/// [`is_scene_heading`] normalizes and COPIES its argument, so testing every word
+/// boundary of one extracted line against its full remaining suffix is quadratic
+/// in the line length. The grammar itself only reads the first characters of a
+/// candidate — with ONE exception: the German space-form rule requires the place
+/// name to be printed in caps and therefore reads the whole remainder. That rule is
+/// evaluated here against the FULL remainder, character by character, because
+/// [`normalize_for_heading_detection`] maps one char to one char (only the byte
+/// offsets move), so the answer is identical to the full-suffix call and the copy is
+/// bounded to [`INDEX_HEADING_CANDIDATE_LIMIT`].
+fn is_scene_heading_candidate(rest: &str) -> bool {
+    let window = heading_candidate(rest);
+    let normalized_window = normalize_for_heading_detection(window);
+    let trimmed = strip_leading_scene_label(&normalized_window);
+    let normalized = trimmed.to_ascii_uppercase();
+    if ENGLISH_HEADING_PREFIXES
+        .iter()
+        .any(|prefix| normalized.starts_with(prefix))
+        || GERMAN_HEADING_PREFIXES
+            .iter()
+            .any(|prefix| normalized.starts_with(prefix))
+    {
+        return true;
+    }
+    let Some(prefix) = german_space_form_prefix(&normalized) else {
+        // The short form reads the token (≤ 2 chars) and its terminator, both
+        // inside the window.
+        return short_form_is_heading(&normalized);
+    };
+    // Normalization is 1:1 per char, so the label width measured on the window is
+    // the label width of `rest`.
+    let label_chars = normalized_window
+        .chars()
+        .count()
+        .saturating_sub(trimmed.chars().count());
+    rest.chars()
+        .skip(label_chars.saturating_add(prefix.len()))
+        .all(|c| !c.is_lowercase())
 }
 
 /// The discriminator for the space-separated German forms: a production script
@@ -5701,9 +5789,7 @@ pub fn is_scene_heading(line: &str) -> bool {
 /// nor touches non-ASCII bytes, so an ASCII prefix matched in `normalized` sits
 /// at the same byte offsets in `original`.
 fn space_form_is_heading(normalized: &str, original: &str) -> bool {
-    GERMAN_SPACE_HEADING_PREFIXES
-        .iter()
-        .find(|prefix| normalized.starts_with(**prefix))
+    german_space_form_prefix(normalized)
         .is_some_and(|prefix| original[prefix.len()..].chars().all(|c| !c.is_lowercase()))
 }
 
@@ -5715,16 +5801,7 @@ fn space_form_is_heading(normalized: &str, original: &str) -> bool {
 /// time-token length cap of two rejects words that merely start with the
 /// letters (`I/TAXI`), and the required trailing delimiter rejects a word
 /// glued to the token.
-fn is_german_scene_heading(normalized: &str, original: &str) -> bool {
-    if GERMAN_HEADING_PREFIXES
-        .iter()
-        .any(|prefix| normalized.starts_with(prefix))
-    {
-        return true;
-    }
-    if space_form_is_heading(normalized, original) {
-        return true;
-    }
+fn short_form_is_heading(normalized: &str) -> bool {
     let Some((_, _, token_end)) = short_form_prefix(normalized) else {
         return false;
     };
@@ -5736,6 +5813,21 @@ fn is_german_scene_heading(normalized: &str, original: &str) -> bool {
         Some(c) if c == ' ' || c == '-' || c == '.' || c == '/' => true,
         Some(_) => false,
     }
+}
+
+/// The German conventions as one predicate — the long prefixes, the spelled-out
+/// space form and the short form (`is_scene_heading`'s second half).
+fn is_german_scene_heading(normalized: &str, original: &str) -> bool {
+    if GERMAN_HEADING_PREFIXES
+        .iter()
+        .any(|prefix| normalized.starts_with(prefix))
+    {
+        return true;
+    }
+    if space_form_is_heading(normalized, original) {
+        return true;
+    }
+    short_form_is_heading(normalized)
 }
 
 /// Interior/exterior component of a German short-form heading.

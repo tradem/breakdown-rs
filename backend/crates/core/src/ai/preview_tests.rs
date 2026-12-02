@@ -6418,3 +6418,86 @@ fn a_long_index_line_is_still_split_into_its_headings() {
         "both headings of the merged line are index entries"
     );
 }
+
+// ===========================================================================
+// Issue #1023 — review round 2
+// ===========================================================================
+
+#[test]
+fn a_candidate_window_agrees_with_the_full_suffix_detector() {
+    // Review round 2: bounding the candidate changed the German space-form rule,
+    // which needs the place name's CASE from the whole remainder — a lowercase
+    // letter beyond the window must still reject the candidate.
+    let mut caps = String::from("INNEN WOHNUNG - TAG ");
+    for _ in 0..200 {
+        caps.push_str("XXXX ");
+    }
+    assert!(is_scene_heading(&caps));
+    assert!(
+        is_scene_heading_candidate(&caps),
+        "the windowed verdict is the full-suffix verdict"
+    );
+    let prose_tail = format!("{caps}brennt noch Licht");
+    assert!(
+        !is_scene_heading(&prose_tail),
+        "lowercase past the window is not a heading"
+    );
+    assert!(
+        !is_scene_heading_candidate(&prose_tail),
+        "the windowed verdict must not over-accept on the truncated candidate"
+    );
+    // An English prefix accepts whatever case follows it, window or not.
+    let hungarian = format!("INT. KÜCHE - TAG {}", "words and more ".repeat(200));
+    assert!(is_scene_heading_candidate(&hungarian));
+}
+
+#[test]
+fn an_unnumbered_chunk_is_reported_when_the_alignment_could_not_identify_it() {
+    // Review round 2: `scene_index_uncertainties` compares LABELS, so a chunk with
+    // no number at all was invisible — a mixed body reported the numbered rows and
+    // silently passed the unnumbered one.
+    let index = index_page(1, 2);
+    let body = zoning_page(
+        2,
+        "1 I/T - DREHORT A\nLeyla geht langsam über den Hof und bleibt vor der Tür \
+         stehen.\nI/T - DREHORT B\nMatteo hebt den Rucksack auf und nickt ihr langsam zu.",
+    );
+    let document = StructuredDocument::new("poppler-spatial-v1", vec![index, body]);
+    let segmented = extract_scenes_from_structured(&document);
+    let finding = segmented
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.note.contains("carries no scene number"))
+        .unwrap_or_else(|| panic!("no unnumbered finding: {:?}", segmented.uncertainties));
+    assert_eq!(finding.scene_index, 1, "the unnumbered row is named");
+    assert_eq!(
+        finding.kind,
+        UncertaintyKind::FieldAmbiguity,
+        "an identity-less row must block the apply"
+    );
+}
+
+#[test]
+fn a_duplicate_merge_keeps_the_day_an_occurrence_stated() {
+    // Review round 2: the merge kept whichever day it saw FIRST and then marked the
+    // row as "stated", so an inherited day froze against the index.
+    let day = |number: i32| DraftShootingDay {
+        number: Some(number),
+        label: None,
+        ..DraftShootingDay::default()
+    };
+    let mut index_stub = bare_chunk("1 I/T - KLINIKUM / OP");
+    index_stub.scene_number = Some(1);
+    index_stub.shooting_day = Some(day(1));
+    let mut body = bare_chunk("1 I/T - KLINIKUM / OP");
+    body.scene_number = Some(1);
+    body.shooting_day = Some(day(2));
+    let (merged, stated) = merge_duplicate_scene_numbers(vec![index_stub, body], vec![false, true]);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(
+        merged[0].shooting_day.as_ref().and_then(|day| day.number),
+        Some(2),
+        "the occurrence that STATES the day owns it"
+    );
+    assert_eq!(stated, vec![true], "and the flag says so");
+}

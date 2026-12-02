@@ -16,21 +16,22 @@ use breakdown_core::ai::{
     AiModelPricingRepository, AppliedEpisode, ApplyGateError, ApplyMapping, ApplyMappingDecision,
     ApplyProgress, ApplyRunId, ApplyStage, BilledCall, CategoryVocabularyEntry, CharacterApplyPlan,
     ChunkSetState, CostBreakdown, DEFAULT_MAX_RENDER_BYTES, DecisionClient, DecisionOutcome,
-    DecisionTelemetry, DocumentKind, DocumentStructureExtractor, DraftScene, EpisodeGroupPlan,
-    ExistingSeasonCharacter, ExtractionFingerprint, HoldEvidence, LlmCallUsage, LlmChatRequest,
-    LlmClient, LlmProvider, LlmVisionPageInput, LlmVisionRequest, MergedPreview, OutfitApplyPlan,
-    PRIMARY_ORDINAL, PieceApplyPlan, PlannedEpisode, PlannedShootingDay, ProviderBreakerSnapshot,
-    ProviderBreakerState, ProviderHold, RenderOptions, ReviewerDecisions, SceneApplyCommand,
-    SceneApplyPlan, SceneNeighbors, ScheduleCarryOver, ScriptContext, SegmentedScript,
-    ShootingDayPlan, ShootingSchedule, SourceFormat, StoredChunk, Telemetry, TelemetryApplyState,
-    UNCERTAINTY_FIELD_SCENE_NUMBER, UnappliedOutfit, UnappliedOutfitReason, Uncertainty,
-    UncertaintyAcknowledgement, UncertaintyKind, UsageAccumulator, category_conflict_uncertainties,
-    character_mapping_ref, draft_row_ref, ensure_merge_applyable, extract_scenes_with_zones,
-    is_scene_heading, mapping_kind, max_rendered_total_bytes_from_env, merge_schedule_to_scenes,
-    neighbor_brackets, normalize_kerning, parse_script_day, plan_scene_apply,
-    render_document_context, render_schedule_carry_over_context, render_schedule_page_spatial_hint,
-    resolve_character_category, sanitize_meta_summary, scene_beat_lanes, scene_heading_key,
-    stable_draft_ref, verify_draft_outfits_with_normalized, zero_dialogue_generic_roles,
+    DecisionTelemetry, DocumentKind, DocumentStructureExtractor, DraftOutfit, DraftScene,
+    EpisodeGroupPlan, ExistingSeasonCharacter, ExtractionFingerprint, HoldEvidence, LlmCallUsage,
+    LlmChatRequest, LlmClient, LlmProvider, LlmVisionPageInput, LlmVisionRequest, MergedPreview,
+    OutfitApplyPlan, PRIMARY_ORDINAL, PieceApplyPlan, PlannedEpisode, PlannedShootingDay,
+    ProviderBreakerSnapshot, ProviderBreakerState, ProviderHold, RenderOptions, ReviewerDecisions,
+    SceneApplyCommand, SceneApplyPlan, SceneNeighbors, ScheduleCarryOver, ScriptContext,
+    SegmentedScript, ShootingDayPlan, ShootingSchedule, SourceFormat, StoredChunk, Telemetry,
+    TelemetryApplyState, UNCERTAINTY_FIELD_SCENE_NUMBER, UnappliedOutfit, UnappliedOutfitReason,
+    Uncertainty, UncertaintyAcknowledgement, UncertaintyKind, UsageAccumulator,
+    category_conflict_uncertainties, character_mapping_ref, draft_row_ref, ensure_merge_applyable,
+    extract_scenes_with_zones, is_scene_heading, mapping_kind, max_rendered_total_bytes_from_env,
+    merge_schedule_to_scenes, neighbor_brackets, normalize_kerning, parse_script_day,
+    plan_scene_apply, render_document_context, render_schedule_carry_over_context,
+    render_schedule_page_spatial_hint, resolve_character_category, sanitize_meta_summary,
+    scene_beat_lanes, scene_heading_key, stable_draft_ref, verify_draft_outfits_with_normalized,
+    zero_dialogue_generic_roles,
 };
 use breakdown_core::character::commands::CreateCharacter;
 use breakdown_core::character::ports::CharacterCommands;
@@ -2228,6 +2229,7 @@ pub(super) fn fold_chunk_rows(
 /// from the retained row and recorded in `conflicts` (the reviewer must see the
 /// other candidate instead of a silent overwrite).
 fn merge_folded_row(base: &mut DraftScene, extra: DraftScene, conflicts: &mut Vec<String>) {
+    let draft_ref = base.draft_ref.clone();
     for character in extra.characters {
         if !base
             .characters
@@ -2238,32 +2240,32 @@ fn merge_folded_row(base: &mut DraftScene, extra: DraftScene, conflicts: &mut Ve
         }
     }
     for outfit in extra.outfits {
-        let known = base.outfits.iter().any(|existing| {
+        match base.outfits.iter_mut().find(|existing| {
             existing.character_name == outfit.character_name && existing.name == outfit.name
-        });
-        if !known {
-            base.outfits.push(outfit);
+        }) {
+            Some(existing) => merge_folded_outfit(existing, outfit, &draft_ref, conflicts),
+            None => base.outfits.push(outfit),
         }
     }
     merge_scalar(
         &mut base.summary,
         extra.summary,
         "summary",
-        &base.draft_ref,
+        &draft_ref,
         conflicts,
     );
     merge_scalar(
         &mut base.location,
         extra.location,
         "location",
-        &base.draft_ref,
+        &draft_ref,
         conflicts,
     );
     merge_scalar(
         &mut base.script_day,
         extra.script_day,
         "script_day",
-        &base.draft_ref,
+        &draft_ref,
         conflicts,
     );
     if base.mood.is_none() {
@@ -2277,6 +2279,40 @@ fn merge_folded_row(base: &mut DraftScene, extra: DraftScene, conflicts: &mut Ve
     }
     if base.scene_number.is_none() {
         base.scene_number = extra.scene_number;
+    }
+}
+
+/// Merge two extractions of the SAME look (same `character_name` + `name`) that a
+/// fold brought together (issue #1023 review).
+///
+/// A same-name outfit is the same look, so its garments are UNIONED (deduplicated by
+/// piece name) instead of one extraction being discarded. What cannot be unioned —
+/// the free-form notes and the quoted source — is kept from the retained row and the
+/// other value is NAMED, because a silent overwrite would lose script text.
+fn merge_folded_outfit(
+    retained: &mut DraftOutfit,
+    extra: DraftOutfit,
+    draft_ref: &str,
+    conflicts: &mut Vec<String>,
+) {
+    for piece in extra.pieces {
+        if !retained.pieces.iter().any(|known| known.name == piece.name) {
+            retained.pieces.push(piece);
+        }
+    }
+    merge_scalar(
+        &mut retained.notes,
+        extra.notes,
+        &format!("description of the outfit {:?}", retained.name),
+        draft_ref,
+        conflicts,
+    );
+    if retained.source_quote != extra.source_quote {
+        conflicts.push(format!(
+            "a folded row of {draft_ref:?} quoted the outfit {:?} of {:?} as {:?}; the row kept \
+             {:?}",
+            retained.name, retained.character_name, extra.source_quote, retained.source_quote
+        ));
     }
 }
 
