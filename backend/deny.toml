@@ -138,6 +138,19 @@ yanked = "deny"
 # testcontainers migration we cannot perform locally. Revisit when
 # testcontainers migrates (bump testcontainers-modules in lockstep).
 #
+# RUSTSEC-2026-0620 (`curve25519-dalek` AVX-512 scalar-multiplication bug),
+# transitive via `jsonwebtoken 11.1.0` -> `ed25519-dalek 2.2.0`. Patched only in
+# `>= 5.1.0`; the 4.x line has no fix (`xs_curve25519-dalek 4.1.4` is an
+# unrelated fork, not a drop-in) and `ed25519-dalek 2.x` pins `^4`, so no
+# semver-compatible upgrade exists at the current `jsonwebtoken` version. The
+# advisory itself scopes the impact: the AVX-512 backend at `4.0.0–4.1.3` needs
+# NIGHTLY plus live runtime detection of `avx512ifma`+`avx512vl`, and this
+# workspace builds on stable (`rust-version = "1.100"`), so the affected backend
+# cannot be selected here; `ed25519-dalek` serves only IdP-token VERIFICATION.
+# The real fix is the `jsonwebtoken` 12 upgrade (`ed25519-dalek ^3` ->
+# `curve25519-dalek 5.x`), tracked as its own dependency migration; remove this
+# ignore together with RUSTSEC-2023-0071 / RUSTSEC-2026-0387 once it lands.
+#
 # The former RUSTSEC-2026-0543 (`chrono` unmaintained) ignore was removed with
 # issue #929 / ADR-040: the workspace migrated to `jiff`, `sqlx`'s "chrono"
 # feature and `utoipa`'s "chrono" feature are gone, and no crate in the graph
@@ -150,6 +163,7 @@ yanked = "deny"
 # emitted `advisory-not-detected` warnings.
 ignore = [
     "RUSTSEC-2023-0071",
+    "RUSTSEC-2026-0620", # curve25519-dalek 4.1.3 via jsonwebtoken 11 (nightly-only AVX-512)
     "RUSTSEC-2026-0194",
     "RUSTSEC-2026-0195",
     "RUSTSEC-2024-0436", # paste (issue #95)
