@@ -1404,6 +1404,7 @@ where
                     // uncertainty remap below (the model's `scene_index` names a
                     // row of THIS chunk).
                     let retained_rows = folded.retained;
+                    let summary_rewritten = folded.summary_rewritten;
                     for (index_in_chunk, mut scene) in folded.rows.into_iter().enumerate() {
                         // Server-side truth beats the model's draft_ref: the
                         // heading comes from the document (extract_scenes) and
@@ -1521,7 +1522,12 @@ where
                                 context.uncertainties.push(uncertainty);
                             }
                         }
-                        let sanitized = sanitize_meta_summary(&mut scene);
+                        // The fold may already have dropped a meta-summary, and the guard
+                        // then finds `None` — the rewrite signal (#722) rides along so the
+                        // telemetry counter and the scoring penalty stay honest (issue #1023
+                        // review).
+                        let sanitized = sanitize_meta_summary(&mut scene)
+                            || (index_in_chunk == 0 && summary_rewritten);
                         if sanitized {
                             meta_rewrites += 1;
                             tracing::warn!(
@@ -2182,6 +2188,11 @@ pub(super) struct FoldedChunkRows {
     /// restates its heading: response order decided which row carries the document's
     /// scene number (issue #1023 review).
     pub(super) heading_unmatched: bool,
+    /// A meta-summary was dropped by the fold's own sanitize. The later
+    /// `sanitize_meta_summary` then sees `None` and reports nothing, which would silently
+    /// lose the #722 rewrite signal (telemetry counter and scoring guard flag) — so the
+    /// fold carries it (issue #1023 review).
+    pub(super) summary_rewritten: bool,
 }
 
 /// The scene number a preview row carries when the DOCUMENT states one for the
@@ -2248,6 +2259,7 @@ pub(super) fn fold_chunk_rows(
             unreconciled: Vec::new(),
             conflicts: Vec::new(),
             heading_unmatched: false,
+            summary_rewritten: false,
         };
     }
     let primary_row = rows.remove(primary);
@@ -2255,6 +2267,7 @@ pub(super) fn fold_chunk_rows(
     surviving.push(primary_row);
     let mut unreconciled: Vec<String> = Vec::new();
     let mut conflicts: Vec<String> = Vec::new();
+    let mut summary_rewritten = false;
     let mut folded = 0usize;
     for (position, scene) in rows.into_iter().enumerate() {
         // `position` counts the rows WITHOUT the primary one: map it back to the
@@ -2274,7 +2287,13 @@ pub(super) fn fold_chunk_rows(
             unreconciled.push(scene.draft_ref.clone());
         }
         if let Some(base) = surviving.first_mut() {
-            merge_folded_row(base, scene, chunk_text, &mut conflicts);
+            merge_folded_row(
+                base,
+                scene,
+                chunk_text,
+                &mut conflicts,
+                &mut summary_rewritten,
+            );
         }
         folded = folded.saturating_add(1);
         retained[original] = 0;
@@ -2286,6 +2305,7 @@ pub(super) fn fold_chunk_rows(
         unreconciled,
         conflicts,
         heading_unmatched,
+        summary_rewritten,
     }
 }
 
@@ -2298,6 +2318,7 @@ fn merge_folded_row(
     extra: DraftScene,
     chunk_text: (&str, &str),
     conflicts: &mut Vec<String>,
+    summary_rewritten: &mut bool,
 ) {
     let draft_ref = base.draft_ref.clone();
     for character in extra.characters {
@@ -2322,10 +2343,14 @@ fn merge_folded_row(
     // The summary is compared AFTER the meta-summary guard (issue #1023 review): the
     // later sanitizer nulls a meta-summary, so comparing the raw values kept the
     // garbage and discarded the folded row's real summary.
-    base.summary = sanitized_summary(base.summary.take());
+    let (summary, rewritten) = sanitized_summary(base.summary.take());
+    base.summary = summary;
+    *summary_rewritten = *summary_rewritten || rewritten;
+    let (extra_summary, extra_rewritten) = sanitized_summary(extra.summary);
+    *summary_rewritten = *summary_rewritten || extra_rewritten;
     merge_scalar(
         &mut base.summary,
-        sanitized_summary(extra.summary),
+        extra_summary,
         "summary",
         &draft_ref,
         conflicts,
@@ -2493,13 +2518,13 @@ fn outfit_quote_is_grounded(outfit: &DraftOutfit, chunk_text: (&str, &str)) -> b
 
 /// The summary a row may keep: [`sanitize_meta_summary`] nulls a meta-summary, and the
 /// fold must compare the SURVIVING values (issue #1023 review).
-fn sanitized_summary(summary: Option<String>) -> Option<String> {
+fn sanitized_summary(summary: Option<String>) -> (Option<String>, bool) {
     let mut probe = DraftScene {
         summary,
         ..DraftScene::default()
     };
-    sanitize_meta_summary(&mut probe);
-    probe.summary
+    let rewritten = sanitize_meta_summary(&mut probe);
+    (probe.summary, rewritten)
 }
 
 /// Fill `retained` from `extra`, or record the disagreement when both sides state

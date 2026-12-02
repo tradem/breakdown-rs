@@ -689,3 +689,30 @@ fn several_rows_without_the_chunk_heading_are_an_ambiguity() {
     );
     assert!(!single.heading_unmatched);
 }
+
+#[test]
+fn a_folded_meta_summary_rewrite_stays_visible() {
+    // Review round 9: the fold sanitizes the candidates, so the later guard sees `None`
+    // and reports `false` — which silently dropped the #722 rewrite signal (telemetry
+    // counter and scoring guard flag) for exactly the case it exists for.
+    let mut base = row_with(
+        "I/T - KLINIKUM / OP",
+        "Outline-style block with heading and day marker only.",
+    );
+    base.summary = Some("Outline-style block with heading and day marker only.".to_owned());
+    // The echo carries NO summary at all, so the look ends without one.
+    let extra = DraftScene {
+        draft_ref: "I/T - KLINIKUM / OP (2)".to_owned(),
+        ..DraftScene::default()
+    };
+    let folded = fold_chunk_rows(vec![base, extra], "I/T - KLINIKUM / OP", ("", ""), true);
+    assert_eq!(
+        folded.rows.first().and_then(|row| row.summary.as_deref()),
+        None,
+        "the meta-summary is gone"
+    );
+    assert!(
+        folded.summary_rewritten,
+        "and the rewrite is still reported"
+    );
+}
