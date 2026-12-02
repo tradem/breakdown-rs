@@ -53,6 +53,28 @@ generated notes are never used.
   auth test helpers only. `cargo deny check` → advisories/bans/licenses/sources
   all ok. Crate version: `api` 0.76.1.
 
+### Fixed
+
+- **AI import: scene numbers are no longer lost, and the document's own scene
+  index is the contract (issue #1023).** The `SCRIPT REPORT` layout prints the
+  scene number as its own block in the left margin, so no body heading carried
+  one: five production imports landed with `scene_number` set on 1–7 of 40/42/43
+  scenes, the model invented or omitted the rest, and single chunks were split
+  into up to eleven preview rows (a 40-scene document produced 71 rows). The
+  document's printed scene index is now read in its two-block shape and the body
+  chunks are aligned against it, so every scene carries the number the document
+  states, a count drift becomes a blocking `scene_number` finding instead of an
+  empty list, `scenes_detected` reports what the document declares (40, not 71),
+  and rows that merely repeat their chunk's heading are folded back and counted.
+  The Golden Corpus harness now asserts the identity, not only the count.
+
+### Changed
+
+- **Crate versions (issue #1023):** `core` 0.83.0 → 0.84.0 and `infra` 0.95.0 →
+  0.96.0 (MINOR both: new public API in `core`, behaviour change in `infra`).
+  `api` is re-pinned to both and keeps its `0.76.1` (no further bump: no wire
+  change, so `openapi.yaml` is untouched).
+
 ### Added
 
 - **AI import: a real vision slot (issue #1013, part 1/4).** The AI

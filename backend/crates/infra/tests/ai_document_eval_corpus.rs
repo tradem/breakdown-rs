@@ -143,7 +143,7 @@ fn spatial_extraction_meets_the_golden_corpus_contract() {
                 checked += 1;
                 eprintln!(
                     "ok   {} — pages={} blocks={} headers={} tables={} png_bytes={} \
-                     chunks={} expected={:?} zones={}",
+                     chunks={} declared={:?} labels={:?} expected={:?} zones={}",
                     path.display(),
                     report.pages,
                     report.blocks,
@@ -151,6 +151,8 @@ fn spatial_extraction_meets_the_golden_corpus_contract() {
                     report.tables,
                     report.png_bytes,
                     report.chunks,
+                    report.declared,
+                    report.chunk_numbers,
                     report.expectation.as_ref().map(|entry| entry.scenes),
                     report.zones,
                 );
@@ -185,6 +187,55 @@ fn spatial_extraction_meets_the_golden_corpus_contract() {
                         report.chunks,
                     ));
                 }
+                if let Some(expectation) = &report.expectation
+                    && expectation.kind == DocumentClass::Script
+                {
+                    // Issue #1023: the scene COUNT was green while the identity
+                    // was missing, so the count assertion is not enough. Every
+                    // chunk must carry the number the DOCUMENT states, the
+                    // document's own index must declare the manifest's count, and
+                    // — where the manifest lists them — the ordered label
+                    // sequence must match exactly (an off-by-one alignment can
+                    // pass a count and can never pass this).
+                    let unnumbered: Vec<usize> = report
+                        .chunk_numbers
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(position, number)| number.is_none().then_some(position))
+                        .collect();
+                    if !unnumbered.is_empty() {
+                        failures.push(format!(
+                            "{}: {} of {} scene chunk(s) carry no scene number (rows {:?})",
+                            path.display(),
+                            unnumbered.len(),
+                            report.chunks,
+                            &unnumbered[..unnumbered.len().min(10)],
+                        ));
+                    }
+                    if report.declared != Some(expectation.scenes) {
+                        failures.push(format!(
+                            "{}: the scene index declares {:?} scene(s), the manifest {}",
+                            path.display(),
+                            report.declared,
+                            expectation.scenes,
+                        ));
+                    }
+                    if let Some(labels) = &expectation.labels {
+                        let actual: Vec<u32> = report
+                            .chunk_numbers
+                            .iter()
+                            .map(|number| number.unwrap_or(0))
+                            .collect();
+                        if actual != labels.labels {
+                            failures.push(format!(
+                                "{}: scene labels {:?} do not match the manifest's {:?}",
+                                path.display(),
+                                actual,
+                                labels.labels,
+                            ));
+                        }
+                    }
+                }
             }
             Err(error) => failures.push(format!("{}: {error}", path.display())),
         }
@@ -209,6 +260,13 @@ struct Report {
     png_bytes: usize,
     /// Scene chunks the zone-aware segmentation produced (issue #959).
     chunks: usize,
+    /// The scene number each chunk carries, in order (issue #1023). `None` means
+    /// the chunk reached the reviewer with a "?" where the document states a
+    /// number — the regression that shipped with a green corpus.
+    chunk_numbers: Vec<Option<u32>>,
+    /// How many scenes the DOCUMENT declares on its `SceneIndex` pages (issue
+    /// #1023); `None` for a document that prints no index.
+    declared: Option<usize>,
     /// Pages each zone claimed, for the operator's diagnosis.
     zones: String,
     /// `SceneIndex`-vs-`ScriptBody` findings — must be empty.
@@ -236,6 +294,62 @@ struct Expectation {
     /// preserved non-episode units, resolved `ROLLEN` legend entries, and the
     /// `Drehfrei` exclusion.
     sched: Option<ScheduleExpectation>,
+    /// `labels=` — the EXACT ordered scene numbers the document's own index
+    /// lists (issue #1023). A count assertion alone cannot see an off-by-one
+    /// alignment; this can.
+    labels: Option<LabelExpectation>,
+}
+
+/// The ordered scene numbers a document's `SceneIndex` declares (issue #1023).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LabelExpectation {
+    labels: Vec<u32>,
+}
+
+impl LabelExpectation {
+    /// Parse `labels=1..40` (an ascending inclusive run, the compact form the
+    /// broadcast scripts use) or `labels=1|2|5A` (an explicit list).
+    fn parse(value: &str, path: &Path, line: usize) -> Option<Self> {
+        let value = value.trim();
+        if value.is_empty() || value == "-" {
+            return None;
+        }
+        let list = value.strip_prefix("labels=").unwrap_or_else(|| {
+            panic!(
+                "{}:{line}: expected `labels=…` or `-`, got {value:?}",
+                path.display()
+            )
+        });
+        let number = |raw: &str| {
+            raw.trim()
+                .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+                .parse::<u32>()
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "{}:{line}: scene label {raw:?} is not a number: {error}",
+                        path.display()
+                    )
+                })
+        };
+        let labels = match list.split_once("..") {
+            Some((start, end)) => {
+                let (start, end) = (number(start), number(end));
+                assert!(
+                    start <= end,
+                    "{}:{line}: label range {list:?} is descending",
+                    path.display()
+                );
+                (start..=end).collect()
+            }
+            None => list
+                .split('|')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(number)
+                .collect(),
+        };
+        Some(Self { labels })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -645,6 +759,8 @@ async fn evaluate(
     let is_script = expectation
         .as_ref()
         .is_none_or(|expectation| expectation.kind == DocumentClass::Script);
+    let mut chunk_numbers: Vec<Option<u32>> = Vec::new();
+    let mut declared: Option<usize> = None;
     let (chunks, zones, mismatches, cast_failures) = if is_script {
         let segmented = extract_scenes_from_structured(&document);
         if segmented.chunks.is_empty() {
@@ -669,6 +785,16 @@ async fn evaluate(
             .as_ref()
             .map(|entry| cast_failures(&segmented.cast_directory, &entry.cast))
             .unwrap_or_default();
+        // Issue #1023 — the SCENE IDENTITY assertions the pre-#1023 harness had
+        // no form of. It asserted the chunk count and the cast categories only,
+        // which is exactly why a document whose every chunk carried
+        // `scene_number = None` still swept green.
+        chunk_numbers = segmented
+            .chunks
+            .iter()
+            .map(|chunk| chunk.scene_number)
+            .collect();
+        declared = segmented.declared_scene_count;
         (
             segmented.chunks.len(),
             zone_summary(&document, &segmented),
@@ -711,6 +837,8 @@ async fn evaluate(
         tables,
         png_bytes: rendered.png_bytes.len(),
         chunks,
+        chunk_numbers,
+        declared,
         zones,
         mismatches,
         cast_failures,
@@ -807,6 +935,7 @@ fn read_manifest(path: &Path) -> Vec<Expectation> {
                 path,
                 index + 1,
             ),
+            labels: LabelExpectation::parse(fields.get(6).copied().unwrap_or("-"), path, index + 1),
         });
     }
     expectations

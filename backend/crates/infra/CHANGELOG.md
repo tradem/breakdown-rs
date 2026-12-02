@@ -17,6 +17,24 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.96.0] - Unreleased
+### Changed (issue #1023)
+
+- **`scenes_detected` is what the DOCUMENT declares.** The script worker reports
+  `segmented.declared_scene_count` (the scene-index entry count) instead of the
+  chunker's cut count, falling back to the chunk count only for a document
+  without an index. Before this the two were the same number by construction, so
+  `40 detected / 71 produced` was visible in the job row and alarmed nobody.
+- **One row per chunk is enforced server-side.** A model row beyond the first
+  that merely restates its chunk heading (`restates_chunk_heading`, covering the
+  observed `(2)` … `(11)` numbering suffix) is folded back into the first row and
+  counted in `scenes_folded`, logged on the job. `scenes_extracted` keeps
+  counting MODEL ROWS, so the fold stays visible instead of being silently
+  undone — the prompt alone is an instruction, not a guarantee (same doctrine as
+  the #668 meta-summary guard).
+- Follows `core` 0.84.0: every script chunk now carries the scene number and the
+  shooting day the document's own index states.
+
 ## [0.95.0] - Unreleased
 ### Added (issue #1013)
 

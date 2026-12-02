@@ -12,7 +12,7 @@
 #   AI_EVAL_CORPUS_DIR=~/Downloads/drive-download \
 #     cargo test -p infra --test ai_document_eval_corpus -- --nocapture
 #
-# Format: TAB-separated `file  kind  scenes  note  cast`.
+# Format: TAB-separated `file  kind  scenes  note  cast  sched  labels`.
 #   kind   = script   → the zone-aware segmentation must produce exactly `scenes`
 #                       scene chunks, no continuation banner, and no
 #                       SceneIndex-vs-body drift.
@@ -22,14 +22,21 @@
 #   cast   = comma-separated `name:category` assertions (`main_cast|guest|extra`)
 #            resolved through the deterministic #961 ladder against that
 #            document's parsed CastDirectory; `-` means no cast assertion.
+#   sched  = `sched=…` assertions for a schedule, `-` otherwise (issue #960).
+#   labels = the EXACT ordered scene numbers the document's own `SCRIPT REPORT`
+#            index lists, as `labels=1..40` (an ascending inclusive run) or
+#            `labels=1|2|5A` (an explicit list); `-` means no label assertion.
+#            Issue #1023: the count assertion above stayed green while every
+#            chunk shipped `scene_number = None`, so the corpus now also asserts
+#            the document's declared scene count and this exact label sequence.
 #
 # Every listed file MUST be present in AI_EVAL_CORPUS_DIR once the variable is
 # set: a partial corpus is a failure, not a silent skip. Extra PDFs in the
 # directory are still checked structurally (they just carry no count
 # expectation).
-292.pdf	script	40	Block 098 / Ep. 292	cast=Dr. Leyla Sherbaz:main_cast,Frida Bäumer:guest,Mikko Rantala:main_cast,Mutter mit Kind:extra
-293.pdf	script	42	Block 098 / Ep. 293	cast=Mikko Rantala:main_cast,Beatrice Schneider:guest,Monika Koch:extra
-294.pdf	script	43	Block 098 / Ep. 294	cast=Dr. Leyla Sherbaz:main_cast,Dr. Kai Hoffmann:guest,Jannis Hauser:guest,Schwester:extra
-Drehbuch_1.pdf	script	42	Drehbuch 1	cast=Mikko Rantala:main_cast,Rafael Schmitz:guest,Heiko Neubert:extra
-Drehbuch_2.pdf	script	42	Drehbuch 2	cast=Dr. Leyla Sherbaz:main_cast,Zoe Sherbaz:guest,Mira Sherbaz:guest,Hebamme:extra
+292.pdf	script	40	Block 098 / Ep. 292	cast=Dr. Leyla Sherbaz:main_cast,Frida Bäumer:guest,Mikko Rantala:main_cast,Mutter mit Kind:extra	-	labels=1..40
+293.pdf	script	42	Block 098 / Ep. 293	cast=Mikko Rantala:main_cast,Beatrice Schneider:guest,Monika Koch:extra	-	labels=1..42
+294.pdf	script	43	Block 098 / Ep. 294	cast=Dr. Leyla Sherbaz:main_cast,Dr. Kai Hoffmann:guest,Jannis Hauser:guest,Schwester:extra	-	labels=1..43
+Drehbuch_1.pdf	script	42	Drehbuch 1	cast=Mikko Rantala:main_cast,Rafael Schmitz:guest,Heiko Neubert:extra	-	labels=1..42
+Drehbuch_2.pdf	script	42	Drehbuch 2	cast=Dr. Leyla Sherbaz:main_cast,Zoe Sherbaz:guest,Mira Sherbaz:guest,Hebamme:extra	-	labels=1..42
 Drehplan_1.pdf	schedule	0	Shooting schedule (issue #960: page-streaming carry-over, legend, shot suffix)	-	sched=rows>=120,days=16,day1_date=2021-10-18,suffix=300.37N,units=SB7.2|T3,zero_drehfrei,legend=2:Ben Ahlbeck|1015:Mikko Rantala:voice_only|130:Jana Becker:dummy|1040:Rafael Schmitz:voice_only|150:Zoe Sherbaz:dummy|33:Physiothearpeutin:extra_ot

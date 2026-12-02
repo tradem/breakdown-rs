@@ -101,7 +101,7 @@ text = """
 
 <input>The user message contains the scene block: its first line is the scene heading (e.g. "INT. KITCHEN - DAY" or the German "I/T - WOHNUNG ZOE"), followed by the block's body. It may end with a <document-context> block: known cast-directory categories plus the previous/next scene's number, location, mood and script day. That block is reference metadata, not scene prose — never quote it as a source_quote.</input>
 
-<scenes>Return exactly one scene per scene heading you were given. Never invent a heading. If the body clearly contains several separate scenes, return one scene per scene and keep the same heading.</scenes>
+<scenes>Return exactly ONE scene for the block you were given, and keep its heading. Never invent a heading and never split the block: the server cut it at a heading the document itself prints, so one block IS one scene. A block that looks like several scenes is still one row — a bare number, a stray "***", or the next scene's heading printed at the very END of the block is layout residue from the page break, not a second scene. Return several rows ONLY when the block's own printed scene index lists several scene numbers for it. (Rows that merely repeat the block's heading are folded back into the first one by the server.)</scenes>
 
 <draft-ref>Copy the heading VERBATIM as `draft_ref`, character for character — no renumbering, no "scene_N" placeholders, no reformatting. This field is the identity the review and apply steps use; an invented value breaks the import. (The server replaces it with the authoritative heading anyway.)</draft-ref>
 

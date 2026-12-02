@@ -18,6 +18,45 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.84.0] - Unreleased
+### Changed (issue #1023)
+
+- **The document's `SCRIPT REPORT` scene index is the contract for the scene
+  set.** The real index pages print the scene NUMBER as its own narrow block in
+  the left margin and every heading in ONE wide block beside it, so no body
+  heading carries a number and the pre-#1023 reader (a leading label had to sit
+  on the heading line) found nothing: measured on five production imports, 0 of
+  40/42/43/42/42 chunks carried a `scene_number`, and the reconciliation that
+  exists for exactly this drift reported an empty list. `scene_index_entries` now
+  reads both shapes — one-line rows unchanged, and the two-block shape by
+  zipping the numeric column with the heading column — splits sibling headings
+  that `pdftotext` merged into one `<line>`, and filters the numeric column by
+  the document's own ASCENDING numbering (the printed page number sits in the
+  same header band as the page's first scene number, so geometry cannot separate
+  them).
+- **Ordered alignment of body chunks against the index.** `scene_heading_key`
+  folds the typographical differences (leading label, day column, look-alike
+  dashes, whitespace) while keeping word content verbatim; a bounded LCS over
+  those keys anchors the two lists and the gaps between anchors are paired
+  positionally when both sides agree on the count. `chunk.scene_number` and a
+  missing `chunk.shooting_day` come from the aligned index entry, so the number
+  and the day are DERIVED from the document instead of guessed by the model.
+  Zero anchors means no alignment at all — the single document-level
+  `could not be reconciled` finding stands rather than a positional guess.
+- **`SegmentedScript::declared_scene_count`** (new, `Option<usize>`): how many
+  scenes the document declares. `None` for a document without an index, so the
+  caller falls back to the chunk count it always had.
+- **A half-read index is a finding, not an empty list.** Numbers without
+  headings, or a count mismatch between the two columns, becomes a blocking
+  `UNCERTAINTY_FIELD_SCENE_NUMBER` `FieldAmbiguity`.
+- `ai::preview::scene_heading_key(line)` and `ai::document::is_scene_index_banner(line)`
+  are newly public: the worker needs the same fold to recognise a model row that
+  restates its chunk, and the index reader needs the banner vocabulary without
+  re-deriving it (the running header ends at 0.095 of the page height, i.e.
+  outside `HEADER_BAND_MAX_Y1`).
+- `CHUNKER_VERSION` is deliberately unchanged: chunks are cut exactly as before,
+  only the scene IDENTITY changes, so no `#871` chunk-set invalidation applies.
+
 ## [0.83.0] - Unreleased
 ### Added (issue #1013)
 
