@@ -32,6 +32,22 @@ generated notes are never used.
 
 ## [Unreleased]
 
+### Security
+
+- **`RUSTSEC-2026-0620` is a reviewed, temporary advisory ignore
+  (`backend/deny.toml`).** The advisory ("Scalar Multiplication Arithmetic Bug in
+  AVX-512 Backend") lands on `curve25519-dalek 4.1.3`, transitive via
+  `jsonwebtoken 11.1.0 → ed25519-dalek 2.2.0`. It is patched only in `>= 5.1.0`
+  and the 4.x line has no fix, so there is no semver-compatible upgrade at the
+  current `jsonwebtoken` version. Per the advisory's own scope the affected
+  backend needs **nightly plus live AVX-512 detection** — this workspace builds
+  on stable (`rust-version = "1.100"`), and `ed25519-dalek` serves only
+  IdP-token verification. The `Audit`/`cargo-deny` gates were red on `main`
+  before any branch touched them (main's Security Audit run 46474430404,
+  2026-11-30). The real fix is the `jsonwebtoken` 12 migration
+  (`ed25519-dalek ^3` → `curve25519-dalek 5.x`), which will also retire the
+  `RUSTSEC-2023-0071` and `RUSTSEC-2026-0387` ignores.
+
 ### Added
 
 - **AI import: a real vision slot (issue #1013, part 1/4).** The AI
