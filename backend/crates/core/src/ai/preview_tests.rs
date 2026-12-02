@@ -6104,3 +6104,317 @@ fn a_scene_heading_key_folds_layout_but_never_words() {
         "different sets never compare equal"
     );
 }
+
+// ===========================================================================
+// Issue #1023 — review round 1: the alignment must never GUESS
+// ===========================================================================
+//
+// Each test below pins one way the deterministic alignment used to hand a scene
+// an identity the document never bound to it, or lost an identity it did bind.
+
+/// A bare chunk carrying only a heading, for the alignment seams.
+fn bare_chunk(heading: &str) -> SceneChunk {
+    SceneChunk {
+        index: 0,
+        heading: heading.to_owned(),
+        scene_number: None,
+        episode: None,
+        shooting_day: None,
+        mood: None,
+        text: String::new(),
+    }
+}
+
+/// A bare index entry with an unscoped episode and no day column.
+fn bare_entry(label: &str, heading: &str) -> SceneIndexEntry {
+    SceneIndexEntry {
+        label: label.to_owned(),
+        heading: heading.to_owned(),
+        episode: None,
+        day: None,
+    }
+}
+
+#[test]
+fn a_stray_page_number_never_discards_a_one_line_index() {
+    // Review round 1: the layout was chosen from `labels.is_empty()`, so ONE
+    // standalone number — the printed page number sits in the same band — flipped
+    // the reader into the two-block shape and dropped both inline scenes.
+    let mut page = StructuredPage::new(1, 595.0, 842.0);
+    page.push_block(
+        BlockKind::PageHeader,
+        NormalizedBBox::new(0.090, 0.026, 0.330, 0.041),
+        "BL98/292 - SCRIPT REPORT",
+    );
+    page.push_block(
+        BlockKind::Paragraph,
+        NormalizedBBox::new(0.866, 0.026, 0.876, 0.041),
+        "3",
+    );
+    page.push_block(
+        BlockKind::Paragraph,
+        NormalizedBBox::new(0.10, 0.12, 0.90, 0.85),
+        "1 I/T - KLINIKUM / RAUM 1 Tag 1\n2 I/T - KLINIKUM / RAUM 2 Tag 1",
+    );
+    let body = unnumbered_body_page(2, 1..=2);
+    let document = StructuredDocument::new("poppler-spatial-v1", vec![page, body]);
+    let segmented = extract_scenes_from_structured(&document);
+    assert_eq!(
+        segmented.declared_scene_count,
+        Some(2),
+        "the page number is not a scene: {:?}",
+        segmented.uncertainties
+    );
+    assert_eq!(segmented.chunks.len(), 2);
+    let numbers: Vec<Option<u32>> = segmented
+        .chunks
+        .iter()
+        .map(|chunk| chunk.scene_number)
+        .collect();
+    assert_eq!(
+        numbers,
+        vec![Some(1), Some(2)],
+        "both inline rows keep the number the document prints"
+    );
+}
+
+#[test]
+fn an_index_with_headings_but_no_readable_number_is_a_blocking_finding() {
+    // Review round 1: headings readable, numbers not, returned an EMPTY index with
+    // no finding — the document looked like it printed no scene list at all, so the
+    // blocking scene-number doubt never reached the reviewer.
+    let mut page = StructuredPage::new(1, 595.0, 842.0);
+    page.push_block(
+        BlockKind::PageHeader,
+        NormalizedBBox::new(0.090, 0.026, 0.330, 0.041),
+        "BL98/292 - SCRIPT REPORT",
+    );
+    page.push_block(
+        BlockKind::Paragraph,
+        NormalizedBBox::new(0.123, 0.100, 0.805, 0.850),
+        "I/T - KLINIKUM / RAUM 1\nI/T - KLINIKUM / RAUM 2",
+    );
+    let body = unnumbered_body_page(2, 1..=2);
+    let document = StructuredDocument::new("poppler-spatial-v1", vec![page, body]);
+    let segmented = extract_scenes_from_structured(&document);
+    assert_eq!(
+        segmented.declared_scene_count,
+        Some(2),
+        "the headings state how many scenes the document lists"
+    );
+    let finding = segmented
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.field == "scene_number")
+        .unwrap_or_else(|| panic!("no scene_number finding: {:?}", segmented.uncertainties));
+    assert!(
+        finding.note.contains("could not be paired"),
+        "note must name the unreadable number column: {}",
+        finding.note
+    );
+    assert_eq!(
+        finding.kind,
+        UncertaintyKind::FieldAmbiguity,
+        "an unreadable number column must block the apply"
+    );
+}
+
+#[test]
+fn a_suffixed_index_label_is_not_dropped_from_the_number_column() {
+    // Review round 1: the ascending-run filter compared the NUMERIC part, so `12A`
+    // looked like a repeat of `12` and was dropped — every later heading then
+    // shifted one number and the document declared one scene fewer.
+    let mut page = StructuredPage::new(1, 595.0, 842.0);
+    page.push_block(
+        BlockKind::PageHeader,
+        NormalizedBBox::new(0.090, 0.026, 0.330, 0.041),
+        "BL98/292 - SCRIPT REPORT",
+    );
+    let mut y = 0.100_f32;
+    for label in ["12", "12A", "13"] {
+        page.push_block(
+            BlockKind::Paragraph,
+            NormalizedBBox::new(0.062, y, 0.085, y + 0.020),
+            label,
+        );
+        y += 0.030;
+    }
+    page.push_block(
+        BlockKind::Paragraph,
+        NormalizedBBox::new(0.123, 0.100, 0.805, 0.850),
+        "I/T - KLINIKUM / RAUM 12\nI/T - KLINIKUM / RAUM 12A\nI/T - KLINIKUM / RAUM 13",
+    );
+    let body = zoning_page(
+        2,
+        "I/T - KLINIKUM / RAUM 12\nLeyla geht langsam über den Hof und bleibt vor der Tür \
+         stehen.\nI/T - KLINIKUM / RAUM 12A\nMatteo hebt den Rucksack auf und nickt ihr \
+         langsam zu.\nI/T - KLINIKUM / RAUM 13\nBeide gehen weiter zum Aufzug.",
+    );
+    let document = StructuredDocument::new("poppler-spatial-v1", vec![page, body]);
+    let segmented = extract_scenes_from_structured(&document);
+    assert_eq!(
+        segmented.declared_scene_count,
+        Some(3),
+        "12, 12A and 13 are three scenes: {:?}",
+        segmented.uncertainties
+    );
+    let numbers: Vec<Option<u32>> = segmented
+        .chunks
+        .iter()
+        .map(|chunk| chunk.scene_number)
+        .collect();
+    assert_eq!(
+        numbers,
+        vec![Some(12), Some(12), Some(13)],
+        "the suffixed scene keeps its own row: {:?}",
+        segmented.chunks
+    );
+}
+
+#[test]
+fn a_body_label_that_disagrees_with_the_index_is_a_blocking_finding() {
+    // Review round 1: `alignment.authoritative` skipped the label reconciliation,
+    // so a body heading stating `99` on the index row for `1` was accepted in
+    // silence.
+    let index = two_block_index_page(1, 2);
+    let body = zoning_page(
+        2,
+        "99 I/T - KLINIKUM / RAUM 1\nLeyla geht langsam über den Hof und bleibt vor \
+         der Tür stehen.\nI/T - KLINIKUM / RAUM 2\nMatteo hebt den Rucksack auf \
+         und nickt ihr langsam zu.",
+    );
+    let document = StructuredDocument::new("poppler-spatial-v1", vec![index, body]);
+    let segmented = extract_scenes_from_structured(&document);
+    let finding = segmented
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.note.contains("states scene 99"))
+        .unwrap_or_else(|| panic!("no disagreement finding: {:?}", segmented.uncertainties));
+    assert_eq!(
+        finding.suggested_value.as_deref(),
+        Some("1"),
+        "the finding names the number the document lists"
+    );
+    assert_eq!(finding.kind, UncertaintyKind::FieldAmbiguity);
+}
+
+#[test]
+fn an_index_day_replaces_a_day_the_body_only_inherited() {
+    // Review round 1: `shooting_day.is_none()` let an INHERITED `Tag 1` block the
+    // `Tag 2` the index lists for the next (unnumbered) scene.
+    let index = two_block_index_page(1, 2);
+    let body = zoning_page(
+        2,
+        "I/T - KLINIKUM / RAUM 1\nTag 1\nLeyla geht langsam über den Hof und bleibt \
+         vor der Tür stehen.\nI/T - KLINIKUM / RAUM 2\nMatteo hebt den Rucksack auf \
+         und nickt ihr langsam zu.",
+    );
+    let document = StructuredDocument::new("poppler-spatial-v1", vec![index, body]);
+    let segmented = extract_scenes_from_structured(&document);
+    let days: Vec<Option<i32>> = segmented
+        .chunks
+        .iter()
+        .map(|chunk| chunk.shooting_day.as_ref().and_then(|day| day.number))
+        .collect();
+    assert_eq!(
+        days,
+        vec![Some(1), Some(2)],
+        "scene 2's own index day beats the inherited one: {:?}",
+        segmented.chunks
+    );
+}
+
+#[test]
+fn an_entry_scoped_to_another_episode_never_identifies_a_chunk() {
+    // Review round 1: the LCS compared heading text only, so a heading printed
+    // twice in two episodes let the FIRST episode's number identify the second
+    // episode's scene.
+    let episode = |number: i32| DraftEpisode {
+        number: Some(number),
+        title: None,
+    };
+    let mut chunks = vec![
+        bare_chunk("I/T - KLINIKUM / OP"),
+        bare_chunk("I/T - KLINIKUM / LABOR"),
+    ];
+    for chunk in &mut chunks {
+        chunk.episode = Some(episode(2));
+    }
+    let mut index = vec![
+        bare_entry("1", "I/T - KLINIKUM / OP"),
+        bare_entry("9", "I/T - KLINIKUM / LABOR"),
+    ];
+    index[0].episode = episode(1).group_key();
+    index[1].episode = episode(2).group_key();
+    let alignment = align_chunks_to_index(&mut chunks, &index, &[false, false]);
+    assert_eq!(
+        chunks[0].scene_number, None,
+        "episode 1's scene 1 is not episode 2's scene"
+    );
+    assert_eq!(chunks[1].scene_number, Some(9));
+    assert!(
+        alignment
+            .findings
+            .iter()
+            .any(|finding| finding.note.contains("not in the scene index")),
+        "the unmatched chunk must be reported: {:?}",
+        alignment.findings
+    );
+}
+
+#[test]
+fn an_alignment_past_the_cell_budget_assigns_nothing() {
+    // Review round 1: past `INDEX_ALIGNMENT_CELL_BUDGET` the alignment paired chunk
+    // N with entry N and declared itself authoritative, stamping unverified
+    // identities onto the document. "No assignment" is the honest answer.
+    let index: Vec<SceneIndexEntry> = (1..=500)
+        .map(|number| bare_entry(&number.to_string(), "I/T - KLINIKUM / OP"))
+        .collect();
+    let oversized: Vec<SceneChunk> = (0..INDEX_ALIGNMENT_CELL_BUDGET / 500 + 1)
+        .map(|_| bare_chunk("I/T - KLINIKUM / OP"))
+        .collect();
+    assert!(
+        ordered_alignment(&oversized, &index).is_none(),
+        "an unverifiable alignment must assign nothing"
+    );
+    let inside: Vec<SceneChunk> = (0..500)
+        .map(|_| bare_chunk("I/T - KLINIKUM / OP"))
+        .collect();
+    assert!(
+        ordered_alignment(&inside, &index).is_some(),
+        "a document inside the budget is still aligned"
+    );
+}
+
+#[test]
+fn a_long_index_line_is_still_split_into_its_headings() {
+    // Review round 1: the splitter handed the heading detector a full REMAINING
+    // SUFFIX at every word boundary (quadratic copying). The candidate is bounded
+    // now; the accepted grammar must not change with it.
+    let mut line = String::from("A/T - VOR KLINIKUM / PARK ");
+    for _ in 0..20_000 {
+        line.push_str("x ");
+    }
+    line.push_str("I/N - KLINIKUM / FLUR VOR CT");
+    let mut page = StructuredPage::new(1, 595.0, 842.0);
+    page.push_block(
+        BlockKind::PageHeader,
+        NormalizedBBox::new(0.090, 0.026, 0.330, 0.041),
+        "BL98/292 - SCRIPT REPORT",
+    );
+    page.push_block(
+        BlockKind::Paragraph,
+        NormalizedBBox::new(0.123, 0.100, 0.805, 0.850),
+        &line,
+    );
+    let document = StructuredDocument::new(
+        "poppler-spatial-v1",
+        vec![page, unnumbered_body_page(2, 1..=2)],
+    );
+    let segmented = extract_scenes_from_structured(&document);
+    assert_eq!(
+        segmented.declared_scene_count,
+        Some(2),
+        "both headings of the merged line are index entries"
+    );
+}

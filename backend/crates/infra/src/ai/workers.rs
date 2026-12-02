@@ -23,12 +23,12 @@ use breakdown_core::ai::{
     ProviderBreakerState, ProviderHold, RenderOptions, ReviewerDecisions, SceneApplyCommand,
     SceneApplyPlan, SceneNeighbors, ScheduleCarryOver, ScriptContext, SegmentedScript,
     ShootingDayPlan, ShootingSchedule, SourceFormat, StoredChunk, Telemetry, TelemetryApplyState,
-    UnappliedOutfit, UnappliedOutfitReason, Uncertainty, UncertaintyAcknowledgement,
-    UncertaintyKind, UsageAccumulator, category_conflict_uncertainties, character_mapping_ref,
-    draft_row_ref, ensure_merge_applyable, extract_scenes_with_zones, is_scene_heading,
-    mapping_kind, max_rendered_total_bytes_from_env, merge_schedule_to_scenes, neighbor_brackets,
-    normalize_kerning, parse_script_day, plan_scene_apply, render_document_context,
-    render_schedule_carry_over_context, render_schedule_page_spatial_hint,
+    UNCERTAINTY_FIELD_SCENE_NUMBER, UnappliedOutfit, UnappliedOutfitReason, Uncertainty,
+    UncertaintyAcknowledgement, UncertaintyKind, UsageAccumulator, category_conflict_uncertainties,
+    character_mapping_ref, draft_row_ref, ensure_merge_applyable, extract_scenes_with_zones,
+    is_scene_heading, mapping_kind, max_rendered_total_bytes_from_env, merge_schedule_to_scenes,
+    neighbor_brackets, normalize_kerning, parse_script_day, plan_scene_apply,
+    render_document_context, render_schedule_carry_over_context, render_schedule_page_spatial_hint,
     resolve_character_category, sanitize_meta_summary, scene_beat_lanes, scene_heading_key,
     stable_draft_ref, verify_draft_outfits_with_normalized, zero_dialogue_generic_roles,
 };
@@ -962,6 +962,15 @@ where
                 "script chunk count exceeds telemetry range: {error}"
             ))
         })?;
+        // Issue #1023 (review round 1): the document declares its scene list AND
+        // the chunker produced exactly that many blocks, so ONE block is ONE
+        // declared scene — then a model row beyond the first cannot be a scene
+        // identity of its own. A document that prints no index (or whose list and
+        // chunker disagree) keeps the pre-#1023 multi-row behaviour: there the cut
+        // is not a scene contract, and a model split may be the only evidence of a
+        // scene the chunker merged.
+        let one_scene_per_block =
+            declared_scene_count.is_some_and(|declared| declared == chunk_count);
         if let Err(error) = validate_chunk_count(chunks.len(), self.bounds.max_chunks_per_script) {
             self.fail(job.id, worker_id, &error).await?;
             return Err(error);
@@ -1328,23 +1337,49 @@ where
                     {
                         progress.block_number = Some(block);
                     }
-                    for (index_in_chunk, mut scene) in partial.scenes.into_iter().enumerate() {
-                        // Issue #1023: the deterministic chunker cuts exactly one
-                        // block per scene the document declares, so a row beyond
-                        // the first that merely RESTATES the chunk's heading is
-                        // not a second scene. It is the next scene's number
-                        // landing as layout residue at the end of the block
-                        // (`…, "***", "2"`), which used to split one scene into
-                        // eleven rows carrying an identical summary: measured on
-                        // `292.pdf`, 71 preview rows for a 40-scene document.
-                        // The row is folded into the first one and counted;
-                        // `scenes_extracted` keeps counting MODEL ROWS, so the
-                        // fold stays visible instead of being silently undone.
-                        if index_in_chunk > 0 && restates_chunk_heading(&scene, &chunk.heading) {
-                            scenes_folded = scenes_folded.saturating_add(1);
-                            continue;
-                        }
-                        scene_ordinal += 1;
+                    // Issue #1023 (review round 1): fold the rows this chunk's
+                    // block does not own BEFORE the per-row pipeline runs, so the
+                    // retained row carries everything the folded rows extracted,
+                    // the row indices the model's uncertainties name still exist,
+                    // and one document scene never reaches the preview as two own
+                    // identities.
+                    let folded =
+                        fold_chunk_rows(partial.scenes, &chunk.heading, one_scene_per_block);
+                    scenes_folded = scenes_folded
+                        .saturating_add(u32::try_from(folded.folded).unwrap_or(u32::MAX));
+                    for extra in &folded.unreconciled {
+                        // The document declares ONE scene for this block, so a
+                        // second row is content that had to be merged rather than
+                        // an identity: reporting it keeps the reviewer in the loop
+                        // (and blocks the apply until acknowledged).
+                        context.uncertainties.push(Uncertainty {
+                            scene_index: chunk_first_scene,
+                            field: UNCERTAINTY_FIELD_SCENE_NUMBER.to_owned(),
+                            note: format!(
+                                "the model returned a second row ({extra:?}) for the scene {:?}, \
+                                 which the document declares once; its content was merged into that scene",
+                                chunk.heading
+                            ),
+                            suggested_value: None,
+                            kind: UncertaintyKind::FieldAmbiguity,
+                            candidates: Vec::new(),
+                        });
+                    }
+                    for conflict in &folded.conflicts {
+                        context.uncertainties.push(Uncertainty {
+                            scene_index: chunk_first_scene,
+                            field: "extraction".to_owned(),
+                            note: conflict.clone(),
+                            suggested_value: None,
+                            kind: UncertaintyKind::DroppedRow,
+                            candidates: Vec::new(),
+                        });
+                    }
+                    // The fold's original→retained row mapping, kept for the
+                    // uncertainty remap below (the model's `scene_index` names a
+                    // row of THIS chunk).
+                    let retained_rows = folded.retained;
+                    for (index_in_chunk, mut scene) in folded.rows.into_iter().enumerate() {
                         // Server-side truth beats the model's draft_ref: the
                         // heading comes from the document (extract_scenes) and
                         // the ordinal guarantees uniqueness, so the apply
@@ -1360,8 +1395,18 @@ where
                         // states (issue #581 user report). Only the FIRST scene
                         // of a chunk backfills — the heading is that scene's
                         // heading; a model-split further scene is not.
-                        if scene.scene_number.is_none() && index_in_chunk == 0 {
-                            scene.scene_number = chunk.scene_number;
+                        //
+                        // The DOCUMENT's number is authoritative, not merely a
+                        // gap-filler (issue #1023 review): once the ordered
+                        // alignment has bound this block to an index entry, a model
+                        // number that disagrees (`7` in the index, `8` answered)
+                        // used to win, so the preview row and `scene_details()`
+                        // carried a scene identity the document never bound to that
+                        // block. The model's number survives only when the document
+                        // states none.
+                        if index_in_chunk == 0 {
+                            scene.scene_number =
+                                retained_scene_number(chunk.scene_number, scene.scene_number);
                         }
 
                         // Set-shorthand mood (issue #721): `extract_scenes`
@@ -1501,7 +1546,20 @@ where
                         dropped_costumes.push(scene_dropped);
                         context.scenes.push(scene);
                     }
-                    context.uncertainties.extend(partial.uncertainties);
+                    // The model's uncertainties name the CHUNK's rows, and the
+                    // fold above moved them (issue #1023 review): remap every index
+                    // through the retained-row mapping, so a doubt about a folded
+                    // row lands on the preview row that now carries its content
+                    // instead of on a row that does not exist (or on the next
+                    // chunk's row). The mapping is chunk-local and the preview is
+                    // global, hence `chunk_first_scene`.
+                    let mut chunk_uncertainties = partial.uncertainties;
+                    for uncertainty in &mut chunk_uncertainties {
+                        if let Some(retained) = retained_rows.get(uncertainty.scene_index) {
+                            uncertainty.scene_index = chunk_first_scene.saturating_add(*retained);
+                        }
+                    }
+                    context.uncertainties.extend(chunk_uncertainties);
                     // Best-effort Decision Model scoring pass (issue #722,
                     // design D3): ONE single-pass decision request per chunk
                     // evaluates the whole rubric; any failure logs a warning
@@ -2051,14 +2109,196 @@ pub(super) fn restates_chunk_heading(scene: &DraftScene, chunk_heading: &str) ->
         return true;
     }
     row_key.strip_prefix(&chunk_key).is_some_and(|rest| {
-        let rest = rest.trim_start();
-        rest.starts_with('(')
-            && rest
-                .trim_start_matches('(')
-                .chars()
-                .next()
-                .is_some_and(|next| next.is_ascii_digit())
+        // The remainder must be a COMPLETE numbering suffix — `(`, one or more
+        // ASCII digits, `)` and then nothing (issue #1023 review). Accepting any
+        // remainder that merely STARTS with `(` and a digit folded a genuinely
+        // different set into the chunk's scene: `I/T - KLINIKUM / PATIENTENZIMMER
+        // EDDI (2) / FLUR` matched a chunk ending in `EDDI` and lost its content
+        // and its row.
+        let Some(inner) = rest.trim_start().strip_prefix('(') else {
+            return false;
+        };
+        let Some(digits) = inner.strip_suffix(')') else {
+            return false;
+        };
+        !digits.is_empty() && digits.chars().all(|digit| digit.is_ascii_digit())
     })
+}
+
+/// One chunk's model rows after the issue-#1023 fold.
+///
+/// The deterministic chunker cuts one block per scene the document declares, so a
+/// block cannot own two scene identities. Everything a folded row extracted is
+/// merged into the row that survives, and every doubt keeps pointing at a row that
+/// exists.
+pub(super) struct FoldedChunkRows {
+    /// The rows that survive, in order; the first one is the chunk's own scene.
+    pub(super) rows: Vec<DraftScene>,
+    /// Retained position of every ORIGINAL model row — a folded row maps to the
+    /// row its content was merged into. This is what an uncertainty's
+    /// `scene_index` must be remapped through.
+    pub(super) retained: Vec<usize>,
+    /// How many rows were folded away (`scenes_folded`).
+    pub(super) folded: usize,
+    /// Verbatim `draft_ref`s of folded rows that did NOT restate the chunk
+    /// heading: distinct content, so the reviewer is told instead of being handed
+    /// one row that silently absorbed another scene.
+    pub(super) unreconciled: Vec<String>,
+    /// Folded rows whose value CONFLICTED with the retained row's (the retained
+    /// one wins; the other is named here so the loss is visible).
+    pub(super) conflicts: Vec<String>,
+}
+
+/// The scene number a preview row carries when the DOCUMENT states one for the
+/// chunk it came from (issue #1023 review).
+///
+/// Server-side truth is not a fallback here: once the ordered alignment bound the
+/// chunk to an index entry, the document's number IS the row's identity, and a
+/// model that answered a different number (`8` for the index's `7`) must not
+/// repoint the row — `scene_details()` and the apply mapping follow
+/// `scene_number`. The model's number survives only where the document states
+/// none (a script without a scene index).
+pub(super) fn retained_scene_number(
+    document_number: Option<u32>,
+    model_number: Option<u32>,
+) -> Option<u32> {
+    document_number.or(model_number)
+}
+
+/// Fold the model rows a chunk's single document scene does not own (issue #1023,
+/// review round 1).
+///
+/// Two shapes fold into the chunk's first row:
+///
+/// - a row that merely RESTATES the chunk heading — the block's own layout residue
+///   read as a second scene (the measured `292.pdf` mode: 71 rows for 40 scenes, one
+///   scene split into eleven rows carrying an identical summary);
+/// - when `one_scene_per_block` (the chunk carries the document's scene number),
+///   ANY further row — the document declares one scene for this block, so a second
+///   row cannot be a scene identity of its own. Its content is merged and the fold
+///   is reported, never silently accepted as an extra scene.
+///
+/// `one_scene_per_block` is the document-level statement "the scene list the
+/// document prints and the blocks the chunker cut agree", decided by the caller
+/// from `declared_scene_count == chunk_count`. It is `false` for a document that
+/// prints no index — there the chunker's cut is not a scene contract, and
+/// multi-row chunks are the pre-#1023 behaviour.
+pub(super) fn fold_chunk_rows(
+    rows: Vec<DraftScene>,
+    chunk_heading: &str,
+    one_scene_per_block: bool,
+) -> FoldedChunkRows {
+    let mut retained: Vec<usize> = Vec::with_capacity(rows.len());
+    let mut surviving: Vec<DraftScene> = Vec::with_capacity(rows.len());
+    let mut unreconciled: Vec<String> = Vec::new();
+    let mut conflicts: Vec<String> = Vec::new();
+    let mut folded = 0usize;
+    for scene in rows {
+        if surviving.is_empty() {
+            retained.push(0);
+            surviving.push(scene);
+            continue;
+        }
+        let restates = restates_chunk_heading(&scene, chunk_heading);
+        if !restates && !one_scene_per_block {
+            retained.push(surviving.len());
+            surviving.push(scene);
+            continue;
+        }
+        if !restates {
+            unreconciled.push(scene.draft_ref.clone());
+        }
+        if let Some(base) = surviving.first_mut() {
+            merge_folded_row(base, scene, &mut conflicts);
+        }
+        folded = folded.saturating_add(1);
+        retained.push(0);
+    }
+    FoldedChunkRows {
+        rows: surviving,
+        retained,
+        folded,
+        unreconciled,
+        conflicts,
+    }
+}
+
+/// Merge one folded row into the row that survives. Identical values are
+/// deduplicated by name; a value that CONFLICTS with the retained row's is kept
+/// from the retained row and recorded in `conflicts` (the reviewer must see the
+/// other candidate instead of a silent overwrite).
+fn merge_folded_row(base: &mut DraftScene, extra: DraftScene, conflicts: &mut Vec<String>) {
+    for character in extra.characters {
+        if !base
+            .characters
+            .iter()
+            .any(|existing| existing.name == character.name)
+        {
+            base.characters.push(character);
+        }
+    }
+    for outfit in extra.outfits {
+        let known = base.outfits.iter().any(|existing| {
+            existing.character_name == outfit.character_name && existing.name == outfit.name
+        });
+        if !known {
+            base.outfits.push(outfit);
+        }
+    }
+    merge_scalar(
+        &mut base.summary,
+        extra.summary,
+        "summary",
+        &base.draft_ref,
+        conflicts,
+    );
+    merge_scalar(
+        &mut base.location,
+        extra.location,
+        "location",
+        &base.draft_ref,
+        conflicts,
+    );
+    merge_scalar(
+        &mut base.script_day,
+        extra.script_day,
+        "script_day",
+        &base.draft_ref,
+        conflicts,
+    );
+    if base.mood.is_none() {
+        base.mood = extra.mood;
+    }
+    if base.episode.is_none() {
+        base.episode = extra.episode;
+    }
+    if base.shooting_day.is_none() {
+        base.shooting_day = extra.shooting_day;
+    }
+    if base.scene_number.is_none() {
+        base.scene_number = extra.scene_number;
+    }
+}
+
+/// Fill `retained` from `extra`, or record the disagreement when both sides state
+/// a DIFFERENT value.
+fn merge_scalar(
+    retained: &mut Option<String>,
+    extra: Option<String>,
+    field: &str,
+    draft_ref: &str,
+    conflicts: &mut Vec<String>,
+) {
+    let Some(extra) = extra else {
+        return;
+    };
+    match retained.as_deref() {
+        None => *retained = Some(extra),
+        Some(kept) if kept == extra => {}
+        Some(kept) => conflicts.push(format!(
+            "a folded row of {draft_ref:?} stated a different {field} ({extra:?}); the row kept {kept:?}"
+        )),
+    }
 }
 
 fn source_text_len(chunk: &breakdown_core::ai::SceneChunk) -> usize {

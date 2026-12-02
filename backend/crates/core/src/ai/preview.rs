@@ -4286,8 +4286,12 @@ impl SegmentedScript {
         // A flat string has no zone: no page can be a `SceneIndex`, so the
         // index manifest is empty and the scanner behaves exactly as before.
         let outcome = scan_zoned_lines(&lines, &[]);
+        // A flat string states no day column and has no index to align against,
+        // so the per-chunk "day stated" flags have no consumer here.
+        let (flat_chunks, _day_stated) =
+            merge_duplicate_scene_numbers(outcome.chunks, outcome.day_stated);
         Self {
-            chunks: merge_duplicate_scene_numbers(outcome.chunks),
+            chunks: flat_chunks,
             block_number: outcome.block_number,
             plan: StructuralPlan::from_zones(&zones),
             uncertainties: Vec::new(),
@@ -4353,12 +4357,13 @@ pub fn extract_scenes_with_zones(
     let lines = zoned_lines(document, zones, is_scene_heading);
     let index = scene_index_entries(&lines);
     let outcome = scan_zoned_lines(&lines, &index.entries);
-    let mut chunks = merge_duplicate_scene_numbers(outcome.chunks);
+    let (mut chunks, day_stated) =
+        merge_duplicate_scene_numbers(outcome.chunks, outcome.day_stated);
     // Issue #1023: the document's own scene list is the CONTRACT for the scene
     // set. The body headings of the real broadcast scripts carry no number (the
     // number is a block of its own in the left column), so identity comes from
     // the ordered alignment against the index, never from a guess.
-    let alignment = align_chunks_to_index(&mut chunks, &index.entries);
+    let alignment = align_chunks_to_index(&mut chunks, &index.entries, &day_stated);
     let mut plan = StructuralPlan::from_zones(zones);
     for anchor in outcome.anchors {
         plan.record_anchor(anchor);
@@ -4411,6 +4416,12 @@ struct ScanOutcome {
     /// merged duplicate keeps both anchors, because both blocks *were* chunk
     /// starts — the plan pins where cuts happen, not how many rows survive).
     anchors: Vec<BlockAnchor>,
+    /// Per chunk: whether the day in effect was STATED for that scene (a marker on
+    /// its heading line, a page/group header since the previous scene, or a
+    /// trailing day column) rather than INHERITED from the scenes before it
+    /// (issue #1023 review). The index alignment needs the distinction: it may
+    /// re-date an inherited day, but never one the body states for the scene.
+    day_stated: Vec<bool>,
 }
 
 /// The one line scanner both seams share (`extract_scenes_from_structured` and
@@ -4427,6 +4438,9 @@ struct ScanOutcome {
 fn scan_zoned_lines(lines: &[ZonedLine<'_>], index: &[SceneIndexEntry]) -> ScanOutcome {
     let mut chunks: Vec<SceneChunk> = Vec::new();
     let mut anchors: Vec<BlockAnchor> = Vec::new();
+    // Parallel to `chunks`: whether the day each chunk carries was stated for THAT
+    // scene instead of inherited (issue #1023 review).
+    let mut day_stated: Vec<bool> = Vec::new();
     // The episode in effect at the current line: the last `Ep.:` marker seen
     // so far (page headers repeat it, which is harmless — same value). A chunk
     // stamps the episode that was in effect at its heading line (issue #581).
@@ -4513,6 +4527,10 @@ fn scan_zoned_lines(lines: &[ZonedLine<'_>], index: &[SceneIndexEntry]) -> ScanO
         // scene after a day change one day late.
         if trailing_day && let Some(index) = freshly_opened {
             chunks[index].shooting_day = current_day.clone();
+            // A trailing column DATES this scene, so it is a stated day.
+            if let Some(stated) = day_stated.get_mut(index) {
+                *stated = true;
+            }
         }
         if !line.is_scene_prose() {
             freshly_opened = None;
@@ -4547,6 +4565,7 @@ fn scan_zoned_lines(lines: &[ZonedLine<'_>], index: &[SceneIndexEntry]) -> ScanO
                 mood: parse_mood_from_heading(trimmed),
                 text: String::new(),
             });
+            day_stated.push(own_day_pending);
             anchors.push(line.anchor);
             freshly_opened = Some(chunks.len() - 1);
             own_day_pending = false;
@@ -4571,6 +4590,7 @@ fn scan_zoned_lines(lines: &[ZonedLine<'_>], index: &[SceneIndexEntry]) -> ScanO
         chunks,
         block_number,
         anchors,
+        day_stated,
     }
 }
 
@@ -4667,14 +4687,27 @@ impl SceneIndex {
 fn scene_index_entries(lines: &[ZonedLine<'_>]) -> SceneIndex {
     let inline = inline_index_entries(lines);
     let (labels, headings) = index_columns(lines);
-    if labels.is_empty() {
+    // Which shape this page is, decided from the ROWS rather than from one stray
+    // number (issue #1023 review): the printed page number of an index page is
+    // itself a standalone number, so a single label must not discard a complete
+    // one-line index — the observed case (`3` plus two inline scenes) declared
+    // ONE scene and then reported every other row as a reconciliation failure. A
+    // real number column either lists several scenes, or pairs its single label
+    // with the only heading the page carries.
+    let column_shape = labels.len() >= 2 || (inline.is_empty() && !headings.is_empty());
+    if !column_shape {
         return SceneIndex {
             declared: inline.len(),
             entries: inline,
             findings: Vec::new(),
         };
     }
-    let declared = labels.len();
+    // The label count is the declared count; a half-read number column still
+    // states at least the headings the page printed (issue #1023 review: a page
+    // whose numbers could not be read used to declare nothing at all, so the
+    // reviewer's "detected vs produced" comparison lost its reference and no
+    // blocking finding was raised for the unreadable numbers).
+    let declared = labels.len().max(headings.len());
     let mut findings: Vec<String> = Vec::new();
     if headings.is_empty() {
         findings.push(format!(
@@ -4732,7 +4765,7 @@ fn index_columns(lines: &[ZonedLine<'_>]) -> (Vec<(String, Option<String>)>, Vec
     let mut headings: Vec<IndexHeading> = Vec::new();
     let mut current_episode: Option<DraftEpisode> = None;
     let mut run_episode: Option<String> = None;
-    let mut last_number: Option<u32> = None;
+    let mut last_label: Option<String> = None;
     for line in lines {
         let trimmed = line.text.trim();
         if trimmed.is_empty() {
@@ -4749,14 +4782,22 @@ fn index_columns(lines: &[ZonedLine<'_>]) -> (Vec<(String, Option<String>)>, Vec
         }
         let episode = current_episode.as_ref().and_then(DraftEpisode::group_key);
         if let Some(label) = standalone_scene_label(trimmed) {
-            let number = leading_scene_number(&label).unwrap_or(0);
             if run_episode != episode {
                 run_episode = episode.clone();
-                last_number = None;
+                last_label = None;
             }
-            if last_number.is_none_or(|last| number > last) {
-                labels.push((label, episode));
-                last_number = Some(number);
+            // The run is compared on the FULL label, not on its numeric part
+            // (issue #1023 review): `12, 12A, 13` IS ascending, but on the number
+            // alone `12A` looked like a repeat of `12` and was dropped — which
+            // then zipped `13` onto the heading printed for `12A` and declared one
+            // scene fewer than the document lists. A repeated or lower label is
+            // still page furniture and is still rejected.
+            if last_label
+                .as_deref()
+                .is_none_or(|last| scene_label_order(last) < scene_label_order(&label))
+            {
+                labels.push((label.clone(), episode));
+                last_label = Some(label);
             }
             continue;
         }
@@ -4808,7 +4849,12 @@ fn split_index_headings(line: &str) -> Vec<&str> {
     let mut starts: Vec<usize> = Vec::new();
     for (offset, _) in line.char_indices() {
         let at_word_start = offset == 0 || line[..offset].ends_with(char::is_whitespace);
-        if at_word_start && is_scene_heading(&line[offset..]) {
+        // The detector NORMALIZES AND COPIES the string it is handed, so testing
+        // every word boundary against the full remaining suffix is quadratic in
+        // the line length (issue #1023 review: a one-megabyte extracted line meant
+        // tens of gigabytes of copying). A real heading is short, so the candidate
+        // is bounded — the grammar is unchanged, only the inspected window is.
+        if at_word_start && is_scene_heading(heading_candidate(&line[offset..])) {
             starts.push(offset);
         }
     }
@@ -4821,6 +4867,24 @@ fn split_index_headings(line: &str) -> Vec<&str> {
         }
     }
     pieces
+}
+
+/// The longest index-heading candidate [`split_index_headings`] hands to
+/// [`is_scene_heading`]. Comfortably longer than any real scene heading and short
+/// enough to keep the split linear in the line length (issue #1023 review).
+const INDEX_HEADING_CANDIDATE_LIMIT: usize = 512;
+
+/// The bounded window of `rest` the heading detector may inspect — cut on a char
+/// boundary, so the slice is always valid UTF-8.
+fn heading_candidate(rest: &str) -> &str {
+    if rest.len() <= INDEX_HEADING_CANDIDATE_LIMIT {
+        return rest;
+    }
+    let mut end = INDEX_HEADING_CANDIDATE_LIMIT;
+    while end > 0 && !rest.is_char_boundary(end) {
+        end -= 1;
+    }
+    rest.get(..end).unwrap_or("")
 }
 
 /// The scene label of a line that carries NOTHING but the label (`"28"`,
@@ -5078,8 +5142,9 @@ pub fn scene_heading_key(line: &str) -> String {
 
 /// Upper bound on the cells an LCS table may allocate (issue #1023). The index
 /// and the body are both ≤ the chunk ceiling (128 by default), so a real script
-/// stays far below it; a document with thousands of headings on both sides gets
-/// the pure positional alignment instead of a quadratic allocation.
+/// stays far below it; a document with thousands of headings on both sides is
+/// NOT aligned at all instead of allocating the quadratic table (the caller then
+/// reports the drift, exactly as it does when no heading matches).
 const INDEX_ALIGNMENT_CELL_BUDGET: usize = 250_000;
 
 /// The ordered alignment of body chunks against the document's scene index
@@ -5112,7 +5177,11 @@ struct IndexAlignment {
 ///
 /// The day column follows the existing doctrine: the index fills a day only where
 /// the body states none, so body truth stays authoritative.
-fn align_chunks_to_index(chunks: &mut [SceneChunk], index: &[SceneIndexEntry]) -> IndexAlignment {
+fn align_chunks_to_index(
+    chunks: &mut [SceneChunk],
+    index: &[SceneIndexEntry],
+    day_stated: &[bool],
+) -> IndexAlignment {
     let heading_labels: Vec<Option<String>> = chunks
         .iter()
         .map(|chunk| leading_scene_label(&chunk.heading))
@@ -5137,18 +5206,52 @@ fn align_chunks_to_index(chunks: &mut [SceneChunk], index: &[SceneIndexEntry]) -
     };
     let mut used = vec![false; index.len()];
     let mut findings: Vec<Uncertainty> = Vec::new();
-    for (chunk_position, entry_position) in assignment.iter().enumerate() {
-        let Some(entry_position) = *entry_position else {
-            // A chunk that states its own label is already identified; only an
-            // UNIDENTIFIED chunk the index does not list is a finding.
-            if heading_labels[chunk_position].is_none() {
+    for (chunk_position, slot) in assignment.iter().enumerate() {
+        let chunk_episode = chunks[chunk_position]
+            .episode
+            .as_ref()
+            .and_then(DraftEpisode::group_key);
+        // An entry the index SCOPES to an episode identifies only a chunk of that
+        // episode (issue #1023 review): the rule [`SceneIndexEntry::matches`]
+        // applies to a label, applied here to a HEADING assignment — and to the
+        // positional gap pairs as well as to the LCS anchors, because a gap pair
+        // is an assignment too. Without it a heading the index prints twice in two
+        // episodes let the first episode's number identify the second episode's
+        // scene, with no finding at all.
+        let entry_position = slot.filter(|position| {
+            index.get(*position).is_some_and(|entry| {
+                entry
+                    .episode
+                    .as_deref()
+                    .is_none_or(|scoped| Some(scoped) == chunk_episode.as_deref())
+            })
+        });
+        let Some(entry_position) = entry_position else {
+            // A chunk the index does not list is a finding — and that includes a
+            // chunk that STATES its own label (issue #1023 review): letting an
+            // assignment to an unnumbered chunk switch the label cross-check off
+            // made a body heading (`99/A`) sit on an index row (`1/A`) with no
+            // doubt, because the document-level reconciliation does not run once
+            // the alignment is authoritative.
+            let label = heading_labels[chunk_position].clone();
+            let listed = label.as_deref().is_some_and(|label| {
+                index
+                    .iter()
+                    .any(|entry| entry.matches(label, chunk_episode.as_deref()))
+            });
+            if !listed {
                 findings.push(Uncertainty {
                     scene_index: chunk_position,
                     field: UNCERTAINTY_FIELD_SCENE_NUMBER.to_owned(),
-                    note: format!(
-                        "scene {:?} appears in the script body but not in the scene index",
-                        chunks[chunk_position].heading
-                    ),
+                    note: match label {
+                        Some(label) => format!(
+                            "scene {label} appears in the script body but not in the scene index"
+                        ),
+                        None => format!(
+                            "scene {:?} appears in the script body but not in the scene index",
+                            chunks[chunk_position].heading
+                        ),
+                    },
                     suggested_value: None,
                     kind: UncertaintyKind::FieldAmbiguity,
                     candidates: Vec::new(),
@@ -5159,11 +5262,38 @@ fn align_chunks_to_index(chunks: &mut [SceneChunk], index: &[SceneIndexEntry]) -
         used[entry_position] = true;
         let entry = &index[entry_position];
         let chunk = &mut chunks[chunk_position];
+        // A body heading that states a DIFFERENT number than the index lists for
+        // the row it aligned with is a documented disagreement, not a silent
+        // overwrite (issue #1023 review): the document is the authority for
+        // identity, so two authorities that disagree must reach the reviewer.
+        if let Some(label) = &heading_labels[chunk_position]
+            && !entry.matches(label, chunk_episode.as_deref())
+        {
+            findings.push(Uncertainty {
+                scene_index: chunk_position,
+                field: UNCERTAINTY_FIELD_SCENE_NUMBER.to_owned(),
+                note: format!(
+                    "the script body heading states scene {label} where the scene index lists scene {}",
+                    entry.label
+                ),
+                suggested_value: Some(entry.label.clone()),
+                kind: UncertaintyKind::FieldAmbiguity,
+                candidates: Vec::new(),
+            });
+        }
         if chunk.scene_number.is_none() {
             chunk.scene_number = leading_scene_number(&entry.label);
         }
-        if chunk.shooting_day.is_none() {
-            chunk.shooting_day = entry.day.clone();
+        // The index fills the day of the scene it lists — and it REPLACES a day
+        // the chunk only INHERITED from the scenes before it, because the index
+        // states that scene's own day (issue #1023 review: an inherited `Tag 1`
+        // used to block the `Tag 2` the index lists for the scene). A day the body
+        // STATES for this scene still wins.
+        let stated = day_stated.get(chunk_position).copied().unwrap_or(false);
+        if let Some(day) = entry.day.as_ref()
+            && (!stated || chunk.shooting_day.is_none())
+        {
+            chunk.shooting_day = Some(day.clone());
         }
     }
     for (entry_position, entry) in index.iter().enumerate() {
@@ -5204,21 +5334,23 @@ fn placement_for_missing_entry(
 
 /// One entry position per chunk, monotone by construction (issue #1023).
 ///
-/// `None` means the two lists share no heading at all, so no ordered alignment
-/// exists and the caller must not invent one.
+/// `None` means the two lists cannot be aligned without a guess, so the caller
+/// must not assign anything.
 fn ordered_alignment(
     chunks: &[SceneChunk],
     index: &[SceneIndexEntry],
 ) -> Option<Vec<Option<usize>>> {
-    let mut assignment: Vec<Option<usize>> = vec![None; chunks.len()];
+    // An index large enough to size the table past the budget cannot be VERIFIED:
+    // pairing chunk N with entry N stamps the index's numbers (and days) onto
+    // scenes whose headings the document never equated, and it marks the result
+    // authoritative, which also suppresses the drift findings (issue #1023
+    // review). "No alignment" is the honest answer. The default
+    // `AI_IMPORT_MAX_CHUNKS_PER_SCRIPT` (128) rejects such a document after
+    // extraction anyway; only an operator raising it can reach this branch.
     if chunks.len().saturating_mul(index.len()) > INDEX_ALIGNMENT_CELL_BUDGET {
-        for (position, slot) in assignment.iter_mut().enumerate() {
-            if position < index.len() {
-                *slot = Some(position);
-            }
-        }
-        return Some(assignment);
+        return None;
     }
+    let mut assignment: Vec<Option<usize>> = vec![None; chunks.len()];
     let chunk_keys: Vec<String> = chunks
         .iter()
         .map(|chunk| scene_heading_key(&chunk.heading))
@@ -5324,32 +5456,42 @@ const FLAT_TEXT_PARSER_FINGERPRINT: &str = "flat-text";
 /// ONLY in the shorter one are preserved (the index entry may carry
 /// metadata — e.g. its `Tag 3` day column — that the body occurrence lacks;
 /// the model reads the merged text and would otherwise never see it).
-fn merge_duplicate_scene_numbers(chunks: Vec<SceneChunk>) -> Vec<SceneChunk> {
+///
+/// The per-chunk "day stated" flags of [`ScanOutcome`] travel WITH the chunks
+/// (a merged pair states the day when either of its occurrences did), so the
+/// index alignment can keep telling an inherited day from a stated one.
+fn merge_duplicate_scene_numbers(
+    chunks: Vec<SceneChunk>,
+    day_stated: Vec<bool>,
+) -> (Vec<SceneChunk>, Vec<bool>) {
     let mut merged: Vec<SceneChunk> = Vec::with_capacity(chunks.len());
+    let mut merged_stated: Vec<bool> = Vec::with_capacity(chunks.len());
     // Key → index into `merged` (CodeRabbit review: the chunk-count limit is
     // checked only AFTER this merge, and the extractor accepts up to 20 MiB
     // of text — a crafted document with many distinct numbered headings must
     // not make this pre-validation pass quadratic).
     let mut indices: std::collections::HashMap<(Option<String>, Option<String>), usize> =
         std::collections::HashMap::new();
-    for chunk in chunks {
+    for (position, chunk) in chunks.into_iter().enumerate() {
         // Full document label ("12", "12A"): a suffix is a distinct scene.
         // `scene_number` (the numeric part) stays the display/backfill field.
+        let stated = day_stated.get(position).copied().unwrap_or(false);
         let label = leading_scene_label(&chunk.heading);
         let key = (
             label,
             chunk.episode.as_ref().and_then(DraftEpisode::group_key),
         );
-        let existing = match &key {
+        let existing_index = match &key {
             // Overflowing digit runs never parsed as a scene number and never
             // merged — keep that contract (`scene_number` is the parse gate).
-            (Some(_), _) if chunk.scene_number.is_some() => {
-                indices.get(&key).copied().map(|i| &mut merged[i])
-            }
+            (Some(_), _) if chunk.scene_number.is_some() => indices.get(&key).copied(),
             _ => None,
         };
-        match existing {
-            Some(existing) => {
+        match existing_index {
+            Some(existing_index) => {
+                let Some(existing) = merged.get_mut(existing_index) else {
+                    continue;
+                };
                 let (longer, shorter) = if chunk.text.len() >= existing.text.len() {
                     (chunk.text.clone(), existing.text.clone())
                 } else {
@@ -5369,6 +5511,9 @@ fn merge_duplicate_scene_numbers(chunks: Vec<SceneChunk>) -> Vec<SceneChunk> {
                 if existing.shooting_day.is_none() {
                     existing.shooting_day = chunk.shooting_day;
                 }
+                if stated && let Some(slot) = merged_stated.get_mut(existing_index) {
+                    *slot = true;
+                }
             }
             None => {
                 // Only labeled chunks are indexed — unnumbered chunks never
@@ -5377,13 +5522,14 @@ fn merge_duplicate_scene_numbers(chunks: Vec<SceneChunk>) -> Vec<SceneChunk> {
                     indices.insert(key, merged.len());
                 }
                 merged.push(chunk);
+                merged_stated.push(stated);
             }
         }
     }
     for (index, chunk) in merged.iter_mut().enumerate() {
         chunk.index = index;
     }
-    merged
+    (merged, merged_stated)
 }
 
 /// A title-page episode entry: `(` + 1-4 digits + `)` + a quoted title —

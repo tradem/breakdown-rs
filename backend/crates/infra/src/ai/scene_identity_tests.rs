@@ -16,7 +16,7 @@
 
 use breakdown_core::ai::DraftScene;
 
-use super::workers::restates_chunk_heading;
+use super::workers::{fold_chunk_rows, restates_chunk_heading, retained_scene_number};
 
 /// A model row carrying `heading` as its `draft_ref` — the field the prompt tells
 /// the model to fill with the block's heading verbatim.
@@ -79,4 +79,139 @@ fn a_genuinely_different_scene_is_never_folded() {
     ));
     // An empty heading pair never matches (nothing to fold towards).
     assert!(!restates_chunk_heading(&row(""), ""));
+}
+
+// Review round 1 (PR #1025) — the fold must not lose, invent or hide data.
+// ---------------------------------------------------------------------------
+
+/// A row with a `draft_ref` AND a summary, for the content-merge assertions.
+fn row_with(heading: &str, summary: &str) -> DraftScene {
+    DraftScene {
+        draft_ref: heading.to_owned(),
+        summary: Some(summary.to_owned()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn only_a_complete_numbering_suffix_is_an_artifact() {
+    let chunk = "I/T - KLINIKUM / PATIENTENZIMMER EDDI";
+    assert!(restates_chunk_heading(
+        &row("I/T - KLINIKUM / PATIENTENZIMMER EDDI (2)"),
+        chunk
+    ));
+    // A parenthesized integer with TRAILING heading text is a different set, not
+    // the block's numbering residue (review round 1: the check accepted any
+    // remainder starting with `(` and a digit).
+    for different in [
+        "I/T - KLINIKUM / PATIENTENZIMMER EDDI (2) / FLUR",
+        "I/T - KLINIKUM / PATIENTENZIMMER EDDI (2",
+        "I/T - KLINIKUM / PATIENTENZIMMER EDDI ()",
+        "I/T - KLINIKUM / PATIENTENZIMMER EDDI (zwei)",
+        "I/T - KLINIKUM / PATIENTENZIMMER EDDI 2",
+    ] {
+        assert!(
+            !restates_chunk_heading(&row(different), chunk),
+            "{different:?} is not a numbering artifact of the chunk"
+        );
+    }
+}
+
+#[test]
+fn a_folded_row_keeps_its_content_and_its_uncertainty_target() {
+    // Review round 1: `continue` discarded the folded row's content, and every
+    // uncertainty kept naming the model row index, which no longer existed.
+    let folded = fold_chunk_rows(
+        vec![
+            row_with("I/T - KLINIKUM / OP", "Leyla wartet."),
+            row_with("I/T - KLINIKUM / OP (2)", "Leyla wartet."),
+            row_with("I/T - KLINIKUM / LABOR", "Matteo kommt."),
+        ],
+        "I/T - KLINIKUM / OP",
+        false,
+    );
+    assert_eq!(folded.rows.len(), 2, "the duplicate is folded");
+    assert_eq!(folded.folded, 1);
+    assert_eq!(
+        folded.retained,
+        vec![0, 0, 1],
+        "the folded row maps to the row it was merged into"
+    );
+    assert!(
+        folded.unreconciled.is_empty(),
+        "a restated heading is the block's own residue, not a lost scene"
+    );
+}
+
+#[test]
+fn a_second_row_of_a_documented_scene_is_merged_and_reported() {
+    // Review round 1: a chunk that declares ONE scene accepted a second,
+    // differently worded row as a scene identity of its own.
+    let chunk = "I/T - KLINIKUM / OP";
+    let rows = vec![
+        row_with(chunk, "Leyla wartet."),
+        row_with("I/T - KLINIKUM / LABOR", "Matteo kommt."),
+    ];
+    let documented = fold_chunk_rows(rows.clone(), chunk, true);
+    assert_eq!(documented.rows.len(), 1, "one document scene, one row");
+    assert_eq!(documented.folded, 1);
+    assert_eq!(
+        documented.unreconciled,
+        vec!["I/T - KLINIKUM / LABOR".to_owned()],
+        "the reviewer is told which row was absorbed"
+    );
+    // A script that declares no identity keeps the pre-#1023 behaviour: the
+    // chunker's cut is not a scene contract there.
+    let undeclared = fold_chunk_rows(rows, chunk, false);
+    assert_eq!(undeclared.rows.len(), 2);
+    assert_eq!(undeclared.folded, 0);
+}
+
+#[test]
+fn a_folded_row_contributes_its_figures_and_reports_a_conflicting_value() {
+    let mut base = row_with("I/T - KLINIKUM / OP", "Leyla wartet.");
+    base.characters = vec!["Leyla".into()];
+    let mut extra = row_with("I/T - KLINIKUM / OP (2)", "Matteo kommt.");
+    extra.characters = vec!["Leyla".into(), "Matteo".into()];
+    let folded = fold_chunk_rows(vec![base, extra], "I/T - KLINIKUM / OP", true);
+    let retained = folded
+        .rows
+        .first()
+        .unwrap_or_else(|| panic!("the chunk's row must survive"));
+    let names: Vec<&str> = retained
+        .characters
+        .iter()
+        .map(|character| character.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["Leyla", "Matteo"],
+        "identical names deduplicate"
+    );
+    assert_eq!(
+        retained.summary.as_deref(),
+        Some("Leyla wartet."),
+        "the retained row keeps its own value"
+    );
+    assert_eq!(folded.conflicts.len(), 1, "{:?}", folded.conflicts);
+    assert!(
+        folded.conflicts[0].contains("Matteo kommt."),
+        "the conflicting value is named: {:?}",
+        folded.conflicts
+    );
+}
+
+#[test]
+fn the_document_scene_number_beats_a_disagreeing_model_number() {
+    // Review round 1 (outside diff): the model's `8` survived the index's `7`,
+    // so the preview row and `scene_details()` used an identity the document
+    // never bound to that block.
+    assert_eq!(retained_scene_number(Some(7), Some(8)), Some(7));
+    assert_eq!(retained_scene_number(Some(7), None), Some(7));
+    assert_eq!(
+        retained_scene_number(None, Some(8)),
+        Some(8),
+        "a document without an index leaves the model's number alone"
+    );
+    assert_eq!(retained_scene_number(None, None), None);
 }

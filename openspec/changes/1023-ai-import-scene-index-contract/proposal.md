@@ -68,25 +68,45 @@ omitting, inventing (`4`, `25`, `40`) or splitting one chunk into eleven rows, a
    `HEADER_BAND_MAX_Y1`, so `block_role` never excluded it.
 2. **core / `preview.rs`** — read both index shapes. One-line rows keep the
    pre-#1023 path (`inline_index_entries`); the two-block shape reads the numeric
-   column (`index_columns`, filtered by the document's ascending numbering) and the
-   heading column (siblings merged into one `<line>` are split at the heading
-   grammar) and zips them. `SceneIndex` carries the entries **and** the findings, so
-   numbers-without-headings (or a count mismatch) becomes a blocking
-   `UNCERTAINTY_FIELD_SCENE_NUMBER` `FieldAmbiguity` instead of an empty list.
+   column (`index_columns`, filtered by the document's ascending numbering — compared
+   on the FULL label, so `12, 12A, 13` is one ascending run) and the heading column
+   (siblings merged into one `<line>` are split at the heading grammar, against a
+   bounded candidate window so a long line stays linear) and zips them. `SceneIndex`
+   carries the entries **and** the findings, so numbers-without-headings, a count
+   mismatch **or headings-without-numbers** becomes a blocking
+   `UNCERTAINTY_FIELD_SCENE_NUMBER` `FieldAmbiguity` instead of an empty list. Which
+   shape a page is, is decided from its ROWS, not from `labels.is_empty()`: the
+   printed page number is a standalone number too, and one stray label used to
+   discard a complete one-line index.
 3. **core / `preview.rs`** — `scene_heading_key` (label, day column, look-alike
    dashes and whitespace folded; word content verbatim) and the ordered alignment
    `align_chunks_to_index`: a bounded LCS over those keys anchors the two lists, the
    gaps between anchors are paired positionally when the counts agree, and **zero
-   anchors means no alignment** (the document-level finding stands instead of a
-   positional guess). Aligned chunks take `scene_number` and — only where the body
-   states none — the index day.
+   anchors — or an index past `INDEX_ALIGNMENT_CELL_BUDGET` — means no alignment**
+   (the document-level finding stands instead of a positional guess). Every
+   assignment, anchor or gap, additionally honours the index entry's EPISODE scope
+   (an entry scoped to `Ep. 1` never identifies a chunk of `Ep. 2`). Aligned chunks
+   take `scene_number` and the index day; a body label that disagrees with the
+   aligned entry is a blocking finding (the document is the identity authority), and
+   an index day replaces a day the body only INHERITED, never one it states for the
+   scene.
 4. **core / `preview.rs`** — `SegmentedScript::declared_scene_count`
    (`Option<usize>`), the index entry count.
 5. **infra / `workers.rs`** — `scenes_detected` reports the declared count (chunk
    count is the fallback); a model row beyond the first that merely restates its
    chunk heading (`restates_chunk_heading`, including the observed `(2)` … `(11)`
-   suffix) is folded back and counted in `scenes_folded`, so `scenes_extracted` stays
-   an honest model-row figure and the fold stays visible in the job log.
+   suffix — and only a COMPLETE `(digits)` remainder, never `(2) / FLUR`) is folded
+   back and counted in `scenes_folded`, so `scenes_extracted` stays an honest
+   model-row figure and the fold stays visible in the job log.
+   The fold runs BEFORE the per-row pipeline (`fold_chunk_rows`): it merges what the
+   folded row extracted into the retained row (figures and outfits deduplicated by
+   name, empty scalars filled, a conflicting value named in a `DroppedRow` note),
+   remaps every uncertainty's `scene_index` through its original→retained mapping,
+   and — when the document declares its scene list AND the chunker cut exactly that
+   many blocks — folds a second, differently worded row as well, reporting it as a
+   blocking `scene_number` finding instead of accepting an identity the document
+   never states. A document without an index keeps the pre-#1023 multi-row
+   behaviour, because there the chunker's cut is not a scene contract.
 6. **config** — the `<scenes>` prompt rule inverted: exactly one scene per block,
    multi-row only when the block's own index says so.
 7. **Golden Corpus** — the harness asserts identity, not only the count: every chunk
