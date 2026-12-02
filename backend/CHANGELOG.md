@@ -55,6 +55,20 @@ generated notes are never used.
 
 ### Fixed
 
+- **AI import: the merged index line splits at every heading prefix again (issue
+  #1031).** Two boundary rules of the `SCRIPT REPORT` heading-column splitter were
+  wrong in opposite directions, and both are silent: a label printed behind a leader
+  hid the heading behind it (`INT. HOF ---- 12A-EXT. STREET` read as ONE row), and a
+  number that ends the previous heading became a boundary of its own (`I/T - RAUM 7
+  I/N - FLUR` produced a third piece `7`, which shifted the number/heading column
+  pairing by one row and dropped the room number from its heading). Each heading
+  prefix now yields exactly one boundary, no boundary falls inside a heading's own
+  text, and a run's verdict is reused only for the label parse it was judged with.
+  Where a boundary falls behind a printed leader, only the leader is cut — a number
+  the heading prints before it (`I/T - RAUM 7 ---- 12A-EXT. STREET`) stays with its
+  heading. Internal only — no wire or public API change, so `openapi.yaml` is
+  untouched.
+
 - **AI import: scene numbers are no longer lost, and the document's own scene
   index is the contract (issue #1023).** The `SCRIPT REPORT` layout prints the
   scene number as its own block in the left margin, so no body heading carried
@@ -69,6 +83,11 @@ generated notes are never used.
   The Golden Corpus harness now asserts the identity, not only the count.
 
 ### Changed
+
+- **Crate versions (issue #1031):** `core` 0.84.0 → 0.84.1 (PATCH: bug fix in the
+  index-line splitter, no public API change). `infra` and `api` need no bump and no
+  re-pin — their `^0.84.0` requirement already accepts `0.84.1`, and no wire
+  contract changed.
 
 - **Crate versions (issue #1023):** `core` 0.83.0 → 0.84.0 and `infra` 0.95.0 →
   0.96.0 (MINOR both: new public API in `core`, behaviour change in `infra`).
