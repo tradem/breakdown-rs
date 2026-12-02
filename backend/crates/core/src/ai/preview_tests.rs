@@ -6373,15 +6373,31 @@ fn an_alignment_past_the_cell_budget_assigns_nothing() {
     let oversized: Vec<SceneChunk> = (0..INDEX_ALIGNMENT_CELL_BUDGET / 500 + 1)
         .map(|_| bare_chunk("I/T - KLINIKUM / OP"))
         .collect();
+    let oversized_keys = || {
+        let chunk_keys: Vec<String> = oversized
+            .iter()
+            .map(|chunk| scene_heading_key(&chunk.heading))
+            .collect();
+        let entry_keys: Vec<String> = index
+            .iter()
+            .map(|entry| scene_heading_key(&entry.heading))
+            .collect();
+        (chunk_keys, entry_keys)
+    };
+    let (chunk_keys, entry_keys) = oversized_keys();
     assert!(
-        ordered_alignment(&oversized, &index).is_none(),
+        ordered_alignment(&oversized, &index, &chunk_keys, &entry_keys).is_none(),
         "an unverifiable alignment must assign nothing"
     );
     let inside: Vec<SceneChunk> = (0..500)
         .map(|_| bare_chunk("I/T - KLINIKUM / OP"))
         .collect();
+    let chunk_keys: Vec<String> = inside
+        .iter()
+        .map(|chunk| scene_heading_key(&chunk.heading))
+        .collect();
     assert!(
-        ordered_alignment(&inside, &index).is_some(),
+        ordered_alignment(&inside, &index, &chunk_keys, &entry_keys).is_some(),
         "a document inside the budget is still aligned"
     );
 }
@@ -6581,4 +6597,215 @@ fn a_labelled_row_behind_a_leader_still_reads_its_heading() {
     let pieces = split_index_headings(&line);
     assert_eq!(pieces.len(), 1, "{}", pieces.len());
     assert!(pieces[0].ends_with("INT. ROOM"), "{:?}", pieces[0]);
+}
+
+// ===========================================================================
+// Issue #1023 — review round 6
+// ===========================================================================
+
+#[test]
+fn a_single_unreadable_index_row_is_a_blocking_finding() {
+    // One standalone scene label and no readable heading: the parser returned zero
+    // entries and no finding, so the worker treated the index as absent.
+    let mut page = StructuredPage::new(1, 595.0, 842.0);
+    page.push_block(
+        BlockKind::PageHeader,
+        NormalizedBBox::new(0.090, 0.026, 0.330, 0.041),
+        "BL98/292 - SCRIPT REPORT",
+    );
+    page.push_block(
+        BlockKind::Paragraph,
+        NormalizedBBox::new(0.062, 0.100, 0.085, 0.120),
+        "7",
+    );
+    let document = StructuredDocument::new(
+        "poppler-spatial-v1",
+        vec![page, unnumbered_body_page(2, 1..=2)],
+    );
+    let segmented = extract_scenes_from_structured(&document);
+    let finding = segmented
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.note.contains("no scene heading could be read"))
+        .unwrap_or_else(|| panic!("no finding: {:?}", segmented.uncertainties));
+    assert_eq!(finding.kind, UncertaintyKind::FieldAmbiguity);
+}
+
+#[test]
+fn a_same_line_day_column_in_the_two_block_layout_dates_its_scene() {
+    // The wide column printed `I/T - KLINIKUM / RAUM 2 Tag 2` without a separate day
+    // row: the reader stored `day: None`, and scene 2 kept the inherited day 1.
+    let mut page = StructuredPage::new(1, 595.0, 842.0);
+    page.push_block(
+        BlockKind::PageHeader,
+        NormalizedBBox::new(0.090, 0.026, 0.330, 0.041),
+        "BL98/292 - SCRIPT REPORT",
+    );
+    for (scene, y) in [(1_u32, 0.10_f32), (2, 0.13)] {
+        page.push_block(
+            BlockKind::Paragraph,
+            NormalizedBBox::new(0.062, y, 0.085, y + 0.020),
+            scene.to_string(),
+        );
+    }
+    page.push_block(
+        BlockKind::Paragraph,
+        NormalizedBBox::new(0.123, 0.100, 0.805, 0.400),
+        "I/T - KLINIKUM / RAUM 1 Tag 1\nI/T - KLINIKUM / RAUM 2 Tag 2",
+    );
+    let body = unnumbered_body_page(2, 1..=2);
+    let document = StructuredDocument::new("poppler-spatial-v1", vec![page, body]);
+    let segmented = extract_scenes_from_structured(&document);
+    let days: Vec<Option<i32>> = segmented
+        .chunks
+        .iter()
+        .map(|chunk| chunk.shooting_day.as_ref().and_then(|day| day.number))
+        .collect();
+    assert_eq!(days, vec![Some(1), Some(2)], "{:?}", segmented.chunks);
+}
+
+#[test]
+fn a_heading_anchor_respects_the_entry_s_episode() {
+    // Two index rows print the SAME heading in two episodes. The chunk belongs to
+    // episode 2, so the anchor must be episode 2's row — not the first heading match.
+    let episode = |number: i32| DraftEpisode {
+        number: Some(number),
+        title: None,
+    };
+    let mut chunks = vec![bare_chunk("I/T - KLINIKUM / OP")];
+    chunks[0].episode = Some(episode(2));
+    let mut index = vec![
+        bare_entry("1", "I/T - KLINIKUM / OP"),
+        bare_entry("9", "I/T - KLINIKUM / OP"),
+    ];
+    index[0].episode = episode(1).group_key();
+    index[1].episode = episode(2).group_key();
+    let alignment = align_chunks_to_index(&mut chunks, &index, &[false]);
+    assert_eq!(
+        chunks[0].scene_number,
+        Some(9),
+        "the episode-2 row identifies the episode-2 chunk"
+    );
+    assert!(
+        !alignment
+            .findings
+            .iter()
+            .any(|finding| finding.note.contains("not in the scene index")),
+        "the chunk IS identified — no contradiction: {:?}",
+        alignment.findings
+    );
+}
+
+#[test]
+fn an_out_of_range_index_label_is_not_an_identity() {
+    // `4294967296` passes label parsing but no `u32` scene number comes out of it: the
+    // entry was marked used while its chunk stayed unnumbered, with no finding.
+    let mut page = StructuredPage::new(1, 595.0, 842.0);
+    page.push_block(
+        BlockKind::PageHeader,
+        NormalizedBBox::new(0.090, 0.026, 0.330, 0.041),
+        "BL98/292 - SCRIPT REPORT",
+    );
+    for (label, y) in [("1", 0.10_f32), ("4294967296", 0.13)] {
+        page.push_block(
+            BlockKind::Paragraph,
+            NormalizedBBox::new(0.062, y, 0.085, y + 0.020),
+            label,
+        );
+    }
+    page.push_block(
+        BlockKind::Paragraph,
+        NormalizedBBox::new(0.123, 0.100, 0.805, 0.400),
+        "I/T - KLINIKUM / RAUM 1\nI/T - KLINIKUM / RAUM 2",
+    );
+    let body = unnumbered_body_page(2, 1..=2);
+    let document = StructuredDocument::new("poppler-spatial-v1", vec![page, body]);
+    let segmented = extract_scenes_from_structured(&document);
+    // The overflowing label is furniture — no entry is built from it — so the number
+    // column no longer agrees with the heading column and the reviewer is told.
+    assert!(
+        segmented
+            .uncertainties
+            .iter()
+            .any(|uncertainty| uncertainty.note.contains("could not be paired")),
+        "{:?}",
+        segmented.uncertainties
+    );
+    let numbers: Vec<Option<u32>> = segmented
+        .chunks
+        .iter()
+        .map(|chunk| chunk.scene_number)
+        .collect();
+    assert!(
+        numbers.iter().flatten().all(|number| *number < 1_000_000),
+        "no chunk carries a substituted number: {numbers:?}"
+    );
+}
+
+#[test]
+fn a_positional_pair_with_different_headings_is_a_blocking_finding() {
+    // The index lists OP, LABOR, HOF; the body has OP, KÜCHE, HOF. The outer anchors
+    // matched, so the equal-sized gap paired KÜCHE with LABOR and stamped scene 2 onto
+    // it — with no finding, because the body states no label to contradict it.
+    let index = zoning_page(
+        1,
+        "SCRIPT REPORT\n1 I/T - KLINIKUM / OP\n2 I/T - KLINIKUM / LABOR\n3 I/T - KLINIKUM / HOF",
+    );
+    let body = zoning_page(
+        2,
+        "I/T - KLINIKUM / OP\nLeyla geht langsam über den Hof und bleibt vor der Tür stehen.\n\
+         I/T - KLINIKUM / KÜCHE\nMatteo hebt den Rucksack auf und nickt ihr langsam zu.\n\
+         I/T - KLINIKUM / HOF\nBeide gehen weiter zum Aufzug.",
+    );
+    let document = StructuredDocument::new("poppler-spatial-v1", vec![index, body]);
+    let segmented = extract_scenes_from_structured(&document);
+    let finding = segmented
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.note.contains("by position, not by heading"))
+        .unwrap_or_else(|| panic!("no positional finding: {:?}", segmented.uncertainties));
+    assert_eq!(finding.kind, UncertaintyKind::FieldAmbiguity);
+    assert_eq!(finding.scene_index, 1, "the paired row is named");
+}
+
+#[test]
+fn a_glued_day_column_is_still_a_standalone_marker() {
+    // `day_marker("Tag2")` yields the display label `Tag 2`, and the standalone check
+    // compared that label with `Tag2` — so the column was appended to the heading above
+    // instead of dating the scene.
+    let day = day_marker("Tag2").unwrap_or_else(|| panic!("Tag2 is a day marker"));
+    assert!(is_standalone_day_marker("Tag2", &day));
+    assert!(is_standalone_day_marker("Tag 2", &day));
+    assert!(
+        !is_standalone_day_marker("Tag 2 war schlimm.", &day),
+        "dialogue is not a day column"
+    );
+}
+
+#[test]
+fn one_unscoped_index_entry_cannot_satisfy_two_chunks() {
+    // Membership is not cardinality: two body chunks print scene `1` (in two episodes)
+    // and ONE unscoped index entry answers `matches` for both, so the preview carried
+    // two rows for a document that declares one scene — and no finding.
+    let episode = |number: i32| DraftEpisode {
+        number: Some(number),
+        title: None,
+    };
+    let mut first = bare_chunk("1 I/T - KLINIKUM / OP");
+    first.index = 0;
+    first.scene_number = Some(1);
+    first.episode = Some(episode(1));
+    let mut second = bare_chunk("1 I/T - KLINIKUM / OP");
+    second.index = 1;
+    second.scene_number = Some(1);
+    second.episode = Some(episode(2));
+    let index = vec![bare_entry("1", "I/T - KLINIKUM / OP")];
+    let findings = scene_index_uncertainties(&index, &[first, second]);
+    assert!(
+        findings.iter().any(|finding| finding
+            .note
+            .contains("lists 1 scene(s) but the script body produced 2")),
+        "{findings:?}"
+    );
+    assert_eq!(findings[0].kind, UncertaintyKind::FieldAmbiguity);
 }

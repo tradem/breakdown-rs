@@ -403,9 +403,15 @@ fn is_standalone_day_marker(line: &str, day: &DraftShootingDay) -> bool {
         .split_whitespace()
         .collect::<Vec<&str>>()
         .join(" ");
-    day.label
-        .as_deref()
-        .is_some_and(|label| label.eq_ignore_ascii_case(&collapsed))
+    // The marker's display label is the SPACED form (`Tag 2`), so a glued column
+    // (`Tag2`) must compare equal too — while prose that merely starts with a day word
+    // (`Tag 2 war schlimm.`) still fails, because then the whole line is not the marker
+    // (issue #1023 review).
+    let glue = |text: &str| text.replace(' ', "").to_lowercase();
+    day.label.as_deref().is_some_and(|label| {
+        label.eq_ignore_ascii_case(&collapsed)
+            || glue(label).eq_ignore_ascii_case(&glue(&collapsed))
+    })
 }
 
 /// Read one shooting-day marker out of a line (issue #706).
@@ -4696,6 +4702,19 @@ fn scene_index_entries(lines: &[ZonedLine<'_>]) -> SceneIndex {
     // with the only heading the page carries.
     let column_shape = labels.len() >= 2 || (inline.is_empty() && !headings.is_empty());
     if !column_shape {
+        if inline.is_empty() && !labels.is_empty() {
+            // A scene label whose heading did not read: one row, nothing to pair it
+            // with. Reporting it keeps the document from looking index-less (issue
+            // #1023 review).
+            return SceneIndex {
+                entries: Vec::new(),
+                findings: vec![format!(
+                    "the scene index lists {} scene number(s) but no scene heading could be read from it",
+                    labels.len()
+                )],
+                declared: labels.len(),
+            };
+        }
         return SceneIndex {
             declared: inline.len(),
             entries: inline,
@@ -4782,6 +4801,12 @@ fn index_columns(lines: &[ZonedLine<'_>]) -> (Vec<(String, Option<String>)>, Vec
         }
         let episode = current_episode.as_ref().and_then(DraftEpisode::group_key);
         if let Some(label) = standalone_scene_label(trimmed) {
+            // A label whose numeric part does not fit a scene number is not an
+            // identity (issue #1023 review): accepting it marked the entry used while
+            // its chunk stayed unnumbered, and neither side raised a doubt.
+            if leading_scene_number(&label).is_none() {
+                continue;
+            }
             if run_episode != episode {
                 run_episode = episode.clone();
                 last_label = None;
@@ -4829,7 +4854,10 @@ fn index_columns(lines: &[ZonedLine<'_>]) -> (Vec<(String, Option<String>)>, Vec
             for piece in pieces {
                 headings.push(IndexHeading {
                     text: piece.to_owned(),
-                    day: None,
+                    // The wide column may print the day ON the heading line
+                    // (`I/T - OP Tag 2`); a day row below still overrides it (issue
+                    // #1023 review).
+                    day: trailing_day_marker(piece),
                 });
             }
         }
@@ -4962,6 +4990,28 @@ fn heading_window(line: &str, offset: usize, run_end: usize) -> &str {
             .len()
             .min(next_end.saturating_add(INDEX_HEADING_CANDIDATE_LIMIT));
     }
+}
+
+/// The day column printed at the END of a heading (`I/T - OP Tag 2`), when the
+/// heading carries one (issue #1023 review).
+///
+/// Only a COMPLETE marker counts — the last token (`Tag2`) or the last two (`Tag 2`)
+/// — so a heading whose text merely starts with a day word is not re-dated.
+fn trailing_day_marker(line: &str) -> Option<DraftShootingDay> {
+    let trimmed = line.trim_end();
+    let last = trimmed.rsplit_once(char::is_whitespace);
+    let (head, tail) = last.map_or(("", trimmed), |(head, tail)| (head, tail));
+    // Glued form on its own (`… OP Tag2`) …
+    if let Some(day) = day_marker(tail) {
+        return Some(day);
+    }
+    // … or the spaced form with the word before it (`… OP Tag 2`).
+    let mut words = head.rsplitn(2, char::is_whitespace);
+    let word = words.next().unwrap_or("");
+    if word.is_empty() {
+        return None;
+    }
+    day_marker(&format!("{word} {tail}"))
 }
 
 /// The scene label of a line that carries NOTHING but the label (`"28"`,
@@ -5180,6 +5230,25 @@ fn scene_index_uncertainties(index: &[SceneIndexEntry], chunks: &[SceneChunk]) -
             candidates: Vec::new(),
         });
     }
+    // Membership is not CARDINALITY (issue #1023 review): one unscoped index entry
+    // answers `entry.matches` for EVERY body chunk that prints that label, so two
+    // chunks carrying scene `1` in two episodes both looked reconciled while the
+    // document lists ONE scene — and no per-row loop above noticed. Reported only when
+    // those loops found nothing, so a named drift is not repeated as a count.
+    if uncertainties.is_empty() && index.len() != chunks.len() {
+        uncertainties.push(Uncertainty {
+            scene_index: 0,
+            field: UNCERTAINTY_FIELD_SCENE_NUMBER.to_owned(),
+            note: format!(
+                "the scene index lists {} scene(s) but the script body produced {} scene(s)",
+                index.len(),
+                chunks.len()
+            ),
+            suggested_value: None,
+            kind: UncertaintyKind::FieldAmbiguity,
+            candidates: Vec::new(),
+        });
+    }
     uncertainties
 }
 
@@ -5296,7 +5365,18 @@ fn align_chunks_to_index(
     // whose headings the document never equated, and the caller's document-level
     // "could not be reconciled" finding is the honest answer instead of forty
     // per-row guesses.
-    let Some(assignment) = ordered_alignment(chunks, index) else {
+    // The heading keys are computed ONCE: the alignment needs them, and so does the
+    // report of a pair that was made by POSITION rather than by heading (issue #1023
+    // review).
+    let chunk_keys: Vec<String> = chunks
+        .iter()
+        .map(|chunk| scene_heading_key(&chunk.heading))
+        .collect();
+    let entry_keys: Vec<String> = index
+        .iter()
+        .map(|entry| scene_heading_key(&entry.heading))
+        .collect();
+    let Some(assignment) = ordered_alignment(chunks, index, &chunk_keys, &entry_keys) else {
         return IndexAlignment {
             authoritative: false,
             findings: Vec::new(),
@@ -5317,12 +5397,9 @@ fn align_chunks_to_index(
         // episodes let the first episode's number identify the second episode's
         // scene, with no finding at all.
         let entry_position = slot.filter(|position| {
-            index.get(*position).is_some_and(|entry| {
-                entry
-                    .episode
-                    .as_deref()
-                    .is_none_or(|scoped| Some(scoped) == chunk_episode.as_deref())
-            })
+            index
+                .get(*position)
+                .is_some_and(|entry| entry_scopes_chunk(entry, &chunks[chunk_position]))
         });
         let Some(entry_position) = entry_position else {
             // A chunk the index does not list is a finding — and that includes a
@@ -5359,6 +5436,24 @@ fn align_chunks_to_index(
         };
         used[entry_position] = true;
         let entry = &index[entry_position];
+        // An equal-sized GAP can only suggest a pairing — it cannot establish the
+        // scene identity the way a shared heading does (issue #1023 review). A
+        // positional pair whose headings differ is therefore a blocking doubt, not a
+        // silent assignment.
+        if chunk_keys[chunk_position] != entry_keys[entry_position] {
+            findings.push(Uncertainty {
+                scene_index: chunk_position,
+                field: UNCERTAINTY_FIELD_SCENE_NUMBER.to_owned(),
+                note: format!(
+                    "scene {:?} was paired with index scene {} by position, not by heading: the \
+                     two headings differ",
+                    chunks[chunk_position].heading, entry.label
+                ),
+                suggested_value: Some(entry.label.clone()),
+                kind: UncertaintyKind::FieldAmbiguity,
+                candidates: Vec::new(),
+            });
+        }
         let chunk = &mut chunks[chunk_position];
         // A body heading that states a DIFFERENT number than the index lists for
         // the row it aligned with is a documented disagreement, not a silent
@@ -5416,6 +5511,19 @@ fn align_chunks_to_index(
     }
 }
 
+/// Whether this index entry may identify this chunk at all (issue #1023 review).
+///
+/// An entry the index SCOPES to an episode identifies only a chunk of that episode; an
+/// unscoped entry (`None`) identifies either — the same rule
+/// [`SceneIndexEntry::matches`] applies to a label, applied to a heading.
+fn entry_scopes_chunk(entry: &SceneIndexEntry, chunk: &SceneChunk) -> bool {
+    let episode = chunk.episode.as_ref().and_then(DraftEpisode::group_key);
+    entry
+        .episode
+        .as_deref()
+        .is_none_or(|scoped| Some(scoped) == episode.as_deref())
+}
+
 /// The chunk row a missing index entry belongs next to: the first chunk aligned
 /// with a LATER entry, else the last row (a scene missing past the end belongs
 /// next to the last one).
@@ -5437,6 +5545,8 @@ fn placement_for_missing_entry(
 fn ordered_alignment(
     chunks: &[SceneChunk],
     index: &[SceneIndexEntry],
+    chunk_keys: &[String],
+    entry_keys: &[String],
 ) -> Option<Vec<Option<usize>>> {
     // An index large enough to size the table past the budget cannot be VERIFIED:
     // pairing chunk N with entry N stamps the index's numbers (and days) onto
@@ -5449,15 +5559,11 @@ fn ordered_alignment(
         return None;
     }
     let mut assignment: Vec<Option<usize>> = vec![None; chunks.len()];
-    let chunk_keys: Vec<String> = chunks
-        .iter()
-        .map(|chunk| scene_heading_key(&chunk.heading))
-        .collect();
-    let entry_keys: Vec<String> = index
-        .iter()
-        .map(|entry| scene_heading_key(&entry.heading))
-        .collect();
-    let anchors = longest_common_subsequence(&chunk_keys, &entry_keys);
+    // An anchor is a pair that shares BOTH the heading and the episode scope (issue
+    // #1023 review): chasing a heading into another episode's row put a scene number
+    // on a chunk that the filter downstream then had to reject as a pair of
+    // contradictions.
+    let anchors = longest_common_subsequence(chunks, index, chunk_keys, entry_keys);
     if anchors.is_empty() {
         return None;
     }
@@ -5487,12 +5593,27 @@ fn ordered_alignment(
 
 /// The longest common subsequence of two key lists, as `(left, right)` position
 /// pairs (issue #1023). Bounded by [`INDEX_ALIGNMENT_CELL_BUDGET`] at the caller.
-fn longest_common_subsequence(left: &[String], right: &[String]) -> Vec<(usize, usize)> {
+fn longest_common_subsequence(
+    chunks: &[SceneChunk],
+    index: &[SceneIndexEntry],
+    left: &[String],
+    right: &[String],
+) -> Vec<(usize, usize)> {
+    // Two positions are EQUAL only when the headings agree AND the entry's episode
+    // scope admits the chunk (issue #1023 review).
+    let equal = |i: usize, j: usize| {
+        left.get(i)
+            .zip(right.get(j))
+            .zip(chunks.get(i).zip(index.get(j)))
+            .is_some_and(|((left, right), (chunk, entry))| {
+                left == right && entry_scopes_chunk(entry, chunk)
+            })
+    };
     let width = right.len() + 1;
     let mut table = vec![0_usize; (left.len() + 1) * width];
     for i in (0..left.len()).rev() {
         for j in (0..right.len()).rev() {
-            table[i * width + j] = if left[i] == right[j] {
+            table[i * width + j] = if equal(i, j) {
                 table[(i + 1) * width + j + 1] + 1
             } else {
                 table[(i + 1) * width + j].max(table[i * width + j + 1])
@@ -5502,7 +5623,7 @@ fn longest_common_subsequence(left: &[String], right: &[String]) -> Vec<(usize, 
     let mut anchors: Vec<(usize, usize)> = Vec::new();
     let (mut i, mut j) = (0usize, 0usize);
     while i < left.len() && j < right.len() {
-        if left[i] == right[j] {
+        if equal(i, j) {
             anchors.push((i, j));
             i += 1;
             j += 1;

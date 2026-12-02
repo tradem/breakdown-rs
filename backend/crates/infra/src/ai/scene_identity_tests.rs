@@ -452,3 +452,87 @@ fn pieces_of(row: &DraftScene) -> Vec<&str> {
         })
         .unwrap_or_default()
 }
+
+// Review round 6 — the fold must not let response ORDER or a degraded index decide
+// an identity, and it must report what it changed.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_chunk_s_own_row_wins_over_response_order() {
+    // A chunk headed `OP` answered `[LABOR, OP]`: keeping the FIRST row as the chunk's
+    // own let the document stamp OP's number onto the LABOR row.
+    let folded = fold_chunk_rows(
+        vec![
+            row_with("I/T - KLINIKUM / LABOR", "Matteo kommt."),
+            row_with("I/T - KLINIKUM / OP", "Leyla wartet."),
+        ],
+        "I/T - KLINIKUM / OP",
+        ("", ""),
+        true,
+    );
+    assert_eq!(folded.rows.len(), 1);
+    assert_eq!(
+        folded.rows[0].draft_ref, "I/T - KLINIKUM / OP",
+        "the heading-matching row is the chunk's own"
+    );
+    assert_eq!(
+        folded.unreconciled,
+        vec!["I/T - KLINIKUM / LABOR".to_owned()],
+        "the absorbed identity is reported"
+    );
+    assert_eq!(
+        folded.retained,
+        vec![0, 0],
+        "both model rows map onto the retained one"
+    );
+}
+
+#[test]
+fn a_folded_row_reports_a_conflicting_mood() {
+    // The document backfill only fills a `None`, so a silent first-wins left the row
+    // with one extraction's set shorthand and nothing else.
+    let mut base = row_with("I/T - KLINIKUM / OP", "Leyla wartet.");
+    base.mood = Some("I/T".to_owned());
+    let mut extra = row_with("I/T - KLINIKUM / OP (2)", "Leyla wartet.");
+    extra.mood = Some("I/N".to_owned());
+    let folded = fold_chunk_rows(vec![base, extra], "I/T - KLINIKUM / OP", ("", ""), true);
+    let retained = folded
+        .rows
+        .first()
+        .unwrap_or_else(|| panic!("the chunk's row must survive"));
+    assert_eq!(retained.mood.as_deref(), Some("I/T"));
+    assert!(
+        folded
+            .conflicts
+            .iter()
+            .any(|conflict| conflict.contains("I/N")),
+        "the disagreement is named: {:?}",
+        folded.conflicts
+    );
+}
+
+#[test]
+fn a_folded_meta_summary_never_beats_a_real_one() {
+    // The retained row's meta-summary ("Der Block beschreibt …") won the merge and was
+    // then nulled by the sanitizer, leaving the scene without a summary while the
+    // folded row's real one was discarded.
+    let mut base = row_with(
+        "I/T - KLINIKUM / OP",
+        "Outline-style block with heading and day marker only.",
+    );
+    base.summary = Some("Outline-style block with heading and day marker only.".to_owned());
+    let extra = row_with(
+        "I/T - KLINIKUM / OP (2)",
+        "Leyla wartet vor der Tür und geht dann.",
+    );
+    let folded = fold_chunk_rows(vec![base, extra], "I/T - KLINIKUM / OP", ("", ""), true);
+    let retained = folded
+        .rows
+        .first()
+        .unwrap_or_else(|| panic!("the chunk's row must survive"));
+    assert_eq!(
+        retained.summary.as_deref(),
+        Some("Leyla wartet vor der Tür und geht dann."),
+        "the surviving summary is the real one"
+    );
+}

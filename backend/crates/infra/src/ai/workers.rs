@@ -963,15 +963,15 @@ where
                 "script chunk count exceeds telemetry range: {error}"
             ))
         })?;
-        // Issue #1023 (review round 1): the document declares its scene list AND
-        // the chunker produced exactly that many blocks, so ONE block is ONE
-        // declared scene — then a model row beyond the first cannot be a scene
-        // identity of its own. A document that prints no index (or whose list and
-        // chunker disagree) keeps the pre-#1023 multi-row behaviour: there the cut
-        // is not a scene contract, and a model split may be the only evidence of a
-        // scene the chunker merged.
+        // Issue #1023 (review rounds 1 and 6): ONE block carries one scene identity only
+        // when EVERY block was actually reconciled against the document — a count match
+        // is not identity, because a degraded index can declare N scenes without
+        // identifying a single chunk. With identity resolved, a model row beyond the
+        // first cannot be a scene of its own; without it, the pre-#1023 multi-row
+        // behaviour stays, because there the chunker's cut is not a scene contract and a
+        // model split may be the only evidence of a scene it merged.
         let one_scene_per_block =
-            declared_scene_count.is_some_and(|declared| declared == chunk_count);
+            !chunks.is_empty() && chunks.iter().all(|chunk| chunk.scene_number.is_some());
         if let Err(error) = validate_chunk_count(chunks.len(), self.bounds.max_chunks_per_script) {
             self.fail(job.id, worker_id, &error).await?;
             return Err(error);
@@ -1560,9 +1560,15 @@ where
                     // global, hence `chunk_first_scene`.
                     let mut chunk_uncertainties = partial.uncertainties;
                     for uncertainty in &mut chunk_uncertainties {
-                        if let Some(retained) = retained_rows.get(uncertainty.scene_index) {
-                            uncertainty.scene_index = chunk_first_scene.saturating_add(*retained);
-                        }
+                        // A row index with no retained row (a chunk that answered with
+                        // no rows at all, or an index the provider invented) must not
+                        // stay as it is: it would name a row of ANOTHER chunk. The
+                        // chunk's own row is the honest target (issue #1023 review).
+                        let retained = retained_rows
+                            .get(uncertainty.scene_index)
+                            .copied()
+                            .unwrap_or(0);
+                        uncertainty.scene_index = chunk_first_scene.saturating_add(retained);
                     }
                     context.uncertainties.extend(chunk_uncertainties);
                     // Best-effort Decision Model scoring pass (issue #722,
@@ -2194,20 +2200,43 @@ pub(super) fn fold_chunk_rows(
     chunk_text: (&str, &str),
     one_scene_per_block: bool,
 ) -> FoldedChunkRows {
-    let mut retained: Vec<usize> = Vec::with_capacity(rows.len());
-    let mut surviving: Vec<DraftScene> = Vec::with_capacity(rows.len());
+    let original_len = rows.len();
+    let mut rows = rows;
+    // The chunk's OWN row is the one that RESTATES its heading — never merely the first
+    // one the model happened to answer (`[LABOR, OP]` for a chunk headed `OP` must keep
+    // `OP`, because the document's scene number is stamped onto the retained row; issue
+    // #1023 review). With no restating row the first one stays the anchor.
+    let primary = rows
+        .iter()
+        .position(|row| restates_chunk_heading(row, chunk_heading))
+        .unwrap_or(0);
+    let mut surviving: Vec<DraftScene> = Vec::with_capacity(original_len);
+    if rows.is_empty() {
+        return FoldedChunkRows {
+            rows: surviving,
+            retained: Vec::new(),
+            folded: 0,
+            unreconciled: Vec::new(),
+            conflicts: Vec::new(),
+        };
+    }
+    let primary_row = rows.remove(primary);
+    let mut retained: Vec<usize> = vec![0; original_len];
+    surviving.push(primary_row);
     let mut unreconciled: Vec<String> = Vec::new();
     let mut conflicts: Vec<String> = Vec::new();
     let mut folded = 0usize;
-    for scene in rows {
-        if surviving.is_empty() {
-            retained.push(0);
-            surviving.push(scene);
-            continue;
-        }
+    for (position, scene) in rows.into_iter().enumerate() {
+        // `position` counts the rows WITHOUT the primary one: map it back to the
+        // original model-row order the uncertainties use.
+        let original = if position < primary {
+            position
+        } else {
+            position + 1
+        };
         let restates = restates_chunk_heading(&scene, chunk_heading);
         if !restates && !one_scene_per_block {
-            retained.push(surviving.len());
+            retained[original] = surviving.len();
             surviving.push(scene);
             continue;
         }
@@ -2218,7 +2247,7 @@ pub(super) fn fold_chunk_rows(
             merge_folded_row(base, scene, chunk_text, &mut conflicts);
         }
         folded = folded.saturating_add(1);
-        retained.push(0);
+        retained[original] = 0;
     }
     FoldedChunkRows {
         rows: surviving,
@@ -2259,9 +2288,13 @@ fn merge_folded_row(
             None => base.outfits.push(outfit),
         }
     }
+    // The summary is compared AFTER the meta-summary guard (issue #1023 review): the
+    // later sanitizer nulls a meta-summary, so comparing the raw values kept the
+    // garbage and discarded the folded row's real summary.
+    base.summary = sanitized_summary(base.summary.take());
     merge_scalar(
         &mut base.summary,
-        extra.summary,
+        sanitized_summary(extra.summary),
         "summary",
         &draft_ref,
         conflicts,
@@ -2280,9 +2313,10 @@ fn merge_folded_row(
         &draft_ref,
         conflicts,
     );
-    if base.mood.is_none() {
-        base.mood = extra.mood;
-    }
+    // Mood is compared like `location` and `script_day` (issue #1023 review): the
+    // document backfill only fills a `None`, so a silent first-wins left two
+    // extractions disagreeing about the set shorthand with nothing on the row.
+    merge_scalar(&mut base.mood, extra.mood, "mood", &draft_ref, conflicts);
     if base.episode.is_none() {
         base.episode = extra.episode;
     }
@@ -2392,6 +2426,17 @@ fn outfit_quote_is_grounded(outfit: &DraftOutfit, chunk_text: (&str, &str)) -> b
         ..DraftScene::default()
     };
     verify_draft_outfits_with_normalized(&mut probe, chunk_text.0, chunk_text.1).is_empty()
+}
+
+/// The summary a row may keep: [`sanitize_meta_summary`] nulls a meta-summary, and the
+/// fold must compare the SURVIVING values (issue #1023 review).
+fn sanitized_summary(summary: Option<String>) -> Option<String> {
+    let mut probe = DraftScene {
+        summary,
+        ..DraftScene::default()
+    };
+    sanitize_meta_summary(&mut probe);
+    probe.summary
 }
 
 /// Fill `retained` from `extra`, or record the disagreement when both sides state
