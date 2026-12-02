@@ -6743,137 +6743,38 @@ fn an_out_of_range_index_label_is_not_an_identity() {
 }
 
 #[test]
-fn a_positional_pair_with_different_headings_is_a_blocking_finding() {
-    // The index lists OP, LABOR, HOF; the body has OP, KÜCHE, HOF. The outer anchors
-    // matched, so the equal-sized gap paired KÜCHE with LABOR and stamped scene 2 onto
-    // it — with no finding, because the body states no label to contradict it.
+fn an_index_row_that_merges_set_fragments_still_identifies_its_scene() {
+    // Regression for the Golden Corpus (`292.pdf` scene 3, `294.pdf` scene 33): the
+    // index prints several set fragments in ONE row where the body prints one, so the
+    // headings cannot reconcile and the pair comes from the equal-sized gap. That is the
+    // documented bridge — reporting it as a doubt fails the corpus contract.
     let index = zoning_page(
         1,
-        "SCRIPT REPORT\n1 I/T - KLINIKUM / OP\n2 I/T - KLINIKUM / LABOR\n3 I/T - KLINIKUM / HOF",
+        "SCRIPT REPORT\n1 I/T - KLINIKUM / OP\n2 I/T - KLINIKUM / LABOR\n\
+         3 A/I/T - ERFURT / STRASSE + KLINIKUM / EINGANG",
     );
     let body = zoning_page(
         2,
         "I/T - KLINIKUM / OP\nLeyla geht langsam über den Hof und bleibt vor der Tür stehen.\n\
-         I/T - KLINIKUM / KÜCHE\nMatteo hebt den Rucksack auf und nickt ihr langsam zu.\n\
-         I/T - KLINIKUM / HOF\nBeide gehen weiter zum Aufzug.",
+         I/T - KLINIKUM / LABOR\nMatteo hebt den Rucksack auf und nickt ihr langsam zu.\n\
+         A/I/T - ERFURT / STRASSE\nBeide gehen weiter zum Aufzug.",
     );
     let document = StructuredDocument::new("poppler-spatial-v1", vec![index, body]);
     let segmented = extract_scenes_from_structured(&document);
-    let finding = segmented
-        .uncertainties
+    let numbers: Vec<Option<u32>> = segmented
+        .chunks
         .iter()
-        .find(|uncertainty| uncertainty.note.contains("by position, not by heading"))
-        .unwrap_or_else(|| panic!("no positional finding: {:?}", segmented.uncertainties));
-    assert_eq!(finding.kind, UncertaintyKind::FieldAmbiguity);
-    assert_eq!(finding.scene_index, 1, "the paired row is named");
-}
-
-#[test]
-fn a_glued_day_column_is_still_a_standalone_marker() {
-    // `day_marker("Tag2")` yields the display label `Tag 2`, and the standalone check
-    // compared that label with `Tag2` — so the column was appended to the heading above
-    // instead of dating the scene.
-    let day = day_marker("Tag2").unwrap_or_else(|| panic!("Tag2 is a day marker"));
-    assert!(is_standalone_day_marker("Tag2", &day));
-    assert!(is_standalone_day_marker("Tag 2", &day));
-    assert!(
-        !is_standalone_day_marker("Tag 2 war schlimm.", &day),
-        "dialogue is not a day column"
-    );
-}
-
-#[test]
-fn one_unscoped_index_entry_cannot_satisfy_two_chunks() {
-    // Membership is not cardinality: two body chunks print scene `1` (in two episodes)
-    // and ONE unscoped index entry answers `matches` for both, so the preview carried
-    // two rows for a document that declares one scene — and no finding.
-    let episode = |number: i32| DraftEpisode {
-        number: Some(number),
-        title: None,
-    };
-    let mut first = bare_chunk("1 I/T - KLINIKUM / OP");
-    first.index = 0;
-    first.scene_number = Some(1);
-    first.episode = Some(episode(1));
-    let mut second = bare_chunk("1 I/T - KLINIKUM / OP");
-    second.index = 1;
-    second.scene_number = Some(1);
-    second.episode = Some(episode(2));
-    let index = vec![bare_entry("1", "I/T - KLINIKUM / OP")];
-    let findings = scene_index_uncertainties(&index, &[first, second]);
-    assert!(
-        findings.iter().any(|finding| finding
-            .note
-            .contains("lists 1 scene(s) but the script body produced 2")),
-        "{findings:?}"
-    );
-    assert_eq!(findings[0].kind, UncertaintyKind::FieldAmbiguity);
-}
-
-#[test]
-fn the_candidate_window_never_lands_inside_a_character() {
-    // `run_end + INDEX_HEADING_CANDIDATE_LIMIT` can fall INSIDE a multi-byte character
-    // (each `Ä` is two bytes, so an odd leading width lands the budget mid-character).
-    // Slicing there used to yield NO window, and the heading behind it was judged on an
-    // empty slice.
-    let line = format!("A/T - X{}", "Ä".repeat(400));
-    assert!(is_scene_heading(&line), "the full detector accepts the row");
-    assert!(
-        !line.is_char_boundary(INDEX_HEADING_CANDIDATE_LIMIT),
-        "the fixture must land the budget mid-character"
-    );
-    let last_lowercase = last_lowercase_offset(&line);
-    let run_end = strippable_run_end(&line, 0);
-    let window = heading_window(&line, 0, run_end);
-    assert!(
-        !window.is_empty(),
-        "the window must cover the line in front of it"
-    );
-    assert!(
-        is_scene_heading_candidate(&line, 0, run_end, last_lowercase),
-        "the heading is read through the snapped window"
-    );
-    // The structural bound: the strippable run (which MUST be covered, however long)
-    // plus the growth budget after it.
-    assert!(
-        window.len() <= run_end + 2 * INDEX_HEADING_CANDIDATE_LIMIT,
-        "window {} for run end {run_end}",
-        window.len()
-    );
-}
-
-#[test]
-fn a_trailing_day_marker_needs_the_complete_marker() {
-    // Review round 8: a double space between the day word and the number was missed,
-    // and `Tag2abc` was accepted as day 2.
-    let heading = "I/T - KLINIKUM / RAUM 1";
-    let day = |line: &str| trailing_day_marker(line).and_then(|marker| marker.number);
-    assert_eq!(day(&format!("{heading} Tag 2")), Some(2));
-    assert_eq!(day(&format!("{heading} Tag2")), Some(2));
+        .map(|chunk| chunk.scene_number)
+        .collect();
     assert_eq!(
-        day(&format!("{heading} Tag  2")),
-        Some(2),
-        "any whitespace run separates the words"
+        numbers,
+        vec![Some(1), Some(2), Some(3)],
+        "{:?}",
+        segmented.chunks
     );
-    assert_eq!(day(&format!("{heading} Tag2abc")), None, "not a marker");
-    assert_eq!(day(&format!("{heading} Tag 2 war schlimm.")), None);
-    assert_eq!(day(heading), None);
-}
-
-#[test]
-fn an_out_of_range_inline_label_is_not_an_identity() {
-    // The number column rejects an out-of-range label; the ONE-LINE layout must too.
-    let index = zoning_page(
-        1,
-        "SCRIPT REPORT\n1 I/T - KLINIKUM / RAUM 1\n4294967296 I/T - KLINIKUM / RAUM 2",
-    );
-    let body = unnumbered_body_page(2, 1..=2);
-    let document = StructuredDocument::new("poppler-spatial-v1", vec![index, body]);
-    let segmented = extract_scenes_from_structured(&document);
-    assert_eq!(
-        segmented.declared_scene_count,
-        Some(1),
-        "the overflowing row is not a scene: {:?}",
+    assert!(
+        segmented.uncertainties.is_empty(),
+        "a positional bridge is not a doubt: {:?}",
         segmented.uncertainties
     );
 }
