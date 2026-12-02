@@ -128,6 +128,7 @@ fn a_folded_row_keeps_its_content_and_its_uncertainty_target() {
             row_with("I/T - KLINIKUM / LABOR", "Matteo kommt."),
         ],
         "I/T - KLINIKUM / OP",
+        ("", ""),
         false,
     );
     assert_eq!(folded.rows.len(), 2, "the duplicate is folded");
@@ -152,7 +153,7 @@ fn a_second_row_of_a_documented_scene_is_merged_and_reported() {
         row_with(chunk, "Leyla wartet."),
         row_with("I/T - KLINIKUM / LABOR", "Matteo kommt."),
     ];
-    let documented = fold_chunk_rows(rows.clone(), chunk, true);
+    let documented = fold_chunk_rows(rows.clone(), chunk, ("", ""), true);
     assert_eq!(documented.rows.len(), 1, "one document scene, one row");
     assert_eq!(documented.folded, 1);
     assert_eq!(
@@ -162,7 +163,7 @@ fn a_second_row_of_a_documented_scene_is_merged_and_reported() {
     );
     // A script that declares no identity keeps the pre-#1023 behaviour: the
     // chunker's cut is not a scene contract there.
-    let undeclared = fold_chunk_rows(rows, chunk, false);
+    let undeclared = fold_chunk_rows(rows, chunk, ("", ""), false);
     assert_eq!(undeclared.rows.len(), 2);
     assert_eq!(undeclared.folded, 0);
 }
@@ -173,7 +174,7 @@ fn a_folded_row_contributes_its_figures_and_reports_a_conflicting_value() {
     base.characters = vec!["Leyla".into()];
     let mut extra = row_with("I/T - KLINIKUM / OP (2)", "Matteo kommt.");
     extra.characters = vec!["Leyla".into(), "Matteo".into()];
-    let folded = fold_chunk_rows(vec![base, extra], "I/T - KLINIKUM / OP", true);
+    let folded = fold_chunk_rows(vec![base, extra], "I/T - KLINIKUM / OP", ("", ""), true);
     let retained = folded
         .rows
         .first()
@@ -237,7 +238,13 @@ fn a_folded_outfit_unions_its_pieces_and_names_a_differing_quote() {
     let mut extra = row_with("I/T - KLINIKUM / OP (2)", "Leyla wartet.");
     extra.outfits = vec![outfit("Leyla im OP-Kasack und der Haube", "OP-Haube")];
 
-    let folded = fold_chunk_rows(vec![base, extra], "I/T - KLINIKUM / OP", true);
+    // The chunk states BOTH quotes, so the two extractions really disagree about
+    // what supports the look — the ambiguous case, which must be reported.
+    let chunk = (
+        "Leyla im OP-Kasack\nLeyla im OP-Kasack und der Haube",
+        "Leyla im OP-Kasack\nLeyla im OP-Kasack und der Haube",
+    );
+    let folded = fold_chunk_rows(vec![base, extra], "I/T - KLINIKUM / OP", chunk, true);
     let retained = folded
         .rows
         .first()
@@ -260,5 +267,75 @@ fn a_folded_outfit_unions_its_pieces_and_names_a_differing_quote() {
             .any(|conflict| conflict.contains("OP-Kasack und der Haube")),
         "the differing quote is named: {:?}",
         folded.conflicts
+    );
+}
+
+#[test]
+fn a_folded_outfit_takes_the_quote_the_chunk_supports() {
+    // Review round 3: merging before the grounding check let a folded row carry a
+    // quote the chunk never states — and then take the look down with it, because
+    // `verify_draft_outfits_with_normalized` drops an ungrounded outfit.
+    use breakdown_core::ai::{DraftOutfit, DraftPiece};
+
+    let outfit = |quote: &str| DraftOutfit {
+        character_name: "Leyla".to_owned(),
+        name: "OP-Kleidung".to_owned(),
+        pieces: vec![DraftPiece {
+            name: "OP-Kasack".to_owned(),
+            ..DraftPiece::default()
+        }],
+        source_quote: quote.to_owned(),
+        ..DraftOutfit::default()
+    };
+    // The chunk states exactly one of the two quotes.
+    let chunk = (
+        "I/T - KLINIKUM / OP\nLeyla im OP-Kasack.",
+        "I/T - KLINIKUM / OP\nLeyla im OP-Kasack.",
+    );
+    let heading = "I/T - KLINIKUM / OP";
+
+    // Order 1: the retained quote is grounded, the folded one is not → the retained
+    // quote stays and the other is NAMED.
+    let mut base = row_with(heading, "Leyla wartet.");
+    base.outfits = vec![outfit("Leyla im OP-Kasack")];
+    let mut extra = row_with(heading, "Leyla wartet.");
+    extra.outfits = vec![outfit("Leyla im OP-Kasack und der Haube")];
+    let grounded_first = fold_chunk_rows(vec![base, extra], heading, chunk, true);
+    let retained = grounded_first
+        .rows
+        .first()
+        .and_then(|row| row.outfits.first())
+        .unwrap_or_else(|| panic!("the outfit must survive"));
+    assert_eq!(retained.source_quote, "Leyla im OP-Kasack");
+    assert!(
+        grounded_first
+            .conflicts
+            .iter()
+            .any(|conflict| conflict.contains("und der Haube")),
+        "the dropped quote is named: {:?}",
+        grounded_first.conflicts
+    );
+
+    // Order 2 (the mirror): the folded quote is the grounded one → the look keeps it
+    // instead of being dropped for an hallucinated quote, and that swap is a repair,
+    // not an ambiguity.
+    let mut base = row_with(heading, "Leyla wartet.");
+    base.outfits = vec![outfit("Leyla im OP-Kasack und der Haube")];
+    let mut extra = row_with(heading, "Leyla wartet.");
+    extra.outfits = vec![outfit("Leyla im OP-Kasack")];
+    let repaired = fold_chunk_rows(vec![base, extra], heading, chunk, true);
+    let retained = repaired
+        .rows
+        .first()
+        .and_then(|row| row.outfits.first())
+        .unwrap_or_else(|| panic!("the outfit must survive"));
+    assert_eq!(
+        retained.source_quote, "Leyla im OP-Kasack",
+        "the chunk supports only this quote"
+    );
+    assert!(
+        repaired.conflicts.is_empty(),
+        "a repair is not an ambiguity: {:?}",
+        repaired.conflicts
     );
 }

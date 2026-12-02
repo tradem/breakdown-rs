@@ -4847,6 +4847,11 @@ fn index_columns(lines: &[ZonedLine<'_>]) -> (Vec<(String, Option<String>)>, Vec
 /// it as a wrapped continuation.
 fn split_index_headings(line: &str) -> Vec<&str> {
     let mut starts: Vec<usize> = Vec::new();
+    // Where the line's LAST lowercase letter sits (issue #1023 review): the German
+    // space-form rule asks "is anything after the prefix lowercase?", which is a
+    // SUFFIX property — one scan answers it for every candidate, so the check costs
+    // O(1) per candidate instead of rescanning each remaining suffix.
+    let last_lowercase = last_lowercase_offset(line);
     for (offset, _) in line.char_indices() {
         let at_word_start = offset == 0 || line[..offset].ends_with(char::is_whitespace);
         // The detector NORMALIZES AND COPIES the string it is handed, so testing
@@ -4854,7 +4859,7 @@ fn split_index_headings(line: &str) -> Vec<&str> {
         // the line length (issue #1023 review: a one-megabyte extracted line meant
         // tens of gigabytes of copying). A real heading is short, so the candidate
         // is bounded — the grammar is unchanged, only the inspected window is.
-        if at_word_start && is_scene_heading_candidate(&line[offset..]) {
+        if at_word_start && is_scene_heading_candidate(line, offset, last_lowercase) {
             starts.push(offset);
         }
     }
@@ -5739,18 +5744,39 @@ fn german_space_form_prefix(normalized: &str) -> Option<&'static str> {
         .find(|prefix| normalized.starts_with(*prefix))
 }
 
-/// The heading verdict for a candidate inside a longer line (issue #1023 review).
+/// The byte offset of the line's LAST lowercase letter, or `None` when it has none.
+///
+/// One scan per line answers "does anything at or after offset `k` have lowercase
+/// case?" for every `k` (`last >= k`), which is exactly what the German space-form
+/// rule needs — without reading each candidate's remaining suffix again.
+fn last_lowercase_offset(line: &str) -> Option<usize> {
+    line.char_indices()
+        .filter(|(_, ch)| ch.is_lowercase())
+        .map(|(offset, _)| offset)
+        .next_back()
+}
+
+/// The byte offset just past the first `chars` characters of `s` (bounded by
+/// `s.len()` when it is shorter).
+fn offset_after_chars(s: &str, chars: usize) -> usize {
+    s.char_indices()
+        .map(|(offset, _)| offset)
+        .nth(chars)
+        .unwrap_or(s.len())
+}
+
+/// The heading verdict for the candidate at `offset` inside `line` (issue #1023
+/// review).
 ///
 /// [`is_scene_heading`] normalizes and COPIES its argument, so testing every word
 /// boundary of one extracted line against its full remaining suffix is quadratic
 /// in the line length. The grammar itself only reads the first characters of a
 /// candidate — with ONE exception: the German space-form rule requires the place
-/// name to be printed in caps and therefore reads the whole remainder. That rule is
-/// evaluated here against the FULL remainder, character by character, because
-/// [`normalize_for_heading_detection`] maps one char to one char (only the byte
-/// offsets move), so the answer is identical to the full-suffix call and the copy is
-/// bounded to [`INDEX_HEADING_CANDIDATE_LIMIT`].
-fn is_scene_heading_candidate(rest: &str) -> bool {
+/// name to be printed in caps and therefore looks at the whole remainder. That one
+/// rule is answered from `last_lowercase` (one scan per line), so the verdict is
+/// identical to the full-suffix call and every candidate costs a bounded copy.
+fn is_scene_heading_candidate(line: &str, offset: usize, last_lowercase: Option<usize>) -> bool {
+    let rest = line.get(offset..).unwrap_or("");
     let window = heading_candidate(rest);
     let normalized_window = normalize_for_heading_detection(window);
     let trimmed = strip_leading_scene_label(&normalized_window);
@@ -5770,14 +5796,17 @@ fn is_scene_heading_candidate(rest: &str) -> bool {
         return short_form_is_heading(&normalized);
     };
     // Normalization is 1:1 per char, so the label width measured on the window is
-    // the label width of `rest`.
+    // the label width of `rest`; a label plus an ASCII prefix is a handful of
+    // characters, so finding their end is bounded work.
     let label_chars = normalized_window
         .chars()
         .count()
         .saturating_sub(trimmed.chars().count());
-    rest.chars()
-        .skip(label_chars.saturating_add(prefix.len()))
-        .all(|c| !c.is_lowercase())
+    let after_prefix = offset.saturating_add(offset_after_chars(
+        rest,
+        label_chars.saturating_add(prefix.len()),
+    ));
+    last_lowercase.is_none_or(|last| last < after_prefix)
 }
 
 /// The discriminator for the space-separated German forms: a production script

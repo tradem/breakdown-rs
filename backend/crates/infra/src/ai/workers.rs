@@ -1344,8 +1344,12 @@ where
                     // the row indices the model's uncertainties name still exist,
                     // and one document scene never reaches the preview as two own
                     // identities.
-                    let folded =
-                        fold_chunk_rows(partial.scenes, &chunk.heading, one_scene_per_block);
+                    let folded = fold_chunk_rows(
+                        partial.scenes,
+                        &chunk.heading,
+                        (&raw_scene_text, &normalized_scene_text),
+                        one_scene_per_block,
+                    );
                     scenes_folded = scenes_folded
                         .saturating_add(u32::try_from(folded.folded).unwrap_or(u32::MAX));
                     for extra in &folded.unreconciled {
@@ -2187,6 +2191,7 @@ pub(super) fn retained_scene_number(
 pub(super) fn fold_chunk_rows(
     rows: Vec<DraftScene>,
     chunk_heading: &str,
+    chunk_text: (&str, &str),
     one_scene_per_block: bool,
 ) -> FoldedChunkRows {
     let mut retained: Vec<usize> = Vec::with_capacity(rows.len());
@@ -2210,7 +2215,7 @@ pub(super) fn fold_chunk_rows(
             unreconciled.push(scene.draft_ref.clone());
         }
         if let Some(base) = surviving.first_mut() {
-            merge_folded_row(base, scene, &mut conflicts);
+            merge_folded_row(base, scene, chunk_text, &mut conflicts);
         }
         folded = folded.saturating_add(1);
         retained.push(0);
@@ -2228,7 +2233,12 @@ pub(super) fn fold_chunk_rows(
 /// deduplicated by name; a value that CONFLICTS with the retained row's is kept
 /// from the retained row and recorded in `conflicts` (the reviewer must see the
 /// other candidate instead of a silent overwrite).
-fn merge_folded_row(base: &mut DraftScene, extra: DraftScene, conflicts: &mut Vec<String>) {
+fn merge_folded_row(
+    base: &mut DraftScene,
+    extra: DraftScene,
+    chunk_text: (&str, &str),
+    conflicts: &mut Vec<String>,
+) {
     let draft_ref = base.draft_ref.clone();
     for character in extra.characters {
         if !base
@@ -2243,7 +2253,9 @@ fn merge_folded_row(base: &mut DraftScene, extra: DraftScene, conflicts: &mut Ve
         match base.outfits.iter_mut().find(|existing| {
             existing.character_name == outfit.character_name && existing.name == outfit.name
         }) {
-            Some(existing) => merge_folded_outfit(existing, outfit, &draft_ref, conflicts),
+            Some(existing) => {
+                merge_folded_outfit(existing, outfit, chunk_text, &draft_ref, conflicts)
+            }
             None => base.outfits.push(outfit),
         }
     }
@@ -2292,9 +2304,25 @@ fn merge_folded_row(base: &mut DraftScene, extra: DraftScene, conflicts: &mut Ve
 fn merge_folded_outfit(
     retained: &mut DraftOutfit,
     extra: DraftOutfit,
+    chunk_text: (&str, &str),
     draft_ref: &str,
     conflicts: &mut Vec<String>,
 ) {
+    // The QUOTE is decided FIRST, while both sides are still whole: it is what keeps
+    // a look alive — `verify_draft_outfits_with_normalized` drops an outfit whose
+    // quote the chunk does not state (issue #1023 review), so the merge keeps the
+    // quote the CHUNK supports. A folded row must not be able to ground a look the
+    // retained row could not (nor the other way round), and a swap that merely
+    // REPAIRS an ungrounded value is not an ambiguity.
+    let quotes_differ = retained.source_quote != extra.source_quote;
+    let (retained_grounded, extra_grounded) = if quotes_differ {
+        (
+            outfit_quote_is_grounded(retained, chunk_text),
+            outfit_quote_is_grounded(&extra, chunk_text),
+        )
+    } else {
+        (true, true)
+    };
     for piece in extra.pieces {
         if !retained.pieces.iter().any(|known| known.name == piece.name) {
             retained.pieces.push(piece);
@@ -2307,13 +2335,33 @@ fn merge_folded_outfit(
         draft_ref,
         conflicts,
     );
-    if retained.source_quote != extra.source_quote {
-        conflicts.push(format!(
-            "a folded row of {draft_ref:?} quoted the outfit {:?} of {:?} as {:?}; the row kept \
-             {:?}",
-            retained.name, retained.character_name, extra.source_quote, retained.source_quote
-        ));
+    if quotes_differ {
+        if !retained_grounded && extra_grounded {
+            retained.source_quote = extra.source_quote.clone();
+        } else if retained_grounded {
+            conflicts.push(format!(
+                "a folded row of {draft_ref:?} quoted the outfit {:?} of {:?} as {:?}; the row \
+                 kept {:?}",
+                retained.name, retained.character_name, extra.source_quote, retained.source_quote
+            ));
+        }
     }
+}
+
+/// Whether the chunk text supports this outfit's quote (issue #1023 review).
+///
+/// The production predicate is [`verify_draft_outfits_with_normalized`] — it drops an
+/// outfit whose `source_quote` the chunk never states — so the fold asks THAT
+/// predicate instead of re-deriving its normalization. The probe lists the outfit's
+/// own character (the character rule is not what is under test here) and carries only
+/// this look.
+fn outfit_quote_is_grounded(outfit: &DraftOutfit, chunk_text: (&str, &str)) -> bool {
+    let mut probe = DraftScene {
+        characters: vec![outfit.character_name.as_str().into()],
+        outfits: vec![outfit.clone()],
+        ..DraftScene::default()
+    };
+    verify_draft_outfits_with_normalized(&mut probe, chunk_text.0, chunk_text.1).is_empty()
 }
 
 /// Fill `retained` from `extra`, or record the disagreement when both sides state

@@ -6434,7 +6434,7 @@ fn a_candidate_window_agrees_with_the_full_suffix_detector() {
     }
     assert!(is_scene_heading(&caps));
     assert!(
-        is_scene_heading_candidate(&caps),
+        is_scene_heading_candidate(&caps, 0, last_lowercase_offset(&caps)),
         "the windowed verdict is the full-suffix verdict"
     );
     let prose_tail = format!("{caps}brennt noch Licht");
@@ -6443,12 +6443,48 @@ fn a_candidate_window_agrees_with_the_full_suffix_detector() {
         "lowercase past the window is not a heading"
     );
     assert!(
-        !is_scene_heading_candidate(&prose_tail),
+        !is_scene_heading_candidate(&prose_tail, 0, last_lowercase_offset(&prose_tail)),
         "the windowed verdict must not over-accept on the truncated candidate"
     );
     // An English prefix accepts whatever case follows it, window or not.
     let hungarian = format!("INT. KÜCHE - TAG {}", "words and more ".repeat(200));
-    assert!(is_scene_heading_candidate(&hungarian));
+    assert!(is_scene_heading_candidate(
+        &hungarian,
+        0,
+        last_lowercase_offset(&hungarian)
+    ));
+}
+
+#[test]
+fn a_repeated_space_form_line_costs_one_scan_per_line_not_per_candidate() {
+    // Review round 3: the caps check read each candidate's whole remaining suffix,
+    // so `"INNEN " × 20 000` scanned overlapping suffixes. The last-lowercase offset
+    // answers every candidate, and the verdicts stay identical to the full-suffix
+    // detector.
+    let line = "INNEN ".repeat(20_000);
+    let last_lowercase = last_lowercase_offset(&line);
+    assert_eq!(
+        last_lowercase, None,
+        "the pathological line states no prose"
+    );
+    for offset in [0_usize, 6, 6_000, 6 * 10_000] {
+        assert!(
+            is_scene_heading(&line[offset..]),
+            "the full-suffix detector accepts the candidate at {offset}"
+        );
+        assert!(
+            is_scene_heading_candidate(&line, offset, last_lowercase),
+            "the windowed verdict agrees at {offset}"
+        );
+    }
+    // ONE lowercase letter at the very end rejects every candidate whose prefix
+    // ends before it — which is the whole point of reading the case from the line.
+    let prose = format!("{line}brennt");
+    let last_lowercase = last_lowercase_offset(&prose);
+    assert!(last_lowercase.is_some());
+    for offset in [0_usize, 6, 6_000] {
+        assert!(!is_scene_heading_candidate(&prose, offset, last_lowercase));
+    }
 }
 
 #[test]
