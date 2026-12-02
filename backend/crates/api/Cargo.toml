@@ -9,7 +9,7 @@
 
 [package]
 name = "api"
-version = "0.76.0"
+version = "0.76.1"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -60,7 +60,7 @@ utoipa-swagger-ui.workspace = true
 
 # OIDC / JWT validation (Decision D1)
 # Select the RustCrypto backend explicitly; v11 otherwise panics when JWTs are verified.
-jsonwebtoken = { version = "11", features = ["rust_crypto"] }
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 base64 = "0.23"
 sha2 = "0.11"

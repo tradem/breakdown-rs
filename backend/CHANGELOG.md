@@ -34,19 +34,24 @@ generated notes are never used.
 
 ### Security
 
-- **`RUSTSEC-2026-0620` is a reviewed, temporary advisory ignore
-  (`backend/deny.toml`).** The advisory ("Scalar Multiplication Arithmetic Bug in
-  AVX-512 Backend") lands on `curve25519-dalek 4.1.3`, transitive via
-  `jsonwebtoken 11.1.0 → ed25519-dalek 2.2.0`. It is patched only in `>= 5.1.0`
-  and the 4.x line has no fix, so there is no semver-compatible upgrade at the
-  current `jsonwebtoken` version. Per the advisory's own scope the affected
-  backend needs **nightly plus live AVX-512 detection** — this workspace builds
-  on stable (`rust-version = "1.100"`), and `ed25519-dalek` serves only
-  IdP-token verification. The `Audit`/`cargo-deny` gates were red on `main`
-  before any branch touched them (main's Security Audit run 46474430404,
-  2026-11-30). The real fix is the `jsonwebtoken` 12 migration
-  (`ed25519-dalek ^3` → `curve25519-dalek 5.x`), which will also retire the
-  `RUSTSEC-2023-0071` and `RUSTSEC-2026-0387` ignores.
+- **`jsonwebtoken` 11.1.0 → 12.0.0 fixes `RUSTSEC-2026-0620` at the root instead
+  of ignoring it.** The advisory ("Scalar Multiplication Arithmetic Bug in
+  AVX-512 Backend") had turned the `Audit` and `cargo-deny` gates red on every
+  branch — `main` included, before any branch touched it (main's Security Audit
+  run 46474430404, 2026-11-30) — because `jsonwebtoken` pinned
+  `ed25519-dalek 2.2` → `curve25519-dalek 4.1.3`, and the advisory is patched
+  only in `>= 5.1.0` with no 4.x fix. The upgrade lands `ed25519-dalek 3.0` →
+  `curve25519-dalek 5.1.0` and `p256/p384 0.14` → `elliptic-curve 0.14` →
+  `crypto-bigint 0.7.11`, so `backend/deny.toml` no longer needs a
+  `RUSTSEC-2026-0620` entry at all and the `RUSTSEC-2026-0387` (`crypto-bigint`)
+  ignore is **deleted** — cargo-deny reported it as `advisory-not-detected`. The
+  retained `RUSTSEC-2023-0071` (`rsa 0.9`) entry now states what it is: a
+  **dev-dependency** of `api` used by the auth tests to generate a throw-away key
+  pair (`jsonwebtoken` 12 moved its own RSA path to `rsa 0.10`, which is not
+  affected). No wire or public-API change; the one API break that reaches us is
+  `DecodingKey::from_secret` rejecting an EMPTY HMAC key, which touches the two
+  auth test helpers only. `cargo deny check` → advisories/bans/licenses/sources
+  all ok. Crate version: `api` 0.76.1.
 
 ### Added
 

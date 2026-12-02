@@ -18,6 +18,26 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.76.1] - Unreleased
+### Changed (security)
+
+- **`jsonwebtoken` 11.1.0 → 12.0.0.** The upgrade moves the whole crypto chain
+  from `ed25519-dalek 2.2` → `curve25519-dalek 4.1.3` to `ed25519-dalek 3.0` →
+  `curve25519-dalek 5.1.0` (satisfying `RUSTSEC-2026-0620`), and from
+  `p256/p384 0.13` → `elliptic-curve 0.14` → `crypto-bigint 0.7.11`
+  (retiring the `RUSTSEC-2026-0387` ignore outright). No wire or public-API
+  change: the `Algorithm` / `DecodingKey` / `Validation` / `decode` /
+  `decode_header` surface we use is unchanged.
+- Breaking API change adopted: `DecodingKey::from_secret` now rejects an EMPTY
+  HMAC key and therefore returns `Result`. Only the two auth test helpers
+  construct a secret key directly; production keys come from the IdP's JWKS
+  (`DecodingKey::from_rsa_components` / `from_jwk`), which are unaffected.
+- `CryptoProvider` resolution is unchanged in practice: with exactly one of
+  `rust_crypto` / `aws_lc_rs` enabled, `jsonwebtoken` 12 still selects its
+  built-in provider, so no installation call was needed. The full RS256
+  sign → decode → verify round trip is covered by `--test contract` /
+  `--test auth` (77 tests).
+
 ## [0.76.0] - Unreleased
 ### Added (issue #1013)
 
