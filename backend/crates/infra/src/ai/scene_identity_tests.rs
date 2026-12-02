@@ -613,3 +613,49 @@ fn a_folded_outfit_grounds_its_description_in_both_quote_orders() {
         repaired.conflicts
     );
 }
+
+#[test]
+fn a_grounded_look_never_takes_an_ungrounded_description() {
+    // Review round 8: the retained extraction IS grounded but has no notes, and the
+    // ungrounded one's description filled the `None` — unsupported text reaching the
+    // look in the one direction the round-7 check did not cover.
+    use breakdown_core::ai::DraftOutfit;
+
+    let outfit = |quote: &str, notes: Option<&str>| DraftOutfit {
+        character_name: "Leyla".to_owned(),
+        name: "OP-Kleidung".to_owned(),
+        notes: notes.map(str::to_owned),
+        source_quote: quote.to_owned(),
+        ..DraftOutfit::default()
+    };
+    let chunk = (
+        "I/T - KLINIKUM / OP\nLeyla im OP-Kasack.",
+        "I/T - KLINIKUM / OP\nLeyla im OP-Kasack.",
+    );
+    let heading = "I/T - KLINIKUM / OP";
+    let mut base = row_with(heading, "Leyla wartet.");
+    base.outfits = vec![outfit("Leyla im OP-Kasack", None)];
+    let mut extra = row_with(heading, "Leyla wartet.");
+    extra.outfits = vec![outfit(
+        "Leyla im OP-Kasack und der Haube",
+        Some("Kasack mit Haube"),
+    )];
+    let folded = fold_chunk_rows(vec![base, extra], heading, chunk, true);
+    let retained = folded
+        .rows
+        .first()
+        .and_then(|row| row.outfits.first())
+        .unwrap_or_else(|| panic!("the look must survive"));
+    assert_eq!(
+        retained.notes, None,
+        "an ungrounded description cannot fill the look"
+    );
+    assert!(
+        folded
+            .conflicts
+            .iter()
+            .any(|conflict| conflict.contains("Kasack mit Haube")),
+        "and it is named: {:?}",
+        folded.conflicts
+    );
+}

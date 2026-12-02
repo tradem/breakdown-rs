@@ -5003,20 +5003,26 @@ fn heading_window(line: &str, offset: usize, run_end: usize) -> &str {
 /// Only a COMPLETE marker counts — the last token (`Tag2`) or the last two (`Tag 2`)
 /// — so a heading whose text merely starts with a day word is not re-dated.
 fn trailing_day_marker(line: &str) -> Option<DraftShootingDay> {
-    let trimmed = line.trim_end();
-    let last = trimmed.rsplit_once(char::is_whitespace);
-    let (head, tail) = last.map_or(("", trimmed), |(head, tail)| (head, tail));
-    // Glued form on its own (`… OP Tag2`) …
-    if let Some(day) = day_marker(tail) {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    // The marker must be the COMPLETE tail — nothing after it — and it is complete
+    // exactly when the token(s) glue to the marker's own label (`Tag2` == `Tag 2`), so
+    // `Tag2abc` and `Tag 2 war schlimm.` are not markers (issue #1023 review).
+    if tokens.len() >= 2
+        && let Some(day) = day_marker(&format!(
+            "{} {}",
+            tokens[tokens.len() - 2],
+            tokens[tokens.len() - 1]
+        ))
+        && is_standalone_day_marker(
+            &format!("{} {}", tokens[tokens.len() - 2], tokens[tokens.len() - 1]),
+            &day,
+        )
+    {
         return Some(day);
     }
-    // … or the spaced form with the word before it (`… OP Tag 2`).
-    let mut words = head.rsplitn(2, char::is_whitespace);
-    let word = words.next().unwrap_or("");
-    if word.is_empty() {
-        return None;
-    }
-    day_marker(&format!("{word} {tail}"))
+    let last = tokens.last()?;
+    let day = day_marker(last)?;
+    is_standalone_day_marker(last, &day).then_some(day)
 }
 
 /// The scene label of a line that carries NOTHING but the label (`"28"`,
@@ -5070,6 +5076,13 @@ fn inline_index_entries(lines: &[ZonedLine<'_>]) -> Vec<SceneIndexEntry> {
                 open_entry = None;
                 continue;
             };
+            // The same guard as the number column (issue #1023 review): a label whose
+            // numeric part does not fit a scene number is not an identity a chunk can
+            // be given.
+            if leading_scene_number(&label).is_none() {
+                open_entry = None;
+                continue;
+            }
             let episode = current_episode.as_ref().and_then(DraftEpisode::group_key);
             if entries
                 .iter()

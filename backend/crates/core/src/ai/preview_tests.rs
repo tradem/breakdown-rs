@@ -6841,3 +6841,39 @@ fn the_candidate_window_never_lands_inside_a_character() {
         window.len()
     );
 }
+
+#[test]
+fn a_trailing_day_marker_needs_the_complete_marker() {
+    // Review round 8: a double space between the day word and the number was missed,
+    // and `Tag2abc` was accepted as day 2.
+    let heading = "I/T - KLINIKUM / RAUM 1";
+    let day = |line: &str| trailing_day_marker(line).and_then(|marker| marker.number);
+    assert_eq!(day(&format!("{heading} Tag 2")), Some(2));
+    assert_eq!(day(&format!("{heading} Tag2")), Some(2));
+    assert_eq!(
+        day(&format!("{heading} Tag  2")),
+        Some(2),
+        "any whitespace run separates the words"
+    );
+    assert_eq!(day(&format!("{heading} Tag2abc")), None, "not a marker");
+    assert_eq!(day(&format!("{heading} Tag 2 war schlimm.")), None);
+    assert_eq!(day(heading), None);
+}
+
+#[test]
+fn an_out_of_range_inline_label_is_not_an_identity() {
+    // The number column rejects an out-of-range label; the ONE-LINE layout must too.
+    let index = zoning_page(
+        1,
+        "SCRIPT REPORT\n1 I/T - KLINIKUM / RAUM 1\n4294967296 I/T - KLINIKUM / RAUM 2",
+    );
+    let body = unnumbered_body_page(2, 1..=2);
+    let document = StructuredDocument::new("poppler-spatial-v1", vec![index, body]);
+    let segmented = extract_scenes_from_structured(&document);
+    assert_eq!(
+        segmented.declared_scene_count,
+        Some(1),
+        "the overflowing row is not a scene: {:?}",
+        segmented.uncertainties
+    );
+}

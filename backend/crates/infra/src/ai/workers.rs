@@ -2394,26 +2394,42 @@ fn merge_folded_outfit(
     }
     // The DESCRIPTION follows the same rule as the pieces (issue #1023 review): a
     // description belongs to the quote that grounds it, so an unsupported extraction's
-    // notes must not survive either — and what is replaced is named.
-    if keep_retained_pieces {
-        merge_scalar(
+    // notes never survive — in EITHER direction — and what is dropped is named.
+    match (keep_retained_pieces, keep_extra_pieces) {
+        // Both supported (or neither): the usual fill-or-report.
+        (true, true) => merge_scalar(
             &mut retained.notes,
             extra.notes,
             &format!("description of the outfit {:?}", retained.name),
             draft_ref,
             conflicts,
-        );
-    } else {
-        if let Some(notes) = retained.notes.take()
-            && Some(&notes) != extra.notes.as_ref()
-        {
-            conflicts.push(format!(
-                "a folded row of {draft_ref:?} agreed on the outfit {:?} of {:?}, but its quote is \
-                 not in the chunk text; its description {notes:?} was not merged",
-                retained.name, retained.character_name
-            ));
+        ),
+        // The folded extraction is the supported one: its description becomes the look's.
+        (false, true) => {
+            if let Some(notes) = retained.notes.take()
+                && Some(&notes) != extra.notes.as_ref()
+            {
+                conflicts.push(format!(
+                    "a folded row of {draft_ref:?} agreed on the outfit {:?} of {:?}, but its \
+                     quote is not in the chunk text; its description {notes:?} was not merged",
+                    retained.name, retained.character_name
+                ));
+            }
+            retained.notes = extra.notes;
         }
-        retained.notes = extra.notes;
+        // The retained extraction is the supported one: the folded description is dropped
+        // and named — it must not be able to fill a `None` here.
+        _ => {
+            if let Some(notes) = extra.notes
+                && retained.notes.as_ref() != Some(&notes)
+            {
+                conflicts.push(format!(
+                    "a folded row of {draft_ref:?} agreed on the outfit {:?} of {:?}, but its \
+                     quote is not in the chunk text; its description {notes:?} was not merged",
+                    retained.name, retained.character_name
+                ));
+            }
+        }
     }
     if quotes_differ {
         if !retained_grounded && extra_grounded {
