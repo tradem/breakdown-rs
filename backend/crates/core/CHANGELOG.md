@@ -32,9 +32,9 @@ commits (ADR-020 D5).
   the room number from its heading. A candidate now reuses a run's verdict only
   when its label parse lands on the same heading start, a candidate whose strip
   stops at a word start yields to the candidate that word starts, and a boundary
-  that sits INSIDE a strippable run leaves that run's leading part (the leader in
-  front of the entry's label) out of both pieces. No public API change; the
-  Golden Corpus is unchanged (6/6 ok).
+  that sits INSIDE a strippable run leaves only the LEADER (never a number printed
+  in front of it: `I/T - RAUM 7 ---- 12A-EXT. STREET` keeps its `7`) out of both
+  pieces. No public API change; the Golden Corpus is unchanged (6/6 ok).
 
 ## [0.84.0] - Unreleased
 ### Changed (issue #1023)

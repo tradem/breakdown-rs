@@ -4910,10 +4910,12 @@ fn index_columns(lines: &[ZonedLine<'_>]) -> (Vec<(String, Option<String>)>, Vec
 ///   `A-EXT.`), while the label strips `12A-` (to `EXT.`). Different parses, so
 ///   different verdicts.
 fn split_index_headings(line: &str) -> Vec<&str> {
-    // One boundary with the offset where the piece BEFORE it ends — the two differ
-    // when the boundary sits INSIDE a strippable run: the run's leading part is the
-    // layout in front of the entry's label, so it belongs to neither piece
-    // (issue #1031: `INT. HOF ---- 12A-EXT. STREET` ends its first piece at `HOF`).
+    // One boundary with the offset where the piece BEFORE it ends — the two differ when
+    // the boundary sits INSIDE a strippable run: the LEADER in front of the entry's
+    // label is layout and belongs to neither piece (issue #1031: `INT. HOF ----
+    // 12A-EXT. STREET` ends its first piece at `HOF`). Only the leader is cut, never
+    // the text before it: a run can START with a number of the heading
+    // (`RAUM 7 ---- 12A-…`), and that number stays with its heading (review round 1).
     let mut starts: Vec<(usize, usize)> = Vec::new();
     // Where the line's LAST lowercase letter sits (issue #1023 review): the German
     // space-form rule asks "is anything after the prefix lowercase?", which is a
@@ -4958,7 +4960,7 @@ fn split_index_headings(line: &str) -> Vec<&str> {
             }
         };
         if accepted {
-            starts.push((offset, run_start));
+            starts.push((offset, leader_start_offset(line, run_start, offset)));
         }
     }
     let mut pieces = Vec::with_capacity(starts.len());
@@ -5024,6 +5026,26 @@ fn heading_start_offset(line: &str, offset: usize, run_end: usize) -> usize {
         .count()
         .saturating_sub(after_strip.chars().count());
     offset.saturating_add(offset_after_chars(window, consumed))
+}
+
+/// Where the LAYOUT in front of the boundary at `offset` begins (issue #1031): scan
+/// back inside `[from, offset)` over the leader characters (`-`, `.`, whitespace and
+/// the Word→PDF look-alikes [`normalize_for_heading_detection`] folds) and stop at the
+/// first DIGIT — a number is text, not layout.
+///
+/// `from` is the start of the strippable run the boundary sits in, and a run can begin
+/// with such a number (`RAUM 7 ---- 12A-…`), which is why the cut is the leader's own
+/// start and not the run's: cutting at the run would drop `7` from its heading
+/// (review round 1).
+fn leader_start_offset(line: &str, from: usize, offset: usize) -> usize {
+    let mut start = offset;
+    for (index, ch) in line.get(from..offset).unwrap_or("").char_indices().rev() {
+        if ch.is_ascii_digit() {
+            break;
+        }
+        start = from.saturating_add(index);
+    }
+    start
 }
 
 /// The first byte offset at or after `from` that the leading strip would NOT

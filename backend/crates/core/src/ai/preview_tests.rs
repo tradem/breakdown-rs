@@ -6622,6 +6622,15 @@ fn a_number_of_the_previous_heading_is_not_a_boundary() {
     assert_eq!(pieces, ["I/T - RAUM 7", "I/N - FLUR"], "{pieces:?}");
 }
 
+#[test]
+fn a_leader_cuts_only_the_leader_not_the_number_in_front_of_it() {
+    // Review round 1: the cut at a boundary inside a run is the LEADER's start, not the
+    // run's. This run begins with the room number of the heading before it (`7 ----
+    // 12`), so cutting at the run dropped the `7` from its own heading.
+    let pieces = split_index_headings("I/T - RAUM 7 ---- 12A-EXT. STREET");
+    assert_eq!(pieces, ["I/T - RAUM 7", "12A-EXT. STREET"], "{pieces:?}");
+}
+
 // ===========================================================================
 // Issue #1023 — review round 6
 // ===========================================================================

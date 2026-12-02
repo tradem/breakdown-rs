@@ -64,7 +64,10 @@ generated notes are never used.
   pairing by one row and dropped the room number from its heading). Each heading
   prefix now yields exactly one boundary, no boundary falls inside a heading's own
   text, and a run's verdict is reused only for the label parse it was judged with.
-  Internal only — no wire or public API change, so `openapi.yaml` is untouched.
+  Where a boundary falls behind a printed leader, only the leader is cut — a number
+  the heading prints before it (`I/T - RAUM 7 ---- 12A-EXT. STREET`) stays with its
+  heading. Internal only — no wire or public API change, so `openapi.yaml` is
+  untouched.
 
 - **AI import: scene numbers are no longer lost, and the document's own scene
   index is the contract (issue #1023).** The `SCRIPT REPORT` layout prints the
