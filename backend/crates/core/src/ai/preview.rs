@@ -4816,8 +4816,12 @@ fn index_columns(lines: &[ZonedLine<'_>]) -> (Vec<(String, Option<String>)>, Vec
         let pieces = split_index_headings(trimmed);
         if pieces.is_empty() {
             // A wrapped heading continues the row above it (`… / FLUR`, then
-            // `VOR OP`).
-            if let Some(heading) = headings.last_mut() {
+            // `VOR OP`). A line without a single letter is not prose — it is the
+            // leader/dot furniture of the column and continues nothing (issue #1023
+            // review).
+            if let Some(heading) = headings.last_mut()
+                && trimmed.chars().any(char::is_alphabetic)
+            {
                 heading.text.push(' ');
                 heading.text.push_str(trimmed);
             }
@@ -4852,14 +4856,30 @@ fn split_index_headings(line: &str) -> Vec<&str> {
     // SUFFIX property — one scan answers it for every candidate, so the check costs
     // O(1) per candidate instead of rescanning each remaining suffix.
     let last_lowercase = last_lowercase_offset(line);
+    // One verdict per maximal strippable run (issue #1023 review): every candidate
+    // INSIDE such a run resolves identically — the strip consumes to the same end and
+    // the run holds no lowercase letter — and measuring the run once keeps a leader of
+    // any length linear instead of quadratic.
+    let mut run_end = 0usize;
+    let mut run_judged = false;
     for (offset, _) in line.char_indices() {
+        if offset >= run_end {
+            run_end = strippable_run_end(line, offset);
+            run_judged = false;
+        }
         let at_word_start = offset == 0 || line[..offset].ends_with(char::is_whitespace);
-        // The detector NORMALIZES AND COPIES the string it is handed, so testing
-        // every word boundary against the full remaining suffix is quadratic in
-        // the line length (issue #1023 review: a one-megabyte extracted line meant
-        // tens of gigabytes of copying). A real heading is short, so the candidate
-        // is bounded — the grammar is unchanged, only the inspected window is.
-        if at_word_start && is_scene_heading_candidate(line, offset, last_lowercase) {
+        if !at_word_start || run_judged {
+            continue;
+        }
+        if run_end > offset {
+            run_judged = true;
+        }
+        // The detector NORMALIZES AND COPIES the string it is handed, so judging
+        // every word boundary on its full remaining suffix is quadratic in the line
+        // length (issue #1023 review: a one-megabyte extracted line meant tens of
+        // gigabytes of copying). The window of [`heading_window`] bounds the copy
+        // without changing the verdict.
+        if is_scene_heading_candidate(line, offset, run_end, last_lowercase) {
             starts.push(offset);
         }
     }
@@ -4867,7 +4887,11 @@ fn split_index_headings(line: &str) -> Vec<&str> {
     for (position, start) in starts.iter().enumerate() {
         let end = starts.get(position + 1).copied().unwrap_or(line.len());
         let piece = line[*start..end].trim();
-        if !piece.is_empty() {
+        // A heading always states a slug, so a piece made of nothing but label
+        // punctuation, digits or whitespace is the layout LEADER in front of the next
+        // heading (`……`, `----`, the number column) — never an entry of its own
+        // (issue #1023 review).
+        if piece.chars().any(char::is_alphabetic) {
             pieces.push(piece);
         }
     }
@@ -4879,17 +4903,56 @@ fn split_index_headings(line: &str) -> Vec<&str> {
 /// enough to keep the split linear in the line length (issue #1023 review).
 const INDEX_HEADING_CANDIDATE_LIMIT: usize = 512;
 
-/// The bounded window of `rest` the heading detector may inspect — cut on a char
-/// boundary, so the slice is always valid UTF-8.
-fn heading_candidate(rest: &str) -> &str {
-    if rest.len() <= INDEX_HEADING_CANDIDATE_LIMIT {
-        return rest;
+/// Whether the detector's leading-label strip would CONSUME this character — the
+/// `1.` / `12 -` / leader (`---…`, `……`) run, including the Word→PDF dash and space
+/// look-alikes [`normalize_for_heading_detection`] folds.
+fn is_strippable_prefix_char(ch: char) -> bool {
+    ch.is_ascii_digit()
+        || ch == '.'
+        || ch == '-'
+        || matches!(ch, '\u{2011}' | '\u{2013}' | '\u{2014}' | '\u{2212}')
+        || ch.is_whitespace()
+}
+
+/// The first byte offset at or after `from` that the leading strip would NOT
+/// consume (the end of the maximal strippable run from `from`).
+fn strippable_run_end(line: &str, from: usize) -> usize {
+    line.get(from..).map_or(line.len(), |rest| {
+        rest.char_indices()
+            .find(|(_, ch)| !is_strippable_prefix_char(*ch))
+            .map_or(line.len(), |(offset, _)| from.saturating_add(offset))
+    })
+}
+
+/// The window of `line` a candidate may be judged on (issue #1023 review).
+///
+/// It starts at the candidate, ALWAYS covers the strippable run the candidate
+/// begins in — a leader of any length must not hide the heading printed behind it
+/// (`"-".repeat(512) + "INT. ROOM"` is a heading) — and then grows until it holds a
+/// letter, skipping further strippable runs. Every letter of the line therefore sits
+/// inside a bounded slice, so the normalization copy is bounded while the verdict
+/// stays the full-line verdict.
+fn heading_window(line: &str, offset: usize, run_end: usize) -> &str {
+    let mut end = line.len().min(
+        run_end
+            .max(offset)
+            .saturating_add(INDEX_HEADING_CANDIDATE_LIMIT),
+    );
+    loop {
+        let window = line.get(offset..end).unwrap_or("");
+        if window.chars().any(|ch| ch.is_ascii_alphabetic()) || end >= line.len() {
+            return window;
+        }
+        // The window holds label punctuation only: skip the next strippable run and
+        // look again. Each step consumes at least one character, so this terminates.
+        let next_end = strippable_run_end(line, end);
+        if next_end <= end {
+            return window;
+        }
+        end = line
+            .len()
+            .min(next_end.saturating_add(INDEX_HEADING_CANDIDATE_LIMIT));
     }
-    let mut end = INDEX_HEADING_CANDIDATE_LIMIT;
-    while end > 0 && !rest.is_char_boundary(end) {
-        end -= 1;
-    }
-    rest.get(..end).unwrap_or("")
 }
 
 /// The scene label of a line that carries NOTHING but the label (`"28"`,
@@ -5775,9 +5838,13 @@ fn offset_after_chars(s: &str, chars: usize) -> usize {
 /// name to be printed in caps and therefore looks at the whole remainder. That one
 /// rule is answered from `last_lowercase` (one scan per line), so the verdict is
 /// identical to the full-suffix call and every candidate costs a bounded copy.
-fn is_scene_heading_candidate(line: &str, offset: usize, last_lowercase: Option<usize>) -> bool {
-    let rest = line.get(offset..).unwrap_or("");
-    let window = heading_candidate(rest);
+fn is_scene_heading_candidate(
+    line: &str,
+    offset: usize,
+    run_end: usize,
+    last_lowercase: Option<usize>,
+) -> bool {
+    let window = heading_window(line, offset, run_end);
     let normalized_window = normalize_for_heading_detection(window);
     let trimmed = strip_leading_scene_label(&normalized_window);
     let normalized = trimmed.to_ascii_uppercase();
@@ -5803,7 +5870,7 @@ fn is_scene_heading_candidate(line: &str, offset: usize, last_lowercase: Option<
         .count()
         .saturating_sub(trimmed.chars().count());
     let after_prefix = offset.saturating_add(offset_after_chars(
-        rest,
+        window,
         label_chars.saturating_add(prefix.len()),
     ));
     last_lowercase.is_none_or(|last| last < after_prefix)

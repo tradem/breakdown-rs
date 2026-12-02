@@ -6434,7 +6434,7 @@ fn a_candidate_window_agrees_with_the_full_suffix_detector() {
     }
     assert!(is_scene_heading(&caps));
     assert!(
-        is_scene_heading_candidate(&caps, 0, last_lowercase_offset(&caps)),
+        is_scene_heading_candidate(&caps, 0, 0, last_lowercase_offset(&caps)),
         "the windowed verdict is the full-suffix verdict"
     );
     let prose_tail = format!("{caps}brennt noch Licht");
@@ -6443,13 +6443,14 @@ fn a_candidate_window_agrees_with_the_full_suffix_detector() {
         "lowercase past the window is not a heading"
     );
     assert!(
-        !is_scene_heading_candidate(&prose_tail, 0, last_lowercase_offset(&prose_tail)),
+        !is_scene_heading_candidate(&prose_tail, 0, 0, last_lowercase_offset(&prose_tail)),
         "the windowed verdict must not over-accept on the truncated candidate"
     );
     // An English prefix accepts whatever case follows it, window or not.
     let hungarian = format!("INT. KÜCHE - TAG {}", "words and more ".repeat(200));
     assert!(is_scene_heading_candidate(
         &hungarian,
+        0,
         0,
         last_lowercase_offset(&hungarian)
     ));
@@ -6473,7 +6474,7 @@ fn a_repeated_space_form_line_costs_one_scan_per_line_not_per_candidate() {
             "the full-suffix detector accepts the candidate at {offset}"
         );
         assert!(
-            is_scene_heading_candidate(&line, offset, last_lowercase),
+            is_scene_heading_candidate(&line, offset, 0, last_lowercase),
             "the windowed verdict agrees at {offset}"
         );
     }
@@ -6483,7 +6484,12 @@ fn a_repeated_space_form_line_costs_one_scan_per_line_not_per_candidate() {
     let last_lowercase = last_lowercase_offset(&prose);
     assert!(last_lowercase.is_some());
     for offset in [0_usize, 6, 6_000] {
-        assert!(!is_scene_heading_candidate(&prose, offset, last_lowercase));
+        assert!(!is_scene_heading_candidate(
+            &prose,
+            offset,
+            0,
+            last_lowercase
+        ));
     }
 }
 
@@ -6536,4 +6542,30 @@ fn a_duplicate_merge_keeps_the_day_an_occurrence_stated() {
         "the occurrence that STATES the day owns it"
     );
     assert_eq!(stated, vec![true], "and the flag says so");
+}
+
+#[test]
+fn a_leader_of_any_length_does_not_hide_the_heading_behind_it() {
+    // Review round 4: bounding the candidate window hid a heading printed behind a
+    // leader longer than the window — the full detector strips the `---…` run and
+    // accepts `INT. ROOM`, while the window saw nothing but dashes. The window now
+    // always covers the strippable run a candidate begins in.
+    let line = format!("{}{}", "-".repeat(2_000), "INT. ROOM");
+    assert!(
+        is_scene_heading(&line),
+        "the full detector strips the leader and accepts the heading"
+    );
+    let pieces = split_index_headings(&line);
+    assert_eq!(pieces.len(), 1, "{pieces:?}");
+    assert!(
+        pieces[0].ends_with("INT. ROOM"),
+        "the heading is behind the leader: {:?}",
+        pieces[0]
+    );
+    // A leader between two headings splits both, and a 2 000-character leader costs
+    // ONE run measurement rather than one per word boundary inside it.
+    let line = format!("A/T - VOR PARK {} I/N - KLINIKUM / FLUR", "-".repeat(2_000));
+    let pieces = split_index_headings(&line);
+    assert_eq!(pieces.len(), 2, "{pieces:?}");
+    assert!(pieces[1].starts_with("I/N"), "{pieces:?}");
 }
