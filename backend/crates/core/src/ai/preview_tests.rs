@@ -6569,3 +6569,16 @@ fn a_leader_of_any_length_does_not_hide_the_heading_behind_it() {
     assert_eq!(pieces.len(), 2, "{pieces:?}");
     assert!(pieces[1].starts_with("I/N"), "{pieces:?}");
 }
+
+#[test]
+fn a_labelled_row_behind_a_leader_still_reads_its_heading() {
+    // Same window rule as `a_leader_of_any_length_…`, but the row carries a scene
+    // label in front of the leader (`12A ----… INT. ROOM`): the label is a real
+    // character, so a "window holds a letter" stop condition would still hide the
+    // heading. The window grows while the strip would consume everything it holds.
+    let line = format!("12A {}{}", "-".repeat(2_000), "INT. ROOM");
+    assert!(is_scene_heading(&line));
+    let pieces = split_index_headings(&line);
+    assert_eq!(pieces.len(), 1, "{}", pieces.len());
+    assert!(pieces[0].ends_with("INT. ROOM"), "{:?}", pieces[0]);
+}

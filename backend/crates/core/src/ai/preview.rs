@@ -4887,11 +4887,14 @@ fn split_index_headings(line: &str) -> Vec<&str> {
     for (position, start) in starts.iter().enumerate() {
         let end = starts.get(position + 1).copied().unwrap_or(line.len());
         let piece = line[*start..end].trim();
-        // A heading always states a slug, so a piece made of nothing but label
-        // punctuation, digits or whitespace is the layout LEADER in front of the next
-        // heading (`……`, `----`, the number column) — never an entry of its own
+        // A heading states a SLUG after its label, so a piece the label strip consumes
+        // entirely is layout — the LEADER in front of the next heading (`……`, `----`),
+        // the number column, or a bare label (`12A`). Such a piece is never an entry of
+        // its own: its heading key would be empty and match any other empty one
         // (issue #1023 review).
-        if piece.chars().any(char::is_alphabetic) {
+        let normalized_piece = normalize_for_heading_detection(piece);
+        let slug = strip_leading_scene_label(&normalized_piece);
+        if slug.chars().any(|ch| !is_strippable_prefix_char(ch)) {
             pieces.push(piece);
         }
     }
@@ -4940,11 +4943,17 @@ fn heading_window(line: &str, offset: usize, run_end: usize) -> &str {
     );
     loop {
         let window = line.get(offset..end).unwrap_or("");
-        if window.chars().any(|ch| ch.is_ascii_alphabetic()) || end >= line.len() {
+        // Grow while the strip would consume EVERYTHING the window holds — a leader
+        // (with or without a label in front of it) is printed in front of the heading,
+        // not instead of it. The moment a real character is inside the window (`INT.`,
+        // `I/N`, a prose word) the verdict is decided.
+        let normalized_window = normalize_for_heading_detection(window);
+        let after_strip = strip_leading_scene_label(&normalized_window);
+        if end >= line.len() || !after_strip.chars().all(is_strippable_prefix_char) {
             return window;
         }
-        // The window holds label punctuation only: skip the next strippable run and
-        // look again. Each step consumes at least one character, so this terminates.
+        // Skip the next strippable run and look again. Each step consumes at least one
+        // character, so this terminates.
         let next_end = strippable_run_end(line, end);
         if next_end <= end {
             return window;
