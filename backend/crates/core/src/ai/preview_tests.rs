@@ -6007,6 +6007,112 @@ fn siblings_merged_into_one_index_line_are_all_read() {
     assert_eq!(numbers, vec![Some(1), Some(2), Some(3)]);
 }
 
+/// Build an index page whose wide block is `wide` and whose number column is
+/// `labels` — the per-page half of the split-row tests below.
+fn column_index_page(number: u32, labels: &[u32], wide: &str) -> StructuredPage {
+    let mut page = StructuredPage::new(number, 595.0, 842.0);
+    page.push_block(
+        BlockKind::PageHeader,
+        NormalizedBBox::new(0.090, 0.026, 0.330, 0.041),
+        "BL98/292 - SCRIPT REPORT",
+    );
+    let mut y = 0.100_f32;
+    for label in labels {
+        page.push_block(
+            BlockKind::Paragraph,
+            NormalizedBBox::new(0.062, y, 0.085, y + 0.020),
+            label.to_string(),
+        );
+        y += 0.030;
+    }
+    // The number column is emitted BEFORE the wide block, as `pdftotext` does — so a
+    // page's group is already open (and still heading-less) when its wide block starts.
+    page.push_block(
+        BlockKind::Paragraph,
+        NormalizedBBox::new(0.123, 0.100, 0.805, 0.850),
+        wide,
+    );
+    page
+}
+
+#[test]
+fn a_day_column_on_the_next_index_page_overrides_the_page_befores_last_heading() {
+    // A page break went through the LAST row of page 1: its heading is the last line of
+    // page 1's wide block and its day column is the first line of page 2's. The day must
+    // reach that heading — the lookup used to take the last PAGE group, which page 2's
+    // number column had already opened with no headings in it, so `Tag 1` was dropped and
+    // scene 2 silently kept the day it inherited (issue #1030 review).
+    let first = column_index_page(
+        1,
+        &[1, 2],
+        "I/T - KLINIKUM / RAUM 1\nTag 2\nI/T - KLINIKUM / RAUM 2",
+    );
+    let second = column_index_page(
+        2,
+        &[3, 4],
+        "Tag 1\nI/T - KLINIKUM / RAUM 3\nTag 1\nI/T - KLINIKUM / RAUM 4\nTag 1",
+    );
+    let body = unnumbered_body_page(3, 1..=4);
+    let document = StructuredDocument::new("poppler-spatial-v1", vec![first, second, body]);
+    let segmented = extract_scenes_from_structured(&document);
+    assert_eq!(segmented.declared_scene_count, Some(4));
+    assert_eq!(segmented.chunks.len(), 4, "{:?}", segmented.chunks);
+    let days: Vec<Option<i32>> = segmented
+        .chunks
+        .iter()
+        .map(|chunk| chunk.shooting_day.as_ref().and_then(|day| day.number))
+        .collect();
+    assert_eq!(
+        days,
+        vec![Some(2), Some(1), Some(1), Some(1)],
+        "the split row's own day column overrides the day scene 2 inherited"
+    );
+}
+
+#[test]
+fn a_wrapped_index_heading_on_the_next_page_still_continues_its_row() {
+    // The same page break through a row, wrapped instead of day-split: the heading's tail
+    // (`OP`) opens page 2's wide block. It continues the heading on page 1 — the lookup
+    // used to read the last PAGE group, whose heading list page 2's number column had left
+    // empty, so the tail was discarded and the heading stayed truncated (issue #1030
+    // review). Asserted on the two-block read itself, because the truncation is invisible
+    // in the scene list: it only disagrees the heading with its chunk.
+    let first = column_index_page(
+        1,
+        &[1, 2],
+        "I/T - KLINIKUM / RAUM 1\nTag 2\nI/T - KLINIKUM / RAUM 2 / FLUR VOR",
+    );
+    let second = column_index_page(2, &[3], "OP\nI/T - KLINIKUM / RAUM 3");
+    let document = StructuredDocument::new("poppler-spatial-v1", vec![first, second]);
+    let zones = classify_document_zones(&document, is_scene_heading);
+    let lines = zoned_lines(&document, &zones, is_scene_heading);
+    let groups = index_columns(&lines);
+    let first_page = groups
+        .iter()
+        .find(|group| group.page == 1)
+        .expect("page 1 printed a heading column");
+    assert_eq!(
+        first_page
+            .headings
+            .last()
+            .map(|heading| heading.text.as_str()),
+        Some("I/T - KLINIKUM / RAUM 2 / FLUR VOR OP"),
+        "the continuation belongs to the row the break split, not to the page it is printed on"
+    );
+    let second_page = groups
+        .iter()
+        .find(|group| group.page == 2)
+        .expect("page 2 printed a heading column");
+    assert_eq!(
+        second_page
+            .headings
+            .first()
+            .map(|heading| heading.text.as_str()),
+        Some("I/T - KLINIKUM / RAUM 3"),
+        "a NEW heading still belongs to its source page"
+    );
+}
+
 #[test]
 fn an_index_with_numbers_but_no_headings_is_a_blocking_finding() {
     // The pre-#1023 reader returned an EMPTY index here, so the reconciliation
@@ -6889,4 +6995,164 @@ fn the_candidate_window_never_lands_inside_a_character() {
         "window {} for run end {run_end}",
         window.len()
     );
+}
+
+// ===========================================================================
+// Issue #1030 — the scene index is read PER PAGE (mixed layouts)
+// ===========================================================================
+//
+// The reader used to pick ONE layout for the whole document, so a document that
+// printed the one-line shape on one index page and the two-block shape on another
+// lost every row of the layout it did not pick: those scenes reached the preview
+// with `scene_number = None` and no finding was raised. The layout decision is a
+// property of the PAGE, so it is taken inside the page loop.
+
+/// A one-line index page: `1 I/T - KLINIKUM / RAUM 1 Tag 1` per listed scene.
+fn inline_index_page(number: u32, scenes: impl Iterator<Item = u32>) -> StructuredPage {
+    let mut text = String::from("SCRIPT REPORT\n");
+    for scene in scenes {
+        text.push_str(&format!("{scene} I/T - KLINIKUM / RAUM {scene} Tag 1\n"));
+    }
+    zoning_page(number, &text)
+}
+
+/// A two-block index page whose number column lists exactly `scenes` and whose
+/// wide block prints the headings that belong to them, in the same order.
+fn two_block_page_listing(number: u32, scenes: impl Iterator<Item = u32>) -> StructuredPage {
+    let scenes: Vec<u32> = scenes.collect();
+    let mut page = StructuredPage::new(number, 595.0, 842.0);
+    page.push_block(
+        BlockKind::PageHeader,
+        NormalizedBBox::new(0.090, 0.026, 0.330, 0.041),
+        "BL98/292 - SCRIPT REPORT",
+    );
+    let mut y = 0.100_f32;
+    for scene in &scenes {
+        page.push_block(
+            BlockKind::Paragraph,
+            NormalizedBBox::new(0.062, y, 0.085, y + 0.020),
+            scene.to_string(),
+        );
+        y += 0.030;
+    }
+    let mut text = String::new();
+    for scene in &scenes {
+        text.push_str(&format!("I/T - KLINIKUM / RAUM {scene}\nTag 1\n"));
+    }
+    page.push_block(
+        BlockKind::Paragraph,
+        NormalizedBBox::new(0.123, 0.100, 0.805, 0.850),
+        &text,
+    );
+    page
+}
+
+/// The three facts the ticket's test table pins for every layout mix: the number
+/// of entries the index yields, the `scene_number` of every chunk, and that a
+/// readable index raised no doubt at all.
+fn assert_every_row_is_read(document: StructuredDocument, scenes: u32) {
+    let segmented = extract_scenes_from_structured(&document);
+    assert_eq!(
+        segmented.chunks.len(),
+        scenes as usize,
+        "{:?}",
+        segmented.chunks
+    );
+    assert_eq!(
+        segmented.declared_scene_count,
+        Some(scenes as usize),
+        "every index row is an entry: {:?}",
+        segmented.uncertainties
+    );
+    let numbers: Vec<Option<u32>> = segmented
+        .chunks
+        .iter()
+        .map(|chunk| chunk.scene_number)
+        .collect();
+    assert_eq!(
+        numbers,
+        (1..=scenes).map(Some).collect::<Vec<_>>(),
+        "{:?}",
+        segmented.chunks
+    );
+    assert!(
+        segmented.uncertainties.is_empty(),
+        "a fully read index is not a doubt: {:?}",
+        segmented.uncertainties
+    );
+}
+
+#[test]
+fn an_inline_only_index_is_read_per_page() {
+    // The row that must keep working: the pre-#1023 one-line shape, read on its
+    // own page.
+    let document = StructuredDocument::new(
+        "poppler-spatial-v1",
+        vec![inline_index_page(1, 1..=3), unnumbered_body_page(2, 1..=3)],
+    );
+    assert_every_row_is_read(document, 3);
+}
+
+#[test]
+fn a_two_block_only_index_is_read_per_page() {
+    let document = StructuredDocument::new(
+        "poppler-spatial-v1",
+        vec![
+            two_block_page_listing(1, 1..=3),
+            unnumbered_body_page(2, 1..=3),
+        ],
+    );
+    assert_every_row_is_read(document, 3);
+}
+
+#[test]
+fn an_inline_page_then_a_two_block_page_loses_no_row() {
+    // Today the two-block page's single row is dropped, because the one-line rows
+    // of page 1 decided the shape for the whole document.
+    let document = StructuredDocument::new(
+        "poppler-spatial-v1",
+        vec![
+            inline_index_page(1, 1..=2),
+            two_block_page_listing(2, 3..=3),
+            unnumbered_body_page(3, 1..=3),
+        ],
+    );
+    assert_every_row_is_read(document, 3);
+}
+
+#[test]
+fn a_two_block_page_then_an_inline_page_loses_no_row() {
+    // The mirror image: the number column of page 1 selects the two-block shape and
+    // the one-line row of page 2 disappears.
+    let document = StructuredDocument::new(
+        "poppler-spatial-v1",
+        vec![
+            two_block_page_listing(1, 1..=2),
+            inline_index_page(2, 3..=3),
+            unnumbered_body_page(3, 1..=3),
+        ],
+    );
+    assert_every_row_is_read(document, 3);
+}
+
+#[test]
+fn a_stray_page_number_on_one_index_page_keeps_the_other_layout() {
+    // Both layouts in one document AND the printed page number: the number is page
+    // furniture (the one-line rule), not evidence of a number column, so it must not
+    // flip its own page nor swallow the other page's rows.
+    let mut inline = inline_index_page(1, 1..=2);
+    inline.push_block(
+        BlockKind::Paragraph,
+        NormalizedBBox::new(0.866, 0.026, 0.876, 0.041),
+        "2",
+    );
+    let document = StructuredDocument::new(
+        "poppler-spatial-v1",
+        vec![
+            inline,
+            two_block_page_listing(2, 3..=4),
+            unnumbered_body_page(3, 1..=4),
+        ],
+    );
+    assert_every_row_is_read(document, 4);
 }

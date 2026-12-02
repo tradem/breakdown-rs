@@ -18,6 +18,32 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.84.2] - Unreleased
+### Fixed (issue #1030)
+
+- **The scene index is read per page.** `scene_index_entries` picked ONE layout
+  for the whole document — one-line rows (`1 I/T - ORT 1`) or two blocks (a narrow
+  number column beside one wide heading column). A document that printed both, for
+  example on different index pages, lost every row of the layout it did not pick:
+  those scenes reached the preview with `scene_number = None` and no finding was
+  raised for them. The verdict is now taken inside the page loop, from the rows of
+  that page, and `index_columns` / `inline_index_entries` hand their rows over
+  tagged with the page they were read on — so the number and heading columns of one
+  page are zipped on their own and a page that is a row short cannot shift the
+  pairing of the pages after it. The one-stray-number rule is unchanged: a single
+  standalone number on a page that prints its rows inline is the printed page
+  number, not a column. No public API change; the Golden Corpus is unchanged (6/6
+  ok, `declared == chunks`, `labels = 1..N`).
+- **A page break through an index row no longer loses its day column or its
+  wrapped tail.** The heading a trailing day column (`Tag 1` below its row) or a
+  wrapped continuation (`OP`) belongs to was looked up as "the last heading of the
+  last page group". A page break that splits a row prints that line on the NEXT
+  page, whose number column has already opened that page's — still heading-less —
+  group, so the day was dropped (the row silently kept the day it inherited) and
+  the tail was discarded (the heading stayed truncated). The row a continuation
+  belongs to is now tracked by position, independently of the page cursor; a NEW
+  heading still lands in the group of the page that printed it.
+
 ## [0.84.1] - Unreleased
 ### Fixed (issue #1031)
 
