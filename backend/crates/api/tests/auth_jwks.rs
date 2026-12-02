@@ -29,7 +29,12 @@ use std::time::Duration;
 #[tokio::test]
 async fn static_provider_returns_configured_keys() {
     let mut map = HashMap::new();
-    map.insert("k1".to_string(), DecodingKey::from_secret(b"secret"));
+    map.insert(
+        "k1".to_string(),
+        // jsonwebtoken 12: `from_secret` rejects an empty HMAC key, so it returns
+        // a `Result` instead of the key directly.
+        DecodingKey::from_secret(b"secret").expect("a non-empty HMAC secret"),
+    );
     let provider = StaticJwksProvider::new(map);
     let keys = provider.decoding_keys().await.unwrap();
     assert_eq!(keys.len(), 1);

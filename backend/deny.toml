@@ -72,22 +72,21 @@ allow-git = []
 unmaintained = "all"
 # yanked = "deny" ensures fail-closed: any new yanked dependency fails CI.
 yanked = "deny"
-# RUSTSEC-2023-0071 ("Marvin Attack", crate `rsa`): pulled transitively by
-# `jsonwebtoken`, used only for RS256 *verification* with the IdP public key —
-# no private-key operation server-side, so the timing side-channel does not
-# apply. `rsa` 0.9.x has no patched release. Revisit on JWT-lib switch.
+# RUSTSEC-2023-0071 ("Marvin Attack", crate `rsa`): since the `jsonwebtoken 12`
+# upgrade this is a DEV-dependency only — `crates/api`'s own `rsa = "0.9"` pin,
+# used by the auth tests to GENERATE a throw-away RSA key pair for signing test
+# tokens. It never reaches a production binary and performs no server-side
+# private-key operation (`jsonwebtoken` 12 moved its own RSA path to `rsa 0.10`,
+# which is not affected). Both versions coexist; `multiple-versions` is a
+# warning, not a gate. The crate has no patched 0.9 release. Revisit when the
+# test helpers move to `rsa 0.10` (different `BoxedUint` / `to_bytes_be` API).
 #
-# RUSTSEC-2026-0387 (`crypto-bigint` 0.5.5 timing variability): pulled
-# transitively via `jsonwebtoken 11.1.0` → `p256/p384 0.13` →
-# `elliptic-curve 0.13`, which pins `crypto-bigint ^0.5`. The patched line
-# (>= 0.7.6) requires `p256 0.14` and a `jsonwebtoken` release on that chain
-# — none exists (11.1.0 is the latest release, still pinning `p256 ^0.13`),
-# so there is no semver-compatible upgrade path. Server-side the crate is
-# verification-only (JWKS decode/verify, no `EncodingKey`, no private-key
-# operation), so the advisory's secret-dependent timing branches do not
-# apply — same reasoning as the `rsa` ignore above. Revisit on a
-# jsonwebtoken (or p256/elliptic-curve) upgrade that unlocks crypto-bigint
-# 0.7.x.
+# The former RUSTSEC-2026-0387 (`crypto-bigint` 0.5.5 timing variability) ignore
+# was removed with the `jsonwebtoken 12` upgrade: it moved the whole chain to
+# `p256/p384 0.14` -> `elliptic-curve 0.14` -> `crypto-bigint 0.7.11`, so no
+# affected version is in the graph any more (`cargo tree -i crypto-bigint` shows
+# 0.7.11 only) and `cargo-deny` reported the retained entry as
+# `advisory-not-detected`.
 #
 # RUSTSEC-2026-0194 / RUSTSEC-2026-0195 (quick-xml DoS), transitive via
 # `opendal`. Affected API not exposed; trusted S3 endpoints only. Revisit
@@ -138,18 +137,11 @@ yanked = "deny"
 # testcontainers migration we cannot perform locally. Revisit when
 # testcontainers migrates (bump testcontainers-modules in lockstep).
 #
-# RUSTSEC-2026-0620 (`curve25519-dalek` AVX-512 scalar-multiplication bug),
-# transitive via `jsonwebtoken 11.1.0` -> `ed25519-dalek 2.2.0`. Patched only in
-# `>= 5.1.0`; the 4.x line has no fix (`xs_curve25519-dalek 4.1.4` is an
-# unrelated fork, not a drop-in) and `ed25519-dalek 2.x` pins `^4`, so no
-# semver-compatible upgrade exists at the current `jsonwebtoken` version. The
-# advisory itself scopes the impact: the AVX-512 backend at `4.0.0–4.1.3` needs
-# NIGHTLY plus live runtime detection of `avx512ifma`+`avx512vl`, and this
-# workspace builds on stable (`rust-version = "1.100"`), so the affected backend
-# cannot be selected here; `ed25519-dalek` serves only IdP-token VERIFICATION.
-# The real fix is the `jsonwebtoken` 12 upgrade (`ed25519-dalek ^3` ->
-# `curve25519-dalek 5.x`), tracked as its own dependency migration; remove this
-# ignore together with RUSTSEC-2023-0071 / RUSTSEC-2026-0387 once it lands.
+# The former RUSTSEC-2026-0620 (`curve25519-dalek` AVX-512
+# scalar-multiplication bug) ignore was removed with the `jsonwebtoken` 12
+# upgrade: it moved `ed25519-dalek` to 3.0 -> `curve25519-dalek 5.1.0`, i.e. the
+# patched line, so no affected version is in the graph any more
+# (`cargo tree -i curve25519-dalek` shows 5.1.0 only).
 #
 # The former RUSTSEC-2026-0543 (`chrono` unmaintained) ignore was removed with
 # issue #929 / ADR-040: the workspace migrated to `jiff`, `sqlx`'s "chrono"
@@ -162,8 +154,7 @@ yanked = "deny"
 # dependency to `zip 9.1.3` — they no longer matched anything and only
 # emitted `advisory-not-detected` warnings.
 ignore = [
-    "RUSTSEC-2023-0071",
-    "RUSTSEC-2026-0620", # curve25519-dalek 4.1.3 via jsonwebtoken 11 (nightly-only AVX-512)
+    "RUSTSEC-2023-0071", # rsa 0.9 — dev-dependency of `api` (test key generation) only
     "RUSTSEC-2026-0194",
     "RUSTSEC-2026-0195",
     "RUSTSEC-2024-0436", # paste (issue #95)
@@ -174,5 +165,4 @@ ignore = [
     "RUSTSEC-2026-0206", # rustybuzz via typst/krilla
     "RUSTSEC-2024-0449", # unsafe-libyaml via serde_yaml (typst/hayagriva + dev-only openapi test)
     "RUSTSEC-2026-0440", # astral-tokio-tar — unmaintained upstream, non-optional via (dev) testcontainers
-    "RUSTSEC-2026-0387", # crypto-bigint timing variability — verification-only via jsonwebtoken, no compatible upgrade path (see comment above)
 ]
