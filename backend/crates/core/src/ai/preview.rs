@@ -4830,16 +4830,16 @@ struct IndexColumnsPage {
     headings: Vec<IndexHeading>,
 }
 
-/// The [`IndexColumnsPage`] of `page`, created by the first row the page prints
-/// (issue #1030).
+/// The POSITION of the [`IndexColumnsPage`] of `page` in `groups`, created by the
+/// first row the page prints (issue #1030).
 ///
-/// A page's rows accumulate in `groups`, so a WRAPPED heading or a day column the
-/// page start carries still reaches the heading it belongs to — which may sit on
-/// the page before.
-fn index_page_group(
-    groups: &mut Vec<IndexColumnsPage>,
-    page: u32,
-) -> Option<&mut IndexColumnsPage> {
+/// The position rather than the group is handed back because the heading a trailing
+/// day column (or a wrapped continuation) belongs to is tracked SEPARATELY from the
+/// page cursor: page N+1's number column opens that page's group before its wide
+/// column is read, so "the last group's last heading" is an EMPTY list exactly when
+/// a page break split a row — the heading on page N, its day column on page N+1
+/// (issue #1030 review).
+fn index_page_group(groups: &mut Vec<IndexColumnsPage>, page: u32) -> Option<usize> {
     if groups.last().map(|group| group.page) != Some(page) {
         groups.push(IndexColumnsPage {
             page,
@@ -4847,7 +4847,7 @@ fn index_page_group(
             headings: Vec::new(),
         });
     }
-    groups.last_mut()
+    groups.len().checked_sub(1)
 }
 
 /// Read the two-block `SCRIPT REPORT` index shape: the numeric label column and
@@ -4863,6 +4863,12 @@ fn index_page_group(
 /// furniture there is the banner (dropped by name) and the footer.
 fn index_columns(lines: &[ZonedLine<'_>]) -> Vec<IndexColumnsPage> {
     let mut groups: Vec<IndexColumnsPage> = Vec::new();
+    // Where the last heading the wide column printed lives — tracked INDEPENDENTLY of
+    // the page cursor (issue #1030 review). A day column labels the row ABOVE it and a
+    // wrapped line continues the row above it, whichever page their line carries: on a
+    // page break that splits a row the heading sits on page N while its day column sits
+    // on page N+1, whose number column already opened an EMPTY group.
+    let mut latest_heading: Option<(usize, usize)> = None;
     let mut current_episode: Option<DraftEpisode> = None;
     let mut run_episode: Option<String> = None;
     let mut last_label: Option<String> = None;
@@ -4902,7 +4908,9 @@ fn index_columns(lines: &[ZonedLine<'_>]) -> Vec<IndexColumnsPage> {
                 .as_deref()
                 .is_none_or(|last| scene_label_order(last) < scene_label_order(&label))
             {
-                if let Some(group) = index_page_group(&mut groups, line.page_number) {
+                if let Some(group) = index_page_group(&mut groups, line.page_number)
+                    .and_then(|position| groups.get_mut(position))
+                {
                     group.labels.push((label.clone(), episode));
                 }
                 last_label = Some(label);
@@ -4915,11 +4923,11 @@ fn index_columns(lines: &[ZonedLine<'_>]) -> Vec<IndexColumnsPage> {
         if let Some(day) = day_marker(trimmed).filter(|day| is_standalone_day_marker(trimmed, day))
         {
             // A day column labels the row ABOVE it (`… / WASCHRAUM`, then
-            // `Tag1`), exactly like the one-line shape's trailing column.
-            if let Some(heading) = groups
-                .last_mut()
-                .and_then(|group| group.headings.last_mut())
-            {
+            // `Tag1`), exactly like the one-line shape's trailing column, and it
+            // OVERRIDES whatever day that row inherited from the column before it.
+            let heading = latest_heading
+                .and_then(|(group, heading)| groups.get_mut(group)?.headings.get_mut(heading));
+            if let Some(heading) = heading {
                 heading.day = Some(day);
             }
             continue;
@@ -4930,15 +4938,17 @@ fn index_columns(lines: &[ZonedLine<'_>]) -> Vec<IndexColumnsPage> {
             // `VOR OP`). A line without a single letter is not prose — it is the
             // leader/dot furniture of the column and continues nothing (issue #1023
             // review).
-            if let Some(heading) = groups
-                .last_mut()
-                .and_then(|group| group.headings.last_mut())
+            let continued = latest_heading
+                .and_then(|(group, heading)| groups.get_mut(group)?.headings.get_mut(heading));
+            if let Some(heading) = continued
                 && trimmed.chars().any(char::is_alphabetic)
             {
                 heading.text.push(' ');
                 heading.text.push_str(trimmed);
             }
-        } else if let Some(group) = index_page_group(&mut groups, line.page_number) {
+        } else if let Some(position) = index_page_group(&mut groups, line.page_number)
+            && let Some(group) = groups.get_mut(position)
+        {
             for piece in pieces {
                 group.headings.push(IndexHeading {
                     text: piece.to_owned(),
@@ -4947,6 +4957,7 @@ fn index_columns(lines: &[ZonedLine<'_>]) -> Vec<IndexColumnsPage> {
                     // #1023 review).
                     day: trailing_day_marker(piece),
                 });
+                latest_heading = Some((position, group.headings.len().saturating_sub(1)));
             }
         }
     }

@@ -34,6 +34,15 @@ commits (ADR-020 D5).
   standalone number on a page that prints its rows inline is the printed page
   number, not a column. No public API change; the Golden Corpus is unchanged (6/6
   ok, `declared == chunks`, `labels = 1..N`).
+- **A page break through an index row no longer loses its day column or its
+  wrapped tail.** The heading a trailing day column (`Tag 1` below its row) or a
+  wrapped continuation (`OP`) belongs to was looked up as "the last heading of the
+  last page group". A page break that splits a row prints that line on the NEXT
+  page, whose number column has already opened that page's — still heading-less —
+  group, so the day was dropped (the row silently kept the day it inherited) and
+  the tail was discarded (the heading stayed truncated). The row a continuation
+  belongs to is now tracked by position, independently of the page cursor; a NEW
+  heading still lands in the group of the page that printed it.
 
 ## [0.84.1] - Unreleased
 ### Fixed (issue #1031)

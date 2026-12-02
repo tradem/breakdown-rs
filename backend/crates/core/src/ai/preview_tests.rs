@@ -6007,6 +6007,112 @@ fn siblings_merged_into_one_index_line_are_all_read() {
     assert_eq!(numbers, vec![Some(1), Some(2), Some(3)]);
 }
 
+/// Build an index page whose wide block is `wide` and whose number column is
+/// `labels` — the per-page half of the split-row tests below.
+fn column_index_page(number: u32, labels: &[u32], wide: &str) -> StructuredPage {
+    let mut page = StructuredPage::new(number, 595.0, 842.0);
+    page.push_block(
+        BlockKind::PageHeader,
+        NormalizedBBox::new(0.090, 0.026, 0.330, 0.041),
+        "BL98/292 - SCRIPT REPORT",
+    );
+    let mut y = 0.100_f32;
+    for label in labels {
+        page.push_block(
+            BlockKind::Paragraph,
+            NormalizedBBox::new(0.062, y, 0.085, y + 0.020),
+            label.to_string(),
+        );
+        y += 0.030;
+    }
+    // The number column is emitted BEFORE the wide block, as `pdftotext` does — so a
+    // page's group is already open (and still heading-less) when its wide block starts.
+    page.push_block(
+        BlockKind::Paragraph,
+        NormalizedBBox::new(0.123, 0.100, 0.805, 0.850),
+        wide,
+    );
+    page
+}
+
+#[test]
+fn a_day_column_on_the_next_index_page_overrides_the_page_befores_last_heading() {
+    // A page break went through the LAST row of page 1: its heading is the last line of
+    // page 1's wide block and its day column is the first line of page 2's. The day must
+    // reach that heading — the lookup used to take the last PAGE group, which page 2's
+    // number column had already opened with no headings in it, so `Tag 1` was dropped and
+    // scene 2 silently kept the day it inherited (issue #1030 review).
+    let first = column_index_page(
+        1,
+        &[1, 2],
+        "I/T - KLINIKUM / RAUM 1\nTag 2\nI/T - KLINIKUM / RAUM 2",
+    );
+    let second = column_index_page(
+        2,
+        &[3, 4],
+        "Tag 1\nI/T - KLINIKUM / RAUM 3\nTag 1\nI/T - KLINIKUM / RAUM 4\nTag 1",
+    );
+    let body = unnumbered_body_page(3, 1..=4);
+    let document = StructuredDocument::new("poppler-spatial-v1", vec![first, second, body]);
+    let segmented = extract_scenes_from_structured(&document);
+    assert_eq!(segmented.declared_scene_count, Some(4));
+    assert_eq!(segmented.chunks.len(), 4, "{:?}", segmented.chunks);
+    let days: Vec<Option<i32>> = segmented
+        .chunks
+        .iter()
+        .map(|chunk| chunk.shooting_day.as_ref().and_then(|day| day.number))
+        .collect();
+    assert_eq!(
+        days,
+        vec![Some(2), Some(1), Some(1), Some(1)],
+        "the split row's own day column overrides the day scene 2 inherited"
+    );
+}
+
+#[test]
+fn a_wrapped_index_heading_on_the_next_page_still_continues_its_row() {
+    // The same page break through a row, wrapped instead of day-split: the heading's tail
+    // (`OP`) opens page 2's wide block. It continues the heading on page 1 — the lookup
+    // used to read the last PAGE group, whose heading list page 2's number column had left
+    // empty, so the tail was discarded and the heading stayed truncated (issue #1030
+    // review). Asserted on the two-block read itself, because the truncation is invisible
+    // in the scene list: it only disagrees the heading with its chunk.
+    let first = column_index_page(
+        1,
+        &[1, 2],
+        "I/T - KLINIKUM / RAUM 1\nTag 2\nI/T - KLINIKUM / RAUM 2 / FLUR VOR",
+    );
+    let second = column_index_page(2, &[3], "OP\nI/T - KLINIKUM / RAUM 3");
+    let document = StructuredDocument::new("poppler-spatial-v1", vec![first, second]);
+    let zones = classify_document_zones(&document, is_scene_heading);
+    let lines = zoned_lines(&document, &zones, is_scene_heading);
+    let groups = index_columns(&lines);
+    let first_page = groups
+        .iter()
+        .find(|group| group.page == 1)
+        .expect("page 1 printed a heading column");
+    assert_eq!(
+        first_page
+            .headings
+            .last()
+            .map(|heading| heading.text.as_str()),
+        Some("I/T - KLINIKUM / RAUM 2 / FLUR VOR OP"),
+        "the continuation belongs to the row the break split, not to the page it is printed on"
+    );
+    let second_page = groups
+        .iter()
+        .find(|group| group.page == 2)
+        .expect("page 2 printed a heading column");
+    assert_eq!(
+        second_page
+            .headings
+            .first()
+            .map(|heading| heading.text.as_str()),
+        Some("I/T - KLINIKUM / RAUM 3"),
+        "a NEW heading still belongs to its source page"
+    );
+}
+
 #[test]
 fn an_index_with_numbers_but_no_headings_is_a_blocking_finding() {
     // The pre-#1023 reader returned an EMPTY index here, so the reconciliation
