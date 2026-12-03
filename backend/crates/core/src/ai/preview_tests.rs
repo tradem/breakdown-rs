@@ -7225,11 +7225,23 @@ fn one_unscoped_index_entry_cannot_satisfy_two_chunks() {
     second.episode = Some(episode(2));
     let index = vec![bare_entry("1", "I/T - KLINIKUM / OP")];
     let findings = scene_index_uncertainties(&index, &[first, second]);
+    // BOTH reports, not just the count: the stray body row is named on its own row, and
+    // the count states the size of the drift (issue #1032 review, fourth round).
+    assert_eq!(
+        findings.len(),
+        2,
+        "the body row AND the count: {findings:?}"
+    );
     assert!(
         findings.iter().any(|finding| finding
             .note
             .contains("lists 1 scene(s) but the script body produced 2")),
         "{findings:?}"
+    );
+    assert!(
+        findings.iter().any(|finding| finding.note
+            == "scene 1 appears in the script body but not in the scene index"),
+        "the stray row is named too: {findings:?}"
     );
     assert_eq!(findings[0].kind, UncertaintyKind::FieldAmbiguity);
 }

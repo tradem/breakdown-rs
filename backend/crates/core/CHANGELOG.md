@@ -38,11 +38,12 @@ commits (ADR-020 D5).
   label the index lists only through entries that already identify another scene is
   named PER ROW on both paths — `align_chunks_to_index` and `scene_index_uncertainties`
   both emit the row-specific "not in the scene index" finding for it. The
-  document-level count finding is not unconditional: it needs differing totals AND
-  either no row finding at all or an unmatched body row whose label was already
-  consumed, so a drift the rows name is never repeated as a count (index `1`, `2`
-  against body `1` reports the entry row only). No public API change; the finding texts
-  are unchanged. Golden Corpus 6/6 ok.
+  document-level count finding needs differing totals AND a drift the row findings do
+  not already cover, with one exception: when an unmatched body row's label was already
+  consumed, the count is reported as well — so index `1` against the body `1`, `1`
+  gives the body row AND the count, while index `1`, `2` against body `1` gives the
+  entry row alone. No public API change; the finding texts are unchanged. Golden Corpus
+  6/6 ok.
 
 ## [0.84.2] - Unreleased
 ### Fixed (issue #1030)

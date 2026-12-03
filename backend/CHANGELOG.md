@@ -78,10 +78,12 @@ generated notes are never used.
   `scene_number` finding naming its row — including a row whose label the index lists
   only through entries that already identify another scene, so a body scene left
   unmatched is reported on its own row even when both totals agree. The
-  document-level count finding needs differing totals AND either no row finding at all
-  or an unmatched body row whose label was already consumed: a drift the rows already
-  name is not repeated as a count. Internal only — no wire or public API change, so
-  `openapi.yaml` is untouched; the finding texts are unchanged.
+  document-level count finding needs differing totals AND a drift the row findings do
+  not already cover, plus one exception: an unmatched body row whose label was already
+  consumed is reported together with the count (index `1` against the body `1`, `1`),
+  while a missing entry alone stays a single row finding (index `1`, `2` against body
+  `1`). Internal only — no wire or public API change, so `openapi.yaml` is untouched;
+  the finding texts are unchanged.
 
 - **AI import: the merged index line splits at every heading prefix again (issue
   #1031).** Two boundary rules of the `SCRIPT REPORT` heading-column splitter were
