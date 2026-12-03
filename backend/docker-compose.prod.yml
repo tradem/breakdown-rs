@@ -394,8 +394,10 @@ services:
       # geometry plus page renders, no external binary in the image; `docling`
       # routes through a self-hosted `docling-serve` sidecar and additionally
       # preserves <table> colspan/rowspan markup. The former `spatial` /
-      # `legacy-pdftotext` values are accepted as aliases of `pdf-inspector` for
-      # one release window. Switching this value invalidates stored chunk
+      # `poppler-spatial` values are accepted as aliases of `pdf-inspector` for
+      # one release window (`legacy-pdftotext` is NOT — a deployment still
+      # setting it must be changed before it boots this version). Switching this
+      # value invalidates stored chunk
       # prefixes (#871) instead of resuming a prefix cut by the previous parser.
       AI_DOCUMENT_PARSER: ${AI_DOCUMENT_PARSER:-pdf-inspector}
       AI_DOCLING_ENDPOINT: ${AI_DOCLING_ENDPOINT:-}

@@ -46,15 +46,26 @@
 //!   versa, which silently changes which lines count as page furniture.
 //! * **Page boxes come from `hayro-syntax`, never from the item extents.** The
 //!   text API does not expose page dimensions, and a page-relative box derived
-//!   from where the text happens to sit moves every band threshold. The same
-//!   `hayro-syntax` page object is also what `render_page` rasterises, so
-//!   extraction normalisation and rendering cannot disagree about the page.
+//!   from where the text happens to sit moves every band threshold. The one
+//!   exception is a page whose text is **predominantly rotated**: the text API
+//!   turns such a page so its dominant runs read left-to-right and reports the
+//!   items in that turned frame, so its box is turned with it (see
+//!   [`turned_page_box`]). Rendering is never normalised against this box —
+//!   `hayro` draws the page a viewer shows, with its own `/Rotate` applied.
+//! * **The engine call is bounded by a timeout, not only by size.** A parse is
+//!   CPU-bound work on a blocking thread; a pathological document would hold an
+//!   import job, its lease and its concurrency permit for as long as it runs.
+//!   The `spawn_blocking` task itself cannot be cancelled — on expiry the caller
+//!   is released with an error while the thread finishes its work in the
+//!   background, which is the documented cost of dropping the subprocess
+//!   `kill()` the old adapter had.
 //! * **Text is assembled, never cleaned.** The adapter joins the runs of one
 //!   line and drops painter's-order duplicates; it does not case-fold, re-space
 //!   or de-hyphenate. `normalize_kerning` and the verbatim `source_quote`
 //!   grounding downstream rely on the text being the document's text.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use breakdown_core::ai::{
     BlockKind, DocumentStructureExtractor, ExtractionOptions, NormalizedBBox, PageTextLayer,
@@ -126,6 +137,26 @@ pub const DESCENT_EM: f32 = 0.2;
 /// while two table rows are a full line height apart (12 pt for a 12 pt line).
 pub const DEFAULT_LINE_MERGE_EM: f32 = 0.6;
 
+/// Default timeout, in seconds, for one engine call (parse or render).
+///
+/// The in-process analogue of the timeout the retired Poppler adapter passed to
+/// `run_bounded`, and the same default as
+/// [`AiImportBounds::request_timeout_secs`](breakdown_core::ai::AiImportBounds):
+/// the corpus' 94-page script parses in ~130 ms in release, so this is three
+/// orders of magnitude of headroom while still bounding a pathological
+/// document. `ConfiguredDocumentExtractor` overrides it with the configured
+/// bound.
+pub const DEFAULT_ENGINE_TIMEOUT_SECS: u64 = 120;
+
+/// Left-edge tolerance, in PDF points, for the painter's-order containment test.
+///
+/// Two runs only count as "the same run painted twice" when their left edges are
+/// this close (the corpus' repeats are exact, the nested `Blo` / `Block 098` /
+/// `ck 098` header starts share one edge) — a run that merely overlaps a
+/// neighbour is kept, because dropping it could lose glyphs the other run does
+/// not carry.
+const CONTAINMENT_TOLERANCE_PT: f32 = 0.1;
+
 /// Upper bound on one rendered page in pixels (`width * height`).
 ///
 /// Enforced **before** the pixmap is allocated: `hayro` sizes its render target
@@ -139,9 +170,9 @@ pub const MAX_RENDER_PIXELS: u64 = 64 * 1024 * 1024;
 /// from `hayro`. PDF bytes travel by reference through the whole call — nothing
 /// is written to disk, and no document is persisted anywhere.
 ///
-/// `Copy` on purpose, like the adapters it replaces: it is three machine words
-/// of configuration held **by value**. Never wrap it in an `Arc` — there is no
-/// shared state to share.
+/// `Copy` on purpose, like the adapters it replaces: it is a handful of machine
+/// words of configuration held **by value**. Never wrap it in an `Arc` — there is
+/// no shared state to share.
 #[derive(Clone, Copy, Debug)]
 pub struct PdfInspectorExtractor {
     /// Ceiling on the text items of one document.
@@ -150,6 +181,11 @@ pub struct PdfInspectorExtractor {
     pub max_pages: u32,
     /// Baseline tolerance for the item → line assembly, in PDF points.
     pub baseline_tolerance_pt: f32,
+    /// Timeout for one engine call: the [`Self::extract`] parse and every
+    /// [`Self::render_page`] render. The blocking thread cannot be cancelled, so
+    /// an expiry releases the caller (job, lease, permit) while the parse runs to
+    /// completion in the background — see the module documentation.
+    pub request_timeout: Duration,
 }
 
 impl Default for PdfInspectorExtractor {
@@ -158,6 +194,7 @@ impl Default for PdfInspectorExtractor {
             max_items: DEFAULT_MAX_ITEMS,
             max_pages: DEFAULT_MAX_PAGES,
             baseline_tolerance_pt: DEFAULT_BASELINE_TOLERANCE_PT,
+            request_timeout: Duration::from_secs(DEFAULT_ENGINE_TIMEOUT_SECS),
         }
     }
 }
@@ -169,6 +206,16 @@ impl PdfInspectorExtractor {
             max_items,
             max_pages,
             baseline_tolerance_pt,
+            request_timeout: Duration::from_secs(DEFAULT_ENGINE_TIMEOUT_SECS),
+        }
+    }
+
+    /// Use `timeout` for one engine call.
+    #[must_use]
+    pub const fn with_request_timeout(self, timeout: Duration) -> Self {
+        Self {
+            request_timeout: timeout,
+            ..self
         }
     }
 }
@@ -191,7 +238,10 @@ impl DocumentStructureExtractor for PdfInspectorExtractor {
         // parsing and rasterising are CPU-bound, and doing them on the async
         // executor would stall every other import job on this runtime.
         let owned: Arc<Vec<u8>> = Arc::new(bytes.to_vec());
-        let pages = run_blocking(owned, move |bytes| assemble_document(bytes, config)).await?;
+        let pages = run_blocking(owned, self.request_timeout, move |bytes| {
+            assemble_document(bytes, config)
+        })
+        .await?;
         Ok(StructuredDocument::new(
             PDF_INSPECTOR_PARSER_FINGERPRINT,
             pages,
@@ -220,7 +270,7 @@ impl DocumentStructureExtractor for PdfInspectorExtractor {
         }
         let max_pages = self.max_pages;
         let owned: Arc<Vec<u8>> = Arc::new(bytes.to_vec());
-        let png_bytes = run_blocking(owned, move |bytes| {
+        let png_bytes = run_blocking(owned, self.request_timeout, move |bytes| {
             render_page_png(bytes, page_number, options, max_pages)
         })
         .await?;
@@ -228,23 +278,52 @@ impl DocumentStructureExtractor for PdfInspectorExtractor {
     }
 }
 
-/// Run one CPU-bound engine call off the async executor.
+/// Run one CPU-bound engine call off the async executor, bounded by `timeout`.
 ///
 /// `spawn_blocking` rather than `block_in_place`: the import workers run on a
 /// multi-thread runtime, but the corpus harness and unit tests drive them from
 /// a **current-thread** runtime, where `block_in_place` panics.
-async fn run_blocking<T, F>(bytes: Arc<Vec<u8>>, work: F) -> Result<T, DomainError>
+///
+/// The deadline is the in-process replacement for the timeout the retired
+/// Poppler adapter passed to `run_bounded`, and it is deliberately on **this**
+/// side of the boundary: without it a pathological document holds the import
+/// job, its lease and its concurrency permit for as long as the parse runs, and a
+/// saturated permit ceiling stalls every other import.
+///
+/// **A timeout releases the caller, not the CPU.** A blocking task cannot be
+/// cancelled; the spawned thread runs the parse to completion after the caller
+/// has been answered, and the result is dropped. That is the one behavioural
+/// regression against the subprocess adapter, which could `kill()` the child —
+/// and it is why the size ceilings ([`DEFAULT_MAX_ITEMS`],
+/// [`DEFAULT_MAX_PAGES`], [`MAX_RENDER_PIXELS`]) stay in place: they bound the
+/// work itself, the deadline bounds only our waiting for it.
+///
+/// The error is a `ValidationError` (permanent) like the old timeout: a parse
+/// that cannot finish in the configured window will not finish on a retry
+/// either, so failing the job is more honest than re-queueing it.
+async fn run_blocking<T, F>(
+    bytes: Arc<Vec<u8>>,
+    timeout: Duration,
+    work: F,
+) -> Result<T, DomainError>
 where
     F: FnOnce(&[u8]) -> Result<T, DomainError> + Send + 'static,
     T: Send + 'static,
 {
-    tokio::task::spawn_blocking(move || work(&bytes))
+    let task = tokio::task::spawn_blocking(move || work(&bytes));
+    let joined = tokio::time::timeout(timeout, task)
         .await
-        .map_err(|error| {
-            DomainError::service_unavailable(format!(
-                "the document engine task did not run to completion: {error}"
+        .map_err(|_elapsed| {
+            DomainError::validation(format!(
+                "the document engine did not finish within {} seconds",
+                timeout.as_secs()
             ))
-        })?
+        })?;
+    joined.map_err(|error| {
+        DomainError::service_unavailable(format!(
+            "the document engine task did not run to completion: {error}"
+        ))
+    })?
 }
 
 /// Assemble the whole document: page boxes, per-page classification and the
@@ -253,13 +332,14 @@ fn assemble_document(
     bytes: &[u8],
     config: PdfInspectorExtractor,
 ) -> Result<Vec<StructuredPage>, DomainError> {
+    let (items, rotations) = pdf_inspector::extract_text_with_positions_and_rotations_mem(bytes)
+        .map_err(|error| {
+            DomainError::validation(format!(
+                "pdf-inspector could not read the document: {error}"
+            ))
+        })?;
     let page_boxes = page_boxes(bytes, config.max_pages)?;
     let image_only = image_only_pages(bytes)?;
-    let items = pdf_inspector::extract_text_with_positions_mem(bytes).map_err(|error| {
-        DomainError::validation(format!(
-            "pdf-inspector could not read the document: {error}"
-        ))
-    })?;
     if items.len() > config.max_items {
         return Err(DomainError::validation(format!(
             "the document produces more than {} text items",
@@ -283,6 +363,10 @@ fn assemble_document(
     let mut pages = Vec::with_capacity(page_boxes.len());
     for (index, (width_pt, height_pt)) in page_boxes.into_iter().enumerate() {
         let page_number = u32::try_from(index).unwrap_or(u32::MAX).saturating_add(1);
+        // The items of a predominantly rotated page live in the TURNED frame, so
+        // its box has to be turned with them or every band threshold moves.
+        let (width_pt, height_pt) =
+            turned_page_box(width_pt, height_pt, rotations.get(&page_number).copied());
         let text_layer = if image_only.contains(&page_number) {
             PageTextLayer::ImageOnly
         } else {
@@ -333,9 +417,11 @@ fn page_furniture_kind(bbox: NormalizedBBox) -> BlockKind {
 /// The (width, height) of every page, in PDF points, from `hayro-syntax`.
 ///
 /// `base_dimensions` is the visible page box (`CropBox ∩ MediaBox`) without the
-/// page's `/Rotate` applied — exactly the box `pdf-inspector` reports its
-/// positioned items against (`PositionFrame::Sheet`), so the two cannot differ
-/// about where a run sits.
+/// page's `/Rotate` applied. For an upright page that is exactly the box
+/// `pdf-inspector` reports its positioned items against (`PositionFrame::Sheet`);
+/// for a page whose text is predominantly rotated the text API turns the page so
+/// its dominant runs read left-to-right, and [`turned_page_box`] applies the same
+/// turn to the box.
 fn page_boxes(bytes: &[u8], max_pages: u32) -> Result<Vec<(f32, f32)>, DomainError> {
     let pdf = hayro::hayro_syntax::Pdf::new(Arc::new(bytes.to_vec())).map_err(|error| {
         DomainError::validation(format!("hayro could not read the document: {error:?}"))
@@ -348,6 +434,34 @@ fn page_boxes(bytes: &[u8], max_pages: u32) -> Result<Vec<(f32, f32)>, DomainErr
         )));
     }
     Ok(pages.iter().map(|page| page.base_dimensions()).collect())
+}
+
+/// The page box the positioned items of `page` are expressed in.
+///
+/// `pdf-inspector`'s [`PositionFrame::Sheet`](pdf_inspector::PositionFrame) is the
+/// visible page box **unrotated for an upright page**, but a page whose text is
+/// predominantly rotated is re-based so its dominant runs read left-to-right:
+/// the items' extents then swap (`(x, y) → (y, -x)`), so a 595×842 page reports
+/// its runs in an 842×595 frame. Normalising those items against the unturned
+/// box would put the running header in the footer band and vice versa.
+///
+/// `rotation` is `None` for a page absent from
+/// [`extract_text_with_positions_and_rotations_mem`](pdf_inspector::extract_text_with_positions_and_rotations_mem)'s
+/// map, which upstream documents as upright.
+///
+/// Rendering is untouched by this: `hayro` draws the page a viewer shows (its own
+/// `/Rotate` applied), and a render is never normalised against this box.
+fn turned_page_box(
+    width_pt: f32,
+    height_pt: f32,
+    rotation: Option<pdf_inspector::PageRotation>,
+) -> (f32, f32) {
+    match rotation {
+        None | Some(pdf_inspector::PageRotation::Upright) => (width_pt, height_pt),
+        Some(pdf_inspector::PageRotation::Ccw | pdf_inspector::PageRotation::Cw) => {
+            (height_pt, width_pt)
+        }
+    }
 }
 
 /// The 1-based page numbers whose source carries no usable text layer.
@@ -569,7 +683,28 @@ struct RawRun {
     y_baseline: f32,
     y_top: f32,
     font_size: f32,
+    /// The run's text started with whitespace the engine carried.
+    leading_space: bool,
+    /// The run's text ended with whitespace the engine carried. The run's
+    /// advance covers that space, so the geometric gap to the next run is zero
+    /// and the text is the only witness of the word boundary.
+    trailing_space: bool,
     text: String,
+}
+
+/// Whether a space belongs between two adjacent runs of one line.
+///
+/// Two witnesses, because neither is sufficient: the **text** the engine
+/// carried (`leading_space`/`trailing_space` — a run's advance includes its
+/// trailing space, so the gap after it is zero) and the **geometry** (a gap wider
+/// than 0.2 em is a word boundary; narrower is a torn word such as `Le`+`yla` or
+/// `geb`+`oren`, which `normalize_kerning` resolves downstream). `cell_end` is
+/// the right edge the text already reaches, which is the run's own edge for a
+/// line-level join.
+fn needs_space(previous: &RawRun, next: &RawRun, cell_end: f32) -> bool {
+    previous.trailing_space
+        || next.leading_space
+        || next.x - cell_end > next.font_size.max(1.0) * 0.2
 }
 
 impl RawLine {
@@ -581,15 +716,15 @@ impl RawLine {
     #[cfg(test)]
     fn text(&self) -> String {
         let mut text = String::new();
-        let mut cursor: Option<f32> = None;
+        let mut previous: Option<&RawRun> = None;
         for run in &self.items {
-            if let Some(previous_end) = cursor
-                && run.x - previous_end > run.font_size.max(1.0) * 0.2
+            if let Some(previous) = previous
+                && needs_space(previous, run, previous.x + previous.width)
             {
                 text.push(' ');
             }
             text.push_str(&run.text);
-            cursor = Some(run.x + run.width);
+            previous = Some(run);
         }
         text
     }
@@ -686,19 +821,29 @@ fn join_line(items: &mut Vec<&pdf_inspector::TextItem>) -> Option<RawLine> {
             })
     });
 
+    // One pass with a running right edge, not a search over every kept run. The
+    // sort above is by `x`, so every kept run starts at or before this one: a run
+    // is covered exactly when some kept run reaches at least as far right, which
+    // the widest edge seen so far answers. Scanning `kept` per run instead is
+    // quadratic — 100 000 runs on one baseline (well below `DEFAULT_MAX_ITEMS`)
+    // would cost ~5·10⁹ comparisons inside one import job.
     let mut kept: Vec<&pdf_inspector::TextItem> = Vec::with_capacity(items.len());
+    let mut widest_end = f32::NEG_INFINITY;
     for item in items.iter().copied() {
         if !item.x.is_finite() || !item.width.is_finite() || item.width < 0.0 {
             continue;
         }
-        let covered = kept.iter().any(|previous| {
-            let start = previous.x - 0.1;
-            let end = previous.x + previous.width + 0.1;
-            item.x >= start && item.x + item.width <= end
-        });
-        if !covered {
-            kept.push(item);
+        let end = item.x + item.width;
+        if end <= widest_end + CONTAINMENT_TOLERANCE_PT {
+            // Covered by an earlier run of this line.
+            continue;
         }
+        widest_end = if widest_end.is_finite() {
+            widest_end.max(end)
+        } else {
+            end
+        };
+        kept.push(item);
     }
 
     let mut runs: Vec<RawRun> = Vec::with_capacity(kept.len());
@@ -707,12 +852,19 @@ fn join_line(items: &mut Vec<&pdf_inspector::TextItem>) -> Option<RawLine> {
         if text.is_empty() {
             continue;
         }
+        // The engine keeps a separating space in the run's TEXT and leaves the
+        // box alone so the gap stays measurable (upstream `PendingSpace`). Trim
+        // the text for assembly, but remember the boundary: a run's advance
+        // includes its trailing space, so the next run starts at a zero gap and
+        // `"Leyla "` + `"Sherbaz"` would otherwise be joined as `LeylaSherbaz`.
         runs.push(RawRun {
             x: item.x,
             width: item.width,
             y_baseline: item.y,
             y_top: item.y + item.height.abs(),
             font_size: item.font_size.abs(),
+            leading_space: item.text.starts_with(char::is_whitespace),
+            trailing_space: item.text.ends_with(char::is_whitespace),
             text: text.to_owned(),
         });
     }
@@ -727,13 +879,14 @@ fn join_line(items: &mut Vec<&pdf_inspector::TextItem>) -> Option<RawLine> {
 /// [`DEFAULT_CELL_GAP_EM`] times the run's font size.
 fn split_cells(line: &RawLine) -> Vec<Cell> {
     let mut cells: Vec<Cell> = Vec::new();
+    let mut previous: Option<&RawRun> = None;
     for run in &line.items {
         let limit = run.font_size.max(1.0) * DEFAULT_CELL_GAP_EM;
         let continues = cells.last().is_some_and(|cell| run.x - cell.x1 <= limit);
         if continues && let Some(cell) = cells.last_mut() {
-            // Same cell: one word boundary, never a torn word (the 0.2 em rule
-            // of [`RawLine::text`]).
-            if run.x - cell.x1 > run.font_size.max(1.0) * 0.2 {
+            // Same cell: one word boundary, never a torn word — the same rule
+            // [`RawLine::text`] states, from the same helper.
+            if previous.is_some_and(|previous| needs_space(previous, run, cell.x1)) {
                 cell.text.push(' ');
             }
             cell.text.push_str(&run.text);
@@ -741,6 +894,7 @@ fn split_cells(line: &RawLine) -> Vec<Cell> {
             cell.y_baseline = cell.y_baseline.min(run.y_baseline);
             cell.y_top = cell.y_top.max(run.y_top);
             cell.height = cell.height.max(run.font_size.abs());
+            previous = Some(run);
             continue;
         }
         cells.push(Cell {
@@ -751,6 +905,7 @@ fn split_cells(line: &RawLine) -> Vec<Cell> {
             height: run.font_size.abs(),
             text: run.text.clone(),
         });
+        previous = Some(run);
     }
     cells
 }

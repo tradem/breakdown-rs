@@ -70,8 +70,8 @@ pub struct DoclingHttpAdapter {
     max_output_bytes: usize,
     timeout: Duration,
     /// Docling cannot render page images locally, so [`Self::render_page`]
-    /// delegates to the same on-demand Poppler renderer the spatial adapter
-    /// uses. Rendering is a local, zero-egress operation either way.
+    /// delegates to the same on-demand `hayro` renderer the in-process adapter
+    /// uses (issue #1024). Rendering is a local, zero-egress operation either way.
     renderer: PdfInspectorExtractor,
 }
 
@@ -90,7 +90,10 @@ impl DoclingHttpAdapter {
             base_url,
             max_output_bytes,
             timeout,
-            renderer: PdfInspectorExtractor::default(),
+            // Same deadline as the sidecar request: the renderer is the same
+            // in-process engine, and one timeout for the adapter is one thing to
+            // reason about (issue #1024 review).
+            renderer: PdfInspectorExtractor::default().with_request_timeout(timeout),
         }
     }
 

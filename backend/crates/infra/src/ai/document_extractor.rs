@@ -146,9 +146,13 @@ impl ConfiguredDocumentExtractor {
         let max_output_bytes = usize::try_from(bounds.max_document_bytes).unwrap_or(usize::MAX);
         let timeout = Duration::from_secs(bounds.request_timeout_secs);
         match parser {
-            DocumentParser::PdfInspector => {
-                Ok(Self::PdfInspector(PdfInspectorExtractor::default()))
-            }
+            DocumentParser::PdfInspector => Ok(Self::PdfInspector(
+                // The in-process engine has no `kill()`; the timeout bounds how
+                // long the job waits for a parse, not the parse itself. Wiring
+                // the SAME bound the docling client gets keeps "one request
+                // timeout" true across both adapters.
+                PdfInspectorExtractor::default().with_request_timeout(timeout),
+            )),
             DocumentParser::Docling => {
                 let endpoint = docling_endpoint.ok_or_else(|| {
                     DomainError::validation(format!(

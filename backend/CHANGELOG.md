@@ -152,6 +152,20 @@ generated notes are never used.
   import restarts at chunk `0` instead of splicing two engines' chunks.
   **Rollback is a crate-version pin**, not a second engine: the flat-text path and
   the Poppler CLIs no longer exist.
+  Four behaviours the subprocess adapter had for free and the in-process engine has
+  to state: (a) **the engine call is bounded by the configured
+  `request_timeout_secs`** — a blocking task cannot be `kill()`ed, so the deadline
+  releases the job, its lease and its permit while the parse finishes in the
+  background, and the size ceilings stay in place to bound the work itself;
+  (b) **a predominantly rotated page's box is turned with its items**
+  (`extract_text_with_positions_and_rotations_mem`), because `PositionFrame::Sheet`
+  reports such a page in a swapped frame and the band thresholds would otherwise
+  move; (c) **painter's-order deduplication is one linear pass** over a running
+  widest edge instead of a containment search per kept run (a 100 000-run baseline
+  would have cost ~5·10⁹ comparisons inside one job); (d) **an engine-carried space
+  at a run boundary survives the join** — `pdf-inspector` keeps `"for "`'s space in
+  the run's text and its advance covers it, so trimming the text alone produced
+  `LeylaSherbaz`.
   Crate versions: `core` 0.84.4 → 0.85.0 (MINOR: `PageTextLayer` on `StructuredPage`
   and the `PageZone::ImageOnly` verdict), `infra` 0.96.0 → 0.97.0 (MINOR: adapter
   swap), `api` 0.76.1 → 0.76.2 (PATCH: dependency pins only). `openapi.yaml` is

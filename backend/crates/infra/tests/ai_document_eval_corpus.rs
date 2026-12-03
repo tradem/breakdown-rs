@@ -713,6 +713,16 @@ async fn evaluate(
                 page.text_layer.as_str()
             ));
         }
+        // The other half of the same contract: an adapter that never declares a
+        // page's text layer would pass the check above silently. Every page this
+        // engine returns has a verdict.
+        if page.text_layer == breakdown_core::ai::PageTextLayer::Unknown {
+            return Err(format!(
+                "page {} has no declared text layer ({} blocks)",
+                page.page_number,
+                page.blocks.len()
+            ));
+        }
         if !page.has_geometry() {
             return Err(format!("page {} has no page box", page.page_number));
         }

@@ -275,7 +275,11 @@ into column cells before merging continuations (see the adapter list below).
   (`PageTextLayer::ImageOnly`, `PageZone::ImageOnly`). Such a page is never
   `ScriptBody` — it must not claim prose, and it must not make
   `fell_back_to_script_body()` look satisfied. A document whose body is a picture
-  therefore reaches the VLM fallback above, which is the only way to read it.
+  therefore reaches the VLM **zoning** fallback above. That is deliberately not
+  OCR: the pass answers zone names and block anchors for pages that have text, so
+  it cannot recover scene text from a page that has none, and a fully scanned
+  script still has nothing for the slicer to cut. What the verdict buys is an
+  honest state — "no text layer", instead of "prose we failed to read".
 - **The IR carries no page images.** `render_page(bytes, page_number, RenderOptions)`
   renders one page on demand (bounded by `RenderOptions::max_bytes` and the adapter
   timeout) so a page-streaming caller keeps one page's PNG, not a document's worth
@@ -293,7 +297,11 @@ into column cells before merging continuations (see the adapter list below).
   would panic). The bounds are the in-process analogues of the old subprocess
   limits: `DEFAULT_MAX_ITEMS` text items per document, `DEFAULT_MAX_PAGES` pages,
   `MAX_RENDER_PIXELS` per rendered page (enforced **before** the pixmap is
-  allocated), and `RenderOptions::max_bytes` on the encoded PNG.
+  allocated), `RenderOptions::max_bytes` on the encoded PNG, and the configured
+  `AI_IMPORT_REQUEST_TIMEOUT_SECS` on one engine call. The deadline is the honest
+  part: a blocking task cannot be cancelled, so an expiry releases the job, its
+  lease and its permit while the parse finishes in the background. Size ceilings
+  bound the work, the deadline bounds our waiting for it.
 - **Verification:** always-on synthetic fixtures in
   `crates/core/src/ai/document_tests.rs` and
   `crates/infra/src/ai/pdf_inspector_tests.rs`; the out-of-tree corpus harness runs

@@ -173,6 +173,32 @@ fn nested_painter_order_runs_are_dropped() {
 }
 
 #[test]
+fn an_engine_carried_space_survives_a_zero_gap() {
+    // `pdf-inspector` keeps a separating space in the run's TEXT and leaves the
+    // box alone, so the run's advance covers it and the next run starts at a
+    // zero gap. Trimming the text must not trim the word boundary with it.
+    let items = vec![
+        run("Leyla ", 60.0, 700.0, 36.0, 12.0),
+        run("Sherbaz", 96.0, 700.0, 51.0, 12.0),
+    ];
+    assert_eq!(lines(&items), vec!["Leyla Sherbaz".to_owned()]);
+    assert_eq!(
+        blocks(&items)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>(),
+        vec!["Leyla Sherbaz".to_owned()]
+    );
+
+    // …and the mirror shape, a space the engine put in front of the next run.
+    let items = vec![
+        run("Leyla", 60.0, 700.0, 36.0, 12.0),
+        run(" Sherbaz", 96.0, 700.0, 51.0, 12.0),
+    ];
+    assert_eq!(lines(&items), vec!["Leyla Sherbaz".to_owned()]);
+}
+
+#[test]
 fn a_narrow_gap_does_not_become_a_space() {
     // Two runs the engine split inside one word must not be torn apart.
     let items = vec![
@@ -207,6 +233,95 @@ fn blank_runs_are_dropped() {
     assert_eq!(lines(&items), vec!["Ep.: 292/1".to_owned()]);
     assert!(lines(&[]).is_empty());
     assert!(blocks(&[]).is_empty());
+}
+
+#[test]
+fn a_turned_page_box_follows_the_engine_frame() {
+    // `PositionFrame::Sheet` reports an upright page in page coordinates …
+    assert_eq!(turned_page_box(PAGE_W, PAGE_H, None), (PAGE_W, PAGE_H));
+    assert_eq!(
+        turned_page_box(PAGE_W, PAGE_H, Some(pdf_inspector::PageRotation::Upright)),
+        (PAGE_W, PAGE_H)
+    );
+    // … and turns a predominantly rotated one so its text reads left-to-right,
+    // which swaps the extents. Both turns swap; the direction only changes the
+    // sign of the coordinates, and the box normalisation is extent-based.
+    assert_eq!(
+        turned_page_box(PAGE_W, PAGE_H, Some(pdf_inspector::PageRotation::Ccw)),
+        (PAGE_H, PAGE_W)
+    );
+    assert_eq!(
+        turned_page_box(PAGE_W, PAGE_H, Some(pdf_inspector::PageRotation::Cw)),
+        (PAGE_H, PAGE_W)
+    );
+}
+
+#[test]
+fn many_disjoint_runs_on_one_baseline_are_kept_in_one_pass() {
+    // The painter's-order pass must stay linear: 20 000 runs on ONE baseline is
+    // far below `DEFAULT_MAX_ITEMS`, and a containment search over every kept run
+    // would make it ~2·10⁸ comparisons. Each run here is disjoint, so every one
+    // survives and each repeat is dropped.
+    let mut items: Vec<pdf_inspector::TextItem> = (0..20_000_u16)
+        .map(|index| {
+            let x = f32::from(index) * 20.0;
+            run(&format!("w{index}"), x, 700.0, 10.0, 8.0)
+        })
+        .collect();
+    items.extend((0..20_000_u16).step_by(1_000).map(|index| {
+        let x = f32::from(index) * 20.0;
+        run(&format!("w{index}"), x, 700.0, 10.0, 8.0)
+    }));
+    let kept = lines(&items);
+    assert_eq!(kept.len(), 1);
+    let line = &kept[0];
+    assert_eq!(line.split(' ').count(), 20_000);
+    assert!(line.starts_with("w0 w1 w2"));
+}
+
+#[test]
+fn an_expired_engine_deadline_answers_without_the_task() {
+    // The work blocks until this test releases it, so the deadline is the only
+    // thing that can answer — no wall-clock budget is asserted, and the release
+    // proves the point: the caller was freed while the parse was still running
+    // (the documented cost; the thread cannot be cancelled).
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let error = runtime.block_on(async {
+        let result = run_blocking(
+            Arc::new(vec![0_u8; 4]),
+            Duration::from_millis(20),
+            move |bytes| {
+                // Returns only once the caller has already timed out.
+                let _released = blocked.recv();
+                Ok(bytes.len())
+            },
+        )
+        .await;
+        drop(release);
+        result.unwrap_err()
+    });
+    assert!(
+        format!("{error:?}").contains("did not finish within"),
+        "unexpected error: {error:?}"
+    );
+}
+
+#[test]
+fn the_default_deadline_is_the_import_bound_default() {
+    // One timeout, not two: the adapter default and the configured bound must not
+    // drift apart (the docling HTTP client gets `request_timeout_secs` as well).
+    assert_eq!(
+        DEFAULT_ENGINE_TIMEOUT_SECS,
+        breakdown_core::ai::AiImportBounds::default().request_timeout_secs
+    );
+    assert_eq!(
+        PdfInspectorExtractor::default().request_timeout,
+        Duration::from_secs(DEFAULT_ENGINE_TIMEOUT_SECS)
+    );
 }
 
 #[test]

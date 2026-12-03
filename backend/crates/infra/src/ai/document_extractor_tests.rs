@@ -77,6 +77,15 @@ fn the_pure_rust_extractor_needs_no_environment_at_all() {
         .expect("the pure-Rust engine always builds");
     assert_eq!(extractor.parser(), DocumentParser::PdfInspector);
     assert_eq!(extractor.parser_fingerprint(), "pdf-inspector-v1");
+    // The one bound it DOES inherit: a parse is CPU-bound work on a blocking
+    // thread, so the job must not wait for it forever (issue #1024 review). Both
+    // adapters therefore get the configured request timeout.
+    match extractor {
+        ConfiguredDocumentExtractor::PdfInspector(engine) => {
+            assert_eq!(engine.request_timeout, std::time::Duration::from_secs(7));
+        }
+        ConfiguredDocumentExtractor::Docling(_) => panic!("wrong parser selected"),
+    }
 }
 
 #[test]
