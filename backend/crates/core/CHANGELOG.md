@@ -18,6 +18,27 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.84.4] - Unreleased
+### Fixed (issue #1033)
+
+- **A label match no longer silences a contradictory heading.** A body that numbers every
+  heading never reaches the ordered alignment (`align_chunks_to_index` returns early when
+  each chunk states a label), so the reconciliation in `scene_index_uncertainties` compared
+  LABELS only. The index row `1 INT. OP` and the body heading `1 INT. LABOR` agreed on `1`,
+  the counts agreed, and no finding occurred — the preview carried a scene with a place the
+  document never connects to that number. A label-matched pair now also compares the
+  layout-free heading key (`scene_heading_key`): when both sides state one and they differ,
+  the pair produces a blocking `scene_number` finding naming both headings. The comparison
+  runs on a folded form of the key (`heading_keys_agree` → `folded_heading_key`, which the
+  tie-break inside `assign_one_to_one` shares) because the typography BETWEEN two words is
+  layout as well: the index joins set fragments with `+` where the body prints `/`, and a
+  wrapped slug carries whitespace where the other side carries a separator, so all three
+  fold into one separator with the padding around it dropped. The words themselves stay
+  verbatim, so `… / OP` and `… / LABOR` still differ, and a side that states no key (a bare
+  `1` row) agrees with nothing and reports nothing. The path for rows WITHOUT numbers (the
+  ordered alignment) is untouched. No public API change; no existing finding text changed.
+  Golden Corpus 6/6 ok.
+
 ## [0.84.3] - Unreleased
 ### Fixed (issue #1032)
 

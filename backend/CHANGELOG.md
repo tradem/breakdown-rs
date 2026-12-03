@@ -66,6 +66,24 @@ generated notes are never used.
 
 ### Fixed
 
+- **AI import: a label match no longer silences a contradictory heading (issue #1033).** A
+  body that numbers every heading never reaches the ordered alignment, so the scene-index
+  reconciliation compared LABELS only. The index row `1 INT. OP` and the body heading
+  `1 INT. LABOR` agreed on `1`, the counts agreed, and no finding occurred — the preview
+  then carried a scene with a place the document never connects to that number. A
+  label-matched pair now also compares the layout-free heading key: when both sides state
+  one and they differ, the reviewer gets a blocking `scene_number` finding naming both
+  headings. The comparison form folds the SEPARATOR typography — the index joins set
+  fragments with `+` where the body prints `/`, and a wrapped slug carries whitespace
+  where the other side carries a separator, so all three fold into one separator with the
+  padding around it dropped; the words themselves stay verbatim, so `… / OP` and
+  `… / LABOR` still differ. A side that states no key (a bare `1` row) reports nothing.
+  The path for rows WITHOUT numbers (the ordered alignment) is untouched. Internal only —
+  no wire or public API change, so `openapi.yaml` is untouched. Three synthetic
+  `SCRIPT REPORT` fixtures printed `I/T - ORT n` in the index while their body printed
+  `I/T - DREHORT n`; the fixture text now matches the body it describes, so every asserted
+  result of those tests is unchanged. Golden Corpus 6/6 ok.
+
 - **AI import: the scene index and the script body are reconciled one-to-one (issue
   #1032).** The reconciliation compared MEMBERSHIP: an index row answered "this label
   exists" for every body chunk that printed it, so one row could identify two chunks
@@ -113,6 +131,11 @@ generated notes are never used.
   The Golden Corpus harness now asserts the identity, not only the count.
 
 ### Changed
+
+- **Crate versions (issue #1033):** `core` 0.84.3 → 0.84.4 (PATCH: bug fix in the
+  index reconciliation, no public API change). `infra` and `api` need no bump and no
+  re-pin — their `^0.84.0` requirement already accepts `0.84.4`, and no wire contract
+  changed.
 
 - **Crate versions (issue #1032):** `core` 0.84.2 → 0.84.3 (PATCH: bug fix in the
   index reconciliation, no public API change). `infra` and `api` need no bump and no
