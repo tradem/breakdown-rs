@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: kimi-k3 (neuralwatt)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! HTTP-layer tests for the RFC 9457 problem-detail error surface (ADR-031).
 //!
@@ -35,7 +36,10 @@ use axum::response::IntoResponse as _;
 use axum::routing;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header as JwtHeader, encode};
 use rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey};
-use rsa::{RsaPrivateKey, rand_core::OsRng};
+// `rsa` 0.10: `RsaPrivateKey` is a deprecated alias for `PrivateKey`, and the
+// rand_core 0.10 root no longer carries `OsRng`, so keygen goes through
+// `Generate::try_generate` (OS RNG built in) instead of an explicit RNG.
+use rsa::{Generate, PrivateKey};
 use tower::ServiceExt;
 use tower_http::catch_panic::CatchPanicLayer;
 
@@ -57,7 +61,7 @@ const KID: &str = "signing";
 
 /// A signed RS256 token for `DEV_SUB` matching the `OidcConfig` used by the
 /// test router (the same `iss`/`aud` the production middleware validates).
-fn signed_token(private_key: &RsaPrivateKey) -> String {
+fn signed_token(private_key: &PrivateKey) -> String {
     let der = private_key.to_pkcs1_der().expect("rsa private der");
     encode(
         &JwtHeader {
@@ -79,7 +83,7 @@ fn signed_token(private_key: &RsaPrivateKey) -> String {
 /// Production-mode auth state: real OIDC config + a static JWKS with one RSA
 /// key, so requests can be authenticated with signed tokens. No token (or a
 /// garbage token) must be rejected with `401`.
-fn prod_auth(private_key: &RsaPrivateKey) -> Arc<AuthState> {
+fn prod_auth(private_key: &PrivateKey) -> Arc<AuthState> {
     let mut keys = HashMap::new();
     let der = private_key
         .to_public_key()
@@ -138,7 +142,7 @@ fn test_router(auth: Arc<AuthState>, authz: Arc<AuthorizationState>) -> Router<(
 }
 
 /// Router whose authz policy grants the dev user membership in `block`.
-async fn router_with_membership(key: &RsaPrivateKey, block: BlockId) -> Router<()> {
+async fn router_with_membership(key: &PrivateKey, block: BlockId) -> Router<()> {
     let repo = Arc::new(FakeMembershipRepo::default());
     repo.members
         .lock()
@@ -227,8 +231,8 @@ fn authed_request(
 }
 
 /// A fresh RSA keypair (RS256) for the auth middleware tests.
-fn test_key() -> RsaPrivateKey {
-    RsaPrivateKey::new(&mut OsRng, 2048).expect("rsa keygen")
+fn test_key() -> PrivateKey {
+    PrivateKey::try_generate().expect("rsa keygen")
 }
 
 // ---------------------------------------------------------------------------
@@ -504,7 +508,7 @@ async fn unhandled_panic_is_500_http_internal_error() {
 // `Accept-Language` headers renders a localized `detail`.
 // ---------------------------------------------------------------------------
 
-async fn detail_for_language(key: &RsaPrivateKey, accept_language: Option<&str>) -> String {
+async fn detail_for_language(key: &PrivateKey, accept_language: Option<&str>) -> String {
     let token = signed_token(key);
     let repo = Arc::new(FakeMembershipRepo::default());
     let block = BlockId::new();

@@ -11,14 +11,14 @@ use api::auth::JwksProvider;
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: mimo-v2.5 (opencode-go)
 // Co-authored-by: gpt-5.6-luna (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 use api::auth::jwks::{CachingJwksProvider, StaticJwksProvider, normalize_b64};
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
-// `rsa` 0.9 is still built against rand_core 0.6 and its `RsaPrivateKey::new`
-// generic bound is rand_core 0.6's `CryptoRngCore`. rand_core 0.10 removed
-// `OsRng` from the crate root and its traits are a different version, so we
-// must use rsa's own rand_core re-export to get a matching `OsRng`.
-use rsa::{RsaPrivateKey, pkcs1::EncodeRsaPrivateKey, rand_core::OsRng, traits::PublicKeyParts};
+// `rsa` 0.10 builds against rand_core 0.10, which dropped `OsRng` from the crate
+// root entirely. The crate's own OS-RNG entry point is the `Generate` trait
+// (`try_generate`), so the tests no longer thread an RNG through keygen.
+use rsa::{Generate, PrivateKey, pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts};
 use std::collections::HashMap;
 use std::sync::{
     Arc,
@@ -173,15 +173,18 @@ async fn caching_provider_refreshes_at_and_after_ttl_boundary() {
     server.abort();
 }
 
-fn test_jwks() -> (serde_json::Value, RsaPrivateKey) {
-    let private_key = RsaPrivateKey::new(&mut OsRng, 2048).unwrap();
+fn test_jwks() -> (serde_json::Value, PrivateKey) {
+    let private_key = PrivateKey::try_generate().unwrap();
+    // `rsa` 0.10's `PublicKeyParts` exposes the trimmed big-endian
+    // serialization directly (`n_bytes`/`e_bytes`); the old
+    // `n().to_bytes_be()` path is gone with crypto-bigint 0.7.
     let n = base64::Engine::encode(
         &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-        private_key.n().to_bytes_be(),
+        private_key.n_bytes(),
     );
     let e = base64::Engine::encode(
         &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-        private_key.e().to_bytes_be(),
+        private_key.e_bytes(),
     );
 
     (

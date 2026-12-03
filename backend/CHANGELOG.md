@@ -56,13 +56,26 @@ generated notes are never used.
   `crypto-bigint 0.7.11`, so `backend/deny.toml` no longer needs a
   `RUSTSEC-2026-0620` entry at all and the `RUSTSEC-2026-0387` (`crypto-bigint`)
   ignore is **deleted** — cargo-deny reported it as `advisory-not-detected`. The
-  retained `RUSTSEC-2023-0071` (`rsa 0.9`) entry now states what it is: a
-  **dev-dependency** of `api` used by the auth tests to generate a throw-away key
-  pair (`jsonwebtoken` 12 moved its own RSA path to `rsa 0.10`, which is not
-  affected). No wire or public-API change; the one API break that reaches us is
-  `DecodingKey::from_secret` rejecting an EMPTY HMAC key, which touches the two
-  auth test helpers only. `cargo deny check` → advisories/bans/licenses/sources
-  all ok. Crate version: `api` 0.76.1.
+  `RUSTSEC-2023-0071` (`rsa 0.9`) entry was kept at that point and stated what it
+  was: a **dev-dependency** of `api` used by the auth tests to generate a
+  throw-away key pair (`jsonwebtoken` 12 moved its own RSA path to `rsa 0.10`,
+  which is not affected). No wire or public-API change; the one API break that
+  reaches us is `DecodingKey::from_secret` rejecting an EMPTY HMAC key, which
+  touches the two auth test helpers only. `cargo deny check` →
+  advisories/bans/licenses/sources all ok. Crate version: `api` 0.76.1.
+
+- **`rsa` 0.9 → 0.10 in the `api` auth tests, and `RUSTSEC-2023-0071` is gone with
+  it.** The dependency bump (`3406b8c1`) broke the two auth test helpers: rand_core
+  0.10 dropped `OsRng` from the crate root, `crypto-bigint` 0.7 replaced
+  `n().to_bytes_be()` with the trimmed `PublicKeyParts::n_bytes()`/`e_bytes()`, and
+  `RsaPrivateKey` is a deprecated alias of `PrivateKey`. Key generation now uses the
+  crate's own OS-RNG entry point (`Generate::try_generate`), so no RNG is threaded
+  through the helpers any more; the JWT signing/key-derivation assertions are
+  unchanged. With no `rsa 0.9` left in the graph, the retained
+  `RUSTSEC-2023-0071` ignore in `backend/deny.toml` matched nothing and was
+  **deleted** (`advisory-not-detected`). Tests only — no production path, no wire or
+  public-API change, so `openapi.yaml` is untouched and the crate versions stay as
+  they are (`api` 0.76.1).
 
 ### Fixed
 

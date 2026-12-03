@@ -2,6 +2,7 @@
 # Copyright (C) 2024-2026 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4-flash (opencode-go)
 # Co-authored-by: ox-alpha-free (opencode-go)
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
 #
 # cargo-deny configuration (ADR-017)
 # See https://embarkstudios.github.io/cargo-deny/
@@ -72,14 +73,10 @@ allow-git = []
 unmaintained = "all"
 # yanked = "deny" ensures fail-closed: any new yanked dependency fails CI.
 yanked = "deny"
-# RUSTSEC-2023-0071 ("Marvin Attack", crate `rsa`): since the `jsonwebtoken 12`
-# upgrade this is a DEV-dependency only — `crates/api`'s own `rsa = "0.9"` pin,
-# used by the auth tests to GENERATE a throw-away RSA key pair for signing test
-# tokens. It never reaches a production binary and performs no server-side
-# private-key operation (`jsonwebtoken` 12 moved its own RSA path to `rsa 0.10`,
-# which is not affected). Both versions coexist; `multiple-versions` is a
-# warning, not a gate. The crate has no patched 0.9 release. Revisit when the
-# test helpers move to `rsa 0.10` (different `BoxedUint` / `to_bytes_be` API).
+# The former RUSTSEC-2023-0071 ("Marvin Attack", crate `rsa 0.9`) ignore was
+# removed once the `api` auth tests moved their key generation to `rsa 0.10`
+# (the version `jsonwebtoken` 12 already uses): no 0.9 release is in the graph
+# any more, so the entry only matched `advisory-not-detected`.
 #
 # The former RUSTSEC-2026-0387 (`crypto-bigint` 0.5.5 timing variability) ignore
 # was removed with the `jsonwebtoken 12` upgrade: it moved the whole chain to
@@ -162,7 +159,6 @@ yanked = "deny"
 # dependency to `zip 9.1.3` — they no longer matched anything and only
 # emitted `advisory-not-detected` warnings.
 ignore = [
-    "RUSTSEC-2023-0071", # rsa 0.9 — dev-dependency of `api` (test key generation) only
     "RUSTSEC-2026-0194",
     "RUSTSEC-2026-0195",
     "RUSTSEC-2024-0436", # paste (issue #95)
