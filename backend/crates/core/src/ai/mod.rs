@@ -60,12 +60,12 @@ pub use document::{
     AI_IMPORT_MAX_RENDERED_TOTAL_BYTES_ENV, BlockAnchor, BlockKind, CAST_SECTION_MAPPING,
     CastDirectory, CastDirectoryEntry, DEFAULT_MAX_RENDER_BYTES, DEFAULT_MAX_RENDERED_TOTAL_BYTES,
     DEFAULT_TARGET_DPI, DocumentBlock, DocumentZones, ExtractionOptions, LineRole,
-    MAX_RENDERED_TOTAL_BYTES_LIMIT, NormalizedBBox, PageZone, PageZoneRecord, PlanPage, PlanSource,
-    RenderOptions, RenderedPage, StructuralPlan, StructuredDocument, StructuredPage,
-    ZoneLabelAnswer, ZoneLabelError, ZoneLabelPage, ZonedLine, classify_document_zones,
-    is_continuation_marker, is_scene_index_banner, max_rendered_total_bytes_from_env,
-    normalize_kerning, parse_block_anchor, parse_cast_directory, parse_cast_directory_from_text,
-    parse_max_rendered_total_bytes, parse_zone_label, zoned_lines,
+    MAX_RENDERED_TOTAL_BYTES_LIMIT, NormalizedBBox, PageTextLayer, PageZone, PageZoneRecord,
+    PlanPage, PlanSource, RenderOptions, RenderedPage, StructuralPlan, StructuredDocument,
+    StructuredPage, ZoneLabelAnswer, ZoneLabelError, ZoneLabelPage, ZonedLine,
+    classify_document_zones, is_continuation_marker, is_scene_index_banner,
+    max_rendered_total_bytes_from_env, normalize_kerning, parse_block_anchor, parse_cast_directory,
+    parse_cast_directory_from_text, parse_max_rendered_total_bytes, parse_zone_label, zoned_lines,
 };
 pub use error::AiConfigError;
 pub use events::AiConfigEvent;

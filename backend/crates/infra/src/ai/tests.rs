@@ -37,12 +37,14 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use super::mapping::CachedMappings;
+use super::pdf_inspector::PdfInspectorExtractor;
 use super::{
     AiImportFeature, AiPreviewStore, ApplyScriptRequest, ApplyWorker, MemoryAiPreviewStore,
     ScheduleApplyRequest, ScheduleApplyWorker, ScheduleImportWorker, ScriptImportWorker,
     classify_http_status, merge_loaded_schedule, validate_chunk_count,
 };
 use crate::photo::sagas::retry_transient_value_with_delay;
+use breakdown_core::ai::DocumentStructureExtractor as _;
 
 #[test]
 fn transient_provider_statuses_are_service_unavailable() {
@@ -1042,10 +1044,7 @@ fn script_worker(
         queue,
         client: Arc::new(FakeLlmClient),
         previews: previews as Arc<dyn AiPreviewStore>,
-        extractor: super::LegacyPdfToTextAdapter::new(
-            1024 * 1024,
-            std::time::Duration::from_secs(30),
-        ),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "deepseek-v4-flash".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -1163,10 +1162,7 @@ fn schedule_worker(
         queue,
         client,
         previews: previews as Arc<dyn AiPreviewStore>,
-        extractor: super::LegacyPdfToTextAdapter::new(
-            1024 * 1024,
-            std::time::Duration::from_secs(30),
-        ),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "deepseek-v4-flash".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -1272,31 +1268,35 @@ async fn schedule_worker_routes_plain_text_through_the_llm() {
     );
 }
 
-/// Issue #221: a PDF job is extracted to text first (same bounded
-/// `pdftotext` adapter as the script worker) and then routed through the LLM.
+/// Issue #221 / #1024: a PDF schedule is extracted by the document engine and
+/// then routed through the LLM.
+///
+/// Since issue #1024 a PDF schedule always streams PAGE IMAGES (every PDF
+/// adapter renders, so `streams_page_images` is purely about the source format).
+/// The fixture therefore has NO page transport, and the contract it proves is the
+/// loud one: the job fails instead of silently degrading to one flat text call
+/// the pre-#960 pipeline used. The successful page-by-page path is covered by the
+/// vision tests below (they assert one page call per page).
 #[tokio::test]
-async fn schedule_worker_routes_pdf_through_the_llm() {
+async fn a_pdf_schedule_without_a_page_transport_fails_loudly() {
     let queue = Arc::new(FakeQueue::default());
     let previews = Arc::new(MemoryAiPreviewStore::default());
     let client = Arc::new(RecordingScheduleClient::default());
     let worker = schedule_worker(Arc::clone(&queue), Arc::clone(&previews), client.clone());
     let job = schedule_job(SourceFormat::Pdf);
 
-    let handle = worker
+    let error = worker
         .process(&job, "test-worker", &tiny_script_pdf())
         .await
-        .expect("a PDF schedule must be extracted and routed through the LLM");
-
-    let seen = client.seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), 1, "the LLM must be called exactly once");
+        .expect_err("a PDF schedule needs a page transport");
     assert!(
-        !seen[0].trim().is_empty(),
-        "the extracted PDF text must reach the LLM, got: {:?}",
-        seen[0]
+        error.to_string().contains("vision"),
+        "the failure must name the missing page transport, got: {error}"
     );
-    let payload = previews.get(&handle).await.unwrap().unwrap();
-    let preview: ShootingSchedule = serde_json::from_slice(&payload).unwrap();
-    assert_eq!(preview.rows.len(), 1);
+    assert!(
+        client.seen.lock().unwrap().is_empty(),
+        "no flat-text request may be sent for a PDF any more"
+    );
 }
 
 #[tokio::test]
@@ -1363,10 +1363,7 @@ fn script_worker_with_client<C: LlmClient + 'static>(
         queue,
         client: Arc::new(client),
         previews: previews as Arc<dyn AiPreviewStore>,
-        extractor: super::LegacyPdfToTextAdapter::new(
-            1024 * 1024,
-            std::time::Duration::from_secs(30),
-        ),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "deepseek-v4-flash".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -1579,10 +1576,7 @@ async fn script_worker_surfaces_document_global_category_conflicts() {
         queue: Arc::clone(&queue),
         client: Arc::new(FakeLlmClientWithConflictingCategories),
         previews: previews.clone() as Arc<dyn AiPreviewStore>,
-        extractor: super::LegacyPdfToTextAdapter::new(
-            1024 * 1024,
-            std::time::Duration::from_secs(30),
-        ),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "deepseek-v4-flash".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -1631,10 +1625,7 @@ async fn script_worker_backfills_scene_number_from_chunk_heading() {
         queue: Arc::clone(&queue),
         client: Arc::new(FakeLlmClientWithoutSceneNumber),
         previews: previews.clone() as Arc<dyn AiPreviewStore>,
-        extractor: super::LegacyPdfToTextAdapter::new(
-            1024 * 1024,
-            std::time::Duration::from_secs(30),
-        ),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "deepseek-v4-flash".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -1683,10 +1674,7 @@ async fn script_worker_preserves_model_title_when_scan_has_none() {
         queue: Arc::clone(&queue),
         client: Arc::new(FakeLlmClientWithEpisodeTitle),
         previews: previews.clone() as Arc<dyn AiPreviewStore>,
-        extractor: super::LegacyPdfToTextAdapter::new(
-            1024 * 1024,
-            std::time::Duration::from_secs(30),
-        ),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "deepseek-v4-flash".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -3160,49 +3148,34 @@ fn tiny_script_pdf() -> Vec<u8> {
     pdf
 }
 
-/// Prove the extractor is safe under concurrent use: each call spawns its own
-/// pdftotext subprocess and drains stdin/stdout concurrently, so parallel
-/// extractions must all complete without deadlock or shared-state corruption.
+/// The engine runs in-process on a blocking pool: eight parallel extractions
+/// of the same document must all complete without deadlock, and the pool must
+/// not serialise them behind one shared parser state (there is none — the
+/// adapter is `Copy` and every call owns its bytes).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pdf_extractor_handles_concurrent_use_without_deadlock() {
-    let extractor = Arc::new(super::LegacyPdfToTextAdapter::new(
-        1024 * 1024,
-        std::time::Duration::from_secs(30),
-    ));
+    let extractor = PdfInspectorExtractor::default();
     let pdf = tiny_script_pdf();
     let mut handles = Vec::new();
     for _ in 0..8 {
-        let extractor = Arc::clone(&extractor);
         let pdf = pdf.clone();
         handles.push(tokio::spawn(async move {
-            extractor.extract_layout_text(&pdf).await
+            extractor
+                .extract(&pdf, breakdown_core::ai::ExtractionOptions::default())
+                .await
         }));
     }
     for handle in handles {
-        let text = handle
+        let document = handle
             .await
             .expect("extraction task panicked")
             .expect("extraction failed");
+        assert_eq!(document.page_count(), 1);
         assert!(
-            !text.is_empty(),
+            !document.flattened_text().trim().is_empty(),
             "concurrent extraction returned empty text"
         );
     }
-}
-
-/// The oversized-output path must kill the child and report the bound error
-/// promptly instead of letting the outer timeout fire with a misleading message.
-#[tokio::test]
-async fn pdf_extractor_rejects_oversized_output_with_bound_error() {
-    let extractor = super::LegacyPdfToTextAdapter::new(1, std::time::Duration::from_secs(30));
-    let error = extractor
-        .extract_layout_text(&tiny_script_pdf())
-        .await
-        .expect_err("oversized output must be rejected");
-    assert!(
-        error.to_string().contains("exceeds the configured bound"),
-        "unexpected error: {error}"
-    );
 }
 
 #[tokio::test]
@@ -5325,10 +5298,7 @@ async fn extraction_drops_an_ungrounded_costume_and_records_an_uncertainty() {
             ],
         }),
         previews: Arc::clone(&previews) as Arc<dyn AiPreviewStore>,
-        extractor: super::LegacyPdfToTextAdapter::new(
-            1024 * 1024,
-            std::time::Duration::from_secs(5),
-        ),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Ollama,
         model: "fixture".to_owned(),
         prompt: "fixture".to_owned(),
@@ -6302,10 +6272,7 @@ fn scoring_worker(
         queue,
         client: Arc::new(TwoChunkScoringLlmClient),
         previews: previews as Arc<dyn AiPreviewStore>,
-        extractor: super::LegacyPdfToTextAdapter::new(
-            1024 * 1024,
-            std::time::Duration::from_secs(30),
-        ),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "deepseek-v4-flash".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -6827,10 +6794,7 @@ async fn a_failed_schedule_scoring_request_without_labelled_rows_records_scoring
         queue: Arc::clone(&queue),
         client: Arc::new(UnlabelledScheduleClient),
         previews: previews as Arc<dyn AiPreviewStore>,
-        extractor: super::LegacyPdfToTextAdapter::new(
-            1024 * 1024,
-            std::time::Duration::from_secs(30),
-        ),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "deepseek-v4-flash".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -7407,10 +7371,7 @@ fn cost_worker(
         queue,
         client: Arc::new(SingleChunkUsageClient),
         previews: previews as Arc<dyn AiPreviewStore>,
-        extractor: super::LegacyPdfToTextAdapter::new(
-            1024 * 1024,
-            std::time::Duration::from_secs(30),
-        ),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "deepseek-v4-flash".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -7661,10 +7622,7 @@ fn per_request_cost_worker(
         queue,
         client: Arc::new(TwoChunkUsageClient::default()),
         previews: previews as Arc<dyn AiPreviewStore>,
-        extractor: super::LegacyPdfToTextAdapter::new(
-            1024 * 1024,
-            std::time::Duration::from_secs(30),
-        ),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "deepseek-v4-flash".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -7934,10 +7892,7 @@ fn resume_worker(
         queue,
         client: Arc::new(CountingScriptClient::default()),
         previews: previews as Arc<dyn AiPreviewStore>,
-        extractor: super::LegacyPdfToTextAdapter::new(
-            1024 * 1024,
-            std::time::Duration::from_secs(30),
-        ),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "deepseek-v4-flash".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -9142,8 +9097,6 @@ impl LlmClient for RecordingVisionScheduleClient {
 /// adapter tests).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn schedule_worker_streams_a_spatial_pdf_page_by_page_through_vision() {
-    use super::SpatialPdfExtractor;
-
     let queue = Arc::new(FakeQueue::default());
     let previews = Arc::new(MemoryAiPreviewStore::default());
     let client = Arc::new(RecordingVisionScheduleClient::default());
@@ -9152,7 +9105,7 @@ async fn schedule_worker_streams_a_spatial_pdf_page_by_page_through_vision() {
         queue,
         client: client.clone(),
         previews: previews_handle as Arc<dyn AiPreviewStore>,
-        extractor: SpatialPdfExtractor::new(4 * 1024 * 1024, std::time::Duration::from_secs(30)),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "qwen3-vl".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -9196,8 +9149,6 @@ async fn schedule_worker_streams_a_spatial_pdf_page_by_page_through_vision() {
 /// accounting instead of losing the paid call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_breaker_hold_persists_the_billed_pages_usage() {
-    use super::SpatialPdfExtractor;
-
     let queue = Arc::new(FakeQueue::default());
     let previews = Arc::new(MemoryAiPreviewStore::default());
     // The breaker starts CLOSED (page 1 is billed) and the client OPENS it
@@ -9211,7 +9162,7 @@ async fn a_breaker_hold_persists_the_billed_pages_usage() {
         queue: Arc::clone(&queue),
         client: client.clone(),
         previews: previews as Arc<dyn AiPreviewStore>,
-        extractor: SpatialPdfExtractor::new(4 * 1024 * 1024, std::time::Duration::from_secs(30)),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "qwen3-vl".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -9355,46 +9306,6 @@ fn two_page_pdf() -> Vec<u8> {
     pdf
 }
 
-/// A schedule PDF whose configured extractor cannot render pages
-/// (`AI_DOCUMENT_PARSER=legacy-pdftotext`, the rollback target) keeps the
-/// pre-#960 flat-text path: exactly ONE text call, never a vision call.
-#[tokio::test]
-async fn schedule_worker_keeps_the_flat_text_path_for_the_legacy_parser() {
-    let queue = Arc::new(FakeQueue::default());
-    let previews = Arc::new(MemoryAiPreviewStore::default());
-    let client = Arc::new(RecordingVisionScheduleClient::default());
-    let previews_handle = Arc::clone(&previews);
-    let worker = ScheduleImportWorker {
-        queue,
-        client,
-        previews: previews_handle as Arc<dyn AiPreviewStore>,
-        extractor: super::LegacyPdfToTextAdapter::new(
-            1024 * 1024,
-            std::time::Duration::from_secs(30),
-        ),
-        provider: LlmProvider::Neuralwatt,
-        model: "deepseek-v4-flash".to_owned(),
-        prompt: "fixture prompt".to_owned(),
-        // CodeRabbit review, PR #967: the flat branch's prompt (unused here).
-        flat_prompt: "fixture prompt".to_owned(),
-        reasoning_effort: breakdown_core::ai::ReasoningEffortChoice::Auto,
-        bounds: AiImportBounds::default(),
-        pricing: None,
-        decision: None,
-        vision: None,
-        zdr_attested: false,
-    };
-    let job = schedule_job(SourceFormat::Pdf);
-
-    let handle = worker
-        .process(&job, "test-worker", &tiny_script_pdf())
-        .await
-        .expect("the legacy rollback path must still extract the PDF");
-    let payload = previews.get(&handle).await.unwrap().unwrap();
-    let preview: ShootingSchedule = serde_json::from_slice(&payload).unwrap();
-    assert_eq!(preview.rows.len(), 1);
-}
-
 /// The Ollama vision transport refuses a non-Ollama request (the local-only
 /// transport has no provider-policy gate to hide behind — issue #960).
 #[tokio::test]
@@ -9435,8 +9346,6 @@ async fn ollama_vision_rejects_non_ollama_provider() {
 /// persisted total.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_usage_read_fails_the_job_before_any_paid_call() {
-    use super::SpatialPdfExtractor;
-
     let queue = Arc::new(FakeQueue::default());
     queue.state.lock().unwrap().fail_recorded_usage = true;
     let previews = Arc::new(MemoryAiPreviewStore::default());
@@ -9445,7 +9354,7 @@ async fn a_failed_usage_read_fails_the_job_before_any_paid_call() {
         queue: Arc::clone(&queue),
         client: client.clone(),
         previews: previews as Arc<dyn AiPreviewStore>,
-        extractor: SpatialPdfExtractor::new(4 * 1024 * 1024, std::time::Duration::from_secs(30)),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "qwen3-vl".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -9480,8 +9389,6 @@ async fn a_failed_usage_read_fails_the_job_before_any_paid_call() {
 /// duplicate.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_successful_retry_after_a_billed_failure_counts_usage_once() {
-    use super::SpatialPdfExtractor;
-
     let queue = Arc::new(FakeQueue::default());
     let previews = Arc::new(MemoryAiPreviewStore::default());
     // The breaker starts CLOSED (page 1 is billed across two attempts) and
@@ -9495,7 +9402,7 @@ async fn a_successful_retry_after_a_billed_failure_counts_usage_once() {
         queue: Arc::clone(&queue),
         client: client.clone(),
         previews: previews as Arc<dyn AiPreviewStore>,
-        extractor: SpatialPdfExtractor::new(4 * 1024 * 1024, std::time::Duration::from_secs(30)),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "qwen3-vl".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -9617,8 +9524,6 @@ impl LlmClient for BilledRetryThenHoldVisionClient {
 /// accounting of the billed responses the attempt discarded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_terminal_failure_persists_its_carried_usage() {
-    use super::SpatialPdfExtractor;
-
     let queue = Arc::new(FakeQueue::default());
     let previews = Arc::new(MemoryAiPreviewStore::default());
     // Page 1: a terminal Validation failure that carries billed usage.
@@ -9627,7 +9532,7 @@ async fn a_terminal_failure_persists_its_carried_usage() {
         queue: Arc::clone(&queue),
         client: client.clone(),
         previews: previews as Arc<dyn AiPreviewStore>,
-        extractor: SpatialPdfExtractor::new(4 * 1024 * 1024, std::time::Duration::from_secs(30)),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "qwen3-vl".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -9698,10 +9603,7 @@ async fn a_re_drive_prices_the_seeded_ledger_per_request() {
         // A zero-usage answer keeps the seeded ledger the only priced usage.
         client: Arc::new(ZeroUsageScriptClient),
         previews: previews as Arc<dyn AiPreviewStore>,
-        extractor: super::LegacyPdfToTextAdapter::new(
-            1024 * 1024,
-            std::time::Duration::from_secs(30),
-        ),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "deepseek-v4-flash".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -9804,10 +9706,7 @@ async fn a_re_drive_prices_each_billed_pair_with_its_own_rate_card() {
         // `CountingScriptClient` answers every chunk with 50 tokens.
         client: Arc::new(CountingScriptClient::default()),
         previews: previews as Arc<dyn AiPreviewStore>,
-        extractor: super::LegacyPdfToTextAdapter::new(
-            1024 * 1024,
-            std::time::Duration::from_secs(30),
-        ),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "deepseek-v4-flash".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -9863,10 +9762,7 @@ async fn a_transient_ledger_append_failure_is_retried_and_keeps_the_usage() {
         // 50 billed tokens per call.
         client: Arc::new(CountingScriptClient::default()),
         previews: previews as Arc<dyn AiPreviewStore>,
-        extractor: super::LegacyPdfToTextAdapter::new(
-            1024 * 1024,
-            std::time::Duration::from_secs(30),
-        ),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "deepseek-v4-flash".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -10174,8 +10070,6 @@ impl LlmClient for RecordingPagePairClient {
 /// client is never asked to carry an image — the exact defect the slot fixes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn schedule_pages_go_to_the_vision_pair_and_never_to_the_assistant_client() {
-    use super::SpatialPdfExtractor;
-
     let queue = Arc::new(FakeQueue::default());
     let previews = Arc::new(MemoryAiPreviewStore::default());
     // The assistant pair is a TEXT-only client: it would reject an image call.
@@ -10185,7 +10079,7 @@ async fn schedule_pages_go_to_the_vision_pair_and_never_to_the_assistant_client(
         queue,
         client: assistant.clone(),
         previews: previews as Arc<dyn AiPreviewStore>,
-        extractor: SpatialPdfExtractor::new(4 * 1024 * 1024, std::time::Duration::from_secs(30)),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "deepseek-v4-flash".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -10245,10 +10139,7 @@ async fn flat_text_schedule_keeps_the_assistant_pair_with_a_vision_slot_configur
         queue: Arc::clone(&queue),
         client: assistant.clone(),
         previews: previews as Arc<dyn AiPreviewStore>,
-        extractor: super::LegacyPdfToTextAdapter::new(
-            1024 * 1024,
-            std::time::Duration::from_secs(30),
-        ),
+        extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "deepseek-v4-flash".to_owned(),
         prompt: "fixture prompt".to_owned(),
@@ -10297,32 +10188,19 @@ async fn flat_text_schedule_keeps_the_assistant_pair_with_a_vision_slot_configur
 /// (whether a page transport has to be resolved at all before the worker is
 /// built). A job that does not stream must never make the loop resolve — and
 /// fail on — a vision credential it will not use.
+///
+/// Issue #1024 removed the last parser that could not render pages, so the
+/// predicate is now purely about the SOURCE FORMAT: every PDF adapter renders,
+/// neither CSV nor plain text ever sends an image.
 #[test]
 fn page_image_streaming_has_exactly_one_definition() {
-    use crate::ai::LEGACY_PARSER_FINGERPRINT;
-    use crate::ai::SpatialPdfExtractor;
-    use breakdown_core::ai::DocumentStructureExtractor as _;
-
-    let spatial = SpatialPdfExtractor::new(4 * 1024 * 1024, std::time::Duration::from_secs(30));
-    let legacy =
-        super::LegacyPdfToTextAdapter::new(1024 * 1024, std::time::Duration::from_secs(30));
-
     assert!(
-        super::workers::streams_page_images(SourceFormat::Pdf, spatial.parser_fingerprint()),
-        "a spatial PDF is the ONLY shape that streams page images"
-    );
-    assert!(
-        !super::workers::streams_page_images(SourceFormat::Pdf, legacy.parser_fingerprint()),
-        "the legacy pdftotext rollback target keeps the single flat-text request"
-    );
-    assert_eq!(
-        legacy.parser_fingerprint(),
-        LEGACY_PARSER_FINGERPRINT,
-        "the fixture above must name the legacy parser, not just any second fingerprint"
+        super::workers::streams_page_images(SourceFormat::Pdf),
+        "a PDF is the ONLY shape that streams page images"
     );
     for format in [SourceFormat::PlainText, SourceFormat::Csv] {
         assert!(
-            !super::workers::streams_page_images(format, spatial.parser_fingerprint()),
+            !super::workers::streams_page_images(format),
             "{format:?} never sends a page image"
         );
     }
@@ -10337,20 +10215,15 @@ fn page_image_streaming_has_exactly_one_definition() {
 /// worse than an honest "unknown".
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn schedule_prices_page_calls_with_the_vision_pairs_own_rate_card() {
-    use super::SpatialPdfExtractor;
-
     fn page_worker(
         pricing: Arc<dyn breakdown_core::ai::AiModelPricingRepository>,
         page_pair: Arc<RecordingPagePairClient>,
-    ) -> ScheduleImportWorker<FakeQueue, RecordingVisionScheduleClient, SpatialPdfExtractor> {
+    ) -> ScheduleImportWorker<FakeQueue, RecordingVisionScheduleClient, PdfInspectorExtractor> {
         ScheduleImportWorker {
             queue: Arc::new(FakeQueue::default()),
             client: Arc::new(RecordingVisionScheduleClient::default()),
             previews: Arc::new(MemoryAiPreviewStore::default()) as Arc<dyn AiPreviewStore>,
-            extractor: SpatialPdfExtractor::new(
-                4 * 1024 * 1024,
-                std::time::Duration::from_secs(30),
-            ),
+            extractor: PdfInspectorExtractor::default(),
             provider: LlmProvider::Neuralwatt,
             model: "deepseek-v4-flash".to_owned(),
             prompt: "fixture prompt".to_owned(),
@@ -10663,46 +10536,6 @@ async fn an_unavailable_zoning_pass_still_imports_with_the_diagnostic() {
         *zone_client.calls.lock().unwrap(),
         1,
         "the pass was attempted once, then failed open"
-    );
-}
-
-/// Criterion 8: with `AI_DOCUMENT_PARSER=legacy-pdftotext` the pass is
-/// structurally impossible — the adapter refuses `render_page` by name, so no
-/// render is attempted and no zoning question is asked.
-#[tokio::test]
-async fn the_legacy_parser_never_attempts_a_zoning_render() {
-    let zone_client = Arc::new(RecordingZoneClient::default());
-    let worker = ScriptImportWorker {
-        chunks: None,
-        queue: Arc::new(FakeQueue::default()),
-        client: Arc::new(RecordingZoneClient::default()),
-        previews: Arc::new(MemoryAiPreviewStore::default()) as Arc<dyn AiPreviewStore>,
-        extractor: super::LegacyPdfToTextAdapter::new(
-            1024 * 1024,
-            std::time::Duration::from_secs(30),
-        ),
-        provider: LlmProvider::Neuralwatt,
-        model: "deepseek-v4-flash".to_owned(),
-        prompt: "fixture prompt".to_owned(),
-        reasoning_effort: breakdown_core::ai::ReasoningEffortChoice::Auto,
-        bounds: AiImportBounds::default(),
-        pricing: None,
-        decision: None,
-        vision: Some(zone_vision(zone_client.clone())),
-    };
-    let job = zone_script_job();
-    // The legacy adapter flattens the bytes; whatever it produces, the zoning
-    // pass must not run.
-    if let Err(error) = worker
-        .process(&job, "test-worker", b"1 I/T - DREHORT\nText.\n".as_slice())
-        .await
-    {
-        tracing::debug!(%error, "the legacy adapter's own outcome is not what this test asserts");
-    }
-    assert_eq!(
-        *zone_client.calls.lock().unwrap(),
-        0,
-        "the legacy adapter cannot render, so no page may be sent"
     );
 }
 

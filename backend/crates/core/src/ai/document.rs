@@ -126,8 +126,8 @@ impl NormalizedBBox {
         }
     }
 
-    /// Normalize page-space points (`pdftotext -bbox-layout` reports PDF points)
-    /// against the page size.
+    /// Normalize page-space points (every PDF engine reports PDF points) against
+    /// the page size.
     ///
     /// A page whose width or height is not a usable positive number (a
     /// malformed `<page>` element, a degenerate PDF) yields
@@ -271,6 +271,9 @@ pub struct StructuredPage {
     pub height_pt: f32,
     /// Blocks in reading order; `block_ordinal` is the index into this vector.
     pub blocks: Vec<DocumentBlock>,
+    /// Whether the page's source carries a text layer at all (issue #1024).
+    /// [`PageTextLayer::Unknown`] for an adapter that does not classify pages.
+    pub text_layer: PageTextLayer,
 }
 
 impl StructuredPage {
@@ -281,7 +284,15 @@ impl StructuredPage {
             width_pt,
             height_pt,
             blocks: Vec::new(),
+            text_layer: PageTextLayer::Unknown,
         }
+    }
+
+    /// Declare whether this page's source carries a text layer (issue #1024).
+    #[must_use]
+    pub fn with_text_layer(mut self, text_layer: PageTextLayer) -> Self {
+        self.text_layer = text_layer;
+        self
     }
 
     /// Append a block, stamping its `block_ordinal` from the current length so
@@ -381,9 +392,8 @@ impl StructuredDocument {
     /// The compatibility seam of the pre-ADR-041 line-based path, kept for two
     /// callers: the **flat-text segmentation seam**
     /// (`preview::SegmentedScript::from_flat_text`, which must keep seeing
-    /// exactly the string the string-level unit tests pin — for the legacy
-    /// `pdftotext -layout` adapter that is byte-identical to its raw output) and
-    /// the line-based schedule reader. Script segmentation itself no longer uses
+    /// exactly the string the string-level unit tests pin) and the line-based
+    /// schedule readers. Script segmentation itself no longer uses
     /// it: `preview::extract_scenes_from_structured` slices the blocks verbatim
     /// per page (ADR-041 `D3`, issue #959).
     #[must_use]
@@ -549,6 +559,18 @@ pub enum PageZone {
     FrontMatter,
     /// The script itself: scene headings with action and dialogue.
     ScriptBody,
+    /// A page whose source carries no machine-readable text layer (a scan, an
+    /// image-only page), so the deterministic pass has nothing to read on it
+    /// (issue #1024).
+    ///
+    /// Never prose: calling such a page `ScriptBody` would let it claim prose
+    /// it cannot contribute, and — worse — it would make
+    /// [`DocumentZones::fell_back_to_script_body`] report "this document has
+    /// body text" for a document whose body is a picture. That verdict is what
+    /// routes the import to the VLM fallback (ADR-041 `D3`, issue #1013), so a
+    /// scanned page must NOT be demoted to `ScriptBody` the way a page that
+    /// merely carries no scene signal is.
+    ImageOnly,
 }
 
 impl PageZone {
@@ -561,6 +583,7 @@ impl PageZone {
             Self::SceneIndex => "scene_index",
             Self::FrontMatter => "front_matter",
             Self::ScriptBody => "script_body",
+            Self::ImageOnly => "image_only",
         }
     }
 
@@ -568,6 +591,46 @@ impl PageZone {
     #[must_use]
     pub const fn is_script_body(self) -> bool {
         matches!(self, Self::ScriptBody)
+    }
+}
+
+/// Whether a page's source carries a machine-readable text layer (issue #1024).
+///
+/// The IR does not assume that an extracted page had text to extract: for a
+/// scanned page there is nothing to harvest, and saying so lets the zoning pass
+/// route the page to the vision fallback (see [`PageZone::ImageOnly`]) instead of
+/// silently treating "no text" as "no scene signal on a prose page".
+///
+/// [`Self::Unknown`] is the honest default for every adapter that does not
+/// classify pages (a flat-text dump, an HTML sidecar): it preserves the
+/// pre-#1024 behaviour byte for byte.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum PageTextLayer {
+    /// The adapter did not classify the page.
+    #[default]
+    Unknown,
+    /// The page carries readable text (born-digital or OCR'd).
+    Text,
+    /// The page carries no usable text layer: it must be rendered and read as
+    /// an image.
+    ImageOnly,
+}
+
+impl PageTextLayer {
+    /// Stable spelling for a log line or a corpus report.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Text => "text",
+            Self::ImageOnly => "image_only",
+        }
+    }
+
+    /// Whether the page's text may be read as prose.
+    #[must_use]
+    pub const fn has_text(self) -> bool {
+        !matches!(self, Self::ImageOnly)
     }
 }
 
@@ -969,7 +1032,7 @@ pub fn parse_cast_directory(lines: &[ZonedLine<'_>]) -> CastDirectory {
     CastDirectory::new(entries)
 }
 
-/// Flat-text seam for the legacy `pdftotext -layout` adapter: fabricate
+/// Flat-text seam for the line-based callers: fabricate
 /// `CastList` lines from a plain string so the same parser (and the same
 /// section table) serves both extraction paths (issue #961). A cast section
 /// stays open until a scene heading or another known banner appears.
@@ -1184,6 +1247,21 @@ pub fn classify_document_zones(
     let mut seen_script_body = false;
     for (index, page) in document.pages.iter().enumerate() {
         let is_first_page = index == 0;
+        // A page the extractor declared image-only is decided BEFORE any text
+        // signal is read (issue #1024): it has no prose to contribute, and the
+        // continuation demotion below must not turn it into `ScriptBody` — that
+        // verdict is what tells the import pipeline "this document has body
+        // text" and suppresses the vision fallback.
+        if page.text_layer == PageTextLayer::ImageOnly {
+            pages.push(PageZoneRecord {
+                page_number: page.page_number,
+                zone: PageZone::ImageOnly,
+                heading_lines: 0,
+                dialogue_lines: 0,
+                banner: None,
+            });
+            continue;
+        }
         let mut heading_lines = 0_u32;
         let mut dialogue_lines = 0_u32;
         let mut prose_lines = 0_u32;
@@ -1541,7 +1619,7 @@ fn is_section_word(word: &str) -> bool {
 ///
 /// With geometry, the block's `x0` decides: a screenplay indents every character
 /// cue and dialogue run to the left of the action column. Without geometry (the
-/// `legacy-pdftotext` adapter hands over one whole-page block at
+/// flat-text adapter hands over one whole-page block at
 /// [`NormalizedBBox::FULL_PAGE`]) the shape of the line has to stand in: a
 /// shouty, short, digit-free all-caps line is a character cue (`"LEYLA"`,
 /// `"DR. KOCH"`), while an index entry (`"1 A/T - BAUERNHOF"`) or a day column

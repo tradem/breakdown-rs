@@ -18,6 +18,15 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.76.2] - Unreleased
+### Changed (issue #1024) — dependency bump only
+
+- Consumes `infra` 0.97.0 / `core` 0.85.0: the AI import's PDF engine is the
+  in-process `pdf-inspector` + `hayro` pair, so the deployment no longer needs
+  `poppler-utils` and `AI_DOCUMENT_PARSER` defaults to `pdf-inspector` (the
+  `spatial` spelling stays accepted as an alias for one release window). No route,
+  wire, or `openapi.yaml` change.
+
 ## [0.76.1] - Unreleased
 ### Changed (security)
 
