@@ -18,6 +18,29 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.85.0] - Unreleased
+### Added (issue #1024)
+
+- **`PageTextLayer` on the document IR: a page now says whether its source carries
+  a text layer at all.** `StructuredPage` gains `text_layer` (`Unknown` | `Text` |
+  `ImageOnly`, default `Unknown` for every adapter that does not classify pages, so
+  the pre-#1024 behaviour is byte-identical) plus `StructuredPage::with_text_layer`.
+  The new pure-Rust PDF engine asks `pdf-inspector` for a full per-page
+  classification, so it knows which pages are scans.
+- **`PageZone::ImageOnly` (`"image_only"`).** `classify_document_zones` decides an
+  image-only page BEFORE reading any text signal and never demotes it to
+  `ScriptBody`: such a page has no prose to contribute, and calling it prose would
+  make `fell_back_to_script_body()` report "this document has body text" for a
+  document whose body is a picture — which is exactly the verdict that suppresses
+  the VLM zoning fallback (ADR-041 `D3`). A scanned document therefore reaches the
+  fallback instead of being silently treated as unreadable prose.
+
+### Documentation (issue #1024)
+
+- The port and IR docs name the live engine (`pdf-inspector-v1`) instead of the
+  retired Poppler adapters; the header/footer band constants are unchanged and are
+  still the contract every adapter normalises against.
+
 ## [0.84.4] - Unreleased
 ### Fixed (issue #1033)
 

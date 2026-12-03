@@ -37,10 +37,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM debian:bookworm-slim AS runtime
 
 # Minimal runtime deps + tini for proper signal handling.
-# poppler-utils provides the `pdftotext` CLI wrapper used by the AI script
-# import (ADR-013 prefers the CLI over an in-process pdf crate).
+# No document tooling: the AI import's PDF engine is pure Rust and links into the
+# binary (ADR-041 `D1`, issue #1024), so `poppler-utils` and the `pdftotext` /
+# `pdftocairo` subprocesses it provided are gone.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates tini poppler-utils && \
+    ca-certificates tini && \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /usr/local/bin/breakdown-api /usr/local/bin/breakdown-api

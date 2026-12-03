@@ -185,10 +185,7 @@ fn schedule_worker(
         queue,
         client: Arc::new(UnusedLlmClient),
         previews: Arc::new(MemoryAiPreviewStore::default()) as Arc<dyn AiPreviewStore>,
-        extractor: infra::ai::LegacyPdfToTextAdapter::new(
-            1024 * 1024,
-            std::time::Duration::from_secs(30),
-        ),
+        extractor: infra::ai::PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "unused".to_owned(),
         prompt: "unused".to_owned(),

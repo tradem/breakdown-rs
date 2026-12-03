@@ -132,6 +132,45 @@ generated notes are never used.
 
 ### Changed
 
+- **AI import: Poppler is retired — the PDF engine is pure Rust (issue #1024).**
+  `pdf-inspector` (MIT) extracts script/schedule text **with geometry** and `hayro`
+  (Apache-2.0 OR MIT, `#![forbid(unsafe_code)]`) rasterises page renders, so the
+  runtime image no longer installs `poppler-utils`, `ai::subprocess` is deleted, and
+  no `pdftotext`/`pdftocairo` subprocess is spawned anywhere in the workspace. The
+  motivation is not only "no external binary": the engine returns **one item per text
+  run with its own box**, so a scene number, its heading and the day column arrive as
+  separate items on the same visual line instead of as one unattributable block.
+  Golden Corpus, measured, release parity with the Poppler adapter it replaces:
+  identical scene-chunk counts and label sequences (`292` 40, `293` 42, `294` 43,
+  `Drehbuch_1` 42, `Drehbuch_2` 42 — every chunk numbered 1..N), identical zone
+  verdicts on all six documents (94/98/95/104/93 pages + the 8-page schedule), and
+  byte-identical scene headings for four of the five scripts (the fifth keeps the
+  heading Poppler truncated). `AI_DOCUMENT_PARSER` now accepts `pdf-inspector`
+  (default) and `docling`; the old `spatial`/`poppler-spatial` spellings are accepted
+  as aliases for one release window, `legacy-pdftotext`/`legacy` are gone. The
+  `#871` chunk fingerprint changes to `pdf-inspector-v1`, so a partially completed
+  import restarts at chunk `0` instead of splicing two engines' chunks.
+  **Rollback is a crate-version pin**, not a second engine: the flat-text path and
+  the Poppler CLIs no longer exist.
+  Four behaviours the subprocess adapter had for free and the in-process engine has
+  to state: (a) **the engine call is bounded by the configured
+  `request_timeout_secs`** — a blocking task cannot be `kill()`ed, so the deadline
+  releases the job, its lease and its permit while the parse finishes in the
+  background, and the size ceilings stay in place to bound the work itself;
+  (b) **a predominantly rotated page's box is turned with its items**
+  (`extract_text_with_positions_and_rotations_mem`), because `PositionFrame::Sheet`
+  reports such a page in a swapped frame and the band thresholds would otherwise
+  move; (c) **painter's-order deduplication is one linear pass** over a running
+  widest edge instead of a containment search per kept run (a 100 000-run baseline
+  would have cost ~5·10⁹ comparisons inside one job); (d) **an engine-carried space
+  at a run boundary survives the join** — `pdf-inspector` keeps `"for "`'s space in
+  the run's text and its advance covers it, so trimming the text alone produced
+  `LeylaSherbaz`.
+  Crate versions: `core` 0.84.4 → 0.85.0 (MINOR: `PageTextLayer` on `StructuredPage`
+  and the `PageZone::ImageOnly` verdict), `infra` 0.96.0 → 0.97.0 (MINOR: adapter
+  swap), `api` 0.76.1 → 0.76.2 (PATCH: dependency pins only). `openapi.yaml` is
+  unchanged — the import wire contract did not move.
+
 - **Crate versions (issue #1033):** `core` 0.84.3 → 0.84.4 (PATCH: bug fix in the
   index reconciliation, no public API change). `infra` and `api` need no bump and no
   re-pin — their `^0.84.0` requirement already accepts `0.84.4`, and no wire contract

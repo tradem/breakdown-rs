@@ -13,9 +13,10 @@
 use super::{
     BlockAnchor, BlockKind, CAST_SECTION_MAPPING, CastDirectory, CastDirectoryEntry,
     DEFAULT_MAX_RENDER_BYTES, DEFAULT_TARGET_DPI, DocumentBlock, DocumentZones, ExtractionOptions,
-    FOOTER_BAND_MIN_Y0, HEADER_BAND_MAX_Y1, LineRole, NormalizedBBox, PageZone, RenderOptions,
-    RenderedPage, StructuralPlan, StructuredDocument, StructuredPage, classify_document_zones,
-    is_continuation_marker, normalize_kerning, parse_cast_directory_from_text, zoned_lines,
+    FOOTER_BAND_MIN_Y0, HEADER_BAND_MAX_Y1, LineRole, NormalizedBBox, PageTextLayer, PageZone,
+    RenderOptions, RenderedPage, StructuralPlan, StructuredDocument, StructuredPage,
+    classify_document_zones, is_continuation_marker, normalize_kerning,
+    parse_cast_directory_from_text, zoned_lines,
 };
 use crate::character::category::CharacterCategory;
 
@@ -544,6 +545,73 @@ fn a_signal_free_page_after_the_body_stays_script_body() {
     let document = StructuredDocument::new("t", vec![body, continuation]);
     let zones = classify_document_zones(&document, is_heading);
     assert_eq!(zones.zone_of(2), PageZone::ScriptBody);
+}
+
+#[test]
+fn a_page_without_a_text_layer_is_never_script_prose() {
+    // Issue #1024: a scanned page carries no text layer. It must NOT be demoted
+    // to `ScriptBody` by the "no signal after the body started" rule — that
+    // verdict is what tells the import this document has body text, and it
+    // suppresses the vision fallback that is the only way to read such a page.
+    let body = text_page(1, "1 A/T - BAUERNHOF\nLeyla steigt aus dem Wagen.");
+    let scanned = StructuredPage::new(2, 595.0, 842.0).with_text_layer(PageTextLayer::ImageOnly);
+    let document = StructuredDocument::new("t", vec![body, scanned]);
+    let zones = classify_document_zones(&document, is_heading);
+    assert_eq!(zones.zone_of(1), PageZone::ScriptBody);
+    assert_eq!(
+        zones.zone_of(2),
+        PageZone::ImageOnly,
+        "an unreadable page is not a continuation of the scene before it"
+    );
+    assert!(!zones.zone_of(2).is_script_body());
+    assert_eq!(zones.page(2).map(|page| page.heading_lines), Some(0));
+
+    // A first page is not a title page either: there is no text to be a title.
+    let scanned_only = StructuredDocument::new(
+        "t",
+        vec![StructuredPage::new(1, 595.0, 842.0).with_text_layer(PageTextLayer::ImageOnly)],
+    );
+    let zones = classify_document_zones(&scanned_only, is_heading);
+    assert_eq!(zones.zone_of(1), PageZone::ImageOnly);
+}
+
+#[test]
+fn a_scanned_document_has_no_script_body_and_therefore_reaches_the_vision_fallback() {
+    // The whole document is a picture: the deterministic pass recognises no body
+    // page, which is exactly the trigger the bounded VLM pass hangs off
+    // (ADR-041 `D3`).
+    let document = StructuredDocument::new(
+        "t",
+        (1..=3)
+            .map(|page| {
+                StructuredPage::new(page, 595.0, 842.0).with_text_layer(PageTextLayer::ImageOnly)
+            })
+            .collect(),
+    );
+    let zones = classify_document_zones(&document, is_heading);
+    assert!(!zones.has_script_body());
+    assert!(!zones.fell_back_to_script_body());
+    for page in 1..=3 {
+        assert_eq!(zones.zone_of(page), PageZone::ImageOnly);
+    }
+}
+
+#[test]
+fn an_unclassified_page_keeps_the_pre_1024_behaviour() {
+    // `Unknown` is the honest default of every adapter that does not classify
+    // pages; it must behave exactly like a page with a text layer.
+    let mut page = text_page(1, "1 A/T - BAUERNHOF\nLeyla steigt aus dem Wagen.");
+    assert_eq!(page.text_layer, PageTextLayer::Unknown);
+    assert!(PageTextLayer::Unknown.has_text());
+    assert!(!PageTextLayer::ImageOnly.has_text());
+    assert_eq!(PageTextLayer::ImageOnly.as_str(), "image_only");
+    assert_eq!(PageZone::ImageOnly.as_str(), "image_only");
+    page = page.with_text_layer(PageTextLayer::Text);
+    let document = StructuredDocument::new("t", vec![page]);
+    assert_eq!(
+        classify_document_zones(&document, is_heading).zone_of(1),
+        PageZone::ScriptBody
+    );
 }
 
 #[test]
