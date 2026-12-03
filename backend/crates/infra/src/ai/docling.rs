@@ -40,7 +40,7 @@ use reqwest::Url;
 use serde::Deserialize;
 
 use super::markup::{collapse_whitespace, strip_tags};
-use super::spatial_pdf::SpatialPdfExtractor;
+use super::pdf_inspector::PdfInspectorExtractor;
 
 #[cfg(test)]
 #[path = "docling_tests.rs"]
@@ -72,7 +72,7 @@ pub struct DoclingHttpAdapter {
     /// Docling cannot render page images locally, so [`Self::render_page`]
     /// delegates to the same on-demand Poppler renderer the spatial adapter
     /// uses. Rendering is a local, zero-egress operation either way.
-    renderer: SpatialPdfExtractor,
+    renderer: PdfInspectorExtractor,
 }
 
 impl DoclingHttpAdapter {
@@ -90,7 +90,7 @@ impl DoclingHttpAdapter {
             base_url,
             max_output_bytes,
             timeout,
-            renderer: SpatialPdfExtractor::new(max_output_bytes, timeout),
+            renderer: PdfInspectorExtractor::default(),
         }
     }
 

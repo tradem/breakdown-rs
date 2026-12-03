@@ -58,9 +58,9 @@ use breakdown_core::ai::{
     DraftScene, ExtractionOptions, LlmCallUsage, LlmChatRequest, LlmClient, LlmProvider,
     LlmVisionPageInput, LlmVisionRequest, ProbeCapability, ProviderAccountProbe,
     RejectedOutfitReason, RenderOptions, SceneChunk, ScheduleCarryOver, ScriptContext,
-    character_identity, extract_scenes, probe_capability, render_schedule_carry_over_context,
-    render_schedule_page_spatial_hint, verify_draft_outfits, vision_egress_compliant,
-    vision_egress_policy_for_config,
+    character_identity, extract_scenes_from_structured, probe_capability,
+    render_schedule_carry_over_context, render_schedule_page_spatial_hint, verify_draft_outfits,
+    vision_egress_compliant, vision_egress_policy_for_config,
 };
 use breakdown_core::error::DomainError;
 use breakdown_core::settings::ports::{CredentialVault, GDriveCredentialBundle};
@@ -68,7 +68,7 @@ use breakdown_core::shared::UserId;
 use infra::ai::provider_probe::KeyEndpointAccountProbe;
 use infra::ai::{
     AiDocumentSource, ConfiguredDocumentExtractor, CuratedProviderUrls, DocumentParser,
-    GDriveDocument, GDriveDocumentSource, LegacyPdfToTextAdapter, OpenAiCompatibleChatClient,
+    GDriveDocument, GDriveDocumentSource, OpenAiCompatibleChatClient, PdfInspectorExtractor,
     curated_model_ids, default_prompt, resolve_provider,
 };
 use uuid::Uuid;
@@ -83,9 +83,6 @@ const DEFAULT_MODEL: &str = "mistral-large-4";
 /// Per-request provider timeout, mirroring `AI_IMPORT_REQUEST_TIMEOUT_SECS`'s
 /// default. A live call slower than this is a finding, not a flake.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// Budget for the `pdftotext` subprocess: the production adapter default.
-const PDF_EXTRACT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The production documents the nightly MUST read.
 ///
@@ -317,7 +314,7 @@ async fn llm_reads_a_document_and_returns_script_context() -> Result<()> {
 struct LiveExtraction<'a> {
     client: &'a OpenAiCompatibleChatClient,
     source: &'a GDriveDocumentSource,
-    extractor: &'a LegacyPdfToTextAdapter,
+    extractor: &'a PdfInspectorExtractor,
     documents: &'a [GDriveDocument],
     live: &'a LiveLlm,
     prompt: &'a str,
@@ -353,13 +350,10 @@ async fn llm_reads_every_gdrive_script_fixture() -> Result<()> {
     let client =
         OpenAiCompatibleChatClient::new(live.provider, live.api_key.clone(), REQUEST_TIMEOUT)
             .await?;
-    // `-layout` is what production uses (see `LegacyPdfToTextAdapter`): the same
-    // invocation must produce the same headings for the splitter, otherwise the
-    // smoke measures a different pipeline than the product.
-    let extractor = LegacyPdfToTextAdapter::new(
-        usize::try_from(bounds.max_document_bytes).unwrap_or(usize::MAX),
-        PDF_EXTRACT_TIMEOUT,
-    );
+    // The pure-Rust engine is what production runs (issue #1024): the same
+    // extractor and the same structured splitter must produce the same headings,
+    // otherwise the smoke measures a different pipeline than the product.
+    let extractor = PdfInspectorExtractor::default();
     let source = gdrive_source(&gdrive, bounds.max_document_bytes).await?;
     let documents = source
         .list_documents()
@@ -401,12 +395,12 @@ async fn llm_reads_every_gdrive_script_fixture() -> Result<()> {
 /// Load one fixture document and return its production chunks.
 ///
 /// Shared by the extraction smoke (chunk 0 + largest) and the reasoning-effort
-/// probe, so both measure the SAME text: `pdftotext -layout` and the
-/// deterministic splitter are the production path, and a probe that chunked
-/// differently would answer a different question.
+/// probe, so both measure the SAME chunks: the pure-Rust document engine and the
+/// deterministic structured splitter are the production path (issue #1024), and a
+/// probe that chunked differently would answer a different question.
 async fn load_fixture_chunks(
     source: &GDriveDocumentSource,
-    extractor: &LegacyPdfToTextAdapter,
+    extractor: &PdfInspectorExtractor,
     documents: &[GDriveDocument],
     name: &str,
 ) -> Result<Vec<SceneChunk>> {
@@ -424,17 +418,18 @@ async fn load_fixture_chunks(
         .load(&document.handle)
         .await
         .with_context(|| format!("could not load {} from GDrive", document.name))?;
-    let text = extractor
-        .extract_layout_text(&bytes)
+    let structured = extractor
+        .extract(&bytes, ExtractionOptions::default())
         .await
         .with_context(|| {
             format!(
-                "pdftotext could not read {} ({} bytes)",
+                "the document engine could not read {} ({} bytes)",
                 document.name,
                 bytes.len()
             )
         })?;
-    let chunks = extract_scenes(&text);
+    let text = structured.flattened_text();
+    let chunks = extract_scenes_from_structured(&structured).chunks;
     tracing::info!(
         document = %document.name,
         bytes = bytes.len(),
@@ -751,10 +746,7 @@ async fn reasoning_effort_trades_output_tokens_for_wall_clock() -> Result<()> {
 
     let prompt = default_prompt(DocumentKind::Script).context("production script prompt")?;
     let bounds = AiImportBounds::default();
-    let extractor = LegacyPdfToTextAdapter::new(
-        usize::try_from(bounds.max_document_bytes).unwrap_or(usize::MAX),
-        PDF_EXTRACT_TIMEOUT,
-    );
+    let extractor = PdfInspectorExtractor::default();
     let source = gdrive_source(&gdrive, bounds.max_document_bytes).await?;
     let documents = source
         .list_documents()
@@ -1162,10 +1154,7 @@ async fn reasoning_effort_document_quality_and_cost() -> Result<()> {
 
     let prompt = default_prompt(DocumentKind::Script).context("production script prompt")?;
     let bounds = AiImportBounds::default();
-    let extractor = LegacyPdfToTextAdapter::new(
-        usize::try_from(bounds.max_document_bytes).unwrap_or(usize::MAX),
-        PDF_EXTRACT_TIMEOUT,
-    );
+    let extractor = PdfInspectorExtractor::default();
     let source = gdrive_source(&gdrive, bounds.max_document_bytes).await?;
     let documents = source
         .list_documents()
@@ -2349,8 +2338,8 @@ async fn vision_smoke_reads_a_schedule_page() -> Result<()> {
     };
 
     let bounds = AiImportBounds::default();
-    let extractor = ConfiguredDocumentExtractor::from_parser(DocumentParser::Spatial, &bounds)
-        .context("building the production spatial document extractor")?;
+    let extractor = ConfiguredDocumentExtractor::from_parser(DocumentParser::PdfInspector, &bounds)
+        .context("building the production document extractor")?;
     let source = gdrive_source(&gdrive, bounds.max_document_bytes).await?;
     let documents = source
         .list_documents()

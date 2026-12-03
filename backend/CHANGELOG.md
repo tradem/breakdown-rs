@@ -132,6 +132,31 @@ generated notes are never used.
 
 ### Changed
 
+- **AI import: Poppler is retired — the PDF engine is pure Rust (issue #1024).**
+  `pdf-inspector` (MIT) extracts script/schedule text **with geometry** and `hayro`
+  (Apache-2.0 OR MIT, `#![forbid(unsafe_code)]`) rasterises page renders, so the
+  runtime image no longer installs `poppler-utils`, `ai::subprocess` is deleted, and
+  no `pdftotext`/`pdftocairo` subprocess is spawned anywhere in the workspace. The
+  motivation is not only "no external binary": the engine returns **one item per text
+  run with its own box**, so a scene number, its heading and the day column arrive as
+  separate items on the same visual line instead of as one unattributable block.
+  Golden Corpus, measured, release parity with the Poppler adapter it replaces:
+  identical scene-chunk counts and label sequences (`292` 40, `293` 42, `294` 43,
+  `Drehbuch_1` 42, `Drehbuch_2` 42 — every chunk numbered 1..N), identical zone
+  verdicts on all six documents (94/98/95/104/93 pages + the 8-page schedule), and
+  byte-identical scene headings for four of the five scripts (the fifth keeps the
+  heading Poppler truncated). `AI_DOCUMENT_PARSER` now accepts `pdf-inspector`
+  (default) and `docling`; the old `spatial`/`poppler-spatial` spellings are accepted
+  as aliases for one release window, `legacy-pdftotext`/`legacy` are gone. The
+  `#871` chunk fingerprint changes to `pdf-inspector-v1`, so a partially completed
+  import restarts at chunk `0` instead of splicing two engines' chunks.
+  **Rollback is a crate-version pin**, not a second engine: the flat-text path and
+  the Poppler CLIs no longer exist.
+  Crate versions: `core` 0.84.4 → 0.85.0 (MINOR: `PageTextLayer` on `StructuredPage`
+  and the `PageZone::ImageOnly` verdict), `infra` 0.96.0 → 0.97.0 (MINOR: adapter
+  swap), `api` 0.76.1 → 0.76.2 (PATCH: dependency pins only). `openapi.yaml` is
+  unchanged — the import wire contract did not move.
+
 - **Crate versions (issue #1033):** `core` 0.84.3 → 0.84.4 (PATCH: bug fix in the
   index reconciliation, no public API change). `infra` and `api` need no bump and no
   re-pin — their `^0.84.0` requirement already accepts `0.84.4`, and no wire contract

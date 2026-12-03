@@ -32,8 +32,7 @@ use breakdown_core::error::DomainError;
 use reqwest::Url;
 
 use super::docling::DoclingHttpAdapter;
-use super::pdf::LegacyPdfToTextAdapter;
-use super::spatial_pdf::SpatialPdfExtractor;
+use super::pdf_inspector::PdfInspectorExtractor;
 use super::transport::curated_provider_redirect_policy;
 use super::user_agent::resolve_user_agent;
 
@@ -45,15 +44,20 @@ pub const AI_DOCUMENT_PARSER_ENV: &str = "AI_DOCUMENT_PARSER";
 pub const AI_DOCLING_ENDPOINT_ENV: &str = "AI_DOCLING_ENDPOINT";
 
 /// The configured parser, without the adapter instances.
+///
+/// Since issue #1024 there is exactly one PDF engine: `pdf-inspector` for text
+/// and geometry, in-process. The two Poppler CLI adapters (`spatial`,
+/// `legacy-pdftotext`) are gone, so their environment values are no longer
+/// accepted — see [`DocumentParser::parse`], which keeps answering the OLD
+/// spelling with the new engine instead of failing an existing deployment at
+/// boot, and documents that in the same breath.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DocumentParser {
-    /// Poppler `-bbox-layout` + on-demand page renders (ADR-041 default).
+    /// Pure-Rust `pdf-inspector` + `hayro` (ADR-041 default, issue #1024).
     #[default]
-    Spatial,
+    PdfInspector,
     /// A self-hosted `docling-serve` sidecar; adds `<table>` markup.
     Docling,
-    /// The pre-ADR-041 flat-text path. The rollback target.
-    LegacyPdfToText,
 }
 
 impl DocumentParser {
@@ -61,22 +65,28 @@ impl DocumentParser {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Spatial => "spatial",
+            Self::PdfInspector => "pdf-inspector",
             Self::Docling => "docling",
-            Self::LegacyPdfToText => "legacy-pdftotext",
         }
     }
 
     /// Parse one `AI_DOCUMENT_PARSER` value. `None` means "not a known parser" —
     /// the caller decides whether that is fatal (it is: a typo must not silently
     /// select a different extraction path).
+    ///
+    /// `spatial` and `poppler-spatial` are accepted as aliases of
+    /// [`Self::PdfInspector`] for one release window (issue #1024): they named
+    /// the engine that this release replaced, and a deployment whose
+    /// `AI_DOCUMENT_PARSER` still says `spatial` would otherwise refuse to boot
+    /// over a rename while getting the same extraction either way. The two
+    /// values are removed together with this note, not before.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "" => Some(Self::default()),
-            "spatial" | "poppler-spatial" => Some(Self::Spatial),
+            "pdf-inspector" | "pdf_inspector" => Some(Self::PdfInspector),
+            "spatial" | "poppler-spatial" => Some(Self::PdfInspector),
             "docling" | "docling-http" => Some(Self::Docling),
-            "legacy" | "legacy-pdftotext" => Some(Self::LegacyPdfToText),
             _ => None,
         }
     }
@@ -88,7 +98,7 @@ impl DocumentParser {
             Ok(value) => Self::parse(&value).ok_or_else(|| {
                 DomainError::validation(format!(
                     "{AI_DOCUMENT_PARSER_ENV}=\"{value}\" is not a known document parser; \
-                     use spatial, docling or legacy-pdftotext"
+                     use pdf-inspector or docling"
                 ))
             }),
             Err(_) => Ok(Self::default()),
@@ -99,9 +109,8 @@ impl DocumentParser {
 /// The adapter actually wired into the import workers.
 #[derive(Clone, Debug)]
 pub enum ConfiguredDocumentExtractor {
-    Spatial(SpatialPdfExtractor),
+    PdfInspector(PdfInspectorExtractor),
     Docling(DoclingHttpAdapter),
-    Legacy(LegacyPdfToTextAdapter),
 }
 
 impl ConfiguredDocumentExtractor {
@@ -137,14 +146,9 @@ impl ConfiguredDocumentExtractor {
         let max_output_bytes = usize::try_from(bounds.max_document_bytes).unwrap_or(usize::MAX);
         let timeout = Duration::from_secs(bounds.request_timeout_secs);
         match parser {
-            DocumentParser::Spatial => Ok(Self::Spatial(SpatialPdfExtractor::new(
-                max_output_bytes,
-                timeout,
-            ))),
-            DocumentParser::LegacyPdfToText => Ok(Self::Legacy(LegacyPdfToTextAdapter::new(
-                max_output_bytes,
-                timeout,
-            ))),
+            DocumentParser::PdfInspector => {
+                Ok(Self::PdfInspector(PdfInspectorExtractor::default()))
+            }
             DocumentParser::Docling => {
                 let endpoint = docling_endpoint.ok_or_else(|| {
                     DomainError::validation(format!(
@@ -185,9 +189,8 @@ impl ConfiguredDocumentExtractor {
     #[must_use]
     pub const fn parser(&self) -> DocumentParser {
         match self {
-            Self::Spatial(_) => DocumentParser::Spatial,
+            Self::PdfInspector(_) => DocumentParser::PdfInspector,
             Self::Docling(_) => DocumentParser::Docling,
-            Self::Legacy(_) => DocumentParser::LegacyPdfToText,
         }
     }
 }
@@ -223,9 +226,8 @@ fn validate_docling_base_url(base_url: &Url) -> Result<(), DomainError> {
 impl DocumentStructureExtractor for ConfiguredDocumentExtractor {
     fn parser_fingerprint(&self) -> &'static str {
         match self {
-            Self::Spatial(extractor) => extractor.parser_fingerprint(),
+            Self::PdfInspector(extractor) => extractor.parser_fingerprint(),
             Self::Docling(extractor) => extractor.parser_fingerprint(),
-            Self::Legacy(extractor) => extractor.parser_fingerprint(),
         }
     }
 
@@ -235,9 +237,8 @@ impl DocumentStructureExtractor for ConfiguredDocumentExtractor {
         options: ExtractionOptions,
     ) -> Result<StructuredDocument, DomainError> {
         match self {
-            Self::Spatial(extractor) => extractor.extract(bytes, options).await,
+            Self::PdfInspector(extractor) => extractor.extract(bytes, options).await,
             Self::Docling(extractor) => extractor.extract(bytes, options).await,
-            Self::Legacy(extractor) => extractor.extract(bytes, options).await,
         }
     }
 
@@ -248,9 +249,10 @@ impl DocumentStructureExtractor for ConfiguredDocumentExtractor {
         options: RenderOptions,
     ) -> Result<RenderedPage, DomainError> {
         match self {
-            Self::Spatial(extractor) => extractor.render_page(bytes, page_number, options).await,
+            Self::PdfInspector(extractor) => {
+                extractor.render_page(bytes, page_number, options).await
+            }
             Self::Docling(extractor) => extractor.render_page(bytes, page_number, options).await,
-            Self::Legacy(extractor) => extractor.render_page(bytes, page_number, options).await,
         }
     }
 }

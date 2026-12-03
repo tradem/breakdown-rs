@@ -71,7 +71,7 @@ use uuid::Uuid;
 
 use super::heartbeat::LeaseHeartbeat;
 use super::mapping_metrics::scope_mapping_writes;
-use super::pdf::LegacyPdfToTextAdapter;
+use super::pdf_inspector::PdfInspectorExtractor;
 use super::pg_concurrency::{PgAiConcurrencyLimiter, PgAiConcurrencyPermit};
 use super::preview_store::{AiDocumentSource, AiPreviewStore};
 use super::provider_registry::default_reasoning_effort;
@@ -266,7 +266,7 @@ async fn release_permit_logging_errors(permit: PgAiConcurrencyPermit, job_id: Ai
 /// DocumentStructureExtractor>`. The default keeps the flat-text adapter, which
 /// is what the deterministic worker tests drive; the composition root wires the
 /// enum chosen by `AI_DOCUMENT_PARSER`.
-pub struct ScriptImportWorker<Q, C, E = LegacyPdfToTextAdapter> {
+pub struct ScriptImportWorker<Q, C, E = PdfInspectorExtractor> {
     pub queue: Arc<Q>,
     pub client: Arc<C>,
     pub previews: Arc<dyn AiPreviewStore>,
@@ -430,16 +430,14 @@ pub struct ScheduleVision {
 /// pages to the assistant pair, and a job that does NOT stream but resolves one
 /// fails before `process` on a credential it never uses (issue #1013 review).
 ///
-/// A page image is only sent for a PDF that goes through the spatial parser:
-/// native CSV is parsed in-process, plain text is one flat request, and the
-/// legacy `pdftotext` rollback target (`AI_DOCUMENT_PARSER=legacy`, #960) keeps
-/// the pre-#960 single flat-text call.
-pub(crate) fn streams_page_images(
-    source_format: breakdown_core::ai::SourceFormat,
-    parser_fingerprint: &str,
-) -> bool {
+/// A page image is only sent for a PDF: native CSV is parsed in-process and
+/// plain text is one flat request. Since issue #1024 EVERY PDF adapter can
+/// render pages (the pure-Rust engine renders in-process, and the `docling`
+/// sidecar delegates to it), so the answer no longer depends on which parser
+/// was selected — the former `legacy-pdftotext` exception is gone with that
+/// adapter.
+pub(crate) fn streams_page_images(source_format: breakdown_core::ai::SourceFormat) -> bool {
     source_format == breakdown_core::ai::SourceFormat::Pdf
-        && parser_fingerprint != super::LEGACY_PARSER_FINGERPRINT
 }
 
 impl<Q, C, E> ScriptImportWorker<Q, C, E>
@@ -782,11 +780,6 @@ where
                 "no vision slot configured for the structural-zoning pass",
             ));
         };
-        if self.extractor.parser_fingerprint() == super::LEGACY_PARSER_FINGERPRINT {
-            return Err(DomainError::validation(
-                "the legacy-pdftotext adapter cannot render pages, so the VLM zoning pass is unavailable",
-            ));
-        }
         let page_count = document.page_count();
         let max_pages = max_zoning_pages_from_env();
         if page_count > max_pages {
@@ -2658,7 +2651,7 @@ fn claim_lost_error(id: AiImportJobId, worker_id: &str) -> DomainError {
 /// extracted to text and passed to an LLM client implementing
 /// `extract_schedule`. The extraction path is derived from the job's persisted
 /// `source_format`, never from a caller-supplied flag (issue #221).
-pub struct ScheduleImportWorker<Q, C, E = LegacyPdfToTextAdapter> {
+pub struct ScheduleImportWorker<Q, C, E = PdfInspectorExtractor> {
     pub queue: Arc<Q>,
     pub client: Arc<C>,
     pub previews: Arc<dyn AiPreviewStore>,
@@ -2854,8 +2847,7 @@ where
         // single flat-text request. The condition lives in
         // [`streams_page_images`] because the worker loop must ask the SAME
         // question before it resolves a page transport (issue #1013 review).
-        let page_streaming =
-            streams_page_images(job.source_format, self.extractor.parser_fingerprint());
+        let page_streaming = streams_page_images(job.source_format);
         // Issue #1013: the extraction requests of THIS attempt are billed to the
         // pair that actually serves them — the vision pair when pages stream and
         // one is configured, otherwise the assistant pair. The breaker consult

@@ -6084,7 +6084,8 @@ fn longest_common_subsequence(
 /// The parser identifier the flat-text seam stamps on its synthetic document.
 ///
 /// Deliberately distinct from every real `DocumentStructureExtractor`
-/// fingerprint (`legacy-pdftotext-v1`, `poppler-spatial-v1`, `docling-http-v1`):
+/// fingerprint (`pdf-inspector-v1`, `docling-http-v1`; the retired Poppler
+/// adapters used `poppler-spatial-v1` / `legacy-pdftotext-v1`):
 /// the flat seam has no parser, and its plan must never look like one an adapter
 /// produced.
 const FLAT_TEXT_PARSER_FINGERPRINT: &str = "flat-text";
