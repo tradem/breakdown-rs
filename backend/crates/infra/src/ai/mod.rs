@@ -39,7 +39,7 @@ pub mod ollama;
 pub mod outfit_continuity;
 pub mod payload_cleanup;
 pub mod payload_storage;
-pub mod pdf;
+pub mod pdf_inspector;
 pub mod pg_concurrency;
 pub mod preview_store;
 pub mod pricing;
@@ -53,8 +53,6 @@ pub mod queue;
 pub mod runtime;
 pub mod schedule_apply;
 pub mod shutdown;
-pub mod spatial_pdf;
-mod subprocess;
 pub mod transport;
 mod user_agent;
 pub mod worker_loop;
@@ -83,7 +81,10 @@ pub use merge_worker::{QueueMergeWorker, merge_loaded_schedule};
 pub use ollama::OllamaChatClient;
 pub use payload_cleanup::AiPayloadGcConfig;
 pub use payload_storage::OpenDalAiPayloadStorage;
-pub use pdf::{LEGACY_PARSER_FINGERPRINT, LegacyPdfToTextAdapter, pages_from_layout_text};
+pub use pdf_inspector::{
+    DEFAULT_BASELINE_TOLERANCE_PT, DEFAULT_MAX_ITEMS, DEFAULT_MAX_PAGES, MAX_RENDER_PIXELS,
+    PDF_INSPECTOR_PARSER_FINGERPRINT, PdfInspectorExtractor,
+};
 pub use pg_concurrency::{
     DEFAULT_PERMIT_LEASE, PermitReclaimer, PgAiConcurrencyLimiter, PgAiConcurrencyPermit,
     RECLAIM_ATTEMPTS, RECLAIM_LOCK_TIMEOUT, permit_renewal_interval, reclaim_retry_budget,
@@ -108,7 +109,6 @@ pub use schedule_apply::{
     AppliedDay, ScheduleApplyRequest, ScheduleApplyResult, ScheduleApplyWorker,
 };
 pub use shutdown::{AiJobGuard, AiWorkerLifecycle, DRAIN_TIMEOUT};
-pub use spatial_pdf::{SPATIAL_PARSER_FINGERPRINT, SpatialPdfExtractor, parse_bbox_layout};
 pub use transport::{
     curated_provider_redirect_policy, hosted_provider_redirect_policy, ollama_redirect_policy,
 };

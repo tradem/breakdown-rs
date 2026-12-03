@@ -36,7 +36,7 @@ use super::heartbeat::LeaseHeartbeat;
 use super::heartbeat::claim_lost;
 use breakdown_core::ai::{
     AiImportBounds, AiImportJob, AiImportJobId, AiImportQueue, DocumentKind,
-    DocumentStructureExtractor as _, ExistingSeasonCharacter, LlmProvider,
+    ExistingSeasonCharacter, LlmProvider,
 };
 use breakdown_core::character::ports::CharacterRepository;
 use breakdown_core::error::DomainError;
@@ -1008,10 +1008,7 @@ async fn schedule_worker_tick(
             // for a job without pages: the assistant pair carries the single
             // flat request.
             let primary_transport: Arc<dyn LlmClient> = client.clone();
-            let vision = if super::workers::streams_page_images(
-                job.source_format,
-                deps.extractor.parser_fingerprint(),
-            ) {
+            let vision = if super::workers::streams_page_images(job.source_format) {
                 match resolve_schedule_vision(deps, &config, &primary_transport).await {
                     Ok(vision) => vision,
                     Err(error) => {
@@ -1109,10 +1106,7 @@ async fn schedule_worker_tick(
             // for a job without pages: the assistant pair carries the single
             // flat request.
             let primary_transport: Arc<dyn LlmClient> = client.clone();
-            let vision = if super::workers::streams_page_images(
-                job.source_format,
-                deps.extractor.parser_fingerprint(),
-            ) {
+            let vision = if super::workers::streams_page_images(job.source_format) {
                 match resolve_schedule_vision(deps, &config, &primary_transport).await {
                     Ok(vision) => vision,
                     Err(error) => {

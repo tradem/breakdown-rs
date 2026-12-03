@@ -18,6 +18,77 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.85.0] - Unreleased
+### Added (issue #1024)
+
+- **`PageTextLayer` on the document IR: a page now says whether its source carries
+  a text layer at all.** `StructuredPage` gains `text_layer` (`Unknown` | `Text` |
+  `ImageOnly`, default `Unknown` for every adapter that does not classify pages, so
+  the pre-#1024 behaviour is byte-identical) plus `StructuredPage::with_text_layer`.
+  The new pure-Rust PDF engine asks `pdf-inspector` for a full per-page
+  classification, so it knows which pages are scans.
+- **`PageZone::ImageOnly` (`"image_only"`).** `classify_document_zones` decides an
+  image-only page BEFORE reading any text signal and never demotes it to
+  `ScriptBody`: such a page has no prose to contribute, and calling it prose would
+  make `fell_back_to_script_body()` report "this document has body text" for a
+  document whose body is a picture — which is exactly the verdict that suppresses
+  the VLM zoning fallback (ADR-041 `D3`). A scanned document therefore reaches the
+  fallback instead of being silently treated as unreadable prose.
+
+### Documentation (issue #1024)
+
+- The port and IR docs name the live engine (`pdf-inspector-v1`) instead of the
+  retired Poppler adapters; the header/footer band constants are unchanged and are
+  still the contract every adapter normalises against.
+
+## [0.84.4] - Unreleased
+### Fixed (issue #1033)
+
+- **A label match no longer silences a contradictory heading.** A body that numbers every
+  heading never reaches the ordered alignment (`align_chunks_to_index` returns early when
+  each chunk states a label), so the reconciliation in `scene_index_uncertainties` compared
+  LABELS only. The index row `1 INT. OP` and the body heading `1 INT. LABOR` agreed on `1`,
+  the counts agreed, and no finding occurred — the preview carried a scene with a place the
+  document never connects to that number. A label-matched pair now also compares the
+  layout-free heading key (`scene_heading_key`): when both sides state one and they differ,
+  the pair produces a blocking `scene_number` finding naming both headings. The comparison
+  runs on a folded form of the key (`heading_keys_agree` → `folded_heading_key`, which the
+  tie-break inside `assign_one_to_one` shares) because the typography BETWEEN two words is
+  layout as well: the index joins set fragments with `+` where the body prints `/`, and a
+  wrapped slug carries whitespace where the other side carries a separator, so all three
+  fold into one separator with the padding around it dropped. The words themselves stay
+  verbatim, so `… / OP` and `… / LABOR` still differ, and a side that states no key (a bare
+  `1` row) agrees with nothing and reports nothing. The path for rows WITHOUT numbers (the
+  ordered alignment) is untouched. No public API change; no existing finding text changed.
+  Golden Corpus 6/6 ok.
+
+## [0.84.3] - Unreleased
+### Fixed (issue #1032)
+
+- **The index reconciliation is one-to-one, not membership.** `SceneIndexEntry::matches`
+  answers "may this entry describe a scene with this label", and the reconciliation
+  asked exactly that — so ONE entry answered it for EVERY body chunk printing that
+  label. Two chunks carrying scene `1` in two episodes both looked reconciled against
+  the single row the document lists, and a chunk printing the label of an entry that
+  already identified another chunk stayed silent. The comparison is an ASSIGNMENT now:
+  one entry identifies one chunk, one chunk is identified by one entry, and each
+  unmatched side is a blocking `scene_number` finding. `align_chunks_to_index` asks
+  "does the index list this label?" against the entries the alignment does not consume
+  (a chunk whose label is taken by an earlier chunk is reported), and
+  `scene_index_uncertainties` pairs chunks with entries by a maximum bipartite
+  matching (the label is the primary key, the episode scope must agree, the heading key
+  only breaks a tie between two rows of one label), so a document whose index and body
+  disagree in multiplicity is reported instead of passing on equal counts. A row whose
+  label the index lists only through entries that already identify another scene is
+  named PER ROW on both paths — `align_chunks_to_index` and `scene_index_uncertainties`
+  both emit the row-specific "not in the scene index" finding for it. The
+  document-level count finding needs differing totals AND a drift the row findings do
+  not already cover, with one exception: when an unmatched body row's label was already
+  consumed, the count is reported as well — so index `1` against the body `1`, `1`
+  gives the body row AND the count, while index `1`, `2` against body `1` gives the
+  entry row alone. No public API change; the finding texts are unchanged. Golden Corpus
+  6/6 ok.
+
 ## [0.84.2] - Unreleased
 ### Fixed (issue #1030)
 

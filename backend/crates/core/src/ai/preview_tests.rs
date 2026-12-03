@@ -3953,7 +3953,7 @@ fn zoning_page(number: u32, text: &str) -> StructuredPage {
 fn index_page(number: u32, scenes: u32) -> StructuredPage {
     let mut text = String::from("SCRIPT REPORT\n");
     for scene in 1..=scenes {
-        text.push_str(&format!("{scene} I/T - ORT {scene}\nTag 1\n"));
+        text.push_str(&format!("{scene} I/T - DREHORT {scene}\nTag 1\n"));
     }
     zoning_page(number, &text)
 }
@@ -4137,7 +4137,7 @@ fn a_body_scene_without_a_day_column_inherits_its_own_index_day() {
     // scene, so scene 1 was planned on day 2.
     let index = zoning_page(
         1,
-        "SCRIPT REPORT\n1 I/T - ORT 1\nTag 1\n2 I/T - ORT 2\nTag 2",
+        "SCRIPT REPORT\n1 I/T - DREHORT 1\nTag 1\n2 I/T - DREHORT 2\nTag 2",
     );
     let body = zoning_page(
         2,
@@ -4164,7 +4164,7 @@ fn a_body_scene_without_a_day_column_inherits_its_own_index_day() {
 fn a_body_day_column_still_wins_over_the_index() {
     // The body is authoritative about its own day: a page header `Tag 3` must
     // keep beating the `Tag 1` the index lists for the same scene.
-    let index = zoning_page(1, "SCRIPT REPORT\n1 I/T - ORT 1\nTag 1");
+    let index = zoning_page(1, "SCRIPT REPORT\n1 I/T - DREHORT 1\nTag 1");
     let body = page_with_header(
         2,
         "Block 098 Ep.: 294/1",
@@ -4190,7 +4190,7 @@ fn an_inherited_body_day_never_beats_the_index_day_of_its_own_scene() {
     // the index lists `Tag 2` for it — an INHERITED day is not this scene's day.
     let index = zoning_page(
         1,
-        "SCRIPT REPORT\n1 I/T - ORT 1\nTag 1\n2 I/T - ORT 2\nTag 2",
+        "SCRIPT REPORT\n1 I/T - DREHORT 1\nTag 1\n2 I/T - DREHORT 2\nTag 2",
     );
     let body = zoning_page(
         2,
@@ -4311,7 +4311,7 @@ fn a_scene_label_is_reconciled_within_its_episode() {
     // CodeRabbit review: episodes 294 and 295 both contain a scene `1`. A
     // label-only comparison called the pair reconciled as soon as ONE of them
     // existed, so a scene missing from episode 295 was never reported.
-    let index = zoning_page(1, "SCRIPT REPORT\nBlock 098 Ep.: 294/1\n1 I/T - ORT 1");
+    let index = zoning_page(1, "SCRIPT REPORT\nBlock 098 Ep.: 294/1\n1 I/T - DREHORT 1");
     let body_294 = zoning_page(
         2,
         "1 I/T - DREHORT 1\nLeyla geht langsam über den Hof und bleibt vor der Tür stehen.",
@@ -4339,7 +4339,7 @@ fn a_scene_label_is_reconciled_within_its_episode() {
 fn an_unscoped_index_still_matches_on_the_label_alone() {
     // The counterpart: an index that states no episode is compared by label, so
     // an episode-scoped body does not drown the reviewer in false findings.
-    let index = zoning_page(1, "SCRIPT REPORT\n1 I/T - ORT 1");
+    let index = zoning_page(1, "SCRIPT REPORT\n1 I/T - DREHORT 1");
     let body = zoning_page(
         2,
         "Ep.: 295\n1 I/T - DREHORT 1\nMatteo hebt den Rucksack auf und nickt ihr langsam zu.",
@@ -7155,4 +7155,336 @@ fn a_stray_page_number_on_one_index_page_keeps_the_other_layout() {
         ],
     );
     assert_every_row_is_read(document, 4);
+}
+
+// ===========================================================================
+// Issue #1032 — one-to-one index-to-chunk reconciliation
+// ===========================================================================
+//
+// The reconciliation compared MEMBERSHIP: `SceneIndexEntry::matches` answered
+// "may this entry describe a scene with this label", so ONE entry answered it for
+// EVERY chunk that printed that label. Two chunks therefore looked reconciled
+// against the single row the document lists, and an entry the body repeats had no
+// chunk left to name. The assignment is ONE-TO-ONE now: one entry identifies one
+// chunk, one chunk is identified by one entry, and every unmatched side is a
+// blocking finding.
+
+#[test]
+fn an_index_entry_identifies_only_one_chunk() {
+    // Row 1: the index lists `1/OP` and `2/HOF`, the body prints `OP`, `1/LABOR`,
+    // `HOF`. The chunk `1/LABOR` matches the LABEL of the entry `1/OP` — but that
+    // entry already identifies the `OP` chunk, so no entry is left for it.
+    let mut chunks = vec![
+        bare_chunk("I/T - KLINIKUM / OP"),
+        bare_chunk("1 I/T - KLINIKUM / LABOR"),
+        bare_chunk("I/T - HOF"),
+    ];
+    let index = vec![
+        bare_entry("1", "I/T - KLINIKUM / OP"),
+        bare_entry("2", "I/T - HOF"),
+    ];
+    let alignment = align_chunks_to_index(&mut chunks, &index, &[false, false, false]);
+    assert_eq!(chunks[0].scene_number, Some(1));
+    assert_eq!(
+        chunks[1].scene_number, None,
+        "entry 1 identifies the OP chunk, not a second one"
+    );
+    assert_eq!(chunks[2].scene_number, Some(2));
+    assert_eq!(
+        alignment.findings.len(),
+        1,
+        "one unlisted row, not a drift report per row: {:?}",
+        alignment.findings
+    );
+    let finding = &alignment.findings[0];
+    assert_eq!(finding.scene_index, 1, "the unlisted row is named");
+    assert_eq!(finding.field, "scene_number");
+    assert_eq!(finding.kind, UncertaintyKind::FieldAmbiguity);
+    assert_eq!(
+        finding.note,
+        "scene 1 appears in the script body but not in the scene index"
+    );
+}
+
+#[test]
+fn one_unscoped_index_entry_cannot_satisfy_two_chunks() {
+    // Row 2: the index lists scene `1` once and the body prints it in two episodes.
+    // The count drift is the honest report — the document declares one scene, the
+    // preview carries two.
+    let episode = |number: i32| DraftEpisode {
+        number: Some(number),
+        title: None,
+    };
+    let mut first = bare_chunk("1 I/T - KLINIKUM / OP");
+    first.index = 0;
+    first.scene_number = Some(1);
+    first.episode = Some(episode(1));
+    let mut second = bare_chunk("1 I/T - KLINIKUM / OP");
+    second.index = 1;
+    second.scene_number = Some(1);
+    second.episode = Some(episode(2));
+    let index = vec![bare_entry("1", "I/T - KLINIKUM / OP")];
+    let findings = scene_index_uncertainties(&index, &[first, second]);
+    // BOTH reports, not just the count: the stray body row is named on its own row, and
+    // the count states the size of the drift (issue #1032 review, fourth round).
+    assert_eq!(
+        findings.len(),
+        2,
+        "the body row AND the count: {findings:?}"
+    );
+    assert!(
+        findings.iter().any(|finding| finding
+            .note
+            .contains("lists 1 scene(s) but the script body produced 2")),
+        "{findings:?}"
+    );
+    assert!(
+        findings.iter().any(|finding| finding.note
+            == "scene 1 appears in the script body but not in the scene index"),
+        "the stray row is named too: {findings:?}"
+    );
+    assert_eq!(findings[0].kind, UncertaintyKind::FieldAmbiguity);
+}
+
+#[test]
+fn equal_counts_with_different_multiplicities_are_not_reconciled() {
+    // Case 2 of the ticket: the index lists scene `1` and `2` unscoped AND scoped to
+    // episode 1 (four entries); the body prints episode 1's `1` and `2` plus scene
+    // `1` in episodes 2 and 3 (four chunks). Every membership check passes and both
+    // counts are four — but there is no one-to-one assignment, because the single
+    // unscoped row of `1` cannot cover two further episodes.
+    let episode = |number: i32| DraftEpisode {
+        number: Some(number),
+        title: None,
+    };
+    let scene = |row: usize, label: &str, number: i32| {
+        let mut chunk = bare_chunk(&format!("{label} I/T - KLINIKUM / RAUM {label}"));
+        chunk.index = row;
+        chunk.scene_number = label.parse().ok();
+        chunk.episode = Some(episode(number));
+        chunk
+    };
+    let chunks = vec![
+        scene(0, "1", 1),
+        scene(1, "2", 1),
+        scene(2, "1", 2),
+        scene(3, "1", 3),
+    ];
+    let mut index = vec![
+        bare_entry("1", "I/T - KLINIKUM / RAUM 1"),
+        bare_entry("2", "I/T - KLINIKUM / RAUM 2"),
+        bare_entry("1", "I/T - KLINIKUM / RAUM 1"),
+        bare_entry("2", "I/T - KLINIKUM / RAUM 2"),
+    ];
+    index[2].episode = episode(1).group_key();
+    index[3].episode = episode(1).group_key();
+    let findings = scene_index_uncertainties(&index, &chunks);
+    // Both unmatched sides are named: the entry the assignment could not place
+    // (`scene 2`) AND the body scene whose label the rows already identified (one of
+    // the two later `1` rows) — the totals agree, so the count finding stays silent.
+    assert_eq!(
+        findings.len(),
+        2,
+        "one finding per unmatched side: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding.kind == UncertaintyKind::FieldAmbiguity),
+        "every finding blocks: {findings:?}"
+    );
+    assert!(
+        findings.iter().any(|finding| finding.note
+            == "scene 2 is listed in the scene index but missing from the script body"),
+        "the unplaced entry is named: {findings:?}"
+    );
+    assert!(
+        findings.iter().any(|finding| finding.note
+            == "scene 1 appears in the script body but not in the scene index"),
+        "the unmatched body row is named too: {findings:?}"
+    );
+}
+
+#[test]
+fn a_named_row_drift_is_not_repeated_as_a_count() {
+    // CodeRabbit review of #1032 (round 3): the changelogs claimed the count finding
+    // appears whenever the totals differ. It does not — index `[1, 2]` against body
+    // `[1]` names the unplaced entry and stays silent about the count, because the row
+    // finding already states the drift. Three totals differ; three reports are one.
+    let mut chunk = bare_chunk("1 I/T - KLINIKUM / RAUM 1");
+    chunk.index = 0;
+    chunk.scene_number = Some(1);
+    let index = vec![
+        bare_entry("1", "I/T - KLINIKUM / RAUM 1"),
+        bare_entry("2", "I/T - KLINIKUM / RAUM 2"),
+    ];
+    let findings = scene_index_uncertainties(&index, &[chunk]);
+    assert_eq!(
+        findings.len(),
+        1,
+        "the row finding stands alone: {findings:?}"
+    );
+    assert_eq!(
+        findings[0].note,
+        "scene 2 is listed in the scene index but missing from the script body"
+    );
+    assert!(
+        !findings
+            .iter()
+            .any(|finding| finding.note.contains("but the script body produced")),
+        "a named drift is not repeated as a count: {findings:?}"
+    );
+}
+
+#[test]
+fn an_unmatched_body_row_is_named_even_when_the_totals_agree() {
+    // CodeRabbit review of #1032: index labels `[1, 2]` against body labels `[1, 1]`.
+    // The second body scene `1` had no assignment and no finding, so the reviewer saw
+    // only `scene 2 is listed in the scene index but missing from the script body` — a
+    // drift reported against the OTHER side, pointing at the wrong scene.
+    let body_row = |row: usize| {
+        let mut chunk = bare_chunk("1 I/T - KLINIKUM / RAUM 1");
+        chunk.index = row;
+        chunk.scene_number = Some(1);
+        chunk
+    };
+    let chunks = vec![body_row(0), body_row(1)];
+    let index = vec![
+        bare_entry("1", "I/T - KLINIKUM / RAUM 1"),
+        bare_entry("2", "I/T - KLINIKUM / RAUM 2"),
+    ];
+    let findings = scene_index_uncertainties(&index, &chunks);
+    let row = findings
+        .iter()
+        .find(|finding| {
+            finding.note == "scene 1 appears in the script body but not in the scene index"
+        })
+        .unwrap_or_else(|| panic!("the second body row is named: {findings:?}"));
+    assert_eq!(row.scene_index, 1, "the finding sits on the unmatched row");
+    assert_eq!(row.kind, UncertaintyKind::FieldAmbiguity);
+    assert!(
+        findings.iter().any(|finding| finding.note
+            == "scene 2 is listed in the scene index but missing from the script body"),
+        "the unplaced entry keeps its own finding: {findings:?}"
+    );
+    assert_eq!(
+        findings.len(),
+        2,
+        "both sides once, no count note (the totals agree): {findings:?}"
+    );
+}
+
+#[test]
+fn a_one_to_one_assignment_reports_no_drift() {
+    // Row 4: three listed scenes, three body scenes, same labels — the assignment
+    // pairs them and nothing is reported.
+    let scene = |row: usize, label: &str| {
+        let mut chunk = bare_chunk(&format!("{label} I/T - ORT {label}"));
+        chunk.index = row;
+        chunk.scene_number = label.parse().ok();
+        chunk
+    };
+    let chunks = vec![scene(0, "1"), scene(1, "2"), scene(2, "3")];
+    let index = vec![
+        bare_entry("1", "I/T - ORT 1"),
+        bare_entry("2", "I/T - ORT 2"),
+        bare_entry("3", "I/T - ORT 3"),
+    ];
+    let findings = scene_index_uncertainties(&index, &chunks);
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn two_episodes_may_each_list_scene_one() {
+    // Row 5: the index lists scene `1` twice (one row per episode the document
+    // declares) and the body prints scene `1` in two episodes. Two entries, two
+    // chunks — one-to-one, so the repeated label is no drift.
+    let episode = |number: i32| DraftEpisode {
+        number: Some(number),
+        title: None,
+    };
+    let scene = |row: usize, number: i32| {
+        let mut chunk = bare_chunk("1 I/T - ORT 1");
+        chunk.index = row;
+        chunk.scene_number = Some(1);
+        chunk.episode = Some(episode(number));
+        chunk
+    };
+    let chunks = vec![scene(0, 1), scene(1, 2)];
+    let index = vec![
+        bare_entry("1", "I/T - ORT 1"),
+        bare_entry("1", "I/T - ORT 1"),
+    ];
+    let findings = scene_index_uncertainties(&index, &chunks);
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+// ===========================================================================
+// Issue #1033 — a label match must not silence a contradictory heading
+// ===========================================================================
+//
+// A body that numbers EVERY heading never reaches the ordered alignment: the
+// early return in `align_chunks_to_index` leaves the reconciliation to
+// `scene_index_uncertainties`, which compared labels only. The index row
+// `1 INT. OP` and the body heading `1 INT. LABOR` agreed on `1`, the counts
+// agreed, and the preview shipped a scene with a place the document never bound
+// to that number. The comparison now also runs the layout-free heading key, and
+// a disagreement BOTH sides state blocks.
+
+#[test]
+fn a_label_matched_pair_with_the_same_heading_is_no_finding() {
+    // Row 1 of the ticket: equal label, equal heading key → nothing to report.
+    let mut chunk = bare_chunk("1 INT. OP");
+    chunk.index = 0;
+    chunk.scene_number = Some(1);
+    let index = vec![bare_entry("1", "INT. OP")];
+    let findings = scene_index_uncertainties(&index, &[chunk]);
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn a_label_matched_pair_with_a_contradicting_heading_is_a_blocking_finding() {
+    // Row 2 of the ticket: the labels agree, the headings do not. Two authorities
+    // state two different places for scene 1, so the reviewer must see it.
+    let mut chunk = bare_chunk("1 INT. LABOR");
+    chunk.index = 0;
+    chunk.scene_number = Some(1);
+    let index = vec![bare_entry("1", "INT. OP")];
+    let findings = scene_index_uncertainties(&index, &[chunk]);
+    let finding = findings
+        .iter()
+        .find(|finding| finding.field == "scene_number")
+        .unwrap_or_else(|| panic!("the contradiction is reported: {findings:?}"));
+    assert_eq!(finding.scene_index, 0, "the finding sits on the body row");
+    assert_eq!(finding.kind, UncertaintyKind::FieldAmbiguity);
+    assert!(finding.kind.blocks_apply(), "the finding blocks the apply");
+    assert!(
+        finding.note.contains("1 INT. LABOR") && finding.note.contains("INT. OP"),
+        "the note names BOTH headings: {}",
+        finding.note
+    );
+}
+
+#[test]
+fn the_plus_and_slash_separator_never_contradicts_a_heading() {
+    // Row 3 of the ticket: the index joins the set fragments with `+` where the
+    // body prints `/`. That separator is layout, so the keys agree.
+    let mut chunk = bare_chunk("1 A/T - VOR KLINIKUM+PARK");
+    chunk.index = 0;
+    chunk.scene_number = Some(1);
+    let index = vec![bare_entry("1", "A/T - VOR KLINIKUM / PARK")];
+    let findings = scene_index_uncertainties(&index, &[chunk]);
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn the_day_column_never_contradicts_a_heading() {
+    // Row 4 of the ticket: the day column is layout, so an index row that states
+    // it agrees with a body heading that does not.
+    let mut chunk = bare_chunk("1 INT. OP");
+    chunk.index = 0;
+    chunk.scene_number = Some(1);
+    let index = vec![bare_entry("1", "INT. OP Tag 1")];
+    let findings = scene_index_uncertainties(&index, &[chunk]);
+    assert!(findings.is_empty(), "{findings:?}");
 }
