@@ -7294,6 +7294,37 @@ fn equal_counts_with_different_multiplicities_are_not_reconciled() {
 }
 
 #[test]
+fn a_named_row_drift_is_not_repeated_as_a_count() {
+    // CodeRabbit review of #1032 (round 3): the changelogs claimed the count finding
+    // appears whenever the totals differ. It does not — index `[1, 2]` against body
+    // `[1]` names the unplaced entry and stays silent about the count, because the row
+    // finding already states the drift. Three totals differ; three reports are one.
+    let mut chunk = bare_chunk("1 I/T - KLINIKUM / RAUM 1");
+    chunk.index = 0;
+    chunk.scene_number = Some(1);
+    let index = vec![
+        bare_entry("1", "I/T - KLINIKUM / RAUM 1"),
+        bare_entry("2", "I/T - KLINIKUM / RAUM 2"),
+    ];
+    let findings = scene_index_uncertainties(&index, &[chunk]);
+    assert_eq!(
+        findings.len(),
+        1,
+        "the row finding stands alone: {findings:?}"
+    );
+    assert_eq!(
+        findings[0].note,
+        "scene 2 is listed in the scene index but missing from the script body"
+    );
+    assert!(
+        !findings
+            .iter()
+            .any(|finding| finding.note.contains("but the script body produced")),
+        "a named drift is not repeated as a count: {findings:?}"
+    );
+}
+
+#[test]
 fn an_unmatched_body_row_is_named_even_when_the_totals_agree() {
     // CodeRabbit review of #1032: index labels `[1, 2]` against body labels `[1, 1]`.
     // The second body scene `1` had no assignment and no finding, so the reviewer saw

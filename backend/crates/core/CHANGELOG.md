@@ -37,10 +37,12 @@ commits (ADR-020 D5).
   disagree in multiplicity is reported instead of passing on equal counts. A row whose
   label the index lists only through entries that already identify another scene is
   named PER ROW on both paths — `align_chunks_to_index` and `scene_index_uncertainties`
-  both emit the row-specific "not in the scene index" finding for it — and the
-  document-level count finding additionally states the size of the drift whenever the
-  totals differ, because a per-row note cannot show it. No public API change; the
-  finding texts are unchanged. Golden Corpus 6/6 ok.
+  both emit the row-specific "not in the scene index" finding for it. The
+  document-level count finding is not unconditional: it needs differing totals AND
+  either no row finding at all or an unmatched body row whose label was already
+  consumed, so a drift the rows name is never repeated as a count (index `1`, `2`
+  against body `1` reports the entry row only). No public API change; the finding texts
+  are unchanged. Golden Corpus 6/6 ok.
 
 ## [0.84.2] - Unreleased
 ### Fixed (issue #1030)
