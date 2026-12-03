@@ -120,7 +120,11 @@ jobs:
       - name: Check production crates do not depend on integration-tests
         run: |
           for pkg in breakdown_core infra api; do
-            if cargo tree -p "$pkg" -e normal --depth 1 --prefix none | grep -q '^integration-tests '; then
+            # Capture first, then grep a herestring: `cmd | grep -q` under
+            # `set -o pipefail` can fail on SIGPIPE even when grep matched
+            # (shellcheck SC2337), which would hide the real result.
+            deps="$(cargo tree -p "$pkg" -e normal --depth 1 --prefix none)"
+            if grep -q '^integration-tests ' <<< "$deps"; then
               echo "ERROR: package '$pkg' depends on integration-tests" >&2
               exit 1
             fi
