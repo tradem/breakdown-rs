@@ -34,6 +34,17 @@ generated notes are never used.
 
 ### Security
 
+- **`pin-project-lite` 0.2.17 → 0.2.19: the locked version was yanked upstream.** The
+  `Audit` and `cargo-deny` gates turned red on every branch — `main` included, before
+  any branch touched it — with `error[yanked]: detected yanked crate` for
+  `backend/Cargo.lock`. The crate is a transitive dependency of `tokio`, `futures-util`
+  and `tower` and was not selected by any change in this repository: 0.2.17 was yanked
+  on crates.io after the last green run. `cargo update -p pin-project-lite` moves the
+  lock to 0.2.19 (PATCH, no API change), and `cargo deny check advisories bans licenses
+  sources` reports `advisories ok, bans ok, licenses ok, sources ok`. Lockfile only — no
+  source, wire or public-API change, so no crate version bump and `openapi.yaml` is
+  untouched.
+
 - **`jsonwebtoken` 11.1.0 → 12.0.0 fixes `RUSTSEC-2026-0620` at the root instead
   of ignoring it.** The advisory ("Scalar Multiplication Arithmetic Bug in
   AVX-512 Backend") had turned the `Audit` and `cargo-deny` gates red on every
