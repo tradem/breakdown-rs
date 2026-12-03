@@ -5360,6 +5360,7 @@ fn scene_index_uncertainties(index: &[SceneIndexEntry], chunks: &[SceneChunk]) -
         .filter_map(|chunk| {
             leading_scene_label(&chunk.heading).map(|label| BodyScene {
                 row: chunk.index,
+                heading: chunk.heading.clone(),
                 heading_key: scene_heading_key(&chunk.heading),
                 label,
                 episode: chunk.episode.as_ref().and_then(DraftEpisode::group_key),
@@ -5409,6 +5410,43 @@ fn scene_index_uncertainties(index: &[SceneIndexEntry], chunks: &[SceneChunk]) -
                 entry.label
             ),
             suggested_value: Some(entry.label.clone()),
+            kind: UncertaintyKind::FieldAmbiguity,
+            candidates: Vec::new(),
+        });
+    }
+    // A label match is not an identity match (issue #1033). The index and the body can
+    // print ONE number over two DIFFERENT places, and on this path — a body that
+    // numbers every heading never reaches the ordered alignment — the label was the
+    // whole comparison, so the pair counted as reconciled and the preview shipped a
+    // scene with a place the document never bound to that number. The heading key is
+    // the layout-free comparison form, so a disagreement BOTH sides state is a
+    // blocking finding naming both headings; a side that states no key (a bare `1`
+    // row) agrees with nothing and reports nothing.
+    for (position, scene) in actual.iter().enumerate() {
+        let Some(entry) = assignment
+            .get(position)
+            .copied()
+            .flatten()
+            .and_then(|entry_position| index.get(entry_position))
+        else {
+            continue;
+        };
+        let entry_key = scene_heading_key(&entry.heading);
+        if entry_key.is_empty()
+            || scene.heading_key.is_empty()
+            || heading_keys_agree(&entry_key, &scene.heading_key)
+        {
+            continue;
+        }
+        uncertainties.push(Uncertainty {
+            scene_index: scene.row,
+            field: UNCERTAINTY_FIELD_SCENE_NUMBER.to_owned(),
+            note: format!(
+                "the script body heading {:?} and the scene index heading {:?} state different \
+                 places for scene {}",
+                scene.heading, entry.heading, scene.label
+            ),
+            suggested_value: Some(scene.label.clone()),
             kind: UncertaintyKind::FieldAmbiguity,
             candidates: Vec::new(),
         });
@@ -5497,6 +5535,9 @@ struct BodyScene {
     row: usize,
     label: String,
     episode: Option<String>,
+    /// The heading as the body prints it, so a finding can NAME both sides
+    /// (issue #1033).
+    heading: String,
     heading_key: String,
 }
 
@@ -5613,9 +5654,27 @@ fn augment_assignment(
 }
 
 /// Whether an index row and a body heading state the SAME heading key (issue
-/// #1032). A side that states no key agrees with nothing.
+/// #1032; compared in the folded form since issue #1033). A side that states no
+/// key agrees with nothing.
 fn heading_keys_agree(entry_key: &str, body_key: &str) -> bool {
-    !entry_key.is_empty() && entry_key == body_key
+    !entry_key.is_empty() && folded_heading_key(entry_key) == folded_heading_key(body_key)
+}
+
+/// The comparison form of a heading key (issue #1033).
+///
+/// [`scene_heading_key`] folds the layout that sits AROUND the words: the label,
+/// the day column, the invisible Word→PDF look-alikes, and the whitespace runs.
+/// The typography BETWEEN two words survives it, and the index and the body spell
+/// that one differently — the index joins set fragments with `+` where the body
+/// prints `/`, and a wrapped slug carries whitespace where the other side carries
+/// a separator. None of those changes WHICH place a heading names, so the
+/// comparison folds all three into one separator and drops the padding around it.
+/// The words stay verbatim, so two genuinely different sets never compare equal.
+fn folded_heading_key(key: &str) -> String {
+    key.split(|c: char| c.is_whitespace() || c == '+' || c == '/')
+        .filter(|fragment| !fragment.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// The index of the first scene chunk that sorts after `label`, else the last
