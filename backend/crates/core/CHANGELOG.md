@@ -18,6 +18,28 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.84.3] - Unreleased
+### Fixed (issue #1032)
+
+- **The index reconciliation is one-to-one, not membership.** `SceneIndexEntry::matches`
+  answers "may this entry describe a scene with this label", and the reconciliation
+  asked exactly that — so ONE entry answered it for EVERY body chunk printing that
+  label. Two chunks carrying scene `1` in two episodes both looked reconciled against
+  the single row the document lists, and a chunk printing the label of an entry that
+  already identified another chunk stayed silent. The comparison is an ASSIGNMENT now:
+  one entry identifies one chunk, one chunk is identified by one entry, and each
+  unmatched side is a blocking `scene_number` finding. `align_chunks_to_index` asks
+  "does the index list this label?" against the entries the alignment does not consume
+  (a chunk whose label is taken by an earlier chunk is reported), and
+  `scene_index_uncertainties` pairs chunks with entries by a maximum bipartite
+  matching (the label is the primary key, the episode scope must agree, the heading key
+  only breaks a tie between two rows of one label), so a document whose index and body
+  disagree in multiplicity is reported instead of passing on equal counts. A chunk
+  whose label the index DOES list, but whose rows all identify other chunks, is a
+  multiplicity difference: the existing count finding names it, instead of claiming the
+  scene is not in the index. No public API change; the finding texts are unchanged.
+  Golden Corpus 6/6 ok.
+
 ## [0.84.2] - Unreleased
 ### Fixed (issue #1030)
 

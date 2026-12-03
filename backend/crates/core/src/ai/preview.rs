@@ -5345,20 +5345,24 @@ pub const UNCERTAINTY_FIELD_SCENE_NUMBER: &str = "scene_number";
 /// compared at all. That case is reported once, as one document-level finding,
 /// instead of passing silently (a listed scene would otherwise look "present") or
 /// repeating the same sentence per index row.
+///
+/// The comparison is ONE-TO-ONE, not membership (issue #1032): one entry identifies
+/// one body scene, one body scene is identified by one entry. Membership let a
+/// single unscoped row answer for every chunk printing its label, so a preview with
+/// a doubled scene looked reconciled.
 fn scene_index_uncertainties(index: &[SceneIndexEntry], chunks: &[SceneChunk]) -> Vec<Uncertainty> {
     if index.is_empty() {
         return Vec::new();
     }
-    let actual: Vec<(usize, String, Option<String>)> = chunks
+    let actual: Vec<BodyScene> = chunks
         .iter()
         .filter(|chunk| chunk.scene_number.is_some())
         .filter_map(|chunk| {
-            leading_scene_label(&chunk.heading).map(|label| {
-                (
-                    chunk.index,
-                    label,
-                    chunk.episode.as_ref().and_then(DraftEpisode::group_key),
-                )
+            leading_scene_label(&chunk.heading).map(|label| BodyScene {
+                row: chunk.index,
+                heading_key: scene_heading_key(&chunk.heading),
+                label,
+                episode: chunk.episode.as_ref().and_then(DraftEpisode::group_key),
             })
         })
         .collect();
@@ -5382,14 +5386,16 @@ fn scene_index_uncertainties(index: &[SceneIndexEntry], chunks: &[SceneChunk]) -
     // Label-only view for placing a finding next to the row a reviewer looks at.
     let placed: Vec<(usize, String)> = actual
         .iter()
-        .map(|(index, label, _)| (*index, label.clone()))
+        .map(|scene| (scene.row, scene.label.clone()))
         .collect();
+    let assignment = assign_one_to_one(index, &actual);
+    let mut used = vec![false; index.len()];
+    for entry_position in assignment.iter().flatten() {
+        used[*entry_position] = true;
+    }
     let mut uncertainties: Vec<Uncertainty> = Vec::new();
-    for entry in index {
-        if actual
-            .iter()
-            .any(|(_, label, episode)| entry.matches(label, episode.as_deref()))
-        {
+    for (entry_position, entry) in index.iter().enumerate() {
+        if used[entry_position] {
             continue;
         }
         uncertainties.push(Uncertainty {
@@ -5407,18 +5413,29 @@ fn scene_index_uncertainties(index: &[SceneIndexEntry], chunks: &[SceneChunk]) -
             candidates: Vec::new(),
         });
     }
-    for (scene_index, label, episode) in &actual {
+    for (position, scene) in actual.iter().enumerate() {
+        if assignment[position].is_some() {
+            continue;
+        }
+        // A label the index DOES list, but whose every row already identifies another
+        // body scene, is a MULTIPLICITY difference (issue #1032): claiming the scene
+        // is "not in the scene index" would be false, and the count check below is the
+        // honest report of a document that declares fewer (or more) scenes than the
+        // body prints.
         if index
             .iter()
-            .any(|entry| entry.matches(label, episode.as_deref()))
+            .any(|entry| entry.matches(&scene.label, scene.episode.as_deref()))
         {
             continue;
         }
         uncertainties.push(Uncertainty {
-            scene_index: *scene_index,
+            scene_index: scene.row,
             field: UNCERTAINTY_FIELD_SCENE_NUMBER.to_owned(),
-            note: format!("scene {label} appears in the script body but not in the scene index"),
-            suggested_value: Some(label.clone()),
+            note: format!(
+                "scene {} appears in the script body but not in the scene index",
+                scene.label
+            ),
+            suggested_value: Some(scene.label.clone()),
             kind: UncertaintyKind::FieldAmbiguity,
             candidates: Vec::new(),
         });
@@ -5464,6 +5481,134 @@ fn scene_index_uncertainties(index: &[SceneIndexEntry], chunks: &[SceneChunk]) -
         });
     }
     uncertainties
+}
+
+/// One body scene the index reconciliation can compare (issue #1032): the row a
+/// finding is placed at, the label the body prints, the episode the scene belongs
+/// to, and the heading key that breaks a tie between two index rows of one label.
+struct BodyScene {
+    row: usize,
+    label: String,
+    episode: Option<String>,
+    heading_key: String,
+}
+
+/// The one-to-one assignment of body scenes to index entries (issue #1032).
+///
+/// Membership is not an assignment: [`SceneIndexEntry::matches`] answers "may this
+/// entry describe a scene with this label", so ONE entry answered it for EVERY chunk
+/// that printed that label — two chunks carrying scene `1` in two episodes both
+/// looked reconciled against the single row the document lists. This returns, per
+/// body scene, the ONE entry that identifies it; every entry is handed out at most
+/// once, and `None` is a scene the index does not identify.
+///
+/// A pair is compatible when [`SceneIndexEntry::matches`] accepts it: the label is
+/// the primary key and the episode scope must agree. The heading key only breaks a
+/// tie between the rows printing the same label (closed decision of issue #1032) —
+/// the strict heading comparison is issue #1033's subject.
+///
+/// The assignment is a MAXIMUM bipartite matching (augmenting paths), not a first
+/// fit: a greedy pass would hand the UNSCOPED row of scene `1` to the episode-1 chunk
+/// and then report a drift for the episode-2 chunk that the scoped row still fits —
+/// and every unmatched pair here is a BLOCKING finding.
+fn assign_one_to_one(index: &[SceneIndexEntry], scenes: &[BodyScene]) -> Vec<Option<usize>> {
+    // Only the rows printing the scene's own label can identify it, so the candidate
+    // lists stay as small as a real index (one row per label) instead of rescanning
+    // the whole index per scene.
+    let mut by_label: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (position, entry) in index.iter().enumerate() {
+        by_label
+            .entry(entry.label.as_str())
+            .or_default()
+            .push(position);
+    }
+    let entry_keys: Vec<String> = index
+        .iter()
+        .map(|entry| scene_heading_key(&entry.heading))
+        .collect();
+    let candidates: Vec<Vec<usize>> = scenes
+        .iter()
+        .map(|scene| {
+            let mut compatible: Vec<usize> = by_label
+                .get(scene.label.as_str())
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|position| {
+                    index
+                        .get(*position)
+                        .is_some_and(|entry| entry.matches(&scene.label, scene.episode.as_deref()))
+                })
+                .collect();
+            // The heading key breaks the tie: the row the body repeats is tried first.
+            compatible.sort_by_key(|position| {
+                !entry_keys
+                    .get(*position)
+                    .is_some_and(|key| heading_keys_agree(key, &scene.heading_key))
+            });
+            compatible
+        })
+        .collect();
+    let mut entry_of_scene: Vec<Option<usize>> = vec![None; scenes.len()];
+    let mut scene_of_entry: Vec<Option<usize>> = vec![None; index.len()];
+    for scene in 0..scenes.len() {
+        let mut visited = vec![false; index.len()];
+        augment_assignment(
+            scene,
+            &candidates,
+            &mut entry_of_scene,
+            &mut scene_of_entry,
+            &mut visited,
+        );
+    }
+    entry_of_scene
+}
+
+/// Give `scene` an entry, re-routing the scenes that already hold its candidates
+/// along their own alternatives (augmenting path, issue #1032). Returns whether an
+/// entry was found for `scene`.
+fn augment_assignment(
+    scene: usize,
+    candidates: &[Vec<usize>],
+    entry_of_scene: &mut [Option<usize>],
+    scene_of_entry: &mut [Option<usize>],
+    visited: &mut [bool],
+) -> bool {
+    let Some(entries) = candidates.get(scene) else {
+        return false;
+    };
+    for entry in entries {
+        if visited.get(*entry).copied().unwrap_or(true) {
+            continue;
+        }
+        if let Some(slot) = visited.get_mut(*entry) {
+            *slot = true;
+        }
+        let taken_by = scene_of_entry.get(*entry).copied().flatten();
+        let assignable = match taken_by {
+            None => true,
+            Some(other) => {
+                augment_assignment(other, candidates, entry_of_scene, scene_of_entry, visited)
+            }
+        };
+        if !assignable {
+            continue;
+        }
+        if let Some(slot) = entry_of_scene.get_mut(scene) {
+            *slot = Some(*entry);
+        }
+        if let Some(slot) = scene_of_entry.get_mut(*entry) {
+            *slot = Some(scene);
+        }
+        return true;
+    }
+    false
+}
+
+/// Whether an index row and a body heading state the SAME heading key (issue
+/// #1032). A side that states no key agrees with nothing.
+fn heading_keys_agree(entry_key: &str, body_key: &str) -> bool {
+    !entry_key.is_empty() && entry_key == body_key
 }
 
 /// The index of the first scene chunk that sorts after `label`, else the last
@@ -5613,26 +5758,41 @@ fn align_chunks_to_index(
             findings: Vec::new(),
         };
     };
+    // An entry the index SCOPES to an episode identifies only a chunk of that episode
+    // (issue #1023 review): the rule [`SceneIndexEntry::matches`] applies to a label,
+    // applied here to a HEADING assignment — and to the positional gap pairs as well
+    // as to the LCS anchors, because a gap pair is an assignment too. Without it a
+    // heading the index prints twice in two episodes let the first episode's number
+    // identify the second episode's scene, with no finding at all.
+    //
+    // The accepted pairs are computed ONCE, up front, because the `listed` check below
+    // has to know every entry the WHOLE alignment consumes (issue #1032), not only the
+    // ones the loop has already passed.
+    let accepted: Vec<Option<usize>> = assignment
+        .iter()
+        .enumerate()
+        .map(|(chunk_position, slot)| {
+            slot.filter(|position| {
+                index
+                    .get(*position)
+                    .is_some_and(|entry| entry_scopes_chunk(entry, &chunks[chunk_position]))
+            })
+        })
+        .collect();
+    // One entry identifies ONE chunk (issue #1032): the entries this alignment consumes
+    // are taken, so a chunk that merely prints their label cannot be called "listed" by
+    // them a second time.
     let mut used = vec![false; index.len()];
+    for position in accepted.iter().flatten() {
+        used[*position] = true;
+    }
     let mut findings: Vec<Uncertainty> = Vec::new();
-    for (chunk_position, slot) in assignment.iter().enumerate() {
+    for (chunk_position, slot) in accepted.iter().enumerate() {
         let chunk_episode = chunks[chunk_position]
             .episode
             .as_ref()
             .and_then(DraftEpisode::group_key);
-        // An entry the index SCOPES to an episode identifies only a chunk of that
-        // episode (issue #1023 review): the rule [`SceneIndexEntry::matches`]
-        // applies to a label, applied here to a HEADING assignment — and to the
-        // positional gap pairs as well as to the LCS anchors, because a gap pair
-        // is an assignment too. Without it a heading the index prints twice in two
-        // episodes let the first episode's number identify the second episode's
-        // scene, with no finding at all.
-        let entry_position = slot.filter(|position| {
-            index
-                .get(*position)
-                .is_some_and(|entry| entry_scopes_chunk(entry, &chunks[chunk_position]))
-        });
-        let Some(entry_position) = entry_position else {
+        let Some(entry_position) = *slot else {
             // A chunk the index does not list is a finding — and that includes a
             // chunk that STATES its own label (issue #1023 review): letting an
             // assignment to an unnumbered chunk switch the label cross-check off
@@ -5641,9 +5801,9 @@ fn align_chunks_to_index(
             // the alignment is authoritative.
             let label = heading_labels[chunk_position].clone();
             let listed = label.as_deref().is_some_and(|label| {
-                index
-                    .iter()
-                    .any(|entry| entry.matches(label, chunk_episode.as_deref()))
+                index.iter().enumerate().any(|(position, entry)| {
+                    !used[position] && entry.matches(label, chunk_episode.as_deref())
+                })
             });
             if !listed {
                 findings.push(Uncertainty {
@@ -5665,7 +5825,6 @@ fn align_chunks_to_index(
             }
             continue;
         };
-        used[entry_position] = true;
         let entry = &index[entry_position];
         // A positional pair (equal-sized gap between two anchors) is the documented
         // bridge for an index row whose typography the key cannot reconcile — the index

@@ -768,7 +768,7 @@ dependencies = [
 
 [[package]]
 name = "breakdown_core"
-version = "0.84.2"
+version = "0.84.3"
 dependencies = [
  "async-trait",
  "futures",
