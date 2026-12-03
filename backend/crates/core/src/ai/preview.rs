@@ -5413,20 +5413,24 @@ fn scene_index_uncertainties(index: &[SceneIndexEntry], chunks: &[SceneChunk]) -
             candidates: Vec::new(),
         });
     }
+    let mut labeled_but_consumed = false;
     for (position, scene) in actual.iter().enumerate() {
         if assignment[position].is_some() {
             continue;
         }
-        // A label the index DOES list, but whose every row already identifies another
-        // body scene, is a MULTIPLICITY difference (issue #1032): claiming the scene
-        // is "not in the scene index" would be false, and the count check below is the
-        // honest report of a document that declares fewer (or more) scenes than the
-        // body prints.
+        // One entry identifies ONE body scene (issue #1032), so every unmatched body
+        // scene is named PER ROW — including the one whose label the index DOES list,
+        // because every row listing it already identifies another body scene. Leaving
+        // that row to the count check below reported a drift only against the OTHER
+        // side (`scene 2 is listed in the scene index but missing from the script
+        // body`) and pointed the reviewer at the wrong scene (issue #1032 review). The
+        // note is the same one `align_chunks_to_index` emits for the identical case on
+        // the authoritative path, so both paths name the row the same way.
         if index
             .iter()
             .any(|entry| entry.matches(&scene.label, scene.episode.as_deref()))
         {
-            continue;
+            labeled_but_consumed = true;
         }
         uncertainties.push(Uncertainty {
             scene_index: scene.row,
@@ -5462,11 +5466,14 @@ fn scene_index_uncertainties(index: &[SceneIndexEntry], chunks: &[SceneChunk]) -
         });
     }
     // Membership is not CARDINALITY (issue #1023 review): one unscoped index entry
-    // answers `entry.matches` for EVERY body chunk that prints that label, so two
-    // chunks carrying scene `1` in two episodes both looked reconciled while the
-    // document lists ONE scene — and no per-row loop above noticed. Reported only when
-    // those loops found nothing, so a named drift is not repeated as a count.
-    if uncertainties.is_empty() && index.len() != chunks.len() {
+    // answers `entry.matches` for EVERY body chunk that prints that label. The
+    // assignment above names each unmatched row, but a per-row note cannot show the
+    // SIZE of the drift, so the document-level count keeps its place when the totals
+    // differ and the loops explained nothing — and it stays when an unmatched row's
+    // label was consumed by another row (issue #1032 review): that IS a multiplicity
+    // difference, and dropping the count there left the reviewer with the other side's
+    // note only.
+    if (uncertainties.is_empty() || labeled_but_consumed) && index.len() != chunks.len() {
         uncertainties.push(Uncertainty {
             scene_index: 0,
             field: UNCERTAINTY_FIELD_SCENE_NUMBER.to_owned(),

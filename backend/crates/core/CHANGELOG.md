@@ -34,13 +34,13 @@ commits (ADR-020 D5).
   `scene_index_uncertainties` pairs chunks with entries by a maximum bipartite
   matching (the label is the primary key, the episode scope must agree, the heading key
   only breaks a tie between two rows of one label), so a document whose index and body
-  disagree in multiplicity is reported instead of passing on equal counts. Where a
-  chunk's label is listed only by rows that already identify other chunks, the two
-  paths report differently: `align_chunks_to_index` (the authoritative alignment)
-  emits the row-specific "not in the scene index" finding, while
-  `scene_index_uncertainties` leaves it to the count finding instead of claiming the
-  scene is not in the index. No public API change; the finding texts are unchanged.
-  Golden Corpus 6/6 ok.
+  disagree in multiplicity is reported instead of passing on equal counts. A row whose
+  label the index lists only through entries that already identify another scene is
+  named PER ROW on both paths — `align_chunks_to_index` and `scene_index_uncertainties`
+  both emit the row-specific "not in the scene index" finding for it — and the
+  document-level count finding additionally states the size of the drift whenever the
+  totals differ, because a per-row note cannot show it. No public API change; the
+  finding texts are unchanged. Golden Corpus 6/6 ok.
 
 ## [0.84.2] - Unreleased
 ### Fixed (issue #1030)

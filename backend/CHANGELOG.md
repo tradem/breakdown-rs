@@ -75,12 +75,12 @@ generated notes are never used.
   scene `1` and that scene in two episodes, equal counts hid the drift as well. The
   comparison is an ASSIGNMENT now — one row identifies one chunk, one chunk is
   identified by one row — and every unmatched row or chunk is a blocking
-  `scene_number` finding naming its row. Where the index lists the label but all of its
-  rows already identify other chunks, the authoritative alignment reports that row as
-  "not in the scene index", while the label reconciliation leaves it to the count
-  finding instead of claiming the scene is missing from the index. Internal only — no
-  wire or public API change, so `openapi.yaml` is untouched; the finding texts are
-  unchanged.
+  `scene_number` finding naming its row — including a row whose label the index lists
+  only through entries that already identify another scene, so a body scene left
+  unmatched is reported on its own row even when both totals agree. The
+  document-level count finding stays as well whenever the totals differ, because a
+  per-row note cannot show the size of the drift. Internal only — no wire or public API
+  change, so `openapi.yaml` is untouched; the finding texts are unchanged.
 
 - **AI import: the merged index line splits at every heading prefix again (issue
   #1031).** Two boundary rules of the `SCRIPT REPORT` heading-column splitter were
