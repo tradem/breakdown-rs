@@ -66,6 +66,25 @@ generated notes are never used.
 
 ### Fixed
 
+- **AI import: the scene index and the script body are reconciled one-to-one (issue
+  #1032).** The reconciliation compared MEMBERSHIP: an index row answered "this label
+  exists" for every body chunk that printed it, so one row could identify two chunks
+  and a doubled preview looked reconciled. With the index `1/OP`, `2/HOF` and the body
+  `OP`, `1/LABOR`, `HOF`, the chunk `1/LABOR` matched the label of the row `1/OP` that
+  the `OP` chunk already used, and no finding was raised; with an unscoped row for
+  scene `1` and that scene in two episodes, equal counts hid the drift as well. The
+  comparison is an ASSIGNMENT now — one row identifies one chunk, one chunk is
+  identified by one row — and every unmatched row or chunk is a blocking
+  `scene_number` finding naming its row — including a row whose label the index lists
+  only through entries that already identify another scene, so a body scene left
+  unmatched is reported on its own row even when both totals agree. The
+  document-level count finding needs differing totals AND a drift the row findings do
+  not already cover, plus one exception: an unmatched body row whose label was already
+  consumed is reported together with the count (index `1` against the body `1`, `1`),
+  while a missing entry alone stays a single row finding (index `1`, `2` against body
+  `1`). Internal only — no wire or public API change, so `openapi.yaml` is untouched;
+  the finding texts are unchanged.
+
 - **AI import: the merged index line splits at every heading prefix again (issue
   #1031).** Two boundary rules of the `SCRIPT REPORT` heading-column splitter were
   wrong in opposite directions, and both are silent: a label printed behind a leader
@@ -94,6 +113,11 @@ generated notes are never used.
   The Golden Corpus harness now asserts the identity, not only the count.
 
 ### Changed
+
+- **Crate versions (issue #1032):** `core` 0.84.2 → 0.84.3 (PATCH: bug fix in the
+  index reconciliation, no public API change). `infra` and `api` need no bump and no
+  re-pin — their `^0.84.0` requirement already accepts `0.84.3`, and no wire contract
+  changed.
 
 - **Crate versions (issue #1031):** `core` 0.84.0 → 0.84.1 (PATCH: bug fix in the
   index-line splitter, no public API change). `infra` and `api` need no bump and no

@@ -18,6 +18,33 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.84.3] - Unreleased
+### Fixed (issue #1032)
+
+- **The index reconciliation is one-to-one, not membership.** `SceneIndexEntry::matches`
+  answers "may this entry describe a scene with this label", and the reconciliation
+  asked exactly that — so ONE entry answered it for EVERY body chunk printing that
+  label. Two chunks carrying scene `1` in two episodes both looked reconciled against
+  the single row the document lists, and a chunk printing the label of an entry that
+  already identified another chunk stayed silent. The comparison is an ASSIGNMENT now:
+  one entry identifies one chunk, one chunk is identified by one entry, and each
+  unmatched side is a blocking `scene_number` finding. `align_chunks_to_index` asks
+  "does the index list this label?" against the entries the alignment does not consume
+  (a chunk whose label is taken by an earlier chunk is reported), and
+  `scene_index_uncertainties` pairs chunks with entries by a maximum bipartite
+  matching (the label is the primary key, the episode scope must agree, the heading key
+  only breaks a tie between two rows of one label), so a document whose index and body
+  disagree in multiplicity is reported instead of passing on equal counts. A row whose
+  label the index lists only through entries that already identify another scene is
+  named PER ROW on both paths — `align_chunks_to_index` and `scene_index_uncertainties`
+  both emit the row-specific "not in the scene index" finding for it. The
+  document-level count finding needs differing totals AND a drift the row findings do
+  not already cover, with one exception: when an unmatched body row's label was already
+  consumed, the count is reported as well — so index `1` against the body `1`, `1`
+  gives the body row AND the count, while index `1`, `2` against body `1` gives the
+  entry row alone. No public API change; the finding texts are unchanged. Golden Corpus
+  6/6 ok.
+
 ## [0.84.2] - Unreleased
 ### Fixed (issue #1030)
 
