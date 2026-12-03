@@ -190,12 +190,21 @@ fn an_engine_carried_space_survives_a_zero_gap() {
         vec!["Leyla Sherbaz".to_owned()]
     );
 
-    // …and the mirror shape, a space the engine put in front of the next run.
+    // …and the mirror shape, a space the engine put in front of the next run —
+    // asserted through the block assembly as well, so neither witness is pinned
+    // at the line level only.
     let items = vec![
         run("Leyla", 60.0, 700.0, 36.0, 12.0),
         run(" Sherbaz", 96.0, 700.0, 51.0, 12.0),
     ];
     assert_eq!(lines(&items), vec!["Leyla Sherbaz".to_owned()]);
+    assert_eq!(
+        blocks(&items)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>(),
+        vec!["Leyla Sherbaz".to_owned()]
+    );
 }
 
 #[test]
