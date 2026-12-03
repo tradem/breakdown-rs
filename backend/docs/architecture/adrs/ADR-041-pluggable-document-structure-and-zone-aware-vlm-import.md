@@ -38,7 +38,27 @@ We amend `ADR-013` §1 by replacing flat-string PDF extraction and unzoned line-
 - Returns a pure domain IR `StructuredDocument` containing ordered `StructuredPage` entries, reading-order `DocumentBlock`s with normalized bounding boxes (`x0, y0, x1, y1` — preserving screenplay indentation columns), structural block kinds (`PageHeader`, `PageFooter`, `Heading`, `Paragraph`, `Table`, `ListItem`), and optional HTML `<table>` markup preserving `colspan`/`rowspan`.
 - Carries **no** rendered page images: a companion on-demand `render_page(&self, document, page_number) -> RenderedPage` returns the PNG for exactly one page, so a page-streaming caller renders, sends, and drops one image at a time (aggregate retention `O(1)` pages, not `O(K)`), bounded per page and document-wide.
 - Exposes `fn parser_fingerprint(&self) -> &'static str`, which MUST be folded into `#871` `chunk_store::fingerprint_key` alongside `CHUNKER_VERSION`, provider, model, and prompt so cached chunk prefixes never resume across different structure extractors. Because the optional VLM/LLM structural index pass is non-deterministic, the accepted anchor plan (zone labels + anchor block IDs) is persisted with the chunk set and its canonical digest (`structural_plan_digest`) enters `fingerprint_key` too: an unchanged re-run resumes the stored prefix, a changed plan restarts extraction at chunk `0` instead of splicing two plans.
-- Uses **idiomatic static dispatch (`E: DocumentStructureExtractor`) and Poor Man's DI** rather than `Arc<dyn DocumentStructureExtractor>` or `#[async_trait]` heap boxing: `ScriptImportWorker<Q, C, E = LegacyPdfToTextAdapter>` and `ScheduleImportWorker<Q, C, E = LegacyPdfToTextAdapter>` hold `extractor: E` by value, and `WorkerDeps` holds a `Clone` enum `ConfiguredDocumentExtractor` wired once at the composition root (`crates/api/src/main.rs`) with zero redundant `Arc` wrapping.
+- Uses **idiomatic static dispatch (`E: DocumentStructureExtractor`) and Poor Man's DI** rather than `Arc<dyn DocumentStructureExtractor>` or `#[async_trait]` heap boxing: `ScriptImportWorker<Q, C, E = PdfInspectorExtractor>` and `ScheduleImportWorker<Q, C, E = PdfInspectorExtractor>` hold `extractor: E` by value, and `WorkerDeps` holds a `Clone` enum `ConfiguredDocumentExtractor` wired once at the composition root (`crates/api/src/main.rs`) with zero redundant `Arc` wrapping.
+
+> **Update (2026-12-03, issue #1024) — the PDF engine is pure Rust.** The
+> subprocess adapters this ADR was written against are retired: `spatial`
+> (`pdftotext -bbox-layout` + `pdftocairo`) and `legacy-pdftotext` are gone, so
+> `ai::subprocess`, the `poppler-utils` install in the runtime image and the flat
+> text fallback for PDFs no longer exist. `PdfInspectorExtractor`
+> (`pdf-inspector-v1`) extracts **one item per text run with its own box** via
+> `pdf-inspector` and inside the same process; `hayro` rasterises pages (PNG via
+> the pixmap encoder, so no `pdftocairo`); page boxes come from `hayro-syntax`
+> (`base_dimensions` = visible page box) so extraction normalisation and rendering
+> cannot disagree. The adapter segments a page in three steps — baseline-clustered
+> lines, then cells on wide gaps, then a band-restricted vertical merge of
+> continuations — because both consumers need columns (the scene index's
+> number/heading split, the schedule's reference/location/cast columns) while the
+> IR's header/footer bands need per-line geometry. Measured on the Golden Corpus:
+> identical chunk counts and scene labels (40/42/43/42/42), identical zone verdicts
+> on all six documents, and byte-identical headings for 4 of 5 scripts (the fifth
+> keeps a heading Poppler truncated). `AI_DOCUMENT_PARSER` now accepts
+> `pdf-inspector` (default) and `docling`; the old `spatial`/`poppler-spatial`
+> spellings stay accepted as aliases for one release window.
 
 ### D2 — Open-source licensing & hybrid CPU + EU ZDR VLM topology
 
@@ -141,7 +161,7 @@ An env-gated test/CLI harness (`AI_EVAL_CORPUS_DIR`) evaluates adapters and zoni
 
 ### Negative
 - **Additional Pass 0 & per-page schedule requests:** Screenplay imports add a lightweight zoning/cast-list step, and an 8-page PDF schedule makes up to 8 bounded page calls instead of 1 text call (mitigated by per-page progress frames and low ~12k–15k total vision input tokens).
-- **PDF rendering dependency in `infra`:** Rendering page PNGs for multimodal VLM calls requires `pdftoppm` (Poppler, already installed alongside `pdftotext` in the runtime image) or `pdfium` in `crates/infra`, bounded by strict timeouts, DPI caps, and child-process reaping (`pdf.rs` pattern).
+- ~~**PDF rendering dependency in `infra`:** Rendering page PNGs for multimodal VLM calls requires `pdftoppm` (Poppler, already installed alongside `pdftotext` in the runtime image) or `pdfium` in `crates/infra`, bounded by strict timeouts, DPI caps, and child-process reaping (`pdf.rs` pattern).~~ **Resolved by issue #1024:** `hayro` (Apache-2.0 OR MIT, `#![forbid(unsafe_code)]`) renders in-process, so the analysis above is settled without a C++ dependency. The bounds are now analytic (`DEFAULT_MAX_ITEMS`, `DEFAULT_MAX_PAGES`, `MAX_RENDER_PIXELS` before allocation) plus `RenderOptions::max_bytes` on the encoded PNG.
 
 ## Alternatives Considered
 

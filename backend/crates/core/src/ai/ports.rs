@@ -619,18 +619,19 @@ impl<T> LlmCallOutcome<T> {
 /// [`StructuredDocument`](super::document::StructuredDocument) IR — pages,
 /// reading-order blocks, normalized geometry — instead of one flat `String`.
 /// Both import workers are generic over this port
-/// (`ScriptImportWorker<Q, C, E = LegacyPdfToTextAdapter>`), so the adapter is
+/// (`ScriptImportWorker<Q, C, E = PdfInspectorExtractor>`), so the adapter is
 /// chosen ONCE at the composition root and dispatched statically: no
 /// `Arc<dyn DocumentStructureExtractor>`, no vtable, no `#[async_trait]`
-/// boxing. Adapters are small plain structs (`Copy` for the two subprocess
+/// boxing. Adapters are small plain structs (`Copy` for the two in-process
 /// ones, a cheap `Clone` over `reqwest`'s internally-`Arc` client for the HTTP
 /// one) and are passed **by value**.
 ///
 /// Two rules every implementation owes its callers:
 ///
 /// 1. **`parser_fingerprint` is a stable identifier of the extraction
-///    algorithm** (`"legacy-pdftotext-v1"`, `"poppler-spatial-v1"`,
-///    `"docling-http-v1"`). It enters the `#871` chunk fingerprint, so changing
+///    algorithm** (`"pdf-inspector-v1"`, `"docling-http-v1"`; the retired
+///    Poppler adapters used `"poppler-spatial-v1"` and
+///    `"legacy-pdftotext-v1"`). It enters the `#871` chunk fingerprint, so changing
 ///    it deliberately invalidates cached partial chunks; changing an adapter's
 ///    output without bumping it quietly resumes chunks cut by the old
 ///    algorithm.
@@ -641,7 +642,7 @@ impl<T> LlmCallOutcome<T> {
 ///    length (ADR-041 `D1`).
 pub trait DocumentStructureExtractor: Send + Sync {
     /// Stable identifier of this extraction algorithm, e.g.
-    /// `"poppler-spatial-v1"`. Folded into the `#871` chunk fingerprint
+    /// `"pdf-inspector-v1"`. Folded into the `#871` chunk fingerprint
     /// (ADR-041 `D7`), so a change of algorithm restarts extraction at chunk
     /// `0` instead of splicing chunks cut by two different parsers.
     fn parser_fingerprint(&self) -> &'static str;

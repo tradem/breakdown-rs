@@ -33,11 +33,11 @@ applyTo:
 - `AI_IMPORT_DEFAULT_PROMPTS_PATH` – optional deployment override documented for prompt packaging; the built-in fallback is `config/default_ai_prompts.toml`.
 - `AI_IMPORT_USER_AGENT` – global override for the `User-Agent` sent by every AI provider HTTP client (default: `breakdown-rs-backend/<version> (ai-import)`).
 - `AI_IMPORT_USER_AGENT_<PROVIDER>` – per-provider override, e.g. `AI_IMPORT_USER_AGENT_OPENCODE_GO` or `AI_IMPORT_USER_AGENT_OPENCODE` (takes precedence over the global variable). An empty or header-invalid value is ignored and the next source applies.
-- `AI_DOCUMENT_PARSER` – document-structure adapter (ADR-041 `D1`, issue #958): `spatial` (default), `docling` or `legacy-pdftotext`. Read **once** at startup; an unknown value fails the boot instead of silently selecting another extraction path.
+- `AI_DOCUMENT_PARSER` – document-structure adapter (ADR-041 `D1`, issues #958/#1024): `pdf-inspector` (default) or `docling`. Read **once** at startup; an unknown value fails the boot instead of silently selecting another extraction path. Since issue #1024 the PDF engine is pure Rust and in-process (`pdf-inspector` for text + geometry, `hayro` for page renders), so the runtime image carries **no** `poppler-utils` and there is no `pdftotext`/`pdftocairo` subprocess left. The retired values `spatial` / `poppler-spatial` are accepted as aliases of `pdf-inspector` for one release window (a deployment that still sets them keeps booting and gets the new engine); `legacy-pdftotext` / `legacy` are gone — they named an adapter that no longer exists.
 - `AI_DOCLING_ENDPOINT` – base URL of the `docling-serve` sidecar (e.g. `http://docling:5001/`). Required only when `AI_DOCUMENT_PARSER=docling`; missing or unparsable fails the boot.
 - `AI_EVAL_CORPUS_DIR` – **test-only** (not read at runtime): directory of local PDF scripts/schedules for the Golden Corpus harness `cargo test -p infra --test ai_document_eval_corpus`. Unset ⇒ the harness skips; copyrighted broadcast PDFs never enter Git. Set ⇒ the run is **complete**: every document the manifest lists must be present, otherwise the sweep fails (a partial corpus is not a green corpus).
 - `AI_EVAL_CORPUS_MANIFEST` – **test-only** override for the expectation manifest, default `backend/config/ai_eval_corpus.tsv`. The manifest is the ONE definition of the corpus (file, kind `script|schedule`, expected scene count, note, `cast=<name>:<category>,…`), so a local run and a CI run assert exactly the same numbers and cast verdicts: only the PDFs are out of tree, the expectations are not. The `cast` column is resolved through the production `resolve_character_category` against that document's parsed `CastDirectory`; a missing name, a wrong category or an emitted uncertainty fails the sweep. Verified against the GDrive fixture folder (issue #961): `292.pdf` 40, `293.pdf` 42, `294.pdf` 43, `Drehbuch_1.pdf` 42, `Drehbuch_2.pdf` 42, `Drehplan_1.pdf` schedule — 20/20 cast assertions.
-- **Local corpus run** (from `backend/`, needs `poppler-utils`): `AI_EVAL_CORPUS_DIR=~/Downloads/drive-download cargo test -p infra --test ai_document_eval_corpus -- --nocapture`. The CI runs the **identical** command; only the PDFs come from somewhere else: `crates/integration-tests/tests/ai_gdrive_corpus_materialize.rs` copies `GDRIVE_ROOT` into `AI_EVAL_CORPUS_DIR` (skips without `GDRIVE_CLIENT_ID`, default target `target/eval-corpus`), and the `integration-tests` workflow step "Golden Corpus (GDrive materialise + zone-aware sweep)" runs materialise + sweep together under the same trust gate as the GDrive smoke. Locally the same two commands work with `GDRIVE_*` in the environment, so a developer reproduces CI byte-for-byte.
+- **Local corpus run** (from `backend/`, no external tooling needed): `AI_EVAL_CORPUS_DIR=~/Downloads/drive-download cargo test -p infra --test ai_document_eval_corpus -- --nocapture`. The CI runs the **identical** command; only the PDFs come from somewhere else: `crates/integration-tests/tests/ai_gdrive_corpus_materialize.rs` copies `GDRIVE_ROOT` into `AI_EVAL_CORPUS_DIR` (skips without `GDRIVE_CLIENT_ID`, default target `target/eval-corpus`), and the `integration-tests` workflow step "Golden Corpus (GDrive materialise + zone-aware sweep)" runs materialise + sweep together under the same trust gate as the GDrive smoke. Locally the same two commands work with `GDRIVE_*` in the environment, so a developer reproduces CI byte-for-byte.
 
 #### EU vision fallbacks (ADR-041 `D2`, issue #968)
 
@@ -117,8 +117,7 @@ prose. The VLM pass exists for the one case the deterministic pass cannot answer
   number and an anchor outside the document's `BlockAnchor` space.
 - **Fail-open, never fail-closed.** A provider denial (egress gate), a timeout, a
   malformed or rejected answer, an exhausted budget or an adapter that cannot
-  render (`AI_DOCUMENT_PARSER=legacy-pdftotext` refuses `render_page` by name) all
-  end in one `warn!` plus today's widened segmentation. A screenplay must never
+  render the page all end in one `warn!` plus today's widened segmentation. A screenplay must never
   fail to import because the structural helper was unavailable. **One exception:
   a lost claim.** The pass runs under a `LeaseHeartbeat` and re-checks ownership
   before every paid page request, so a claim-lost `Conflict` abandons the job
@@ -254,20 +253,33 @@ hands the IR to `core::ai::extract_scenes_from_structured`, which classifies eve
 page (`classify_document_zones`) and emits `SceneChunk`s from `ScriptBody` prose
 only. `flattened_text()` survives as the *flat-text seam*
 (`SegmentedScript::from_flat_text`, used by `process_text` and the string-level
-unit tests): for `legacy-pdftotext` it is byte-identical to the old
-`pdftotext -layout` output, while `spatial`/`docling` join the blocks *their*
-parser produced, so their flattened view differs in text and boundaries by design.
+unit tests): it joins the blocks *that* parser produced, so the flattened view
+differs from any earlier engine's in text and boundaries by design. Since issue
+#1024 that engine is `pdf-inspector`, which segments a page into lines and then
+into column cells before merging continuations (see the adapter list below).
 
 - **Selection happens exactly once**, in `crates/api/src/main.rs`:
   `ConfiguredDocumentExtractor::from_env(&bounds)` → `WorkerDeps.extractor` (by
   **value**). Never introduce `Arc<dyn DocumentStructureExtractor>`,
-  `Arc<ConfiguredDocumentExtractor>`, `Arc<SpatialPdfExtractor>`,
-  `Arc<LegacyPdfToTextAdapter>` or `Arc<reqwest::Client>`: `Spatial`/`Legacy` are `Copy`
-  two-word configs and `reqwest::Client`/`PgPool` are already internal `Arc`s.
-- **Adapters:** `spatial` (`poppler-spatial-v1`, `pdftotext -bbox-layout` + on-demand
-  `pdftocairo` page renders), `docling` (`docling-http-v1`, `docling-serve` HTML with
-  `colspan`/`rowspan`), `legacy-pdftotext` (`legacy-pdftotext-v1`, flat text, the
-  rollback target — it refuses `render_page` by name).
+  `Arc<ConfiguredDocumentExtractor>`, `Arc<PdfInspectorExtractor>` or
+  `Arc<reqwest::Client>`: `PdfInspector` is a `Copy` three-word config and
+  `reqwest::Client`/`PgPool` are already internal `Arc`s.
+- **Adapters:** `pdf-inspector` (`pdf-inspector-v1`, in-process: `pdf-inspector`
+  text runs with geometry → baseline-clustered lines → column cells → vertically
+  merged blocks, and `hayro` page renders; page boxes come from `hayro-syntax` so
+  extraction and rendering cannot disagree), `docling` (`docling-http-v1`,
+  `docling-serve` HTML with `colspan`/`rowspan`, page renders delegated to the
+  same `hayro` renderer).
+- **Scanned pages:** the adapter asks `pdf-inspector` for a FULL per-page
+  classification and marks every page that needs OCR
+  (`PageTextLayer::ImageOnly`, `PageZone::ImageOnly`). Such a page is never
+  `ScriptBody` — it must not claim prose, and it must not make
+  `fell_back_to_script_body()` look satisfied. A document whose body is a picture
+  therefore reaches the VLM **zoning** fallback above. That is deliberately not
+  OCR: the pass answers zone names and block anchors for pages that have text, so
+  it cannot recover scene text from a page that has none, and a fully scanned
+  script still has nothing for the slicer to cut. What the verdict buys is an
+  honest state — "no text layer", instead of "prose we failed to read".
 - **The IR carries no page images.** `render_page(bytes, page_number, RenderOptions)`
   renders one page on demand (bounded by `RenderOptions::max_bytes` and the adapter
   timeout) so a page-streaming caller keeps one page's PNG, not a document's worth
@@ -279,15 +291,20 @@ parser produced, so their flattened view differs in text and boundaries by desig
   instead of splicing chunks cut by two different parsers. Changing what an adapter
   *emits* therefore requires bumping its fingerprint — otherwise a stored prefix
   silently resumes under the old algorithm.
-- **Every subprocess goes through `ai::subprocess::run_bounded`**: stdin/stdout
-  streaming, `max_output_bytes + 1` read limit, `tokio::time::timeout`, and
-  kill-and-**reap** on every error/timeout branch. Do not spawn `pdftotext`/
-  `pdftocairo` directly anywhere else — a leaked child is exactly what that helper
-  exists to prevent. `pdftocairo` (not `pdftoppm`) renders page PNGs: `pdftoppm`
-  cannot stream to stdout and would need a temporary file path.
+- **No subprocess, no temporary file.** Both engines are libraries called on a
+  `spawn_blocking` task (they are CPU-bound; the workers run on a multi-thread
+  runtime and the corpus harness on a current-thread one, where `block_in_place`
+  would panic). The bounds are the in-process analogues of the old subprocess
+  limits: `DEFAULT_MAX_ITEMS` text items per document, `DEFAULT_MAX_PAGES` pages,
+  `MAX_RENDER_PIXELS` per rendered page (enforced **before** the pixmap is
+  allocated), `RenderOptions::max_bytes` on the encoded PNG, and the configured
+  `AI_IMPORT_REQUEST_TIMEOUT_SECS` on one engine call. The deadline is the honest
+  part: a blocking task cannot be cancelled, so an expiry releases the job, its
+  lease and its permit while the parse finishes in the background. Size ceilings
+  bound the work, the deadline bounds our waiting for it.
 - **Verification:** always-on synthetic fixtures in
   `crates/core/src/ai/document_tests.rs` and
-  `crates/infra/src/ai/spatial_pdf_tests.rs`; the out-of-tree corpus harness runs
+  `crates/infra/src/ai/pdf_inspector_tests.rs`; the out-of-tree corpus harness runs
   only with `AI_EVAL_CORPUS_DIR` set and reads its expectations from
   `config/ai_eval_corpus.tsv`.
 
@@ -455,10 +472,10 @@ PAGE BY PAGE (`extract_pdf_pages`):
   before the next render; usage accumulates across ALL page calls so the
   `#675`/`#794` cost snapshot covers an 8-page schedule exactly; progress
   frames publish `chunk = page_idx`, `chunks_total = page_count` (`#664`).
-- **Rollback:** the loop engages only when
-  `parser_fingerprint != legacy-pdftotext-v1` — with
-  `AI_DOCUMENT_PARSER=legacy-pdftotext` the pre-#960 single flat-text request
-  runs unchanged.
+- **Rollback:** there is no flat-text fallback any more (issue #1024). The loop
+  engages for every PDF (`workers::streams_page_images` is purely a source-format
+  question now); a PDF job without a page transport fails loudly instead of
+  silently degrading to one flat request.
 - **Wire metadata (additive, all `#[serde(default)]`):** `cast_legend`
   (`ScheduleLegendEntry` with `ScheduleRoleModifier`
   `none`/`dummy`/`voice_only`/`extra_ot`; truncated cells like `"(Dummy"` and

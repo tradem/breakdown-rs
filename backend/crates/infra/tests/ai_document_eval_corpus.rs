@@ -18,8 +18,9 @@
 //!
 //! What this harness checks, per PDF, deterministically:
 //!
-//! 1. the spatial adapter yields at least one 1-based, ascending page;
-//! 2. every block carries non-empty text and geometry inside `0.0..=1.0`;
+//! 1. the adapter yields at least one 1-based, ascending page;
+//! 2. every block carries non-empty text and geometry inside `0.0..=1.0`, and
+//!    every page declares whether it has a text layer (issue #1024);
 //! 3. the document has a non-empty flattened text (the seam the line-based
 //!    segmentation still reads);
 //! 4. a page render returns a bounded PNG within the configured DPI/byte
@@ -38,6 +39,12 @@
 //! expectations do not. A PDF the manifest does not list is still checked
 //! structurally; it just carries no count expectation.
 //!
+//! Since issue #1024 there is exactly ONE PDF engine (`pdf-inspector` +
+//! `hayro`), so the sweep runs it: the former "green for both adapters" pair was
+//! the Poppler-vs-inspector comparison that the engine swap itself had to pass,
+//! and Poppler is gone from the workspace. The measured comparison is reported in
+//! that issue's PR, not re-run on every build.
+//!
 //! Run it locally with:
 //!
 //! ```text
@@ -54,25 +61,19 @@
 )]
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use breakdown_core::ai::{
     CastDirectory, DocumentStructureExtractor, ExtractionOptions, RenderOptions,
     extract_scenes_from_structured, resolve_character_category,
 };
 use breakdown_core::character::category::CharacterCategory;
-use infra::ai::SpatialPdfExtractor;
+use infra::ai::{PDF_INSPECTOR_PARSER_FINGERPRINT, PdfInspectorExtractor};
 
 /// `AI_EVAL_CORPUS_DIR`: a local directory holding PDF scripts/schedules.
 const CORPUS_ENV: &str = "AI_EVAL_CORPUS_DIR";
 
-/// Per-document extraction bounds for the harness: generous, because a real
-/// 105-page script is far larger than any unit fixture.
-const MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
-const TIMEOUT: Duration = Duration::from_secs(120);
-
 #[test]
-fn spatial_extraction_meets_the_golden_corpus_contract() {
+fn the_document_engine_meets_the_golden_corpus_contract() {
     let Some(directory) = std::env::var_os(CORPUS_ENV).map(PathBuf::from) else {
         eprintln!(
             "skipped: {CORPUS_ENV} is unset (the out-of-tree Golden Corpus is \
@@ -114,7 +115,7 @@ fn spatial_extraction_meets_the_golden_corpus_contract() {
         }
     }
 
-    let extractor = SpatialPdfExtractor::new(MAX_OUTPUT_BYTES, TIMEOUT);
+    let extractor = PdfInspectorExtractor::default();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -143,7 +144,7 @@ fn spatial_extraction_meets_the_golden_corpus_contract() {
                 checked += 1;
                 eprintln!(
                     "ok   {} — pages={} blocks={} headers={} tables={} png_bytes={} \
-                     chunks={} declared={:?} labels={:?} expected={:?} zones={}",
+                     chunks={} declared={:?} labels={:?} expected={:?} zones={} text_layers={}",
                     path.display(),
                     report.pages,
                     report.blocks,
@@ -155,6 +156,7 @@ fn spatial_extraction_meets_the_golden_corpus_contract() {
                     report.chunk_numbers,
                     report.expectation.as_ref().map(|entry| entry.scenes),
                     report.zones,
+                    report.text_layers,
                 );
                 // Issue #959: a `SceneIndex` that disagrees with the body is a
                 // scene-count drift the reviewer would otherwise only discover
@@ -269,6 +271,9 @@ struct Report {
     declared: Option<usize>,
     /// Pages each zone claimed, for the operator's diagnosis.
     zones: String,
+    /// How many pages declared their text layer (`text=… image_only=… unknown=…`,
+    /// issue #1024).
+    text_layers: String,
     /// `SceneIndex`-vs-`ScriptBody` findings — must be empty.
     mismatches: Vec<String>,
     /// Cast-directory category assertions that did not resolve as declared.
@@ -672,7 +677,7 @@ impl DocumentClass {
 }
 
 async fn evaluate(
-    extractor: &SpatialPdfExtractor,
+    extractor: &PdfInspectorExtractor,
     path: &Path,
     expectation: Option<Expectation>,
 ) -> Result<Report, String> {
@@ -680,12 +685,12 @@ async fn evaluate(
     let document = extractor
         .extract(&bytes, ExtractionOptions::default())
         .await
-        .map_err(|error| format!("spatial extraction failed: {error}"))?;
+        .map_err(|error| format!("document extraction failed: {error}"))?;
 
     if document.is_empty() {
         return Err("the document has no page".to_owned());
     }
-    if document.parser_fingerprint != infra::ai::SPATIAL_PARSER_FINGERPRINT {
+    if document.parser_fingerprint != PDF_INSPECTOR_PARSER_FINGERPRINT {
         return Err(format!(
             "unexpected parser fingerprint {:?}",
             document.parser_fingerprint
@@ -698,13 +703,43 @@ async fn evaluate(
                 page.page_number
             ));
         }
-        if page.blocks.is_empty() {
-            return Err(format!("page {} extracted no block", page.page_number));
+        // A page that declares no text layer has nothing to extract: zero
+        // blocks is the honest IR for it (issue #1024), not a failure. A page
+        // that DOES declare text and still yields no block is a real defect.
+        if page.blocks.is_empty() && page.text_layer.has_text() {
+            return Err(format!(
+                "page {} declares a text layer ({}) but extracted no block",
+                page.page_number,
+                page.text_layer.as_str()
+            ));
+        }
+        // The other half of the same contract: an adapter that never declares a
+        // page's text layer would pass the check above silently. Every page this
+        // engine returns has a verdict.
+        if page.text_layer == breakdown_core::ai::PageTextLayer::Unknown {
+            return Err(format!(
+                "page {} has no declared text layer ({} blocks)",
+                page.page_number,
+                page.blocks.len()
+            ));
         }
         if !page.has_geometry() {
             return Err(format!("page {} has no page box", page.page_number));
         }
     }
+
+    let mut text_layers = [0_usize; 3];
+    for page in &document.pages {
+        match page.text_layer {
+            breakdown_core::ai::PageTextLayer::Text => text_layers[0] += 1,
+            breakdown_core::ai::PageTextLayer::ImageOnly => text_layers[1] += 1,
+            breakdown_core::ai::PageTextLayer::Unknown => text_layers[2] += 1,
+        }
+    }
+    let text_layers = format!(
+        "text={} image_only={} unknown={}",
+        text_layers[0], text_layers[1], text_layers[2]
+    );
 
     let mut blocks = 0_usize;
     let mut headers = 0_usize;
@@ -840,6 +875,7 @@ async fn evaluate(
         chunk_numbers,
         declared,
         zones,
+        text_layers,
         mismatches,
         cast_failures,
         expectation,

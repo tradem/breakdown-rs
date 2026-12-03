@@ -143,11 +143,19 @@ yanked = "deny"
 # patched line, so no affected version is in the graph any more
 # (`cargo tree -i curve25519-dalek` shows 5.1.0 only).
 #
-# The former RUSTSEC-2026-0543 (`chrono` unmaintained) ignore was removed with
-# issue #929 / ADR-040: the workspace migrated to `jiff`, `sqlx`'s "chrono"
-# feature and `utoipa`'s "chrono" feature are gone, and no crate in the graph
-# depends on chrono any more (`cargo tree -i chrono` is empty). The advisory
-# gate is therefore fully closed again — no ignore for any version of it.
+# RUSTSEC-2026-0543 (`chrono` unmaintained) RE-ENTERS the graph with issue #1024,
+# as a TRANSITIVE parser dependency that cannot be switched off:
+# `pdf-inspector` (the pure-Rust document engine) -> `lopdf` -> `chrono`, via
+# `lopdf`'s default `chrono-clock` feature. `pdf-inspector` depends on `lopdf`
+# WITHOUT `default-features = false`, and Cargo features are additive, so the
+# workspace cannot subtract it (a `[patch]` would mean vendoring `lopdf`). The
+# ADR-040 rule is untouched and still enforced for our own code: `jiff` is the
+# workspace time library, no workspace crate names `chrono`, no `chrono` type
+# reaches an event payload, an API DTO or a DB binding, and `sqlx`/`utoipa` keep
+# their `chrono` features off (`cargo tree -i chrono` shows exactly ONE path, the
+# `lopdf` one). `chrono` is used there to parse PDF date strings. Revisit when
+# `pdf-inspector`/`lopdf` offers a `jiff`-only parser or drops `chrono-clock` from
+# its defaults — then this ignore goes away again, exactly like the first time.
 #
 # The former `zip 8.6.0` ignores (yanked backstop plus RUSTSEC-2026-0367 /
 # -0368 / -0369) were dropped once `utoipa-swagger-ui 10.0.2` moved the build
@@ -165,4 +173,5 @@ ignore = [
     "RUSTSEC-2026-0206", # rustybuzz via typst/krilla
     "RUSTSEC-2024-0449", # unsafe-libyaml via serde_yaml (typst/hayagriva + dev-only openapi test)
     "RUSTSEC-2026-0440", # astral-tokio-tar — unmaintained upstream, non-optional via (dev) testcontainers
+    "RUSTSEC-2026-0543", # chrono — transitive via lopdf (pdf-inspector), not our API (issue #1024)
 ]

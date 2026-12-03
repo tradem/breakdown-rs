@@ -17,6 +17,39 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.97.0] - Unreleased
+### Changed (issue #1024) — Poppler retired, pure-Rust document engine
+
+- **`PdfInspectorExtractor` (`pdf-inspector-v1`) replaces both Poppler adapters.**
+  `pdf-inspector` (MIT) reads the document into **one item per text run with its own
+  box**; `hayro` (Apache-2.0 OR MIT, `#![forbid(unsafe_code)]`) rasterises pages and
+  `hayro-syntax` supplies the page boxes, so extraction normalisation and rendering
+  cannot disagree about the page. No subprocess, no temporary file, no
+  `poppler-utils` in the runtime image; the engine runs on a `spawn_blocking` task
+  and is bounded analytically (`DEFAULT_MAX_ITEMS`, `DEFAULT_MAX_PAGES`,
+  `MAX_RENDER_PIXELS` before the pixmap is allocated) plus the encoded-PNG ceiling.
+- **The adapter segments a page in three documented steps:** baseline-clustered
+  lines (tolerance `DEFAULT_BASELINE_TOLERANCE_PT`), then column cells on gaps wider
+  than `DEFAULT_CELL_GAP_EM`, then a band-restricted vertical merge of
+  continuations (`DEFAULT_LINE_MERGE_EM`). One block per visual line was measured and
+  rejected: the shooting schedule's grid row is five columns on ONE baseline, and
+  the scene index pairs a number column with a heading column.
+- **`DESCENT_EM`: the glyph box includes a nominal descent.** The IR's band
+  constants were calibrated on Poppler's boxes (`[baseline − 0.78 em,
+  baseline + 0.21 em]`); a baseline-anchored box without the descent shaves ~0.2 em
+  off every line's bottom edge, which flips a top-of-page line across the 0.09
+  header threshold — it cost day 1 of a 16-day shooting schedule in the corpus.
+- **Removed:** `ai::spatial_pdf` (`SpatialPdfExtractor`, `parse_bbox_layout`,
+  `SPATIAL_PARSER_FINGERPRINT`), `ai::pdf` (`LegacyPdfToTextAdapter`,
+  `pages_from_layout_text`, `LEGACY_PARSER_FINGERPRINT`) and `ai::subprocess`
+  (`run_bounded`, `render_page_png`). `AI_DOCUMENT_PARSER` now accepts
+  `pdf-inspector` (default) and `docling`; `spatial`/`poppler-spatial` stay accepted
+  as aliases for one release window, `legacy-pdftotext`/`legacy` do not.
+- **`workers::streams_page_images` takes only the source format.** Every PDF adapter
+  renders pages now, so the former `legacy-pdftotext` exception is gone; a PDF
+  schedule job without a page transport fails loudly instead of degrading to one
+  flat request.
+
 ## [0.96.0] - Unreleased
 ### Changed (issue #1023)
 
