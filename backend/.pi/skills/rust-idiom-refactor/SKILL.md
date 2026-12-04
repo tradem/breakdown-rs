@@ -229,15 +229,19 @@ ast-grep test -c sgconfig.yml -t rules-tests      # only if rules/ or an annotat
 **Wire-contract gate — two checks, not one.** `openapi_drift` only compares the
 checked-in artifact against the *generated* schema, so it also passes when both
 moved (an agent ran `UPDATE_OPENAPI=1` after changing a `#[schema]`). The
-baseline is the committed file, so verify it separately and require an empty
-result:
+baseline is the committed file at the PR's merge base, so verify it separately
+and require an empty result:
 
 ```bash
-git diff --exit-code -- openapi.yaml        # must print nothing; never commit a regenerated artifact
+BASE=$(git merge-base main HEAD)
+git diff --exit-code "$BASE" -- openapi.yaml   # must print nothing; never commit a regenerated artifact
 ```
 
-A non-empty diff means the refactor changed the wire contract — revert the
-schema-affecting edit, do not commit the regenerated file.
+Comparing against `$BASE` (not the default `git diff`, which only looks at the
+working tree against the index) is what makes the gate meaningful: it covers a
+committed, a staged and an unstaged change in one command. A non-empty diff
+means the refactor changed the wire contract — revert the schema-affecting edit,
+do not commit the regenerated file.
 
 Optional extra when the touched crate has integration coverage worth exercising:
 `cargo test -p integration-tests` (testcontainers, tiers 1–4 — see
@@ -266,7 +270,7 @@ diff first:
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean
 - `cargo test -p <crate> --lib`: N passed
 - `cargo test -p architecture_tests`: N passed
-- `openapi.yaml`: no diff (`git diff --exit-code -- openapi.yaml` empty; `openapi_drift` green)
+- `openapi.yaml`: no diff (`git diff --exit-code "$(git merge-base main HEAD)" -- openapi.yaml` empty; `openapi_drift` green)
 - Discovery evidence: <block from Step 1>
 ```
 
