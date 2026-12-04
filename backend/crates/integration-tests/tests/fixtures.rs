@@ -198,7 +198,7 @@ pub async fn spawn_sierradb() -> Result<(
                     .query_async::<Option<u64>>(&mut conn.clone())
                     .await
                 {
-                    Ok(_) => return Ok((client.clone(), conn, container)),
+                    Ok(_) => return Ok((Arc::clone(&client), conn, container)),
                     Err(err) => last_err = Some(err),
                 }
             }

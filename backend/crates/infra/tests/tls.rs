@@ -132,6 +132,10 @@ async fn is_temporary_request_error() {
     );
 }
 
+// test-only: a plain OS thread is the shortest way to script a malformed
+// HTTP response here — a tokio task would need an extra runtime and the `net`
+// feature for no benefit.
+#[allow(clippy::disallowed_methods)]
 #[tokio::test]
 async fn is_temporary_body_error() {
     // Start a TCP server that sends a valid HTTP status line with
@@ -165,6 +169,10 @@ async fn is_temporary_body_error() {
     assert!(is_temporary_error(&err), "body error should be temporary");
 }
 
+// test-only: a plain OS thread is the shortest way to script a malformed
+// HTTP response here — a tokio task would need an extra runtime and the `net`
+// feature for no benefit.
+#[allow(clippy::disallowed_methods)]
 #[tokio::test]
 async fn is_not_temporary_for_http_status_error() {
     // Start a TCP server that returns a 4xx response.

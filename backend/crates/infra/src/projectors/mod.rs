@@ -911,7 +911,7 @@ pub async fn spawn_audit_projectors_for_types(
             *category,
             handlers,
             pool.clone(),
-            redis_client.clone(),
+            Arc::clone(&redis_client),
             config,
         )
         .await?;
@@ -950,7 +950,7 @@ pub async fn spawn_all_audit_projectors(
             category,
             &mut handles,
             pool.clone(),
-            redis_client.clone(),
+            Arc::clone(&redis_client),
             config,
         )
         .await?;
@@ -1460,10 +1460,10 @@ mod mutation_tests {
             }
         }
         let flag = Arc::new(AtomicBool::new(false));
-        let flag_clone = flag.clone();
+        let flag_clone = Arc::clone(&flag);
         let mut handles = AuditProjectorHandles::new();
         let handle = tokio::spawn({
-            let never = never.clone();
+            let never = Arc::clone(&never);
             let guard = AbortFlag(flag_clone);
             async move {
                 // Keep the guard alive inside the future so it is only dropped

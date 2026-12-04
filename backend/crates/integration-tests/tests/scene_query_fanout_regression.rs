@@ -344,7 +344,7 @@ async fn aggregate_state_matches_query_result_for_same_event_stream() -> Result<
 
     let mut agg_days = expected_state.shooting_day_ids.clone();
     agg_days.sort();
-    let mut view_days = view.shooting_day_ids.clone();
+    let mut view_days = view.shooting_day_ids;
     view_days.sort();
     assert_eq!(
         agg_days, view_days,

@@ -1,16 +1,31 @@
 # SPDX-License-Identifier: AGPL-3.0
-# Copyright (C) 2024 Breakdown RS Contributors
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-# Workspace clippy configuration.  The lint severity is set in Cargo.toml's
-# `[workspace.lints.clippy]`; this file tunes thresholds and allows the
-# panic-style lints in test code (where `unwrap()` / `expect()` / `panic!`
-# are idiomatic).
+# Workspace Clippy configuration (Google Rust Style Guide + Poor Man's DI
+# doctrine). Severity is configured in Cargo.toml `[workspace.lints.clippy]`;
+# this file declares WHAT is disallowed, not how loudly.
 #
 # `unwrap_used`, `expect_used`, `panic` are denied in production code
-# (Cargo.toml). The `test` profile re-allows them so test files under
-# `crates/*/tests/` (which compile as separate binaries and do NOT inherit
-# `cfg_attr(test, allow(...))` from lib.rs) stay clean.
+# (Cargo.toml) and re-allowed per crate for `cfg(test)` via the crates'
+# lib.rs `#![cfg_attr(test, allow(...))]`; test binaries under
+# `crates/*/tests/` compile as separate crates and allow them locally.
+#
+# Two independent opt-ins — do not conflate them:
+#
+# 1. **Lint severity** is inherited from the workspace, and crate members opt in
+#    with `[lints] workspace = true` in their own `Cargo.toml` (Cargo's
+#    inheritance setting). That line is what makes `[workspace.lints.rust]` /
+#    `[workspace.lints.clippy]` apply to the member at all — a new member
+#    without it inherits nothing, whatever this file says.
+# 2. **WHAT is disallowed** (this file) is located by a different rule: Clippy
+#    loads only the *nearest* `clippy.toml` walking up from the crate, so a
+#    crate-local file REPLACES this one instead of merging with it — which is
+#    why `crates/core/clippy.toml` repeats the entries it still wants banned.
+disallowed-types = [
+    { path = "std::rc::Rc", reason = "Prefer unique ownership and borrowing (Google Rust Style Guide); Rc is !Send in our Tokio backend." },
+]
 
-# Do NOT warn about these in test code at all.
-# This is the cleanest way because test binaries don't inherit crate-level
-# cfg_attr(test, ...) attributes.
+disallowed-methods = [
+    { path = "std::thread::spawn", reason = "Use tokio::task::spawn_blocking in async backend services instead of raw OS threads." },
+]

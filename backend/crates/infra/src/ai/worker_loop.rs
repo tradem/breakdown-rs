@@ -540,7 +540,7 @@ async fn script_worker_tick(
     let heartbeat = deps
         .queue
         .lease_window()
-        .and_then(|lease| LeaseHeartbeat::start(deps.queue.clone(), job.id, worker_id, lease));
+        .and_then(|lease| LeaseHeartbeat::start(Arc::clone(&deps.queue), job.id, worker_id, lease));
 
     let bytes = match deps.source.load(&job.source_handle).await {
         Ok(bytes) => bytes,
@@ -716,7 +716,7 @@ async fn script_worker_tick(
             // unlike the schedule path, a missing page transport cannot fail a
             // SCRIPT job, because the zoning pass is a fail-open helper and the
             // deterministic pass still segments the document.
-            let primary_transport: Arc<dyn LlmClient> = client.clone();
+            let primary_transport: Arc<dyn LlmClient> = Arc::clone(&client) as Arc<dyn LlmClient>;
             let vision = match resolve_schedule_vision(deps, &config, &primary_transport).await {
                 Ok(vision) => vision,
                 Err(error) => {
@@ -731,9 +731,9 @@ async fn script_worker_tick(
             };
             let worker = ScriptImportWorker {
                 chunks: deps.chunks.clone(),
-                queue: deps.queue.clone(),
+                queue: Arc::clone(&deps.queue),
                 client,
-                previews: deps.previews.clone(),
+                previews: Arc::clone(&deps.previews),
                 extractor: deps.extractor.clone(),
                 provider: config.provider,
                 model: config.model,
@@ -790,7 +790,7 @@ async fn script_worker_tick(
             // unlike the schedule path, a missing page transport cannot fail a
             // SCRIPT job, because the zoning pass is a fail-open helper and the
             // deterministic pass still segments the document.
-            let primary_transport: Arc<dyn LlmClient> = client.clone();
+            let primary_transport: Arc<dyn LlmClient> = Arc::clone(&client) as Arc<dyn LlmClient>;
             let vision = match resolve_schedule_vision(deps, &config, &primary_transport).await {
                 Ok(vision) => vision,
                 Err(error) => {
@@ -805,9 +805,9 @@ async fn script_worker_tick(
             };
             let worker = ScriptImportWorker {
                 chunks: deps.chunks.clone(),
-                queue: deps.queue.clone(),
+                queue: Arc::clone(&deps.queue),
                 client,
-                previews: deps.previews.clone(),
+                previews: Arc::clone(&deps.previews),
                 extractor: deps.extractor.clone(),
                 provider: config.provider,
                 model: config.model,
@@ -866,7 +866,7 @@ async fn schedule_worker_tick(
     let heartbeat = deps
         .queue
         .lease_window()
-        .and_then(|lease| LeaseHeartbeat::start(deps.queue.clone(), job.id, worker_id, lease));
+        .and_then(|lease| LeaseHeartbeat::start(Arc::clone(&deps.queue), job.id, worker_id, lease));
 
     let bytes = match deps.source.load(&job.source_handle).await {
         Ok(bytes) => bytes,
@@ -1007,7 +1007,7 @@ async fn schedule_worker_tick(
             // uses (issue #1013 review). `None` is exactly the pre-#1013 shape
             // for a job without pages: the assistant pair carries the single
             // flat request.
-            let primary_transport: Arc<dyn LlmClient> = client.clone();
+            let primary_transport: Arc<dyn LlmClient> = Arc::clone(&client) as Arc<dyn LlmClient>;
             let vision = if super::workers::streams_page_images(job.source_format) {
                 match resolve_schedule_vision(deps, &config, &primary_transport).await {
                     Ok(vision) => vision,
@@ -1035,9 +1035,9 @@ async fn schedule_worker_tick(
                 None
             };
             let worker = ScheduleImportWorker {
-                queue: deps.queue.clone(),
+                queue: Arc::clone(&deps.queue),
                 client,
-                previews: deps.previews.clone(),
+                previews: Arc::clone(&deps.previews),
                 extractor: deps.extractor.clone(),
                 provider: config.provider,
                 model: config.model,
@@ -1105,7 +1105,7 @@ async fn schedule_worker_tick(
             // uses (issue #1013 review). `None` is exactly the pre-#1013 shape
             // for a job without pages: the assistant pair carries the single
             // flat request.
-            let primary_transport: Arc<dyn LlmClient> = client.clone();
+            let primary_transport: Arc<dyn LlmClient> = Arc::clone(&client) as Arc<dyn LlmClient>;
             let vision = if super::workers::streams_page_images(job.source_format) {
                 match resolve_schedule_vision(deps, &config, &primary_transport).await {
                     Ok(vision) => vision,
@@ -1133,9 +1133,9 @@ async fn schedule_worker_tick(
                 None
             };
             let worker = ScheduleImportWorker {
-                queue: deps.queue.clone(),
+                queue: Arc::clone(&deps.queue),
                 client,
-                previews: deps.previews.clone(),
+                previews: Arc::clone(&deps.previews),
                 extractor: deps.extractor.clone(),
                 provider: config.provider,
                 model: config.model,

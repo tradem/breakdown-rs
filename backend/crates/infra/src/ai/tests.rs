@@ -242,8 +242,8 @@ async fn merge_worker_empty_input_is_non_retryable() {
         .await;
 
     let worker = QueueMergeWorker {
-        queue: queue.clone(),
-        previews: previews.clone(),
+        queue: Arc::clone(&queue),
+        previews: Arc::clone(&previews),
     };
 
     let result = worker.run_once("test-worker").await;
@@ -460,7 +460,7 @@ async fn merge_worker_success_records_telemetry() {
     });
 
     let worker = QueueMergeWorker {
-        queue: queue.clone(),
+        queue: Arc::clone(&queue),
         previews: Arc::new(SlowPutStore { inner }),
     };
 
@@ -1184,7 +1184,11 @@ async fn schedule_worker_parses_csv_natively_without_the_llm() {
     let queue = Arc::new(FakeQueue::default());
     let previews = Arc::new(MemoryAiPreviewStore::default());
     let client = Arc::new(RecordingScheduleClient::default());
-    let worker = schedule_worker(Arc::clone(&queue), Arc::clone(&previews), client.clone());
+    let worker = schedule_worker(
+        Arc::clone(&queue),
+        Arc::clone(&previews),
+        Arc::clone(&client),
+    );
     let job = schedule_job(SourceFormat::Csv);
 
     let handle = worker
@@ -1222,7 +1226,11 @@ async fn schedule_worker_routes_plain_text_through_the_llm() {
     let queue = Arc::new(FakeQueue::default());
     let previews = Arc::new(MemoryAiPreviewStore::default());
     let client = Arc::new(RecordingScheduleClient::default());
-    let worker = schedule_worker(Arc::clone(&queue), Arc::clone(&previews), client.clone());
+    let worker = schedule_worker(
+        Arc::clone(&queue),
+        Arc::clone(&previews),
+        Arc::clone(&client),
+    );
     let job = schedule_job(SourceFormat::PlainText);
 
     let handle = worker
@@ -1282,7 +1290,11 @@ async fn a_pdf_schedule_without_a_page_transport_fails_loudly() {
     let queue = Arc::new(FakeQueue::default());
     let previews = Arc::new(MemoryAiPreviewStore::default());
     let client = Arc::new(RecordingScheduleClient::default());
-    let worker = schedule_worker(Arc::clone(&queue), Arc::clone(&previews), client.clone());
+    let worker = schedule_worker(
+        Arc::clone(&queue),
+        Arc::clone(&previews),
+        Arc::clone(&client),
+    );
     let job = schedule_job(SourceFormat::Pdf);
 
     let error = worker
@@ -1575,7 +1587,7 @@ async fn script_worker_surfaces_document_global_category_conflicts() {
         chunks: None,
         queue: Arc::clone(&queue),
         client: Arc::new(FakeLlmClientWithConflictingCategories),
-        previews: previews.clone() as Arc<dyn AiPreviewStore>,
+        previews: Arc::clone(&previews) as Arc<dyn AiPreviewStore>,
         extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "deepseek-v4-flash".to_owned(),
@@ -1624,7 +1636,7 @@ async fn script_worker_backfills_scene_number_from_chunk_heading() {
         chunks: None,
         queue: Arc::clone(&queue),
         client: Arc::new(FakeLlmClientWithoutSceneNumber),
-        previews: previews.clone() as Arc<dyn AiPreviewStore>,
+        previews: Arc::clone(&previews) as Arc<dyn AiPreviewStore>,
         extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "deepseek-v4-flash".to_owned(),
@@ -1673,7 +1685,7 @@ async fn script_worker_preserves_model_title_when_scan_has_none() {
         chunks: None,
         queue: Arc::clone(&queue),
         client: Arc::new(FakeLlmClientWithEpisodeTitle),
-        previews: previews.clone() as Arc<dyn AiPreviewStore>,
+        previews: Arc::clone(&previews) as Arc<dyn AiPreviewStore>,
         extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
         model: "deepseek-v4-flash".to_owned(),
@@ -8952,7 +8964,11 @@ async fn the_schedule_worker_sends_the_resolved_reasoning_effort() {
     let queue = Arc::new(FakeQueue::default());
     let previews = Arc::new(MemoryAiPreviewStore::default());
     let client = Arc::new(RecordingScheduleClient::default());
-    let mut worker = schedule_worker(Arc::clone(&queue), Arc::clone(&previews), client.clone());
+    let mut worker = schedule_worker(
+        Arc::clone(&queue),
+        Arc::clone(&previews),
+        Arc::clone(&client),
+    );
     worker.reasoning_effort = breakdown_core::ai::ReasoningEffortChoice::High;
     let job = schedule_job(SourceFormat::PlainText);
     worker
@@ -8981,7 +8997,11 @@ async fn an_unprofiled_model_sends_no_reasoning_effort_field() {
     let queue = Arc::new(FakeQueue::default());
     let previews = Arc::new(MemoryAiPreviewStore::default());
     let client = Arc::new(RecordingScheduleClient::default());
-    let worker = schedule_worker(Arc::clone(&queue), Arc::clone(&previews), client.clone());
+    let worker = schedule_worker(
+        Arc::clone(&queue),
+        Arc::clone(&previews),
+        Arc::clone(&client),
+    );
     // `schedule_worker` defaults to `Auto` and `deepseek-v4-flash`.
     let job = schedule_job(SourceFormat::PlainText);
     worker
@@ -9103,7 +9123,7 @@ async fn schedule_worker_streams_a_spatial_pdf_page_by_page_through_vision() {
     let previews_handle = Arc::clone(&previews);
     let worker = ScheduleImportWorker {
         queue,
-        client: client.clone(),
+        client: Arc::clone(&client),
         previews: previews_handle as Arc<dyn AiPreviewStore>,
         extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
@@ -9160,7 +9180,7 @@ async fn a_breaker_hold_persists_the_billed_pages_usage() {
     });
     let worker = ScheduleImportWorker {
         queue: Arc::clone(&queue),
-        client: client.clone(),
+        client: Arc::clone(&client),
         previews: previews as Arc<dyn AiPreviewStore>,
         extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
@@ -9352,7 +9372,7 @@ async fn a_failed_usage_read_fails_the_job_before_any_paid_call() {
     let client = Arc::new(RecordingVisionScheduleClient::default());
     let worker = ScheduleImportWorker {
         queue: Arc::clone(&queue),
-        client: client.clone(),
+        client: Arc::clone(&client),
         previews: previews as Arc<dyn AiPreviewStore>,
         extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
@@ -9400,7 +9420,7 @@ async fn a_successful_retry_after_a_billed_failure_counts_usage_once() {
     });
     let worker = ScheduleImportWorker {
         queue: Arc::clone(&queue),
-        client: client.clone(),
+        client: Arc::clone(&client),
         previews: previews as Arc<dyn AiPreviewStore>,
         extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
@@ -9530,7 +9550,7 @@ async fn a_terminal_failure_persists_its_carried_usage() {
     let client = Arc::new(TerminalBilledValidationClient::default());
     let worker = ScheduleImportWorker {
         queue: Arc::clone(&queue),
-        client: client.clone(),
+        client: Arc::clone(&client),
         previews: previews as Arc<dyn AiPreviewStore>,
         extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
@@ -10077,7 +10097,7 @@ async fn schedule_pages_go_to_the_vision_pair_and_never_to_the_assistant_client(
     let page_pair = Arc::new(RecordingPagePairClient::default());
     let worker = ScheduleImportWorker {
         queue,
-        client: assistant.clone(),
+        client: Arc::clone(&assistant),
         previews: previews as Arc<dyn AiPreviewStore>,
         extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
@@ -10091,7 +10111,7 @@ async fn schedule_pages_go_to_the_vision_pair_and_never_to_the_assistant_client(
         // Issue #1013: the page-image pair, on a different provider with its own
         // (attested) account.
         vision: Some(super::ScheduleVision {
-            client: page_pair.clone(),
+            client: Arc::clone(&page_pair) as Arc<dyn LlmClient>,
             provider: LlmProvider::Ovhcloud,
             model: "qwen3-vl-30b-a3b".to_owned(),
             zdr_attested: true,
@@ -10137,7 +10157,7 @@ async fn flat_text_schedule_keeps_the_assistant_pair_with_a_vision_slot_configur
     let page_pair = Arc::new(RecordingPagePairClient::default());
     let worker = ScheduleImportWorker {
         queue: Arc::clone(&queue),
-        client: assistant.clone(),
+        client: Arc::clone(&assistant),
         previews: previews as Arc<dyn AiPreviewStore>,
         extractor: PdfInspectorExtractor::default(),
         provider: LlmProvider::Neuralwatt,
@@ -10149,7 +10169,7 @@ async fn flat_text_schedule_keeps_the_assistant_pair_with_a_vision_slot_configur
         pricing: None,
         decision: None,
         vision: Some(super::ScheduleVision {
-            client: page_pair.clone(),
+            client: Arc::clone(&page_pair) as Arc<dyn LlmClient>,
             provider: LlmProvider::Ovhcloud,
             model: "qwen3-vl-30b-a3b".to_owned(),
             zdr_attested: false,
@@ -10267,7 +10287,7 @@ async fn schedule_prices_page_calls_with_the_vision_pairs_own_rate_card() {
             ),
         );
     let page_pair = Arc::new(RecordingPagePairClient::default());
-    let worker = page_worker(Arc::new(both), page_pair.clone());
+    let worker = page_worker(Arc::new(both), Arc::clone(&page_pair));
     let job = schedule_job(SourceFormat::Pdf);
     worker
         .process(&job, "test-worker", &tiny_script_pdf())
@@ -10473,7 +10493,7 @@ async fn an_unrecognised_template_asks_the_vlm_pass_for_zones() {
     let zone_client = Arc::new(RecordingZoneClient::default());
     let worker = zone_worker(
         Arc::new(RecordingZoneClient::default()),
-        Some(zone_vision(zone_client.clone())),
+        Some(zone_vision(Arc::clone(&zone_client))),
     );
     let job = zone_script_job();
     // The outcome (0 chunks → a validation error) is the same with and without
@@ -10517,7 +10537,7 @@ async fn an_unavailable_zoning_pass_still_imports_with_the_diagnostic() {
     });
     let worker = zone_worker(
         Arc::new(RecordingZoneClient::default()),
-        Some(zone_vision(zone_client.clone())),
+        Some(zone_vision(Arc::clone(&zone_client))),
     );
     let job = zone_script_job();
     // The helper outage must not be what fails the job: the deterministic
@@ -10558,7 +10578,7 @@ async fn each_zoning_page_reaches_the_ledger_with_the_vision_pair() {
     });
     let worker = zone_worker(
         Arc::new(RecordingZoneClient::default()),
-        Some(zone_vision(zone_client.clone())),
+        Some(zone_vision(Arc::clone(&zone_client))),
     );
     let queue = Arc::clone(&worker.queue);
     let job = zone_script_job();
@@ -10598,7 +10618,7 @@ async fn a_lost_claim_is_never_absorbed_by_the_fail_open_fallback() {
     });
     let worker = zone_worker(
         Arc::new(RecordingZoneClient::default()),
-        Some(zone_vision(zone_client.clone())),
+        Some(zone_vision(Arc::clone(&zone_client))),
     );
     let job = zone_script_job();
     let error = worker
@@ -10626,7 +10646,7 @@ async fn a_zero_usage_zoning_answer_still_reaches_the_ledger() {
     let zone_client = Arc::new(RecordingZoneClient::default());
     let worker = zone_worker(
         Arc::new(RecordingZoneClient::default()),
-        Some(zone_vision(zone_client.clone())),
+        Some(zone_vision(Arc::clone(&zone_client))),
     );
     let queue = Arc::clone(&worker.queue);
     let job = zone_script_job();

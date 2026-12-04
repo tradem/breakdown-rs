@@ -1060,7 +1060,7 @@ fn only_a_field_ambiguity_blocks_the_apply() {
     };
     assert!(ensure_script_applyable(&dropped, &[]).is_ok());
 
-    let mut blocking = dropped.clone();
+    let mut blocking = dropped;
     blocking.uncertainties.push(Uncertainty {
         scene_index: 1,
         field: "location".into(),

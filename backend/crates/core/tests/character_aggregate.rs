@@ -100,7 +100,7 @@ fn test_update_measurements_success() {
     };
     let cmd = UpdateMeasurements {
         id: agg.id,
-        measurements: measurements.clone(),
+        measurements,
         project_id: Some(project_id()),
         version: agg.version,
     };
@@ -288,7 +288,7 @@ fn test_update_contact_info_idempotency_uses_not_equal() {
             id,
             project_id: Some(project_id()),
             contact_info: ContactInfo {
-                phone: Some(phone.clone()),
+                phone: Some(phone),
                 email: None,
             },
             version: AggregateVersion(2),

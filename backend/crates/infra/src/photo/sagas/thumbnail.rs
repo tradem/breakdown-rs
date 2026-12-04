@@ -486,7 +486,7 @@ pub async fn spawn_photo_thumbnail_saga(
     let saga = PhotoThumbnailSaga::new(cmd_service, storage);
     let _handle = supervisor::run_with_restart("photo_thumbnail_saga", move || {
         let mut saga = saga.clone();
-        let client = redis_client.clone();
+        let client = Arc::clone(&redis_client);
         async move {
             let mut manager = client.subscription_manager().await?;
             let mut stream =

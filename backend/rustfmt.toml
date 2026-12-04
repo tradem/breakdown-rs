@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# Formatting baseline (Google Rust Style Guide, epic #1000 / issue #1002).
+#
+# Stable rustfmt options only — nightly-only knobs (`imports_granularity`,
+# `group_imports`, `wrap_comments`, …) are deliberately omitted so
+# `cargo fmt` behaves identically on stable toolchains and in CI.
+#
+# `max_width = 100` is rustfmt's default; it is spelled out here because the
+# 100-column rule is normative (Google Rust Style Guide §Line length) and must
+# not drift silently with a rustfmt default change.
+edition = "2024"
+max_width = 100

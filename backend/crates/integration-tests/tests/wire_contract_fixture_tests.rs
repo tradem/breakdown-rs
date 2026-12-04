@@ -348,7 +348,7 @@ fn sample_views() -> Vec<(&'static str, Value)> {
             "membership_view",
             &MembershipView {
                 block_id: BlockId(block_id),
-                user_id: user_id.clone(),
+                user_id,
                 role: Role::CostumeAssistant,
                 state: MembershipStateKind::Active,
                 joined_at: t,

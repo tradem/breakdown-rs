@@ -145,6 +145,35 @@ generated notes are never used.
 
 ### Changed
 
+- **Clippy and rustfmt enforce the Google Rust Style Guide / Microsoft Pragmatic Rust
+  Guidelines mechanically now (issue #1002, umbrella #1000).** Three config files plus seven
+  previously allow-by-default lints make the style rules a build failure instead of a review
+  comment: `backend/rustfmt.toml` (stable-only options, `edition = "2024"`, `max_width = 100` —
+  no nightly knobs such as `imports_granularity`), a populated `backend/clippy.toml`
+  (`std::rc::Rc` and `std::thread::spawn` disallowed) and a crate-local
+  `backend/crates/core/clippy.toml` banning `Arc`/`Rc`/`RefCell` in pure domain logic. Clippy
+  loads only the *nearest* `clippy.toml` — a crate-local file replaces the workspace one instead
+  of merging — so the core file repeats the `Rc`/`thread::spawn` entries; a comment in both files
+  says so, because dropping them would silently un-ban them in `core`. `[workspace.lints.clippy]`
+  raises `disallowed_types`, `disallowed_methods`, `rc_buffer`, `redundant_allocation`,
+  `clone_on_ref_ptr`, `wildcard_imports` and `redundant_clone` to `deny`, so they are hard errors
+  locally and in CI. Verified to fire, not just to exist: a temporary `Arc` in `crates/core/src`
+  and a temporary `Rc`/`std::thread::spawn` in `crates/infra/src` each fail `cargo clippy`, and
+  `use inner::*;` fails in a scratch production module while `use super::*;` in a `#[cfg(test)]`
+  module stays allowed (Clippy's own exemption for test modules — no per-module allow needed).
+  Fixing the ~100 resulting findings was mechanical and behaviour-free: every refcount clone is
+  now `Arc::clone(&x)` (101 sites, so a refcount bump is visually distinct from a deep clone), 16
+  provably redundant `.clone()` calls are gone, and the one `rc_buffer` hit — the PDF bytes handed
+  to `spawn_blocking` in `crates/infra/src/ai/pdf_inspector.rs` — is an `Arc<[u8]>` instead of
+  `Arc<Vec<u8>>` (one allocation, one indirection fewer, same single copy per call). Twelve
+  `#[allow]`s are all test-scoped and justified in place: eleven `clippy::disallowed_methods` for
+  the stub HTTP/Vault servers that deliberately run on a plain OS thread, and one
+  `clippy::disallowed_types` in `crates/core/tests/proptest.rs` because proptest's `prop_oneof!`
+  names `std::sync::Arc` inside its own expansion. **No production `#[allow]` was added.**
+  Tooling only: no wire contract, no persisted event payload, no problem code and no behaviour
+  changed, and no crate version bump is owed (nothing in the workspace's public API or its
+  compile-time output moved) — `api`, `core` and `infra` keep their versions.
+
 - **`core` no longer uses `Arc<T>`: `DomainError`'s billed-usage ledger is a
   `Box<[LlmCallUsage]>` (issue #1003, umbrella #1000).** A domain error is a uniquely owned
   value, not shared concurrent state, so the per-request usage ledger of `Validation`,

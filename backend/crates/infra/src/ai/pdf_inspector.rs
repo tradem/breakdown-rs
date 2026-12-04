@@ -237,7 +237,7 @@ impl DocumentStructureExtractor for PdfInspectorExtractor {
         // One copy per call, shared by both engines inside the blocking task:
         // parsing and rasterising are CPU-bound, and doing them on the async
         // executor would stall every other import job on this runtime.
-        let owned: Arc<Vec<u8>> = Arc::new(bytes.to_vec());
+        let owned: Arc<[u8]> = Arc::from(bytes);
         let pages = run_blocking(owned, self.request_timeout, move |bytes| {
             assemble_document(bytes, config)
         })
@@ -269,7 +269,7 @@ impl DocumentStructureExtractor for PdfInspectorExtractor {
             )));
         }
         let max_pages = self.max_pages;
-        let owned: Arc<Vec<u8>> = Arc::new(bytes.to_vec());
+        let owned: Arc<[u8]> = Arc::from(bytes);
         let png_bytes = run_blocking(owned, self.request_timeout, move |bytes| {
             render_page_png(bytes, page_number, options, max_pages)
         })
@@ -301,11 +301,7 @@ impl DocumentStructureExtractor for PdfInspectorExtractor {
 /// The error is a `ValidationError` (permanent) like the old timeout: a parse
 /// that cannot finish in the configured window will not finish on a retry
 /// either, so failing the job is more honest than re-queueing it.
-async fn run_blocking<T, F>(
-    bytes: Arc<Vec<u8>>,
-    timeout: Duration,
-    work: F,
-) -> Result<T, DomainError>
+async fn run_blocking<T, F>(bytes: Arc<[u8]>, timeout: Duration, work: F) -> Result<T, DomainError>
 where
     F: FnOnce(&[u8]) -> Result<T, DomainError> + Send + 'static,
     T: Send + 'static,

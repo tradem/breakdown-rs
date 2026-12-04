@@ -469,7 +469,7 @@ pub fn spawn_backup_worker<L>(worker: Arc<ReportBackupWorker<L>>)
 where
     L: ReportDataLoader + 'static,
 {
-    let poll = worker.clone();
+    let poll = Arc::clone(&worker);
     tokio::spawn(async move {
         loop {
             let worked = poll.tick().await;

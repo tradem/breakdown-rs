@@ -142,12 +142,12 @@ async fn init() -> Result<(
     let (pool, pg_guard) = fixtures::spawn_postgres().await?;
     let (sierra_client, _sierra_conn, sierra_guard) = fixtures::spawn_sierradb().await?;
 
-    let r1 = sierra_client.clone();
-    let r2 = sierra_client.clone();
-    let r3 = sierra_client.clone();
-    let r4 = sierra_client.clone();
-    let r5 = sierra_client.clone();
-    let r6 = sierra_client.clone();
+    let r1 = std::sync::Arc::clone(&sierra_client);
+    let r2 = std::sync::Arc::clone(&sierra_client);
+    let r3 = std::sync::Arc::clone(&sierra_client);
+    let r4 = std::sync::Arc::clone(&sierra_client);
+    let r5 = std::sync::Arc::clone(&sierra_client);
+    let r6 = std::sync::Arc::clone(&sierra_client);
 
     let _sp = spawn_season_projector(
         pool.clone(),
