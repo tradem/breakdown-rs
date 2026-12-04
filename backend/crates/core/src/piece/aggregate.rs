@@ -15,9 +15,13 @@ use uuid::Uuid;
 
 use crate::shared::{AggregateVersion, CostumeCategoryId, EventMetadata, SeasonId};
 
-use super::commands::*;
+use super::commands::{
+    AddPieceDetail, AddPieceToSeason, CreatePiece, DeletePiece, LinkPiecePhoto, RemovePieceDetail,
+    RemovePieceFromSeason, RenamePiece, SetPieceCategory, UnlinkPiecePhoto, UpdatePieceDetail,
+    UpdatePieceNotes,
+};
 use super::error::PieceError;
-use super::events::*;
+use super::events::{PieceDetail, PieceEvent};
 
 /// State persisted by the `Piece` aggregate.
 ///

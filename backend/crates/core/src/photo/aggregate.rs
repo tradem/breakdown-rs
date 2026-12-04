@@ -8,9 +8,11 @@
 use jiff::Timestamp;
 use kameo_es::{Apply, Command, Context, Entity, Metadata};
 
-use super::commands::*;
+use super::commands::{
+    DeletePhoto, GenerateVariant, MarkVariantFailed, NormalizeOriginal, UploadPhoto,
+};
 use super::error::PhotoError;
-use super::events::*;
+use super::events::PhotoEvent;
 use crate::photo::binding::PhotoBinding;
 use crate::shared::{AggregateVersion, EventMetadata, PhotoId, PhotoVariant, VariantStatus};
 /// A record of a single variant's generation state (internal aggregate state).

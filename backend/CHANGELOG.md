@@ -145,6 +145,33 @@ generated notes are never used.
 
 ### Changed
 
+- **`core` no longer uses `Arc<T>`: `DomainError`'s billed-usage ledger is a
+  `Box<[LlmCallUsage]>` (issue #1003, umbrella #1000).** A domain error is a uniquely owned
+  value, not shared concurrent state, so the per-request usage ledger of `Validation`,
+  `ServiceUnavailable`, `LlmProviderQuotaExhausted` (`Option<Box<[LlmCallUsage]>>`) and
+  `BreakerOpen` (`Box<[LlmCallUsage]>`) now sits behind one fat pointer and one allocation
+  instead of `Arc` → `Vec` header → buffer. `with_billed_usage` / `billed_usage` keep their
+  signatures, so only the field types moved; the breaker sentinel in `infra` builds and reads
+  the boxed slice with the same values and ordering. Cost, recorded instead of hidden: the
+  enum grows 56 → 64 bytes on a 64-bit target, because a fat pointer replaces the thin
+  `Arc<Vec<_>>` pointer — pinned by `crates/core/tests/error_billed_usage.rs`, which also
+  round-trips the ledger on every carrying variant. This is the baseline cleanup that lets
+  the mechanical gates from the rest of #1000 land on a clean tree (`crates/core/clippy.toml`
+  banning `Arc`/`Rc`, the `no-arc-in-core` ast-grep rule, `rc_buffer`).
+  Two smaller cleanups ride along: `queries::ai_config::resolve_prompt` takes `Option<&str>`
+  instead of `Option<&String>` (Google Rust Style Guide: accept the flexible borrowed input),
+  and the `costume_category`, `outfit`, `photo` and `piece` aggregates name the command/event
+  types they use instead of `use super::commands::*;` / `use super::events::*;` (production
+  glob imports are the `wildcard_imports` lint's target in #1002). No wire contract, no
+  persisted event payload, no problem code and no error semantics changed.
+
+- **Crate versions (issue #1003):** `core` 0.85.0 → 0.86.0 (MINOR: breaking change to public
+  `DomainError` field types — a 0.x crate takes breaking changes in the MINOR slot), `infra`
+  0.97.0 → 0.97.1 (PATCH: consumes the new `core` types, no public `infra` API change), `api`
+  0.76.2 → 0.76.3 (PATCH: dependency pins only). `integration-tests`, `test_support` and
+  `fuzz-targets` are re-pinned to `core` 0.86.0 / `infra` 0.97.1 without a version bump.
+  `openapi.yaml` is untouched — the error taxonomy on the wire is unchanged.
+
 - **AI import: Poppler is retired — the PDF engine is pure Rust (issue #1024).**
   `pdf-inspector` (MIT) extracts script/schedule text **with geometry** and `hayro`
   (Apache-2.0 OR MIT, `#![forbid(unsafe_code)]`) rasterises page renders, so the
