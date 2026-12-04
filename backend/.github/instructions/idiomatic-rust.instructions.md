@@ -1,0 +1,143 @@
+---
+description: Idiomatic Rust rules distilled from the Google Rust Style Guide, Microsoft Pragmatic Rust Guidelines, and the breakdown-rs Poor Man's DI Arc<T> doctrine — loaded when reading/editing backend Rust files.
+applyTo:
+  - "crates/**/*.rs"
+---
+
+<!-- SPDX-License-Identifier: AGPL-3.0 -->
+<!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
+<!-- Co-authored-by: deepseek-v4.1-flash (opencode-go) -->
+
+# Idiomatic Rust — decision tree and before/after examples
+
+Normative one-liners live in `AGENTS.md` §1 (Poor Man's DI / `Arc<T>` doctrine) and
+§3 ("Idiomatic Rust" bullet + handoff checklist); this file is the long form.
+Sources: Google Rust Style Guide and Microsoft Pragmatic Rust Guidelines, filtered
+to what a backend service here needs — no FFI, `no_std` or crates.io rules.
+
+## 1. `Arc<T>` decision tree (Poor Man's DI doctrine)
+
+Walk top-down; the first question that matches decides.
+
+```text
+Q1  Does the type live in crates/core?
+      → NO Arc / Rc / RefCell. Unique ownership, a borrow, or Box<[T]>
+        (a boxed slice) to keep a large enum payload small. A domain value
+        has exactly one owner.
+
+Q2  Is it a port (trait object) or a composition-root dependency?
+      → YES: Arc<dyn Port> / Arc<SharedClient> is the intended Poor Man's DI
+        shape — wired once in main.rs / AppState / a spawned
+        worker/projector/saga, then injected.
+
+Q3  Is it genuine shared *mutable* state or an expensive immutable asset?
+      → Allowed, but ONLY with a one-line justification comment plus
+        // ast-grep-ignore: arc-non-di-container on the same item.
+        Ask first whether unique ownership, a channel, or a kameo actor is
+        simpler. Shared mutable state is a design decision, never a default.
+
+Q4  Anything else — Arc<Vec<T>>, Arc<String>, Arc<Box<T>>, Rc<T>?
+      → Forbidden. Box<[T]> / String / plain T plus a move or a borrow.
+```
+
+- **`crates/core` is `Arc`-free today:** no `Arc`, `Rc` or `RefCell` type in
+  `crates/core/src`. The last one left with issue #1003, when `DomainError`
+  stopped carrying its `LlmCallUsage` ledger in `Option<Arc<Vec<_>>>`. Keep it
+  that way — `core` is pure domain logic, not shared runtime state.
+- **Allowed with justification (Q3):** `Arc<Atomic*>`/`Arc<Mutex<_>>`/
+  `Arc<RwLock<_>>` for real cross-task state, `OnceLock<Arc<FluentResource>>`
+  caches (`crates/api/src/problems/locale.rs`), and a buffer handed to
+  `spawn_blocking` (`Arc<Vec<u8>>`, `crates/infra/src/ai/pdf_inspector.rs`).
+  State the *why*: the ast-grep rule `arc-non-di-container` is not wired into
+  `backend/rules/` yet, so today the comment is the review convention.
+- **Always write `Arc::clone(&x)`**, never `x.clone()`, when `x: Arc<T>`
+  (Google Rust Style Guide): the explicit form separates a refcount bump from a
+  deep clone at review time. The tree already does (`182 × Arc::clone(` against
+  `904 × .clone()` in `crates/{infra,api}`).
+
+## 2. Ownership & borrowing (Google Rust Style Guide)
+
+- **Borrow instead of `.clone()`.** Never add a `.clone()` to silence the borrow
+  checker — restructure lifetimes/ownership first; an unavoidable clone is
+  called out in review, not smuggled in. An owned `String`/`Vec<T>` parameter the
+  callee only reads is a bug in the signature, not a safety net.
+- **Accept the flexible borrowed type** in signatures: `&str` (not `&String`),
+  `&[T]` (not `&Vec<T>`), `&T` (not `&Box<T>`), `Option<&T>` (not `&Option<T>`).
+  Callers pass `s.as_deref()`/the slice and stay allocation-free.
+- **Iteration inputs:** `impl IntoIterator<Item = T>` for read-only iteration
+  arguments; `impl Iterator<Item = &T>` (or `&[T]`) for internal returns when
+  callers do not need an owned `Vec<T>`. Return `Vec<T>` only where the caller
+  stores or sorts it.
+- **`Cow<'_, str>`** when the common path borrows and only a transformation
+  allocates.
+
+## 3. Types, traits & module hygiene (Google + Rust API Guidelines)
+
+- **Newtypes over bare primitives** for domain identity and semantics —
+  `ProjectId`, `SeasonId`, `LexicalSortKey`. Two exchangeable `String`/`Uuid`
+  parameters are a latent bug.
+- **Explicit enums over `bool` parameters** in public/crate APIs: `bool` at a
+  call site is unreadable and grows a third state badly.
+- **Named structs over non-newtype tuple structs**, except a deliberate newtype
+  where `.0` access is the point.
+- **Implement the standard traits** — `From`/`TryFrom`, `Default`, `Display`,
+  `AsRef`, `FromStr` — over ad-hoc `to_x()`/`x_from_y()` methods; prefer
+  `#[derive(...)]` where it fits.
+- **Generics over `dyn Trait` in domain/library code**; reserve `dyn` for the
+  port boundaries where Poor Man's DI needs a trait object.
+- **No glob imports** (`use foo::*;`) in production modules. Two permitted
+  shapes: `use super::*;` inside an inline `#[cfg(test)] mod tests`, and
+  `use Enum::*;` inside a focused method/match over that enum.
+
+## 4. Modern Rust & lint discipline (Microsoft Pragmatic Rust Guidelines, Rust 2024)
+
+- **`#[expect(lint, reason = "...")]` over `#[allow(lint)]`**: an `expect` that
+  stops firing is itself a warning, so stale suppressions surface. The
+  panic/`unsafe` family keeps its escape hatch — `#[allow]` plus justification
+  (`backend/rules/allow-panic-lint-justification.yml`).
+- **No raw `std::thread::spawn`** in async backend code — `spawn_blocking` for
+  blocking work (CPU-bound parsing, sync IO), `tokio::spawn` for tasks, a kameo
+  actor for a supervised long-running worker.
+- **Workspace overrides that beat generic Rust habits:**
+  - Time: `jiff` (`Timestamp`, `civil::Date`, `SignedDuration`), never `chrono`
+    (ADR-040, issue #929); DB binding/decoding via `infra::db_time`.
+  - Errors: `DomainError` + the `problem_codes!` registry (ADR-031) — no ad-hoc
+    `anyhow` in `core` or in HTTP handlers, no `format!` client text in `core`.
+  - IDs: UUIDv7 only, `Uuid::now_v7()` — never UUIDv4.
+
+## 5. Before/after from this repository
+
+**A. A domain value owns its payload (`crates/core/src/error.rs`, issue #1003).**
+
+```rust
+// before — shared ownership on a uniquely owned error value, in crates/core
+usage: Option<Arc<Vec<LlmCallUsage>>>,
+
+// after — one heap allocation, no refcount, no `Arc` in core
+usage: Option<Box<[LlmCallUsage]>>,
+```
+
+The trade was explicit: the enum grew 56 → 64 bytes on a 64-bit target (fat
+pointer where the `Arc` pointer was thin), pinned by
+`crates/core/tests/error_billed_usage.rs`. Dropping a refcount from a domain type
+was worth 8 bytes.
+
+**B. Refcount bumps are spelled out (`crates/infra/src/reporting/typst_renderer.rs`).**
+
+```rust
+// before — ambiguous at a glance: deep clone or refcount bump?
+let fonts = self.fonts.clone();
+
+// after — obviously cheap; `self.fonts: Arc<FontSet>` handed to spawn_blocking
+let fonts = Arc::clone(&self.fonts);
+```
+
+**C. Flexible borrowed input (`crates/infra/src/queries/ai_config.rs`).**
+
+```rust
+// before — forces every caller to hold the `String`
+fn resolve_prompt(stored: Option<&String>, kind: &DocumentKind) -> Result<String, DomainError>
+
+// after — callers pass `value.as_deref()`; no allocation on either side
+fn resolve_prompt(stored: Option<&str>, kind: &DocumentKind) -> Result<String, DomainError>
+```
