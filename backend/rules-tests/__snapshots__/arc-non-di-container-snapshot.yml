@@ -1,0 +1,114 @@
+id: arc-non-di-container
+snapshots:
+  "// A byte buffer.\npub struct Payload {\n    bytes: Arc<Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<Vec<u8>>
+      style: primary
+      start: 50
+      end: 62
+    - source: Arc
+      style: secondary
+      start: 50
+      end: 53
+    - source: <Vec<u8>>
+      style: secondary
+      start: 53
+      end: 62
+  "// A plain string.\npub struct Header {\n    user_agent: Arc<String>,\n}\n":
+    labels:
+    - source: Arc<String>
+      style: primary
+      start: 55
+      end: 66
+    - source: Arc
+      style: secondary
+      start: 55
+      end: 58
+    - source: <String>
+      style: secondary
+      start: 58
+      end: 66
+  "// A read-mostly map shared only to avoid a clone.\npub struct Lookup {\n    routes: Arc<HashMap<String, String>>,\n}\n":
+    labels:
+    - source: Arc<HashMap<String, String>>
+      style: primary
+      start: 83
+      end: 111
+    - source: Arc
+      style: secondary
+      start: 83
+      end: 86
+    - source: <HashMap<String, String>>
+      style: secondary
+      start: 86
+      end: 111
+  "// Atomics are shared state, not a DI handle.\npub struct Heartbeat {\n    lost_claim: Arc<AtomicBool>,\n}\n":
+    labels:
+    - source: Arc<AtomicBool>
+      style: primary
+      start: 85
+      end: 100
+    - source: Arc
+      style: secondary
+      start: 85
+      end: 88
+    - source: <AtomicBool>
+      style: secondary
+      start: 88
+      end: 100
+  "// Fully path-qualified outer type.\npub struct Probes {\n    entries: std::sync::Arc<std::sync::Mutex<HashMap<String, u8>>>,\n}\n":
+    labels:
+    - source: std::sync::Arc<std::sync::Mutex<HashMap<String, u8>>>
+      style: primary
+      start: 69
+      end: 122
+    - source: std::sync::Arc
+      style: secondary
+      start: 69
+      end: 83
+    - source: <std::sync::Mutex<HashMap<String, u8>>>
+      style: secondary
+      start: 83
+      end: 122
+  "// Path-qualified `tokio` lock around an `Option`.\npub struct Preview<T> {\n    values: Arc<tokio::sync::RwLock<Option<T>>>,\n}\n":
+    labels:
+    - source: Arc<tokio::sync::RwLock<Option<T>>>
+      style: primary
+      start: 87
+      end: 122
+    - source: Arc
+      style: secondary
+      start: 87
+      end: 90
+    - source: <tokio::sync::RwLock<Option<T>>>
+      style: secondary
+      start: 90
+      end: 122
+  "// Path-qualified inner container, outer `Arc` unqualified.\npub struct Cache<K, V> {\n    entries: Arc<std::sync::Mutex<HashMap<K, V>>>,\n}\n":
+    labels:
+    - source: Arc<std::sync::Mutex<HashMap<K, V>>>
+      style: primary
+      start: 98
+      end: 134
+    - source: Arc
+      style: secondary
+      start: 98
+      end: 101
+    - source: <std::sync::Mutex<HashMap<K, V>>>
+      style: secondary
+      start: 101
+      end: 134
+  "// Synchronization primitives wrapped one level too deep.\npub struct Guard {\n    state: Arc<Mutex<State>>,\n}\n":
+    labels:
+    - source: Arc<Mutex<State>>
+      style: primary
+      start: 88
+      end: 105
+    - source: Arc
+      style: secondary
+      start: 88
+      end: 91
+    - source: <Mutex<State>>
+      style: secondary
+      start: 91
+      end: 105

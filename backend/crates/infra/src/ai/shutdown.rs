@@ -20,7 +20,10 @@ pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
 /// queue transition. Shutdown waits for this count to reach zero.
 #[derive(Clone, Default)]
 pub struct AiWorkerLifecycle {
-    in_flight: Arc<AtomicUsize>,
+    // The counter is the lifecycle's whole point: the orchestrator clones the
+    // handle while every guard must decrement the SAME counter on drop, so a
+    // plain `usize` would count per clone (non-DI shared state, AGENTS.md §1).
+    in_flight: Arc<AtomicUsize>, // ast-grep-ignore: arc-non-di-container
     drained: Arc<Notify>,
 }
 
@@ -69,7 +72,9 @@ impl AiWorkerLifecycle {
 }
 
 pub struct AiJobGuard {
-    in_flight: Arc<AtomicUsize>,
+    // The guard holds its own handle to the lifecycle's counter (see above) so
+    // the decrement happens even if the lifecycle itself is already dropped.
+    in_flight: Arc<AtomicUsize>, // ast-grep-ignore: arc-non-di-container
     drained: Arc<Notify>,
 }
 

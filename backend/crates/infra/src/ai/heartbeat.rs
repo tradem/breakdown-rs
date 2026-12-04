@@ -54,7 +54,10 @@ pub fn renewal_interval(lease: Duration) -> Duration {
 /// returns early (via `?`) can never leak the task.
 pub struct LeaseHeartbeat {
     handle: JoinHandle<()>,
-    lost_claim: Arc<AtomicBool>,
+    // Lease loss is a signal the background renewal task flips and the worker
+    // loop reads: a plain `bool` would give each side its own copy, so the
+    // flag must be shared (non-DI shared state, AGENTS.md §1).
+    lost_claim: Arc<AtomicBool>, // ast-grep-ignore: arc-non-di-container
 }
 
 impl LeaseHeartbeat {

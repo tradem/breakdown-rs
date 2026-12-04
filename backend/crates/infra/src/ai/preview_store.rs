@@ -41,7 +41,10 @@ pub trait AiDocumentStore: Send + Sync {
 /// production composition root can replace it with an object-store adapter.
 #[derive(Clone, Default, Debug)]
 pub struct MemoryAiPreviewStore {
-    values: Arc<RwLock<HashMap<String, Vec<u8>>>>,
+    // The double is `Clone` and is handed out by clone, so the payload map must
+    // be shared: an owned `HashMap` field would give every clone an empty store
+    // and break the lookup the test double exists to serve.
+    values: Arc<RwLock<HashMap<String, Vec<u8>>>>, // ast-grep-ignore: arc-non-di-container
 }
 
 #[async_trait]

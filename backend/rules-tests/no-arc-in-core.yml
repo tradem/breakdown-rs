@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# Rule tests for `no-arc-in-core` (issue #1001). Run via
+# `ast-grep test -c sgconfig.yml -t rules-tests`.
+#
+# `valid` cases must NOT match (unique ownership, borrowing, `Box<[T]>`, a doc
+# comment that merely mentions `Arc`, and test code behind `#[cfg(test)]`);
+# `invalid` cases MUST match (every accepted spelling of `Arc`/`Rc`, both as a
+# type and as a constructor expression).
+id: no-arc-in-core
+language: Rust
+valid:
+  - |
+    // Unique ownership and borrowing are the core's idioms.
+    pub struct Cast {
+        outfits: Box<[OutfitId]>,
+        beats: Vec<SceneOutfitBeat>,
+    }
+
+    pub fn first(ids: &[OutfitId]) -> Option<OutfitId> {
+        ids.first().copied()
+    }
+  - |
+    /// Sharing is an adapter concern: the core never holds an `Arc` (or an
+    /// `Rc`) — this doc comment mentions one and must stay invisible.
+    pub fn borrow_or_own(rows: &[Row]) -> Vec<Row> {
+        rows.to_vec()
+    }
+  - |
+    // Test code is not domain code: a shared fixture may use `Arc`.
+    #[cfg(test)]
+    mod tests {
+        use std::sync::Arc;
+
+        struct Fixture {
+            events: Arc<Vec<DomainEvent>>,
+        }
+
+        #[test]
+        fn shares_state() {
+            let events = Arc::new(Vec::new());
+            assert!(events.is_empty());
+        }
+    }
+  - |
+    // `#[cfg(any(test, …))]` and `#[cfg(all(test, …))]` items are test-only too.
+    #[cfg(any(test, feature = "test-support"))]
+    mod shared_tests {
+        struct Fixture {
+            seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        }
+    }
+invalid:
+  - |
+    // A plain type position in the domain core.
+    pub struct Ledger {
+        usage: Arc<Vec<BilledUsage>>,
+    }
+  - |
+    // Path-qualified spelling.
+    pub fn cache() -> std::sync::Arc<String> {
+        todo!()
+    }
+  - |
+    // Constructor expression with inferred type.
+    pub fn wrap(state: State) -> u8 {
+        let shared = Arc::new(state);
+        0
+    }
+  - |
+    // `Rc` is banned for the same reason as `Arc`.
+    pub struct Node {
+        parent: Rc<Parent>,
+    }
+  - |
+    // Path-qualified `Rc` constructor.
+    pub fn make(inner: Inner) -> u8 {
+        let shared = std::rc::Rc::new(inner);
+        0
+    }
+  - |
+    // Trait-object `Arc` is DI in infra/api — forbidden in the core as well.
+    pub struct Service {
+        repo: Arc<dyn SceneRepository>,
+    }

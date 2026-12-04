@@ -338,7 +338,10 @@ pub struct VaultBackedReportArchiveStorage {
     vault: Arc<dyn CredentialVault>,
     settings_repo: Arc<dyn SettingsRepository>,
     settings_id: Uuid,
-    cached: Arc<RwLock<Option<CachedVaultStorage>>>,
+    // Lazy-resolved handle shared across cheap clones of this storage: the
+    // first operation resolves the operator, every later clone reuses it until
+    // the Settings binding rotates (non-DI shared state, AGENTS.md §1).
+    cached: Arc<RwLock<Option<CachedVaultStorage>>>, // ast-grep-ignore: arc-non-di-container
 }
 
 struct CachedVaultStorage {
@@ -536,11 +539,15 @@ struct MemoryEntry {
 /// In-process `ReportArchiveStorage` for tests and optional dry-run external.
 #[derive(Clone, Default)]
 pub struct MemoryReportArchiveStorage {
-    inner: Arc<Mutex<HashMap<String, MemoryEntry>>>,
+    // In-process double: clones share one map, otherwise `put` on one clone
+    // would be invisible to the next `get` on another.
+    inner: Arc<Mutex<HashMap<String, MemoryEntry>>>, // ast-grep-ignore: arc-non-di-container
     /// When true, `put` fails with ProviderFailure (for retry tests).
-    fail_puts: Arc<Mutex<bool>>,
+    // The fault switch and the counter are observed from clones of the double
+    // (retry/idempotency tests), so the state must be shared.
+    fail_puts: Arc<Mutex<bool>>, // ast-grep-ignore: arc-non-di-container
     /// Count of successful puts (for idempotency assertions).
-    put_count: Arc<Mutex<u64>>,
+    put_count: Arc<Mutex<u64>>, // ast-grep-ignore: arc-non-di-container
 }
 
 impl fmt::Debug for MemoryReportArchiveStorage {

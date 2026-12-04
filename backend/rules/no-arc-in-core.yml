@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# No `Arc`/`Rc` in the domain core (AGENTS.md §1, issue #1001, parent #1000).
+#
+# `crates/core` is pure domain logic with unique ownership: it borrows, owns, or
+# boxes (`Box<[T]>`) — reference counting is reserved for Poor Man's DI in
+# `infra`/`api` (`Arc<dyn Port>` trait objects and composition-root handles).
+# `crates/core/clippy.toml` already blocks `Arc`/`Rc`/`RefCell` at compile time
+# via `disallowed-types`, but that gate needs a full `cargo clippy` run, while
+# the pre-commit hook must answer in milliseconds and a focused CI job must not
+# depend on the whole lint build.
+#
+# Scan scope (CI job `error-hygiene` and `backend/git-hooks/pre-commit`):
+# production files under `crates/core/src/**`. Three test shapes are excluded,
+# because a test double may legitimately share state across threads:
+#   1. `*_tests.rs` / `*_test.rs` / `test_helpers.rs` files and `*/tests/*` /
+#      `*/test_helpers/*` directories — filtered by the scan's `find`;
+#   2. a bare `tests.rs` module file (`#[cfg(test)] mod tests;` in the parent) —
+#      also filtered by the `find`, since the gate lives in the parent module
+#      and so is invisible to a per-file AST scan;
+#   3. inline `#[cfg(test)]` items in an otherwise production file — excluded
+#      structurally here (`not.inside` + `stopBy: end`), so a test module nested
+#      at any depth is skipped. `#[cfg(feature = "test-support")]` code is
+#      intentionally NOT excluded: it ships in test-support builds and is
+#      scanned like production code.
+#
+# Every form is structural (an AST type/constructor node), so prose in doc
+# comments that merely *mentions* `Arc` does not match.
+id: no-arc-in-core
+message: >-
+  `crates/core` must not use `Arc`/`Rc`. The domain core uses unique ownership,
+  borrowing, or `Box<[T]>`; `Arc<T>` is reserved for Poor Man's DI in
+  `infra`/`api` (`Arc<dyn Port>` trait objects and composition-root handles) —
+  see backend/AGENTS.md §1. If the value really is shared, move the sharing to
+  the adapter layer and pass the data in by reference or by value.
+severity: error
+language: Rust
+rule:
+  all:
+    - any:
+        # `Arc<…>` / `std::sync::Arc<…>` / `alloc::sync::Arc<…>` type positions
+        # (fields, parameters, return types, locals, `dyn` ports).
+        - kind: generic_type
+          has:
+            field: type
+            regex: '^\s*(Arc|std::sync::Arc|alloc::sync::Arc)\s*$'
+        # `Rc<…>` / `std::rc::Rc<…>` type positions.
+        - kind: generic_type
+          has:
+            field: type
+            regex: '^\s*(Rc|std::rc::Rc)\s*$'
+        # Constructor expressions, which may sit behind type inference.
+        - pattern: Arc::new($$$ARGS)
+        - pattern: std::sync::Arc::new($$$ARGS)
+        - pattern: alloc::sync::Arc::new($$$ARGS)
+        - pattern: Rc::new($$$ARGS)
+        - pattern: std::rc::Rc::new($$$ARGS)
+    # Inline `#[cfg(test)]` items are test code, not domain code.
+    - not:
+        inside:
+          any:
+            - kind: mod_item
+            - kind: function_item
+            - kind: impl_item
+          stopBy: end
+          follows:
+            kind: attribute_item
+            regex: 'cfg\s*\(\s*(any\s*\(\s*)?(all\s*\(\s*)?test\s*[,)]'

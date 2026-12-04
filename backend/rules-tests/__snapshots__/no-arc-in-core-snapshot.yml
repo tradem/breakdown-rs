@@ -1,0 +1,54 @@
+id: no-arc-in-core
+snapshots:
+  "// A plain type position in the domain core.\npub struct Ledger {\n    usage: Arc<Vec<BilledUsage>>,\n}\n":
+    labels:
+    - source: Arc<Vec<BilledUsage>>
+      style: primary
+      start: 76
+      end: 97
+    - source: Arc
+      style: secondary
+      start: 76
+      end: 79
+  "// Constructor expression with inferred type.\npub fn wrap(state: State) -> u8 {\n    let shared = Arc::new(state);\n    0\n}\n":
+    labels:
+    - source: Arc::new(state)
+      style: primary
+      start: 97
+      end: 112
+  "// Path-qualified `Rc` constructor.\npub fn make(inner: Inner) -> u8 {\n    let shared = std::rc::Rc::new(inner);\n    0\n}\n":
+    labels:
+    - source: std::rc::Rc::new(inner)
+      style: primary
+      start: 87
+      end: 110
+  "// Path-qualified spelling.\npub fn cache() -> std::sync::Arc<String> {\n    todo!()\n}\n":
+    labels:
+    - source: std::sync::Arc<String>
+      style: primary
+      start: 46
+      end: 68
+    - source: std::sync::Arc
+      style: secondary
+      start: 46
+      end: 60
+  "// Trait-object `Arc` is DI in infra/api — forbidden in the core as well.\npub struct Service {\n    repo: Arc<dyn SceneRepository>,\n}\n":
+    labels:
+    - source: Arc<dyn SceneRepository>
+      style: primary
+      start: 107
+      end: 131
+    - source: Arc
+      style: secondary
+      start: 107
+      end: 110
+  "// `Rc` is banned for the same reason as `Arc`.\npub struct Node {\n    parent: Rc<Parent>,\n}\n":
+    labels:
+    - source: Rc<Parent>
+      style: primary
+      start: 78
+      end: 88
+    - source: Rc
+      style: secondary
+      start: 78
+      end: 80

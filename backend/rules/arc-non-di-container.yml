@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# `Arc<T>` outside Poor Man's DI (AGENTS.md §1, issue #1001, parent #1000).
+#
+# In `infra`/`api`, `Arc<T>` has exactly one legitimate shape: a Poor Man's DI
+# trait object (`Arc<dyn Port>`) or a composition-root shared service handle
+# (`Arc<RedisClient>`, `Arc<AuthState>`, an immutable asset like `Arc<FontSet>`,
+# a generic port bound `Arc<V>`, the vendored `Arc<StorageInner>` handle struct).
+# Wrapping a plain container in an `Arc` is a different thing — `Arc<Vec<T>>`,
+# `Arc<String>`, `Arc<HashMap<…>>`, `Arc<Option<…>>`, `Arc<Mutex<…>>`,
+# `Arc<RwLock<…>>`, `Arc<Atomic*>` — and it turns cheap ownership into shared
+# mutable state or a clone that borrowing would avoid.
+#
+# Clippy's `rc_buffer` catches only `Arc<Vec<T>>`/`Arc<String>`, and only in the
+# crates Clippy actually compiles; this rule is syntax-level and cheap enough
+# for the pre-commit hook's millisecond budget.
+#
+# Scan scope (CI job `error-hygiene` and `backend/git-hooks/pre-commit`):
+# production files under `crates/infra/src/**` and `crates/api/src/**`, with the
+# same three test-scope exclusions as `no-arc-in-core.yml` — `*_tests.rs` /
+# `*_test.rs` / `test_helpers.rs` / `*/tests/*` / `*/test_helpers/*` and a bare
+# `tests.rs` module filtered by the scan's `find`, and inline `#[cfg(test)]`
+# items excluded structurally here (a test double's shared fixture is not
+# architectural state). `#[cfg(feature = "test-support")]` code is NOT excluded:
+# it ships in test-support builds and is scanned like production code.
+#
+# Deliberate shared mutable state (a background task signalling a worker loop, a
+# short-locked TTL cache, a lazy-resolved handle shared across clones) or a
+# cached immutable map is permitted only with both:
+#   1. a justification comment immediately above, and
+#   2. `// ast-grep-ignore: arc-non-di-container` on the declaration line.
+id: arc-non-di-container
+message: >-
+  `Arc<T>` is wrapping a container rather than a Poor Man's DI handle. In
+  infra/api, `Arc<T>` is reserved for `Arc<dyn Port>` trait objects and
+  composition-root shared service handles (AGENTS.md §1); `Arc<Vec<T>>`,
+  `Arc<String>`, `Arc<HashMap<…>>`, `Arc<Option<…>>`, `Arc<Mutex<…>>`,
+  `Arc<RwLock<…>>` and `Arc<Atomic*>` turn cheap ownership into shared mutable
+  state. Pass the value by reference or by value (or `Box<[T]>`) instead.
+  Genuine shared state or a cached immutable map needs a justification comment
+  plus `// ast-grep-ignore: arc-non-di-container` on the declaration line.
+severity: error
+language: Rust
+rule:
+  all:
+    # The outer type must be `Arc` (unqualified or path-qualified)…
+    - kind: generic_type
+      has:
+        field: type
+        regex: '^\s*(Arc|std::sync::Arc|alloc::sync::Arc)\s*$'
+    # …and its type argument must start with a banned container, optionally
+    # path-qualified (`std::collections::HashMap`, `tokio::sync::RwLock`, …).
+    # Nested matches are visited independently, so `Arc<Vec<Arc<String>>>`
+    # reports both the outer and the inner `Arc` — and `Arc<SomeHandleStruct>`
+    # never matches, because the inner head is the struct's own name.
+    - kind: generic_type
+      has:
+        field: type_arguments
+        regex: >-
+          ^<\s*(std::sync::|std::collections::|std::cell::|tokio::sync::|alloc::sync::|core::sync::atomic::|std::sync::atomic::)*(Vec|String|HashMap|BTreeMap|HashSet|BTreeSet|Option|Mutex|RwLock|AtomicBool|AtomicUsize|AtomicU64|AtomicI64|AtomicU32)\b
+    # Inline `#[cfg(test)]` items are test code, not architectural state.
+    - not:
+        inside:
+          any:
+            - kind: mod_item
+            - kind: function_item
+            - kind: impl_item
+          stopBy: end
+          follows:
+            kind: attribute_item
+            regex: 'cfg\s*\(\s*(any\s*\(\s*)?(all\s*\(\s*)?test\s*[,)]'

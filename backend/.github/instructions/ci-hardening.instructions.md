@@ -37,6 +37,31 @@ applyTo:
   declaration compiles but is never registered. The `backend/git-hooks/pre-commit`
   hook mirrors these guardrails on staged files (warning only if ast-grep is not
   installed; CI remains the authoritative gate).
+  Two further steps in the same `error-hygiene` job enforce the `Arc<T>` doctrine of
+  `backend/AGENTS.md` §1 (issue #1001): `backend/rules/no-arc-in-core.yml` rejects any
+  `Arc`/`Rc` in production `crates/core/src` files (the domain core uses unique ownership,
+  borrowing or `Box<[T]>`; `crates/core/clippy.toml` bans them at compile time as well), and
+  `backend/rules/arc-non-di-container.yml` rejects an `Arc` around a plain container in
+  production `crates/infra/src` + `crates/api/src` files — `Arc<Vec<T>>`, `Arc<String>`,
+  `Arc<HashMap<…>>`/`BTreeMap`/`HashSet`/`BTreeSet`, `Arc<Option<…>>`, `Arc<Mutex<…>>`,
+  `Arc<RwLock<…>>`, `Arc<Atomic*>` — because in the adapter layers `Arc<T>` means *Poor
+  Man's DI* (`Arc<dyn Port>`, a composition-root service handle, an immutable asset). The
+  inner head decides: `Arc<dyn …>`, `Arc<RedisClient>`, `Arc<FontSet>`, `Arc<V>` and other
+  handle structs never match. Genuine shared mutable state or a cached immutable map is
+  permitted only with a justification comment immediately above plus
+  `// ast-grep-ignore: arc-non-di-container` on the declaration line — the same escape-hatch
+  convention as `cqrs-boundary`. Both rules are syntax-level (they catch the container
+  shapes Clippy's `rc_buffer` cannot see), and both exclude test code: the scan's `find`
+  skips `*_tests.rs` / `*_test.rs` / `test_helpers.rs` / `tests.rs` and the
+  `tests`/`test_helpers` directories, while inline `#[cfg(test)]` items are excluded
+  structurally inside the rules (a `#[cfg(test)] mod tests;` gate lives in the parent file,
+  which is why the bare `tests.rs` needs the path exclusion). A final `error-hygiene` step
+  runs the whole `ast-grep test -c sgconfig.yml -t rules-tests` suite (each rule's `valid` /
+  `invalid` cases plus the checked-in snapshot baselines in
+  `backend/rules-tests/__snapshots__/`), so a later edit cannot silently weaken or
+  over-match a rule. The pinned ast-grep version lives in every install step of
+  `architecture-checks.yml` (0.51.3, SHA-256-verified zip — keep all of them in lockstep and
+  match it locally, otherwise snapshot formatting drifts).
   The `rust-security-ast-grep` job (Layer 9, issue #262) enforces two Rust
   security rules on all production `crates/*/src` files: no reqwest TLS bypass
   (`danger_accept_invalid_certs/hostnames(...)` with anything but the literal
