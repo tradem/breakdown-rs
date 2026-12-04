@@ -44,17 +44,22 @@ against the persisted documents.** Both scopes are persisted per season and
 their evictions/writes are asynchronous, so between a block pick and the
 settling of its eviction the persisted episode document still serves the
 abandoned scope, and a failed write or a data reset can leave the two
-documents permanently disagreeing. A persisted episode document SHALL
-therefore be replayed only when it agrees with the block scope — the LIVE
-scope when that scope belongs to the season in question, otherwise the
-PERSISTED per-season block document — and the agreement SHALL be re-checked
-in the deferred restore write, so a pick that lands inside the deferral gap is
-never undone. With no block scope from either source the replay (and its
-cascade) SHALL stand unchanged. A refused document SHALL be evicted with a
-compare-and-remove on the episode id (never deleting a fresh pick) instead of
-being left in storage, and the eviction SHALL be attempted at most once per
-season/episode pair per shell lifetime so a non-idempotent store result cannot
-rebuild the shell into the same refusal.
+documents permanently disagreeing. The two documents are also INDEPENDENT
+reads, so either may arrive first: a still-pending block document SHALL NOT be
+treated as "nothing to disagree with" — the replay SHALL be deferred until it
+settles (the shell rebuilds when it does) — because admitting the episode would
+cascade a block scope that then beats the document naming another block. A
+persisted episode document SHALL therefore be replayed only when it agrees with
+the block scope — the LIVE scope when that scope belongs to the season in
+question, otherwise the RESOLVED persisted per-season block document — and the
+agreement SHALL be re-checked in the deferred restore write, so a pick that
+lands inside the deferral gap is never undone. With a settled block document
+that names no block for the season the replay (and its cascade) SHALL stand
+unchanged. A refused document SHALL be evicted with a compare-and-remove on
+the episode id (never deleting a fresh pick) instead of being left in storage,
+and the eviction SHALL be attempted at most once per season/episode pair per
+shell lifetime so a non-idempotent store result cannot rebuild the shell into
+the same refusal.
 
 #### Scenario: Picking an episode with only a season selected sets the block scope
 
@@ -118,6 +123,19 @@ rebuild the shell into the same refusal.
 - **THEN** the episode document is not replayed (the block scope stays block
   B, the episode pill shows its neutral arm) and the stale document is evicted
   so the next cold start starts clean.
+
+#### Scenario: The block document's read order does not decide the outcome
+
+- **WHEN** the app cold-starts and the persisted episode document resolves
+  BEFORE the persisted block document (the two reads share no ordering), and
+  the documents disagree.
+- **THEN** no episode scope is established while the block document is still
+  pending (nothing is decided against an unknown authority, and no block scope
+  is cascaded from the episode), and once it settles the disagreement is
+  resolved in the block document's favour.
+- **AND** when the documents AGREE, the deferral still ends in the replay
+  (episode scope plus its block scope), so a cold start that remembers only an
+  episode is not silently dropped.
 
 #### Scenario: A known block number completes a label-less matching scope
 

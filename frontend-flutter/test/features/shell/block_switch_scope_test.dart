@@ -27,6 +27,7 @@ import 'package:fpdart/fpdart.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:frontend_flutter/auth/active_block.dart';
+import 'package:frontend_flutter/auth/active_block_store.dart';
 import 'package:frontend_flutter/auth/active_episode.dart';
 import 'package:frontend_flutter/auth/active_episode_store.dart';
 import 'package:frontend_flutter/auth/auth_providers.dart';
@@ -77,6 +78,32 @@ class GatedEpisodeStore extends ActiveEpisodeStore {
   }
 }
 
+/// A block store whose cold-start `readScopes` can be held open: the block
+/// document and the episode document are two INDEPENDENT secure-storage reads,
+/// so their completion order is not guaranteed and a pending block read must
+/// never be read as "no block scope" (CodeRabbit review on #1048).
+class GatedBlockStore extends ActiveBlockStore {
+  GatedBlockStore(super.storage);
+
+  /// Held open by the caller; the FIRST `readScopes` (the cold-start read)
+  /// waits on it.
+  Completer<void>? gate;
+  bool _coldStartRead = false;
+
+  @override
+  Future<Result<Map<String, PersistedBlockScope>>> readScopes() async {
+    // Only the cold-start read is held: `saveScope`/`removeScope` do their own
+    // read-modify-write through this same method and must not queue behind the
+    // gate (that would deadlock the replay the tests are about to trigger).
+    if (!_coldStartRead) {
+      _coldStartRead = true;
+      final pending = gate;
+      if (pending != null) await pending.future;
+    }
+    return super.readScopes();
+  }
+}
+
 BlockView _block(String id, int number) => BlockView(
   (b) => b
     ..id = id
@@ -121,6 +148,7 @@ void main() {
   late CacheDatabase db;
   late FakeSecureStoragePlatform storage;
   GatedEpisodeStore? episodeStore;
+  GatedBlockStore? blockStore;
   late ProviderContainer container;
 
   /// Episodes read per block, in call order — the app-level evidence for
@@ -145,6 +173,7 @@ void main() {
     storage = FakeSecureStoragePlatform();
     FlutterSecureStoragePlatform.instance = storage;
     episodeStore = null;
+    blockStore = null;
     episodeFetches.clear();
     loadGate = null;
 
@@ -173,6 +202,9 @@ void main() {
         activeEpisodeStoreProvider.overrideWith(
           (ref) =>
               episodeStore ??= GatedEpisodeStore(const FlutterSecureStorage()),
+        ),
+        activeBlockStoreProvider.overrideWith(
+          (ref) => blockStore ??= GatedBlockStore(const FlutterSecureStorage()),
         ),
         seasonsListFetchProvider.overrideWith(
           (ref) async =>
@@ -223,6 +255,18 @@ void main() {
   }) {
     storage.store[ActiveEpisodeStore.key] = jsonEncode({
       seasonId: {'blockId': blockId, 'episodeId': episodeId, 'number': number},
+    });
+  }
+
+  /// Seeds the per-season BLOCK document exactly as a previous session left
+  /// it — the authority an episode replay has to agree with.
+  void seedBlockDocument({
+    String seasonId = 'season-1',
+    String blockId = 'b-98',
+    int? number = 98,
+  }) {
+    storage.store[ActiveBlockStore.key] = jsonEncode({
+      seasonId: {'blockId': blockId, 'number': number},
     });
   }
 
@@ -358,6 +402,67 @@ void main() {
     await pumpFrames(tester, n: 24);
     expect(container.read(activeBlockProvider)?.blockId, 'b-100');
     expect(container.read(activeEpisodeProvider), isNull);
+  });
+
+  testWidgets('a pending block document read defers the episode replay instead '
+      'of admitting an abandoned scope', (tester) async {
+    // The two documents disagree (a failed eviction, a dev data reset): the
+    // block scope remembers block 100, the episode document still names
+    // episode 292 of block 98. Their reads settle in storage order, and nothing
+    // in the app orders them — so hold the AUTHORITY (the block document) back
+    // and let the episode document arrive first.
+    seedEpisodeDocument();
+    seedBlockDocument(blockId: 'b-100', number: 100);
+    blockStore = GatedBlockStore(const FlutterSecureStorage());
+    blockStore!.gate = Completer<void>();
+
+    await bootShell(tester);
+
+    // The window the bug lived in: previously a pending block read mapped to
+    // "no document", the episode was replayed, and `ActiveEpisode.set`
+    // cascaded block 98 — beating the block document that names block 100.
+    expect(
+      container.read(activeEpisodeProvider),
+      isNull,
+      reason: 'an unresolved block document is not "nothing to disagree with"',
+    );
+    expect(
+      container.read(activeBlockProvider)?.blockId,
+      isNot('b-98'),
+      reason: 'a deferred replay must not cascade its block',
+    );
+
+    blockStore!.gate!.complete();
+    await pumpFrames(tester, n: 24);
+
+    // The rebuild after the read settles decides on the REAL document, and the
+    // disagreement is resolved in the block document's favour — then evicted.
+    expect(container.read(activeEpisodeProvider), isNull);
+    expect(container.read(activeBlockProvider)?.blockId, isNot('b-98'));
+    final persisted = await container.read(
+      activeEpisodePersistedProvider.future,
+    );
+    expect(persisted.containsKey('season-1'), isFalse);
+  });
+
+  testWidgets('deferring on a pending block read does not lose an AGREEING '
+      'replay', (tester) async {
+    // The control for the guard above: with no disagreement to resolve, the
+    // deferral must still end in the #765 replay (episode + its block), never
+    // in a silently dropped cold-start scope.
+    seedEpisodeDocument();
+    seedBlockDocument(blockId: 'b-98', number: 98);
+    blockStore = GatedBlockStore(const FlutterSecureStorage());
+    blockStore!.gate = Completer<void>();
+
+    await bootShell(tester);
+    expect(container.read(activeEpisodeProvider), isNull);
+
+    blockStore!.gate!.complete();
+    await pumpFrames(tester, n: 24);
+
+    expect(container.read(activeEpisodeProvider)?.episodeId, 'e-292');
+    expect(container.read(activeBlockProvider)?.blockId, 'b-98');
   });
 
   testWidgets('a persisted episode document of another block is refused on '

@@ -19,6 +19,11 @@
       #879-style compare-and-remove on the episode id, one attempt per
       `<season>/<episode>` pair per shell lifetime (`_abandonedEpisodeScopes`),
       single `invalidate` after it settles. No rebuild loop.
+- [x] 1.4 `lib/features/shell/app_shell.dart` — the restore DEFERS while the
+      block document read is pending (a pending read is not "nothing to
+      disagree with"; the two documents are unordered), and the deferred write
+      re-checks the LIVE block scope against the document value this build
+      resolved (CodeRabbit review on #1048).
 
 ## 2. Regression tests (the pick path itself already worked — pinned, not fixed)
 
@@ -43,6 +48,13 @@
       constructed inside the fake-async zone (a `setUp`-created store's mutex
       `await` never resumes under `tester.pump`), otherwise the eviction
       assertions silently test nothing.
+- [x] 2.5 The two pre-existing cold-start restore tests (`app_shell_test.dart`
+      groups 5.4 / 5.6) now provide `activeBlockPersistedProvider` explicitly:
+      the block document became an INPUT of the restore, and an un-stubbed store
+      read leaves the restore deferred for the whole test. Verified load-bearing
+      both ways — removing the pending-read guard makes the new widget tests
+      fail on `ActiveEpisodeScope(blockId: b-98)` while the block document names
+      block 100.
 
 ## 3. Housekeeping
 

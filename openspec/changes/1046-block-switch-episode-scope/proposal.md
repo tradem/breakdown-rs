@@ -81,7 +81,18 @@ symptom.
   refusal forever. `AppShellState` records the attempted `<season>/<episode>`
   pairs and invalidates once; a failed write costs that one attempt, and the
   in-memory guard keeps the refusal correct regardless.
-- **D5 — no new seam, no new request, no backend change.** The block pick path,
+- **D5 — a pending block document is not "nothing to disagree with".** The two
+  documents are independent secure-storage reads, so either can arrive first;
+  mapping a *pending* block read to `null` would admit the episode exactly when
+  the authority is still unknown, and its cascade would then beat the document
+  that names another block. The restore therefore DEFERS while the block
+  document is unresolved — the shell rebuilds when it settles and the retry
+  decides on the real document — and the deferred write re-checks only the LIVE
+  block scope, since every write moves the live scope before the document
+  (re-reading a pending document there would reopen the same hole). A settled
+  read with no document for the season keeps the #765 replay, so a cold start
+  that remembers only an episode still cascades its block.
+- **D6 — no new seam, no new request, no backend change.** The block pick path,
   `seasonScriptFetch`'s episode precedence (#709/#765) and the Drift/Hierarchy
   cache keys stay exactly as they are; their correctness is now pinned by
   regression tests instead of being assumed. The fix is client-side only; no
@@ -119,4 +130,12 @@ symptom.
 - Widget: `block_switch_scope_test.dart` — cold start → pill switch → the pill
   label, the neutral episode chip, the loading state (no old-block rows), the
   new block's read, both directions plus the return switch; the eviction-window
-  re-play; the cold-start mismatch (refused + evicted).
+  re-play; the cold-start mismatch (refused + evicted); the pending-document
+  deferral (a mismatching episode is NOT admitted while the block document is
+  unresolved, and the resolved document then wins) with the agreeing-replay
+  control (D5).
+
+Both halves of the deferral were verified load-bearing: with the pending-read
+check removed, the mismatching cold start admits episode 292 **and** cascades
+block 98 (`ActiveEpisodeScope(… blockId: b-98 …)` on the failing expectation),
+which is the finding restated.

@@ -33,6 +33,7 @@ import 'package:frontend_flutter/src/network/api_client.dart';
 import 'package:frontend_flutter/auth/active_episode.dart';
 import 'package:frontend_flutter/auth/active_episode_store.dart';
 import 'package:frontend_flutter/auth/active_block.dart';
+import 'package:frontend_flutter/auth/active_block_store.dart';
 import 'package:frontend_flutter/core/result.dart';
 import 'package:frontend_flutter/auth/auth_providers.dart';
 import 'package:frontend_flutter/data/cache/cache_database.dart';
@@ -1613,8 +1614,16 @@ void main() {
     testWidgets("a season switch restores the new season's saved scope", (
       tester,
     ) async {
+      // The shell reads the BLOCK document as well (issue #1046: it is the
+      // authority a replayed episode must agree with, so a still-pending read
+      // defers the replay). Provide it explicitly: this test is about the
+      // EPISODE document, and an un-stubbed store read would leave the restore
+      // deferred for the whole test.
       await setupContainer(
         extraOverrides: [
+          activeBlockPersistedProvider.overrideWith(
+            (ref) async => const <String, PersistedBlockScope>{},
+          ),
           // The active season is season-2, independent of the seasons view.
           activeSeasonResolutionProvider.overrideWith(
             (ref) async => season('season-2', number: 2, title: 'Second'),
@@ -1754,8 +1763,13 @@ void main() {
     }
 
     testWidgets('cold-start restore cascades the block scope', (tester) async {
+      // See the season-switch test above: the block document is a new input of
+      // the restore, so it is provided rather than left pending.
       await setupContainer(
         extraOverrides: [
+          activeBlockPersistedProvider.overrideWith(
+            (ref) async => const <String, PersistedBlockScope>{},
+          ),
           activeEpisodePersistedProvider.overrideWith(
             (ref) async => {'season-1': savedScope},
           ),

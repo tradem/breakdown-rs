@@ -506,6 +506,16 @@ class AppShellState extends ConsumerState<AppShell> {
       );
       return;
     }
+    // The block document is the authority the replay has to AGREE with, so an
+    // unresolved read is not "nothing to disagree with": mapping a pending
+    // read to `null` would admit the document, and `ActiveEpisode.set` would
+    // then cascade its block — beating a persisted block document that names
+    // another block (CodeRabbit review on #1048: the two reads are unordered,
+    // so either can lose that race). Defer instead; this shell rebuilds when
+    // the read settles and the retry decides on the real document. A settled
+    // read with no document for the season is the #765 case and still
+    // replays.
+    if (persistedBlocks.isLoading) return;
     final persistedBlock = switch (persistedBlocks) {
       AsyncData(:final value) => value[seasonId],
       _ => null,
@@ -523,20 +533,17 @@ class AppShellState extends ConsumerState<AppShell> {
       Future.microtask(() {
         if (!mounted) return;
         if (ref.read(activeEpisodeProvider)?.seasonId == seasonId) return;
-        // Re-checked against the LIVE scopes: the microtask may run after a
-        // block pick (issue #1046), and a replay would undo exactly that pick.
-        final liveBlock = ref.read(activeBlockProvider);
-        final livePersistedBlock = switch (ref.read(
-          activeBlockPersistedProvider,
-        )) {
-          AsyncData(:final value) => value[seasonId],
-          _ => null,
-        };
+        // Re-checked against the LIVE block scope: the microtask may run after
+        // a block pick (issue #1046), and a replay would undo exactly that
+        // pick. The DOCUMENT half is the value this build already resolved —
+        // it cannot be more recent than the live scope, which every write
+        // moves first, and re-reading it here would reopen the "pending read
+        // looks like no document" hole the guard above closes.
         if (!episodeScopeRestoreAllowed(
           saved: saved,
           seasonId: seasonId,
-          block: liveBlock,
-          persistedBlock: livePersistedBlock,
+          block: ref.read(activeBlockProvider),
+          persistedBlock: persistedBlock,
         )) {
           return;
         }
