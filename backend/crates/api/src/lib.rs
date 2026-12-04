@@ -428,7 +428,7 @@ pub fn api_doc() -> utoipa::openapi::OpenApi {
                     let key = if is_problem {
                         "application/problem+json".to_string()
                     } else {
-                        media_type.clone()
+                        media_type
                     };
                     renamed.insert(key, content);
                 }

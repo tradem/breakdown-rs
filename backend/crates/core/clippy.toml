@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# Domain-core Clippy configuration: Arc/Rc/RefCell are forbidden in pure domain
+# logic. Arc<T> is reserved strictly for Poor Man's DI in infra/api
+# (AGENTS.md §1). Severity comes from `[workspace.lints.clippy]` in
+# ../Cargo.toml — this file only declares WHAT is disallowed.
+#
+# NOTE: Clippy loads only the *nearest* `clippy.toml` on the crate path; a
+# crate-local file REPLACES the workspace one instead of merging with it. The
+# `Rc` / `std::thread::spawn` entries below therefore repeat the workspace
+# file's entries — dropping them here would silently un-ban them in core.
+disallowed-types = [
+    { path = "std::sync::Arc", reason = "Arc<T> is reserved for Poor Man's DI in infra/api; crates/core must use unique ownership, borrowing, or Box<[T]>." },
+    { path = "std::rc::Rc", reason = "Prefer unique ownership and borrowing (Google Rust Style Guide)." },
+    { path = "std::cell::RefCell", reason = "Avoid interior mutability in pure domain aggregates and value objects." },
+]
+
+disallowed-methods = [
+    { path = "std::thread::spawn", reason = "Domain core must remain pure and synchronous without spawning OS threads." },
+]

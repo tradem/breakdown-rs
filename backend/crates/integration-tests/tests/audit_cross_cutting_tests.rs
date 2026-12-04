@@ -169,6 +169,9 @@ struct InitStage {
     sierra: ContainerAsync<fixtures::SierraDbImage>,
 }
 
+// test-only: the container stack is booted on a plain OS thread so the
+// blocking `block_on` never nests inside an async test's runtime.
+#[allow(clippy::disallowed_methods)]
 fn init_containers() -> &'static SharedContainers {
     let containers = CONTAINERS.get_or_init(|| {
         // Spawn containers on a background thread to avoid nested runtime errors.

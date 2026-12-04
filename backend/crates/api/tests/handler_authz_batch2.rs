@@ -1226,7 +1226,7 @@ async fn manual_archive_reports_predicate_error_is_500_fail_closed() {
         .await = Some(Err(predicate_outage()));
     // Clone before the state takes ownership: the fake queue is `Arc`-backed,
     // so the clone observes the same job map.
-    let queue_jobs = ports.report_archival_queue.jobs.clone();
+    let queue_jobs = std::sync::Arc::clone(&ports.report_archival_queue.jobs);
     let state = app_state(ports);
 
     let result =
@@ -1251,7 +1251,7 @@ async fn manual_archive_reports_predicate_error_is_500_fail_closed() {
 async fn revoke_settings_predicate_error_is_500_fail_closed() {
     let ports = FakePorts::default();
     *ports.membership_repo.credential_role_override.lock().await = Some(Err(predicate_outage()));
-    let revokes = ports.settings_commands.revokes.clone();
+    let revokes = std::sync::Arc::clone(&ports.settings_commands.revokes);
     let state = app_state(ports);
 
     let result = api::handlers::revoke_settings::<FakePorts>(

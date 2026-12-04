@@ -263,6 +263,9 @@ struct SilentServer {
 }
 
 impl SilentServer {
+    // test-only: the silent HTTP server runs on a plain OS thread on purpose —
+    // a tokio task would need the `net` feature and an extra runtime.
+    #[allow(clippy::disallowed_methods)]
     fn start() -> Self {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();

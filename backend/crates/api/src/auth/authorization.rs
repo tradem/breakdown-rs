@@ -533,7 +533,7 @@ pub async fn authorize_middleware(
 
     // Panic-resistant evaluation (AC5): a panicking policy yields Deny → 403.
     let decision = tokio::task::spawn({
-        let policy = state.policy.clone();
+        let policy = Arc::clone(&state.policy);
         let ctx = ctx.clone();
         async move { policy.authorize(&ctx).await }
     })

@@ -224,10 +224,10 @@ pub async fn spawn_season_seeding_saga(
     let seed = load_default_costume_categories();
     let repo = CostumeCategoryRepositoryImpl::new(pool.clone());
     let saga = SeasonSeedingSaga::new(cmd_service, repo, seed);
-    let redis_client_inner = redis_client.clone();
+    let redis_client_inner = Arc::clone(&redis_client);
     let _handle = supervisor::run_with_restart("season_seeding_saga", move || {
         let mut saga = saga.clone();
-        let client = redis_client_inner.clone();
+        let client = Arc::clone(&redis_client_inner);
         async move {
             let mut manager = client.subscription_manager().await?;
             let mut stream =

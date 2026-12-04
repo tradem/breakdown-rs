@@ -123,7 +123,7 @@ fn test_update_scene_details_success() {
     let event = agg.handle(
         UpdateSceneDetails {
             id: agg.id,
-            details: details.clone(),
+            details,
             project_id: Some(project_id()),
             version: agg.version,
         },
@@ -920,7 +920,7 @@ fn test_remove_character_clears_beats_first() {
         _ => panic!("Expected OutfitBeatsCleared then CharacterRemoved"),
     }
 
-    test_support::replay_events(&mut agg, events.clone());
+    test_support::replay_events(&mut agg, events);
     assert!(agg.outfit_beats.is_empty(), "no orphan beats may survive");
     assert!(!agg.assigned_characters.contains(&character_id));
 }
@@ -1090,7 +1090,7 @@ fn test_update_details_preserves_creation_scores() {
         .handle(
             UpdateSceneDetails {
                 id: agg.id,
-                details: edited.clone(),
+                details: edited,
                 project_id: Some(project_id()),
                 version: agg.version,
             },

@@ -802,6 +802,9 @@ mod tests {
     /// * `/hop/{n}`   → 307 to `/hop/{n+1}` (a redirect loop for hop-bound tests)
     /// * `/final`     → 200 with body `ok`
     /// * anything else → 404
+    // test-only: the redirect test server runs on a plain OS thread on purpose —
+    // a tokio task would need the `net` feature and an extra runtime.
+    #[allow(clippy::disallowed_methods)]
     fn spawn_redirect_server(redirect_location: &str) -> SocketAddr {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap_or_else(|error| panic!("cannot bind test server: {error}"));

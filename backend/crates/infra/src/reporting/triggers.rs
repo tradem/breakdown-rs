@@ -255,10 +255,10 @@ pub async fn spawn_wrap_archival_saga(
     redis_client: Arc<RedisClient>,
 ) -> Result<()> {
     let saga = ReportArchivalOnWrapSaga::new(queue);
-    let redis_client_inner = redis_client.clone();
+    let redis_client_inner = Arc::clone(&redis_client);
     let _handle = supervisor::run_with_restart("report_archival_on_wrap", move || {
         let mut saga = saga.clone();
-        let client = redis_client_inner.clone();
+        let client = Arc::clone(&redis_client_inner);
         async move {
             let mut manager = client.subscription_manager().await?;
             let mut stream =

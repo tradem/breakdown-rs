@@ -75,8 +75,8 @@ async fn init() -> Result<(
     let (pool, pg_guard) = fixtures::spawn_postgres().await?;
     let (sierra_client, _conn, sierra_guard) = fixtures::spawn_sierradb().await?;
 
-    let r1 = sierra_client.clone();
-    let r2 = sierra_client.clone();
+    let r1 = std::sync::Arc::clone(&sierra_client);
+    let r2 = std::sync::Arc::clone(&sierra_client);
     let _episode_proj = infra::projectors::spawn_episode_projector(
         pool.clone(),
         r1,

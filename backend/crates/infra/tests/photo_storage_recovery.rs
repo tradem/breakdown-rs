@@ -61,7 +61,8 @@ async fn storage_recovers_after_key_source_becomes_available() {
         failures: 2,
         calls: AtomicUsize::new(0),
     });
-    let storage = OpenDalPhotoStorage::recoverable(key_source.clone());
+    let storage =
+        OpenDalPhotoStorage::recoverable(Arc::clone(&key_source) as Arc<dyn PhotoStorageKeySource>);
     let id = PhotoId::new();
 
     // Fail closed (503) while the key source is unavailable. The operator is

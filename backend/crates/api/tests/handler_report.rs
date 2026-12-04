@@ -24,7 +24,7 @@ use api::handlers::{
 use api::state::AppState;
 use axum::extract::State;
 use breakdown_core::membership::Role;
-use breakdown_core::reporting::{ReportKind, ReportRenderError};
+use breakdown_core::reporting::{ReportKind, ReportRenderError, ReportRenderer};
 use breakdown_core::scene_shoot::views::{DispoRow, ShootDayRow};
 use breakdown_core::shared::{
     AggregateVersion, BlockId, EpisodeId, LexicalSortKey, ProjectId, SeasonId, ShootingDayId,
@@ -252,7 +252,7 @@ async fn test_dispo_report_pdf_sends_rows_envelope_to_renderer() {
         summary: None,
     }];
     let renderer = Arc::new(CapturingReportRenderer::default());
-    ports.report_renderer = renderer.clone();
+    ports.report_renderer = Arc::clone(&renderer) as Arc<dyn ReportRenderer>;
     let state = AppState::new(ports);
     let user = CurrentUser::dummy("test-user");
 
@@ -290,7 +290,7 @@ async fn test_shoot_day_report_pdf_sends_rows_envelope_to_renderer() {
         continuity_photo_ids: Vec::new(),
     }];
     let renderer = Arc::new(CapturingReportRenderer::default());
-    ports.report_renderer = renderer.clone();
+    ports.report_renderer = Arc::clone(&renderer) as Arc<dyn ReportRenderer>;
     let state = AppState::new(ports);
     let user = CurrentUser::dummy("test-user");
 

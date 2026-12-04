@@ -671,7 +671,11 @@ async fn main() -> Result<()> {
         Some(storage) => {
             info!("AI payload storage configured — using durable S3 backend");
             let storage = std::sync::Arc::new(storage);
-            (storage.clone() as _, storage.clone() as _, storage as _)
+            (
+                Arc::clone(&storage) as _,
+                Arc::clone(&storage) as _,
+                storage as _,
+            )
         }
         None => {
             if ai_import_enabled {
@@ -691,7 +695,7 @@ async fn main() -> Result<()> {
                  every operation (AI import is disabled)"
             );
             let store = std::sync::Arc::new(UnconfiguredAiPayloadStore);
-            (store.clone() as _, store.clone() as _, store as _)
+            (Arc::clone(&store) as _, Arc::clone(&store) as _, store as _)
         }
     };
     let report_staging: std::sync::Arc<dyn breakdown_core::reporting::ReportArchiveStorage> =
@@ -754,7 +758,7 @@ async fn main() -> Result<()> {
         report_archival_queue.clone(),
         report_staging,
         report_external,
-        report_renderer.clone(),
+        Arc::clone(&report_renderer),
         report_loader,
         BackupWorkerConfig::default(),
     ));
@@ -776,8 +780,8 @@ async fn main() -> Result<()> {
     // moved into `ProductionPorts` below; the workers get their own handles.
     let worker_ai_import_queue = Arc::new(ai_import_queue.clone());
     let worker_ai_config_repo = ai_config_repo.clone();
-    let worker_ai_document_source = ai_document_source.clone();
-    let worker_ai_preview_store = ai_preview_store.clone();
+    let worker_ai_document_source = Arc::clone(&ai_document_source);
+    let worker_ai_preview_store = Arc::clone(&ai_preview_store);
     let worker_credential_vault: Arc<dyn CredentialVault> = Arc::new(credential_vault.clone());
 
     // --- Dependency health checks + Vault token renewal (issue #637) ---
@@ -928,7 +932,7 @@ async fn main() -> Result<()> {
         let provider_probe: std::sync::Arc<dyn infra::ai::provider_probe::ProviderProbe> =
             std::sync::Arc::new(infra::ai::provider_probe::CatalogProviderProbe::new(
                 worker_ai_config_repo.clone(),
-                worker_credential_vault.clone(),
+                Arc::clone(&worker_credential_vault),
                 probe_http,
             ));
         // One periodic task hosts the probe and the hold sweeper (design
@@ -956,12 +960,12 @@ async fn main() -> Result<()> {
             WorkerDeps {
                 runtime: Arc::clone(&runtime),
                 extractor: document_extractor.clone(),
-                queue: worker_ai_import_queue.clone(),
-                source: worker_ai_document_source.clone(),
-                previews: worker_ai_preview_store.clone(),
+                queue: Arc::clone(&worker_ai_import_queue),
+                source: Arc::clone(&worker_ai_document_source) as Arc<dyn AiDocumentSource>,
+                previews: Arc::clone(&worker_ai_preview_store) as Arc<dyn AiPreviewStore>,
                 config_repo: worker_ai_config_repo.clone(),
                 character_repo: character_repo.clone(),
-                credentials: worker_credential_vault.clone(),
+                credentials: Arc::clone(&worker_credential_vault),
                 bounds,
                 pricing: Some(std::sync::Arc::clone(&worker_pricing)),
                 // Issue #871: the breaker handle the clients consult before
@@ -1053,7 +1057,7 @@ async fn main() -> Result<()> {
     // The middleware and the handler-internal AI gates share ONE
     // membership-backed policy instance, built at state construction from
     // the same read model (issue #175).
-    let policy: Arc<dyn AuthorizationPolicy> = app_state.authorization_policy.clone();
+    let policy: Arc<dyn AuthorizationPolicy> = Arc::clone(&app_state.authorization_policy);
     let authz = Arc::new(AuthorizationState::from_env_or_dev(policy));
 
     info!(

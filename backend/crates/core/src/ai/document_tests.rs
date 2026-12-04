@@ -293,7 +293,7 @@ fn blank_blocks_are_recognised() {
         "  \n\t ",
     );
     assert!(blank.is_blank());
-    let mut table = blank.clone();
+    let mut table = blank;
     table.text = "| a | b |".to_owned();
     table.kind = BlockKind::Table;
     table.html_table = Some("<table><tr><td>a</td></tr></table>".to_owned());
@@ -738,7 +738,7 @@ fn a_sentence_starting_with_cast_opens_no_cast_list() {
         2,
         "Cast the net before sunrise.\nLeyla geht langsam über den Hof und bleibt vor der Tür stehen.",
     );
-    let document = StructuredDocument::new("t", vec![body.clone(), prose.clone()]);
+    let document = StructuredDocument::new("t", vec![body.clone(), prose]);
     let zones = classify_document_zones(&document, is_heading);
     assert_eq!(zones.zone_of(2), PageZone::ScriptBody);
     assert_eq!(zones.page(2).and_then(|page| page.banner.as_deref()), None);
@@ -822,7 +822,7 @@ fn a_document_without_a_script_page_widens_instead_of_losing_every_scene() {
     let zones = classify_document_zones(&document, |_| false);
     assert!(!zones.has_script_body());
 
-    let mut widened = zones.clone();
+    let mut widened = zones;
     widened.widen_to_script_body();
     assert!(widened.has_script_body());
     assert!(widened.fell_back_to_script_body());

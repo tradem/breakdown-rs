@@ -210,6 +210,9 @@ fn header_invalid_override_falls_through_to_the_default() {
 
 /// Minimal HTTP/1.1 server that records the `User-Agent` header of the first
 /// request and answers `200`.
+// test-only: the capture server runs on a plain OS thread on purpose —
+// a tokio task would need the `net` feature and an extra runtime.
+#[allow(clippy::disallowed_methods)]
 fn spawn_capture_server() -> (SocketAddr, Arc<Mutex<Option<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .unwrap_or_else(|error| panic!("cannot bind capture server: {error}"));
@@ -217,11 +220,11 @@ fn spawn_capture_server() -> (SocketAddr, Arc<Mutex<Option<String>>>) {
         .local_addr()
         .unwrap_or_else(|error| panic!("cannot read capture server address: {error}"));
     let captured = Arc::new(Mutex::new(None));
-    let captured_server = captured.clone();
+    let captured_server = Arc::clone(&captured);
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let captured = captured_server.clone();
+            let captured = Arc::clone(&captured_server);
             std::thread::spawn(move || {
                 let mut buffer = [0u8; 4096];
                 let Ok(read) = stream.read(&mut buffer) else {

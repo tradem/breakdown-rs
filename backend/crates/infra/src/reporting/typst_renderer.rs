@@ -1381,7 +1381,7 @@ mod font_discovery_tests {
             &dir,
             &FontIndexCache {
                 version: FONT_INDEX_CACHE_VERSION + 1,
-                files: loaded.files.clone(),
+                files: loaded.files,
             },
         );
         assert!(

@@ -28,6 +28,9 @@ fn response(status: &str, body: &str) -> String {
     )
 }
 
+// test-only: the stub vault server runs on a plain OS thread on purpose —
+// a tokio task would need the `net` feature and its own runtime here.
+#[allow(clippy::disallowed_methods)]
 fn stub_client(
     conflict: bool,
 ) -> (
@@ -41,7 +44,7 @@ fn stub_client(
     let token_path = std::env::temp_dir().join(format!("vault-test-{}", uuid::Uuid::now_v7()));
     std::fs::write(&token_path, "test-token").unwrap();
     let request_bodies = Arc::new(Mutex::new(Vec::new()));
-    let captured_bodies = request_bodies.clone();
+    let captured_bodies = Arc::clone(&request_bodies);
     let handle = thread::spawn(move || {
         let mut kv_reads = 0_u8;
         for incoming in listener.incoming().take(if conflict { 7 } else { 5 }) {
@@ -295,6 +298,9 @@ async fn current_token_empty_file_returns_none() {
 /// with `&&` the retry never fires, so the 400 propagates as `Err` even when
 /// recovery should succeed.
 #[tokio::test]
+// test-only: the stub vault server runs on a plain OS thread on purpose —
+// a tokio task would need the `net` feature and its own runtime here.
+#[allow(clippy::disallowed_methods)]
 async fn photo_wrapped_key_rejects_mismatched_vault_key_id() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -415,6 +421,9 @@ async fn photo_wrapped_key_rejects_mismatched_vault_key_id() {
 /// by having the read return the CORRECT binding (recovery succeeds → Ok)
 /// and a separate test with wrong binding (recovery fails → Err).
 #[tokio::test]
+// test-only: the stub vault server runs on a plain OS thread on purpose —
+// a tokio task would need the `net` feature and its own runtime here.
+#[allow(clippy::disallowed_methods)]
 async fn photo_sse_c_kv_write_conflict_retries_with_existing_key() {
     // Stub: KV write returns 400 (CAS race), retry read returns correct binding.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -541,6 +550,9 @@ async fn photo_sse_c_kv_write_conflict_retries_with_existing_key() {
 /// (issue #637): `token_valid` must surface `DependencyAuthFailed` so a worker
 /// fails fast instead of retrying a permanent misconfiguration.
 #[tokio::test]
+// test-only: the stub vault server runs on a plain OS thread on purpose —
+// a tokio task would need the `net` feature and its own runtime here.
+#[allow(clippy::disallowed_methods)]
 async fn token_valid_classifies_forbidden_as_auth_failure() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -572,6 +584,9 @@ async fn token_valid_classifies_forbidden_as_auth_failure() {
 /// A transient 500 must stay a retryable `ServiceUnavailable`, never the
 /// auth-failure classification.
 #[tokio::test]
+// test-only: the stub vault server runs on a plain OS thread on purpose —
+// a tokio task would need the `net` feature and its own runtime here.
+#[allow(clippy::disallowed_methods)]
 async fn token_valid_keeps_server_error_retryable() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();

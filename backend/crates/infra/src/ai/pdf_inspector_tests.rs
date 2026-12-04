@@ -301,7 +301,7 @@ fn an_expired_engine_deadline_answers_without_the_task() {
         .unwrap();
     let error = runtime.block_on(async {
         let result = run_blocking(
-            Arc::new(vec![0_u8; 4]),
+            Arc::<[u8]>::from(vec![0_u8; 4]),
             Duration::from_millis(20),
             move |bytes| {
                 // Returns only once the caller has already timed out.
@@ -406,7 +406,7 @@ fn a_running_header_never_merges_into_body_prose() {
     let body = cell("Der leere Waschraum.", 73.0, 179.0, 120.0, 8.0);
     assert!(header.band(595.0, SHORT_PAGE) == BlockKind::PageHeader);
     assert!(body.band(595.0, SHORT_PAGE) == BlockKind::Paragraph);
-    let block = CellBlock::new(header.clone());
+    let block = CellBlock::new(header);
     // Everything but the band agrees: same column, and the body line touches the
     // header's baseline.
     assert!(!block.continues(&body, 595.0, SHORT_PAGE));

@@ -439,36 +439,33 @@ fn captured_event_fixtures_still_deserialize() {
             .expect("EventMetadata must deserialize");
         let _: () = match *name {
             "season_created" => {
-                serde_json::from_value::<SeasonEvent>(on_disk.event.clone()).expect("SeasonEvent");
+                serde_json::from_value::<SeasonEvent>(on_disk.event).expect("SeasonEvent");
             }
             "block_created" => {
-                serde_json::from_value::<BlockEvent>(on_disk.event.clone()).expect("BlockEvent");
+                serde_json::from_value::<BlockEvent>(on_disk.event).expect("BlockEvent");
             }
             "episode_created" => {
-                serde_json::from_value::<EpisodeEvent>(on_disk.event.clone())
-                    .expect("EpisodeEvent");
+                serde_json::from_value::<EpisodeEvent>(on_disk.event).expect("EpisodeEvent");
             }
             "scene_created" => {
-                serde_json::from_value::<SceneEvent>(on_disk.event.clone()).expect("SceneEvent");
+                serde_json::from_value::<SceneEvent>(on_disk.event).expect("SceneEvent");
             }
             "character_created" => {
-                serde_json::from_value::<CharacterEvent>(on_disk.event.clone())
-                    .expect("CharacterEvent");
+                serde_json::from_value::<CharacterEvent>(on_disk.event).expect("CharacterEvent");
             }
             "piece_created" => {
-                serde_json::from_value::<PieceEvent>(on_disk.event.clone()).expect("PieceEvent");
+                serde_json::from_value::<PieceEvent>(on_disk.event).expect("PieceEvent");
             }
             "shooting_day_created" => {
-                serde_json::from_value::<ShootingDayEvent>(on_disk.event.clone())
+                serde_json::from_value::<ShootingDayEvent>(on_disk.event)
                     .expect("ShootingDayEvent");
             }
             "costume_category_created" => {
-                serde_json::from_value::<CostumeCategoryEvent>(on_disk.event.clone())
+                serde_json::from_value::<CostumeCategoryEvent>(on_disk.event)
                     .expect("CostumeCategoryEvent");
             }
             "scene_shoot_planned" => {
-                serde_json::from_value::<SceneShootEvent>(on_disk.event.clone())
-                    .expect("SceneShootEvent");
+                serde_json::from_value::<SceneShootEvent>(on_disk.event).expect("SceneShootEvent");
             }
             other => panic!("unhandled fixture {other}"),
         };

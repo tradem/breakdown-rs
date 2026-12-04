@@ -178,6 +178,36 @@ await_holding_refcell_ref = "deny"
 # (security: secrets would not be wiped on drop).
 mem_forget = "deny"
 
+# ─── Google Rust Style Guide & Poor Man's DI Arc<T> hygiene (epic #1000) ──
+#
+# Clippy is type-aware and therefore our primary defense for the Google Rust
+# Style Guide / Microsoft Pragmatic Rust Guidelines rules — more accurate than
+# regex or AST matching for type aliases, deref coercions and `cfg(test)`
+# scoping. All seven lints below are allow-by-default, so they must be raised
+# to `deny` explicitly; that also makes them hard errors in CI.
+#
+# `disallowed_types` / `disallowed_methods` read their ban lists from
+# `clippy.toml` — workspace-level at `backend/clippy.toml`, and per-crate for
+# the domain core at `backend/crates/core/clippy.toml` (Arc/RefCell are
+# forbidden in pure domain logic; Arc<T> stays a Poor Man's DI tool for
+# infra/api, AGENTS.md §1).
+disallowed_types = "deny"
+disallowed_methods = "deny"
+# `Rc<Vec<T>>`/`Rc<String>` — a buffer behind a refcount is a double
+# indirection nobody needs; prefer `Box<[T]>` (core) or the owned value.
+rc_buffer = "deny"
+# `&Vec<T>` -> `Box<[T]>`, `Vec<Box<T>>` -> `Vec<T>`: redundant allocations on
+# the way in and out of functions (Microsoft guideline: accept slices).
+redundant_allocation = "deny"
+# Use `Arc::clone(&x)`, never `x.clone()`, on a refcounted pointer: a cheap
+# refcount bump and a deep clone must be visually distinct.
+clone_on_ref_ptr = "deny"
+# Glob imports hide what a module actually uses and break on rename.
+wildcard_imports = "deny"
+# `.clone()` whose result is never used for anything the original could not
+# have served — pure noise and wasted allocations.
+redundant_clone = "deny"
+
 # ─── Dev/test build performance (issue #631) ─────────────────────────────
 #
 # Full DWARF (`debug = true`, the dev/test default) made the `api`

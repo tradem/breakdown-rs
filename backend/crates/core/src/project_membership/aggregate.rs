@@ -184,7 +184,7 @@ mod tests {
 
         let revoke = ProjectMembershipEvent::ProjectRoleRevoked {
             project_id,
-            user_id: user_id.clone(),
+            user_id,
         };
         apply(&mut state, revoke.clone());
         apply(&mut state, revoke);

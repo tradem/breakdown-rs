@@ -224,7 +224,7 @@ pub async fn spawn_photo_deletion_saga(
     let saga = PhotoDeletionSaga::new(cmd_service, repo);
     let _handle = supervisor::run_with_restart("photo_deletion_saga", move || {
         let mut saga = saga.clone();
-        let client = redis_client.clone();
+        let client = Arc::clone(&redis_client);
         async move {
             let mut manager = client.subscription_manager().await?;
             let mut stream =

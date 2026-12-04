@@ -10,6 +10,11 @@
     clippy::print_stderr,
     clippy::dbg_macro
 )]
+// test-only: proptest's `prop_oneof!` expands to a `TupleUnion` strategy that
+// names `std::sync::Arc` inside the expansion. The domain-core ban in
+// `crates/core/clippy.toml` targets hand-written domain types (there is no
+// `Arc`/`Rc`/`RefCell` in `crates/core/src`), not an external macro's internals.
+#![allow(clippy::disallowed_types)]
 //! Property-based tests (proptest) for domain invariants.
 //!
 //! ## Properties tested

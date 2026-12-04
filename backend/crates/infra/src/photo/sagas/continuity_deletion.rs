@@ -186,7 +186,7 @@ pub async fn spawn_continuity_deletion_saga(
     let saga = ContinuityDeletionSaga::new(cmd_service, repo);
     let _handle = supervisor::run_with_restart("continuity_deletion_saga", move || {
         let mut saga = saga.clone();
-        let client = redis_client.clone();
+        let client = Arc::clone(&redis_client);
         async move {
             let mut manager = client.subscription_manager().await?;
             let mut stream =

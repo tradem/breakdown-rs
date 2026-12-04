@@ -1066,7 +1066,7 @@ fn test_add_second_season_extends_repertoire() {
         .unwrap();
     // Delta-replay: the add event applies ONTO the existing state (the
     // repertoire already holds `s1` from `PieceCreated`).
-    let mut replayed = agg.clone();
+    let mut replayed = agg;
     test_support::replay_events(&mut replayed, events);
     assert_eq!(replayed.seasons, vec![s1, s2]);
 }
@@ -1087,7 +1087,7 @@ fn test_remove_piece_from_season_success() {
             make_ctx(),
         )
         .unwrap();
-    let mut with_two = agg.clone();
+    let mut with_two = agg;
     test_support::replay_events(&mut with_two, events);
 
     let remove_events = with_two
@@ -1178,7 +1178,7 @@ fn test_repertoire_version_chain() {
             make_ctx(),
         )
         .unwrap();
-    let mut v2 = agg.clone();
+    let mut v2 = agg;
     test_support::replay_events(&mut v2, events);
     assert_eq!(v2.version, AggregateVersion::INITIAL.next());
 

@@ -100,7 +100,7 @@ pub async fn spawn_photo_bytes_cleanup_saga(
     let saga = PhotoBytesCleanupSaga::new(storage);
     let _handle = supervisor::run_with_restart("photo_bytes_cleanup_saga", move || {
         let mut saga = saga.clone();
-        let client = redis_client.clone();
+        let client = Arc::clone(&redis_client);
         async move {
             let mut manager = client.subscription_manager().await?;
             let mut stream =

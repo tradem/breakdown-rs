@@ -198,12 +198,12 @@ async fn init() -> Result<(
     // All projector spawners take PgPool by value and Arc<RedisClient> by value.
     // Clone the Arc (cheap refcount bump) for each projector, keeping the
     // original for CommandService construction.
-    let r1 = sierra_client.clone();
-    let r2 = sierra_client.clone();
-    let r3 = sierra_client.clone();
-    let r4 = sierra_client.clone();
-    let r5 = sierra_client.clone();
-    let r6 = sierra_client.clone();
+    let r1 = std::sync::Arc::clone(&sierra_client);
+    let r2 = std::sync::Arc::clone(&sierra_client);
+    let r3 = std::sync::Arc::clone(&sierra_client);
+    let r4 = std::sync::Arc::clone(&sierra_client);
+    let r5 = std::sync::Arc::clone(&sierra_client);
+    let r6 = std::sync::Arc::clone(&sierra_client);
 
     let _sp = infra::projectors::spawn_season_projector(
         pool.clone(),

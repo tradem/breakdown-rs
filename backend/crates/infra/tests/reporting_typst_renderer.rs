@@ -118,7 +118,7 @@ fn typst_report_renderer_with_config() {
         deadline_secs: 5,
         ..Default::default()
     };
-    let renderer = TypstReportRenderer::with_config(templates, vec![], config.clone());
+    let renderer = TypstReportRenderer::with_config(templates, vec![], config);
     assert_eq!(renderer.config.max_pages, 10);
     assert_eq!(renderer.config.concurrency_limit, 2);
     assert_eq!(renderer.config.deadline_secs, 5);
