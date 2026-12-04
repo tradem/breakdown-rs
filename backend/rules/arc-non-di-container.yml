@@ -123,15 +123,14 @@ rule:
     # immediate preceding sibling, so a run is walked one attribute at a time and
     # every skipped sibling must itself be an `attribute_item` — the walk can
     # therefore never cross into a preceding item, and an ungated declaration
-    # after a gated one is still reported. Runs of up to four attributes (the
-    # gate plus three) are recognised; a longer run fails closed and is reported.
+    # after a gated one is still reported. The look-back reaches three attributes
+    # *between* the gate and the item; a gate further above is not seen, so that
+    # item is reported — the limit is the distance to the gate, not run length.
     # The gate regex anchors at `#[cfg(` (so `cfg_attr(…, cfg(test))` never
     # exempts) and demands `test` as an element of the `all(…)` list itself: whole
     # groups may precede it (`any(…)`, `not(…)`), but a `test` inside such a group
     # is not a predicate, and a feature *name* containing "test"
-    # (`feature = "test-support"`) is not one either. The look-back bound is
-    # three attributes *between* the gate and the item (so up to four attributes
-    # in the run); a gate further above is not seen, and the item is reported.
+    # (`feature = "test-support"`) is not one either.
     - not:
         inside:
           stopBy: end
@@ -150,8 +149,8 @@ rule:
                 follows:
                   kind: attribute_item
                   follows: *cfg_test
-            # … or three further attributes sit in between (the deepest run
-            # recognised: a longer run fails closed and is reported).
+            # … or three further attributes sit in between — the look-back limit.
+            # A gate further above is not seen, so the item is reported.
             - follows:
                 kind: attribute_item
                 follows:

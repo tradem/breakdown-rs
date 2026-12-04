@@ -302,7 +302,7 @@ jobs:
           # rules themselves, and only where the gate *requires* `test`: a
           # `#[cfg(test)]` or `#[cfg(all(…, test, …))]` attribute — on a `mod`,
           # `fn`, `impl` or directly on a `struct`/`enum`/`static`/`const`/`use`/
-          # `type`, up to three attributes above the item — excludes the item,
+          # `type`, at most three attributes above the item — excludes the item,
           # while `#[cfg(any(test, feature = "x"))]`, `#[cfg(feature =
           # "test-support")]`, a `test` nested inside a group
           # (`all(any(feature = "x", test))`) and `#[cfg_attr(…)]` stay in scope

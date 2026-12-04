@@ -75,10 +75,10 @@ applyTo:
   because they also compile in a non-test build. Two look-alikes never count: a feature
   *name* containing "test" (`feature = "test-support"`) and a `test` inside a nested group
   — neither is a predicate of the list. `cfg_attr(…)` never counts either, because it may
-  expand to nothing. The gate is recognised up to three attributes above the item (so a run
-  of four), and every skipped sibling must itself be an attribute, so the look-back can
-  never cross into a preceding declaration; a gate further above is not seen and the item
-  is reported (a `#[cfg(test)] mod tests;` gate lives in the parent file, which is why the
+  expand to nothing. The look-back reaches three attributes *between* the gate and the item
+  — the limit is that distance, not the length of the attribute run — and every skipped
+  sibling must itself be an attribute, so the look-back can never cross into a preceding
+  declaration; a gate further above is not seen and the item is reported (a `#[cfg(test)] mod tests;` gate lives in the parent file, which is why the
   bare `tests.rs` needs the path exclusion). A final
   `error-hygiene` step runs the whole `ast-grep test -c sgconfig.yml -t rules-tests` suite
   (each rule's `valid` /
