@@ -21,13 +21,18 @@ changing behavior**.
 This skill is the *procedure*. The *rules* live elsewhere and are not restated
 here (one source of truth):
 
+**Path base:** every path in this skill is relative to `backend/` — the area
+root that also owns `.github/instructions/` (pi-rules resolves it per read file)
+— unless the line says *(repo root)*, which applies to `scripts/`,
+`.github/workflows/` and `.github/PULL_REQUEST_TEMPLATE/`.
+
 | Read before touching code | What it owns |
 |---|---|
-| `backend/AGENTS.md` §1 + §3 | Normative one-liners: `Arc<T>` doctrine, CQRS boundary, no-panic, idiomatic Rust |
+| `AGENTS.md` §1 + §3 | Normative one-liners: `Arc<T>` doctrine, CQRS boundary, no-panic, idiomatic Rust |
 | `.github/instructions/idiomatic-rust.instructions.md` | Long form: `Arc<T>` decision tree (Q1–Q4), ownership/borrowing, before/after examples |
 | `.github/instructions/architecture-hard-rules.instructions.md` | CQRS boundary, no-panic rationale, SQL, AUTHZ-GATE |
-| `backend/Cargo.toml` `[workspace.lints.*]` + `backend/clippy.toml` | The lints that already fail CI |
-| `backend/rules/*.yml` | The ast-grep rules that exist today |
+| `Cargo.toml` `[workspace.lints.*]` + `clippy.toml` | The lints that already fail CI |
+| `rules/*.yml` | The ast-grep rules that exist today |
 
 ## When to Use
 
@@ -43,7 +48,7 @@ here (one source of truth):
 
 - **Behavior changes.** A feature, a bug fix with a semantic change, or a new
   invariant belongs in its own PR — do not launder it into a "refactor".
-- **Wire-contract changes.** `backend/openapi.yaml` must show zero diff; a new
+- **Wire-contract changes.** `openapi.yaml` must show zero diff; a new
   field or a changed `#[schema]` is an API change (ADR-006), not a refactor.
 - **Event-schema changes.** Persisted serde keys (e.g. `series_id`), event
   variants and `jiff::Timestamp` rendering are frozen (ADR-040). Renaming them
@@ -59,7 +64,11 @@ here (one source of truth):
    an explicit fallback.
 3. **Never query a read-model projection from write-side code** (CQRS boundary):
    command adapters, sagas and aggregates must not call
-   `*Repository::find_by_id`.
+   `*Repository::find_by_id` to resolve audit/derived context. The one permitted
+   shape is a *non-audit* lookup with an explicit
+   `// ast-grep-ignore: cqrs-boundary` suppression **plus** a justification
+   comment on the call line (precedent: the `ExpectedVersion` concurrency guard
+   in the photo deletion sagas). Never add such a read without both.
 4. **Never rename persisted event serde keys or change `jiff` timestamp
    serialization** (ADR-040; regression gate:
    `pre_migration_timestamps_round_trip_byte_identically`).
@@ -98,7 +107,7 @@ where the graph models nothing (`analyze_ast_surface`, Dart construction sites).
 ```bash
 cargo fmt --all -- --check
 cargo clippy -p <crate> --all-targets -- -D warnings
-# Rules that exist today (see backend/rules/):
+# Rules that exist today (see rules/):
 ast-grep scan -r rules/discard-result.yml           <paths>
 ast-grep scan -r rules/allow-panic-lint-justification.yml <paths>
 ast-grep scan -r rules/cqrs-boundary.yml            <write-side paths>
@@ -119,11 +128,11 @@ only mechanical `Arc` gate is the `crates/core` dependency check in
 `cargo test -p architecture_tests`.
 
 **Publish the Discovery evidence block** (canonical copy:
-`.github/PULL_REQUEST_TEMPLATE/flutter.md` → "Discovery evidence") — a
+`.github/PULL_REQUEST_TEMPLATE/flutter.md` *(repo root)* → "Discovery evidence") — a
 symbol question answered only with `rg` gets sent back:
 
 ```text
-- Index: project `breakdown-rs`; `scripts/check-graph-freshness.sh` → fresh (or stale → reindexed)
+- Index: project `breakdown-rs`; `scripts/check-graph-freshness.sh` *(repo root)* → fresh (or stale → reindexed)
 - Graph (meaning): `search_code("<x>")` → `path:Symbol (Label)`, in/out; `trace_path` → N edges
 - Text (occurrence): `rg -n "<x>"` for <problem code / config value / prose>
 - Coverage: `check_index_coverage(paths=[…])` → clean, or gaps: `path:ranges` verified by <read/rg>
@@ -154,7 +163,10 @@ Work top-down; finish a priority before starting the next. Each item names the
   `Option<&T>` (callers pass `as_deref()` / the slice).
 - Owned parameter the callee only reads → borrow it (`impl IntoIterator<Item = T>`
   for iteration inputs; `impl Iterator<Item = &T>` / `&[T]` for internal returns).
-- `bool` parameters in public/crate APIs → dedicated two-variant enum.
+- `bool` parameters in public/crate APIs → dedicated two-variant enum. This is a
+  signature change, so update its call sites in the same commit — production
+  callers and test *setup* may be edited; the assertions and expected outcomes
+  stay untouched (see Guardrails).
 - Bare `String`/`Uuid` carrying domain identity → newtype (`ProjectId`, `SeasonId`).
 - Production `use foo::*;` → explicit imports (permitted: `use super::*;` in an
   inline `#[cfg(test)] mod tests`, `use Enum::*;` inside one match).
@@ -211,8 +223,21 @@ cargo test -p architecture_tests          # rust_arkitect + core dependency ban
 cargo deny check bans                     # ADR-017
 cargo test -p api --test contract openapi_drift   # only if `api`/`core` views touched
 ast-grep test -c sgconfig.yml -t rules-tests      # only if rules/ or an annotation changed
-./scripts/add-spdx-headers.sh --check     # from repo root; `../scripts/…` from backend/
+../scripts/add-spdx-headers.sh --check            # script lives at the repo root
 ```
+
+**Wire-contract gate — two checks, not one.** `openapi_drift` only compares the
+checked-in artifact against the *generated* schema, so it also passes when both
+moved (an agent ran `UPDATE_OPENAPI=1` after changing a `#[schema]`). The
+baseline is the committed file, so verify it separately and require an empty
+result:
+
+```bash
+git diff --exit-code -- openapi.yaml        # must print nothing; never commit a regenerated artifact
+```
+
+A non-empty diff means the refactor changed the wire contract — revert the
+schema-affecting edit, do not commit the regenerated file.
 
 Optional extra when the touched crate has integration coverage worth exercising:
 `cargo test -p integration-tests` (testcontainers, tiers 1–4 — see
@@ -241,17 +266,22 @@ diff first:
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean
 - `cargo test -p <crate> --lib`: N passed
 - `cargo test -p architecture_tests`: N passed
-- `openapi.yaml`: no diff (`UPDATE_OPENAPI=1` re-run)
+- `openapi.yaml`: no diff (`git diff --exit-code -- openapi.yaml` empty; `openapi_drift` green)
 - Discovery evidence: <block from Step 1>
 ```
 
 ## Guardrails
 
-- Behavior preservation is the acceptance criterion — no test may be *changed*
-  to make a refactor pass; a test that must change means the refactor changed
-  behavior.
+- Behavior preservation is the acceptance criterion. **Assertions are frozen**:
+  no expected value, no assertion and no test name may be changed to make a
+  refactor pass — that means the refactor changed behavior. Call sites, fixtures
+  and test-setup plumbing *may* be updated mechanically where a signature
+  change requires it (the `bool`-parameter → enum case in P2 is the normal
+  example: update the caller, keep the asserted outcome), and the same applies
+  to production callers. If a caller update would need a *new* decision rather
+  than a mechanical argument, the refactor is too large — split it.
 - Scope discipline: no new dependency, no `Cargo.toml` version bump for a pure
-  refactor, no CI-workflow edit, no `backend/rules/` edit (that is a guardrail
+  refactor, no CI-workflow edit, no `rules/` edit (that is a guardrail
   change with its own PR), no third-party skill/package installation.
 - `cargo mutants` is CI-only — never run it locally (it saturates the machine for
   hours).
