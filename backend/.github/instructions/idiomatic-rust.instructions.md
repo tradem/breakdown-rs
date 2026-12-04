@@ -13,22 +13,19 @@ applyTo:
 Normative one-liners live in `AGENTS.md` §1 (Poor Man's DI / `Arc<T>` doctrine) and
 §3 ("Idiomatic Rust" bullet + handoff checklist); this file is the long form.
 Sources: Google Rust Style Guide and Microsoft Pragmatic Rust Guidelines, filtered
-to what a backend service here needs — no FFI, `no_std` or crates.io rules.
+to backend needs — no FFI, `no_std` or crates.io rules.
 
 ## 1. `Arc<T>` decision tree (Poor Man's DI doctrine)
 
-Walk top-down; the first question that matches decides.
-
 ```text
 Q1  Does the type live in crates/core?
-      → NO Arc / Rc / RefCell. Unique ownership, a borrow, or Box<[T]>
-        (a boxed slice) to keep a large enum payload small. A domain value
-        has exactly one owner.
+      → NO Arc / Rc / RefCell. Unique ownership, a borrow, or Box<[T]> to keep
+        a large enum payload small. A domain value has exactly one owner.
 
 Q2  Is it a port (trait object) or a composition-root dependency?
       → YES: Arc<dyn Port> / Arc<SharedClient> is the intended Poor Man's DI
         shape — wired once in main.rs / AppState / a spawned
-        worker/projector/saga, then injected.
+        worker/projector/saga.
 
 Q3  Is it genuine shared *mutable* state or an expensive immutable asset?
       → Allowed, but ONLY with a one-line justification comment plus
@@ -40,16 +37,16 @@ Q4  Anything else — Arc<Vec<T>>, Arc<String>, Arc<Box<T>>, Rc<T>?
       → Forbidden. Box<[T]> / String / plain T plus a move or a borrow.
 ```
 
-- **`crates/core` is `Arc`-free today:** no `Arc`, `Rc` or `RefCell` type in
-  `crates/core/src`. The last one left with issue #1003, when `DomainError`
+- **`crates/core` is `Arc`-free today** (no `Arc`/`Rc`/`RefCell` type in
+  `crates/core/src`): the last one left with issue #1003, when `DomainError`
   stopped carrying its `LlmCallUsage` ledger in `Option<Arc<Vec<_>>>`. Keep it
   that way — `core` is pure domain logic, not shared runtime state.
 - **Allowed with justification (Q3):** `Arc<Atomic*>`/`Arc<Mutex<_>>`/
   `Arc<RwLock<_>>` for real cross-task state, `OnceLock<Arc<FluentResource>>`
   caches (`crates/api/src/problems/locale.rs`), and a buffer handed to
   `spawn_blocking` (`Arc<Vec<u8>>`, `crates/infra/src/ai/pdf_inspector.rs`).
-  State the *why*: the ast-grep rule `arc-non-di-container` is not wired into
-  `backend/rules/` yet, so today the comment is the review convention.
+  State the *why*: the `arc-non-di-container` ast-grep rule is not wired into
+  `backend/rules/` yet, so the comment is the convention today.
 - **Always write `Arc::clone(&x)`**, never `x.clone()`, when `x: Arc<T>`
   (Google Rust Style Guide): the explicit form separates a refcount bump from a
   deep clone at review time. The tree already does (`182 × Arc::clone(` against
@@ -59,8 +56,8 @@ Q4  Anything else — Arc<Vec<T>>, Arc<String>, Arc<Box<T>>, Rc<T>?
 
 - **Borrow instead of `.clone()`.** Never add a `.clone()` to silence the borrow
   checker — restructure lifetimes/ownership first; an unavoidable clone is
-  called out in review, not smuggled in. An owned `String`/`Vec<T>` parameter the
-  callee only reads is a bug in the signature, not a safety net.
+  called out in review, not smuggled in. An owned `String`/`Vec<T>` parameter
+  the callee only reads is a bug in the signature, not a safety net.
 - **Accept the flexible borrowed type** in signatures: `&str` (not `&String`),
   `&[T]` (not `&Vec<T>`), `&T` (not `&Box<T>`), `Option<&T>` (not `&Option<T>`).
   Callers pass `s.as_deref()`/the slice and stay allocation-free.
@@ -119,8 +116,7 @@ usage: Option<Box<[LlmCallUsage]>>,
 
 The trade was explicit: the enum grew 56 → 64 bytes on a 64-bit target (fat
 pointer where the `Arc` pointer was thin), pinned by
-`crates/core/tests/error_billed_usage.rs`. Dropping a refcount from a domain type
-was worth 8 bytes.
+`crates/core/tests/error_billed_usage.rs`.
 
 **B. Refcount bumps are spelled out (`crates/infra/src/reporting/typst_renderer.rs`).**
 
@@ -128,16 +124,16 @@ was worth 8 bytes.
 // before — ambiguous at a glance: deep clone or refcount bump?
 let fonts = self.fonts.clone();
 
-// after — obviously cheap; `self.fonts: Arc<FontSet>` handed to spawn_blocking
+// after — obviously cheap; `self.fonts: Arc<FontSet>` for spawn_blocking
 let fonts = Arc::clone(&self.fonts);
 ```
 
 **C. Flexible borrowed input (`crates/infra/src/queries/ai_config.rs`).**
 
 ```rust
-// before — forces every caller to hold the `String`
+// before — forces callers to hold a `String`
 fn resolve_prompt(stored: Option<&String>, kind: &DocumentKind) -> Result<String, DomainError>
 
-// after — callers pass `value.as_deref()`; no allocation on either side
+// after — callers pass `value.as_deref()`; no allocation either side
 fn resolve_prompt(stored: Option<&str>, kind: &DocumentKind) -> Result<String, DomainError>
 ```
