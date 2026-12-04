@@ -493,13 +493,10 @@ fn parse_optional_reasoning_effort(value: Option<String>) -> ReasoningEffortChoi
 /// (`AiConfigView::stored_prompt_kinds`), because it means the configuration
 /// keeps a snapshot and does not follow later default updates.
 pub(crate) fn resolve_prompt(
-    stored: Option<&String>,
+    stored: Option<&str>,
     kind: &DocumentKind,
 ) -> Result<String, DomainError> {
-    match stored
-        .map(|prompt| prompt.as_str())
-        .filter(|prompt| !prompt.trim().is_empty())
-    {
+    match stored.filter(|prompt| !prompt.trim().is_empty()) {
         Some(prompt) => Ok(prompt.to_owned()),
         None => crate::ai::prompts::default_prompt(*kind),
     }
@@ -507,7 +504,7 @@ pub(crate) fn resolve_prompt(
 
 fn parse_prompt_for_kind(row: &PgRow, kind: &DocumentKind) -> Result<String, DomainError> {
     let prompts = prompts_map_from_row(row)?;
-    resolve_prompt(prompts.get(kind.as_str()), kind)
+    resolve_prompt(prompts.get(kind.as_str()).map(String::as_str), kind)
 }
 
 fn map_sqlx_error(error: sqlx::Error) -> DomainError {
@@ -608,7 +605,7 @@ mod prompt_resolution_tests {
     #[test]
     fn a_stored_prompt_wins_over_the_deployment_default() {
         let stored = "my own extraction spec".to_owned();
-        let resolved = resolve_prompt(Some(&stored), &DocumentKind::Script).unwrap();
+        let resolved = resolve_prompt(Some(stored.as_str()), &DocumentKind::Script).unwrap();
         assert_eq!(resolved, stored);
         assert_ne!(
             resolved,
@@ -626,7 +623,7 @@ mod prompt_resolution_tests {
             let expected = default_prompt(kind).unwrap();
             for stored in [None, Some(String::new()), Some("   \n ".to_owned())] {
                 assert_eq!(
-                    resolve_prompt(stored.as_ref(), &kind).unwrap(),
+                    resolve_prompt(stored.as_deref(), &kind).unwrap(),
                     expected,
                     "kind {kind:?} with stored {stored:?} must follow the default"
                 );

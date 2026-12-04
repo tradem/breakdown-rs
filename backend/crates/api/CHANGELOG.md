@@ -18,6 +18,13 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.76.3] - Unreleased
+### Changed (issue #1003) — dependency pins only
+
+- Consumes `core` 0.86.0 / `infra` 0.97.1: `DomainError`'s billed-usage ledger is a
+  `Box<[LlmCallUsage]>` now (issue #1000 umbrella). The `api` crate never reads those
+  fields directly and no handler/DTO signature moved, so `openapi.yaml` is unchanged.
+
 ## [0.76.2] - Unreleased
 ### Changed (issue #1024) — dependency bump only
 

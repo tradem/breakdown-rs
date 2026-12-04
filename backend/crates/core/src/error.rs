@@ -93,8 +93,9 @@ pub enum DomainError {
         /// attempt (issue #970, CodeRabbit review PR #967 round 10): the
         /// client's terminal decode failure arrives AFTER billed answers, and
         /// the attempt's accounting must not lose them. `None` for every
-        /// non-provider source. `Arc` keeps the variant small.
-        usage: Option<std::sync::Arc<Vec<crate::ai::LlmCallUsage>>>,
+        /// non-provider source. `Box<[_]>` keeps the variant small with a
+        /// single allocation and unique ownership (no `Arc` in `core`).
+        usage: Option<Box<[crate::ai::LlmCallUsage]>>,
     },
 
     /// State conflict (409).
@@ -128,8 +129,9 @@ pub enum DomainError {
         /// failure that arrives AFTER billed answers must not drop their
         /// accounting when the failure itself cannot carry an output.
         /// `None`/zero for every non-provider source of this variant.
-        /// `Arc` keeps the variant no larger than before the field.
-        usage: Option<std::sync::Arc<Vec<crate::ai::LlmCallUsage>>>,
+        /// `Box<[_]>` keeps the variant no larger than before the field, with
+        /// a single allocation and unique ownership (no `Arc` in `core`).
+        usage: Option<Box<[crate::ai::LlmCallUsage]>>,
     },
 
     /// The AI-import provider breaker refused a billable request (issue #871).
@@ -140,13 +142,14 @@ pub enum DomainError {
     /// carries the tokens/energy already billed by the COMPLETED responses of
     /// the same attempt (issue #970, CodeRabbit review PR #967) — zeros when
     /// the refusal preceded every billable response — so the caller's
-    /// accounting never loses them. `Arc` keeps the variant no larger than
-    /// [`DomainError::ServiceUnavailable`].
+    /// accounting never loses them. `Box<[_]>` keeps the variant no larger
+    /// than [`DomainError::ServiceUnavailable`], with a single allocation and
+    /// unique ownership (no `Arc` in `core`).
     #[error("provider breaker open: {reason}")]
     BreakerOpen {
         code: &'static ProblemCode,
         reason: String,
-        usage: std::sync::Arc<Vec<crate::ai::LlmCallUsage>>,
+        usage: Box<[crate::ai::LlmCallUsage]>,
     },
 
     /// The **LLM provider refuses to serve this account any more** because its
@@ -178,8 +181,9 @@ pub enum DomainError {
         /// Usage already billed by the COMPLETED responses of the same
         /// attempt (issue #970, CodeRabbit review PR #967 round 12): a quota
         /// refusal after billed answers must not drop their accounting.
-        /// `Arc` keeps the variant small.
-        usage: Option<std::sync::Arc<Vec<crate::ai::LlmCallUsage>>>,
+        /// `Box<[_]>` keeps the variant small with a single allocation and
+        /// unique ownership (no `Arc` in `core`).
+        usage: Option<Box<[crate::ai::LlmCallUsage]>>,
     },
 
     /// Upstream dependency rejected our credential (401/403, invalid or
@@ -920,7 +924,7 @@ impl DomainError {
             | DomainError::LlmProviderQuotaExhausted { usage: slot, .. } => slot,
             _ => return self,
         };
-        *slot = Some(std::sync::Arc::new(calls));
+        *slot = Some(calls.into_boxed_slice());
         self
     }
 
@@ -940,7 +944,7 @@ impl DomainError {
             }
             | DomainError::LlmProviderQuotaExhausted {
                 usage: Some(usage), ..
-            } => Some(usage.as_slice()),
+            } => Some(&**usage),
             _ => None,
         }
     }

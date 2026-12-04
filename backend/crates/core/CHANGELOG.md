@@ -18,6 +18,29 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.86.0] - Unreleased
+### Changed (issue #1003)
+
+- **`DomainError`'s billed-usage ledger is a `Box<[LlmCallUsage]>`, not an `Arc<Vec<_>>`
+  (deliberate breaking change).** `DomainError` is a uniquely owned error value, not shared
+  concurrent state: `Validation`, `ServiceUnavailable` and `LlmProviderQuotaExhausted` now
+  carry `Option<Box<[LlmCallUsage]>>` and `BreakerOpen` carries `Box<[LlmCallUsage]>`, so the
+  per-request ledger sits behind one fat pointer and one allocation instead of
+  `Arc` → `Vec` header → buffer. This was the last `Arc` in `crates/core`, so the crate now
+  honours the Poor Man's DI doctrine that reserves `Arc<T>` for the `infra`/`api`
+  composition roots (issue #1000). `with_billed_usage` / `billed_usage` keep their
+  signatures (`Vec<LlmCallUsage>` in, `Option<&[LlmCallUsage]>` out), so no call site changes
+  shape — only the field types do. The cost is recorded instead of hidden: the enum grows
+  56 → 64 bytes on a 64-bit target (a fat pointer where `Arc<Vec<_>>` was thin), and
+  `tests/error_billed_usage.rs` pins both that bound and the ledger round-trip on every
+  carrying variant. No wire contract, persisted payload or problem code changed.
+- **Explicit imports in the four aggregates that used production glob imports.** The
+  `costume_category`, `outfit`, `photo` and `piece` aggregates now name the command/event
+  types they use instead of `use super::commands::*;` / `use super::events::*;`, so a rename
+  or removal is a compile error at the use site rather than a silent resolution change — the
+  prerequisite for the `wildcard_imports` lint (issue #1002). Test modules keep their
+  `use super::*;`.
+
 ## [0.85.0] - Unreleased
 ### Added (issue #1024)
 

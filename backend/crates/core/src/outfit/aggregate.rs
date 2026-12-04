@@ -15,9 +15,12 @@ use uuid::Uuid;
 
 use crate::shared::{AggregateVersion, EventMetadata};
 
-use super::commands::*;
+use super::commands::{
+    AddPieceToOutfit, CreateOutfit, CreateOutfitVariant, DeleteOutfit, LinkOutfitPhoto,
+    RemovePieceFromOutfit, RenameOutfit, UnlinkOutfitPhoto, UpdateOutfitNotes,
+};
 use super::error::OutfitError;
-use super::events::*;
+use super::events::OutfitEvent;
 
 /// State persisted by the `Outfit` aggregate.
 #[derive(Debug, Clone, Default)]

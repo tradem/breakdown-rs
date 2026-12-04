@@ -651,7 +651,7 @@ pub fn breaker_open_error_with_usage(calls: Vec<breakdown_core::ai::LlmCallUsage
     DomainError::BreakerOpen {
         code: &breakdown_core::error_registry::DOMAIN_CONFLICT,
         reason: BREAKER_OPEN_REASON.to_owned(),
-        usage: std::sync::Arc::new(calls),
+        usage: calls.into_boxed_slice(),
     }
 }
 
@@ -668,7 +668,7 @@ pub fn is_breaker_open(error: &DomainError) -> bool {
 /// entry per paid request; empty for any other error.
 pub(crate) fn orphaned_usage(error: &DomainError) -> Option<Vec<breakdown_core::ai::LlmCallUsage>> {
     match error {
-        DomainError::BreakerOpen { usage, .. } => Some(usage.as_ref().clone()),
+        DomainError::BreakerOpen { usage, .. } => Some(usage.to_vec()),
         _ => None,
     }
 }

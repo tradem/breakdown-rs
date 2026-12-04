@@ -17,6 +17,18 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.97.1] - Unreleased
+### Changed (issue #1003)
+
+- **Consumes `core` 0.86.0** and adapts to the new billed-usage representation: the breaker
+  sentinel builds `Box<[LlmCallUsage]>` (`breaker_open_error_with_usage`) and
+  `orphaned_usage` reads it back as a `Vec` for the caller's accounting — same values, same
+  ordering, no behaviour change. Both functions keep their signatures.
+- **`queries::ai_config::resolve_prompt` takes `Option<&str>` instead of `Option<&String>`**
+  (Google Rust Style Guide: accept the flexible borrowed input; the body drops the
+  `.map(|prompt| prompt.as_str())` hop). The read path's precedence — stored non-blank
+  prompt wins, otherwise the deployment default — is untouched.
+
 ## [0.97.0] - Unreleased
 ### Changed (issue #1024) — Poppler retired, pure-Rust document engine
 
