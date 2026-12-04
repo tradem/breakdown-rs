@@ -55,6 +55,13 @@
       both ways — removing the pending-read guard makes the new widget tests
       fail on `ActiveEpisodeScope(blockId: b-98)` while the block document names
       block 100.
+- [x] 2.6 `GatedEpisodeStore` holds BOTH removal paths (`removeScope` and
+      `removeScopeIfMatch`) and the eviction-window test asserts its own premise
+      — the document is readable before the forced rebuild, still readable
+      after it, and gone only once the window closes (CodeRabbit review on
+      #1048). Ungating `removeScopeIfMatch` makes that assertion fail
+      (`Expected: true` / `Actual: <false>`), so the window is exercised rather
+      than assumed.
 
 ## 3. Housekeeping
 

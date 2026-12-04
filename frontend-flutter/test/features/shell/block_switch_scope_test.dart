@@ -68,13 +68,31 @@ import '../seasons/seasons_test_fakes.dart';
 class GatedEpisodeStore extends ActiveEpisodeStore {
   GatedEpisodeStore(super.storage);
 
+  /// Held open by the caller. BOTH removal paths are gated: `removeScope` (the
+  /// block switch's cascade) and `removeScopeIfMatch` (the restore's own
+  /// eviction) — they are separate store operations, so gating one of them let
+  /// the other empty the document inside the very window the test asserts
+  /// (CodeRabbit review on #1048).
   Completer<void>? gate;
+
+  Future<void> _waitForGate() async {
+    final pending = gate;
+    if (pending != null) await pending.future;
+  }
 
   @override
   Future<Result<void>> removeScope(String seasonId) async {
-    final pending = gate;
-    if (pending != null) await pending.future;
+    await _waitForGate();
     return super.removeScope(seasonId);
+  }
+
+  @override
+  Future<Result<void>> removeScopeIfMatch({
+    required String seasonId,
+    required String episodeId,
+  }) async {
+    await _waitForGate();
+    return super.removeScopeIfMatch(seasonId: seasonId, episodeId: episodeId);
   }
 }
 
@@ -258,6 +276,16 @@ void main() {
     });
   }
 
+  /// Whether the raw episode document still carries a scope for
+  /// [seasonId] — read straight from the storage fake, so the assertion is
+  /// about what the app can actually read back, not about a store result.
+  bool episodeDocumentPresent([String seasonId = 'season-1']) {
+    final raw = storage.store[ActiveEpisodeStore.key];
+    if (raw == null) return false;
+    final decoded = jsonDecode(raw);
+    return decoded is Map && decoded.containsKey(seasonId);
+  }
+
   /// Seeds the per-season BLOCK document exactly as a previous session left
   /// it — the authority an episode replay has to agree with.
   void seedBlockDocument({
@@ -375,11 +403,18 @@ void main() {
     expect(container.read(activeEpisodeProvider)?.episodeId, 'e-292');
 
     // Hold the block switch's eviction open: the persisted document is still
-    // readable for the whole window.
+    // readable for the whole window. Both removal paths are gated — the
+    // cascade's `removeScope` and the restore's `removeScopeIfMatch` — so the
+    // assertions below really run against a retained document.
     episodeStore!.gate = Completer<void>();
     await pickBlock(tester, 'b-100');
     expect(container.read(activeBlockProvider)?.blockId, 'b-100');
     expect(container.read(activeEpisodeProvider), isNull);
+    expect(
+      episodeDocumentPresent(),
+      isTrue,
+      reason: 'the eviction is still in flight, so the document is readable',
+    );
 
     // A shell rebuild inside the window (a persisted-map re-read, a repair
     // pass, a token refresh — all of them rebuild this widget).
@@ -396,12 +431,24 @@ void main() {
       isNull,
       reason: 'the persisted episode must not be replayed',
     );
+    expect(
+      episodeDocumentPresent(),
+      isTrue,
+      reason:
+          'the rebuild must have been refused against a READABLE document, '
+          'not against one that was already gone',
+    );
 
     episodeStore!.gate!.complete();
     episodeStore!.gate = null;
     await pumpFrames(tester, n: 24);
     expect(container.read(activeBlockProvider)?.blockId, 'b-100');
     expect(container.read(activeEpisodeProvider), isNull);
+    expect(
+      episodeDocumentPresent(),
+      isFalse,
+      reason: 'once the window closes the refused document is evicted',
+    );
   });
 
   testWidgets('a pending block document read defers the episode replay instead '
