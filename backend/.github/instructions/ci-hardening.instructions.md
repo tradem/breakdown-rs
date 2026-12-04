@@ -47,16 +47,31 @@ applyTo:
   `Arc<RwLock<…>>`, `Arc<Atomic*>` — because in the adapter layers `Arc<T>` means *Poor
   Man's DI* (`Arc<dyn Port>`, a composition-root service handle, an immutable asset). The
   inner head decides: `Arc<dyn …>`, `Arc<RedisClient>`, `Arc<FontSet>`, `Arc<V>` and other
-  handle structs never match. Genuine shared mutable state or a cached immutable map is
+  handle structs never match — neither does a qualified spelling of a container
+  (`std::vec::Vec`, `std::string::String`, `std::collections::hash_map::HashMap`,
+  `core::sync::atomic::AtomicUsize`, `tokio::sync::RwLock`, …), and the atomic list is the
+  complete standard set (`AtomicU8`, `AtomicPtr`, …). The rule also follows inference:
+  `Arc::new(Mutex::new(0))`, `Arc::new(std::sync::Mutex::new(HashMap::new()))`,
+  `Arc::new(vec![…])`, `Arc::new(String::from(…))` and `Arc::from(<container>::from(…))` are
+  the same `Arc<container>` with nothing annotated, while service construction stays
+  accepted (`Arc::new(Service::new())`, `Arc::new(Semaphore::new(4))`). Not modelled by
+  design: a container reached by a method call other than `new`/`from`/`with_capacity`
+  (`Arc::new(x.to_string())`) or through a type alias — that needs type information, which
+  Clippy's `rc_buffer` covers. Genuine shared mutable state or a cached immutable map is
   permitted only with a justification comment immediately above plus
   `// ast-grep-ignore: arc-non-di-container` on the declaration line — the same escape-hatch
   convention as `cqrs-boundary`. Both rules are syntax-level (they catch the container
   shapes Clippy's `rc_buffer` cannot see), and both exclude test code: the scan's `find`
   skips `*_tests.rs` / `*_test.rs` / `test_helpers.rs` / `tests.rs` and the
-  `tests`/`test_helpers` directories, while inline `#[cfg(test)]` items are excluded
-  structurally inside the rules (a `#[cfg(test)] mod tests;` gate lives in the parent file,
-  which is why the bare `tests.rs` needs the path exclusion). A final `error-hygiene` step
-  runs the whole `ast-grep test -c sgconfig.yml -t rules-tests` suite (each rule's `valid` /
+  `tests`/`test_helpers` directories, while inline test code is excluded structurally inside
+  the rules — any item kind a `cfg` attribute can gate (`mod`, `fn`, `impl`, and a directly
+  gated `struct`/`enum`/`static`/`const`/`use`/`type`), and only where the gate *requires*
+  `test`: `cfg(test)` and `cfg(all(test, …))` exclude the item, while
+  `cfg(any(test, feature = "x"))` and `cfg(feature = "test-support")` stay in scope because
+  they also compile in a non-test build (a `#[cfg(test)] mod tests;` gate lives in the
+  parent file, which is why the bare `tests.rs` needs the path exclusion). A final
+  `error-hygiene` step runs the whole `ast-grep test -c sgconfig.yml -t rules-tests` suite
+  (each rule's `valid` /
   `invalid` cases plus the checked-in snapshot baselines in
   `backend/rules-tests/__snapshots__/`), so a later edit cannot silently weaken or
   over-match a rule. The pinned ast-grep version lives in every install step of

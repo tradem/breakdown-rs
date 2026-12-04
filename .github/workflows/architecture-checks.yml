@@ -298,8 +298,13 @@ jobs:
           # the step above PLUS a bare `tests.rs` module file (a `#[cfg(test)] mod
           # tests;` declared in the parent module is test code, and its gate lives
           # in that parent file, so a per-file AST scan cannot see it). Inline
-          # `#[cfg(test)]` items inside a production file are excluded
-          # structurally by the rules themselves.
+          # test code inside a production file is excluded structurally by the
+          # rules themselves, and only where the gate *requires* `test`: a
+          # `#[cfg(test)]` / `#[cfg(all(test, …))]` attribute — on a `mod`, `fn`,
+          # `impl` or directly on a `struct`/`enum`/`static`/`const`/`use`/`type`
+          # — excludes the item, while `#[cfg(any(test, feature = "x"))]` and
+          # `#[cfg(feature = "test-support")]` stay in scope because they also
+          # compile in a non-test build.
           mapfile -t CORE_PROD < <(find crates/core/src -name '*.rs' \
             ! -name '*_tests.rs' ! -name '*_test.rs' ! -name 'test_helpers.rs' ! -name 'tests.rs' \
             ! -path '*/tests/*' ! -path '*/test_helpers/*')

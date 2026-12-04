@@ -137,12 +137,12 @@ if [ -n "$STAGED_RS_FILES" ]; then
         # `tests.rs` module file (its `#[cfg(test)]` gate lives in the parent), and
         # inline `#[cfg(test)]` items excluded structurally by the rules.
         CORE_PROD_FILES=$(echo "$STAGED_RS_FILES" | grep '^crates/core/src/' \
-            | grep -vE '_tests\.rs$|_test\.rs$|test_helpers\.rs$|tests\.rs$|/tests/|/test_helpers/' || true)
+            | grep -vE '_tests\.rs$|_test\.rs$|test_helpers\.rs$|(^|/)tests\.rs$|/tests/|/test_helpers/' || true)
         if [ -n "$CORE_PROD_FILES" ]; then
             echo "$CORE_PROD_FILES" | xargs -r ast-grep scan -r rules/no-arc-in-core.yml
         fi
         ADAPTER_PROD_FILES=$(echo "$STAGED_RS_FILES" | grep -E '^crates/(infra|api)/src/' \
-            | grep -vE '_tests\.rs$|_test\.rs$|test_helpers\.rs$|tests\.rs$|/tests/|/test_helpers/' || true)
+            | grep -vE '_tests\.rs$|_test\.rs$|test_helpers\.rs$|(^|/)tests\.rs$|/tests/|/test_helpers/' || true)
         if [ -n "$ADAPTER_PROD_FILES" ]; then
             echo "$ADAPTER_PROD_FILES" | xargs -r ast-grep scan -r rules/arc-non-di-container.yml
         fi

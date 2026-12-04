@@ -1,5 +1,15 @@
 id: no-arc-in-core
 snapshots:
+  "// A `test-support` build is production code with a test profile.\n#[cfg(feature = \"test-support\")]\npub struct SupportFixture {\n    events: Arc<Vec<DomainEvent>>,\n}\n":
+    labels:
+    - source: Arc<Vec<DomainEvent>>
+      style: primary
+      start: 139
+      end: 160
+    - source: Arc
+      style: secondary
+      start: 139
+      end: 142
   "// A plain type position in the domain core.\npub struct Ledger {\n    usage: Arc<Vec<BilledUsage>>,\n}\n":
     labels:
     - source: Arc<Vec<BilledUsage>>
@@ -10,18 +20,36 @@ snapshots:
       style: secondary
       start: 76
       end: 79
+  "// An ungated declaration is production code, gated sibling or not.\npub struct Ungated {\n    parent: Arc<Node>,\n}\n":
+    labels:
+    - source: Arc<Node>
+      style: primary
+      start: 101
+      end: 110
+    - source: Arc
+      style: secondary
+      start: 101
+      end: 104
   "// Constructor expression with inferred type.\npub fn wrap(state: State) -> u8 {\n    let shared = Arc::new(state);\n    0\n}\n":
     labels:
     - source: Arc::new(state)
       style: primary
       start: 97
       end: 112
+    - source: Arc::new
+      style: secondary
+      start: 97
+      end: 105
   "// Path-qualified `Rc` constructor.\npub fn make(inner: Inner) -> u8 {\n    let shared = std::rc::Rc::new(inner);\n    0\n}\n":
     labels:
     - source: std::rc::Rc::new(inner)
       style: primary
       start: 87
       end: 110
+    - source: std::rc::Rc::new
+      style: secondary
+      start: 87
+      end: 103
   "// Path-qualified spelling.\npub fn cache() -> std::sync::Arc<String> {\n    todo!()\n}\n":
     labels:
     - source: std::sync::Arc<String>
@@ -52,3 +80,13 @@ snapshots:
       style: secondary
       start: 78
       end: 80
+  "// `cfg(any(test, …))` does not *require* test: the module also compiles\n// when only the feature is enabled, so this is production code.\n#[cfg(any(test, feature = \"test-support\"))]\nmod shared_tests {\n    struct Fixture {\n        seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,\n    }\n}\n":
+    labels:
+    - source: std::sync::Arc<std::sync::Mutex<Vec<String>>>
+      style: primary
+      start: 238
+      end: 283
+    - source: std::sync::Arc
+      style: secondary
+      start: 238
+      end: 252

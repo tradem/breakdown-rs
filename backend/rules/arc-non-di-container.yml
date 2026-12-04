@@ -17,14 +17,35 @@
 # crates Clippy actually compiles; this rule is syntax-level and cheap enough
 # for the pre-commit hook's millisecond budget.
 #
+# Two ways the container is found, because either can be the only evidence:
+#   (a) a type annotation — any qualified spelling of the same container
+#       (`std::vec::Vec`, `std::string::String`,
+#       `std::collections::hash_map::HashMap`, `core::sync::atomic::AtomicUsize`,
+#       `tokio::sync::RwLock`, …) and the complete standard atomic set;
+#   (b) inferred construction with no annotation at all —
+#       `Arc::new(Mutex::new(0))`, `Arc::new(std::sync::Mutex::new(HashMap::new()))`,
+#       `Arc::new(vec![…])`, `Arc::new(String::from(…))`, `Arc::from(…)`. Service
+#       construction stays accepted (`Arc::new(Service::new())`,
+#       `Arc::new(Semaphore::new(4))`, `Arc::new(Vec::<u8>::with_capacity(0))` is
+#       caught, `Arc::new(SomeHandle::from(cfg))` is not).
+#   Deliberately not modelled: a value built by a method call other than
+#   `new`/`from`/`with_capacity` (`Arc::new(x.to_string())`,
+#   `Arc::new(x.to_vec())`) and a container reached through a type alias — both
+#   need type information, which is `cargo clippy`'s job (`rc_buffer`).
+#
 # Scan scope (CI job `error-hygiene` and `backend/git-hooks/pre-commit`):
 # production files under `crates/infra/src/**` and `crates/api/src/**`, with the
 # same three test-scope exclusions as `no-arc-in-core.yml` — `*_tests.rs` /
 # `*_test.rs` / `test_helpers.rs` / `*/tests/*` / `*/test_helpers/*` and a bare
-# `tests.rs` module filtered by the scan's `find`, and inline `#[cfg(test)]`
-# items excluded structurally here (a test double's shared fixture is not
-# architectural state). `#[cfg(feature = "test-support")]` code is NOT excluded:
-# it ships in test-support builds and is scanned like production code.
+# `tests.rs` module filtered by the scan's `find`, and inline test code excluded
+# structurally here (a test double's shared fixture is not architectural state).
+# The structural exclusion covers *any* item a `#[cfg(test)]` gate can annotate
+# (`mod`, `fn`, `impl`, and a directly gated `struct`/`enum`/`static`/`const`/
+# `use`/`type`), and only configurations that *require* `test`: `cfg(test)` and
+# `cfg(all(test, …))` are excluded, while `cfg(any(test, feature = "x"))` and
+# `cfg(feature = "test-support")` stay in scope — CodeRabbit review, PR #1053.
+# `#[cfg(feature = "test-support")]` code ships in test-support builds and is
+# scanned like production code.
 #
 # Deliberate shared mutable state (a background task signalling a worker loop, a
 # short-locked TTL cache, a lazy-resolved handle shared across clones) or a
@@ -45,29 +66,54 @@ severity: error
 language: Rust
 rule:
   all:
-    # The outer type must be `Arc` (unqualified or path-qualified)…
-    - kind: generic_type
-      has:
-        field: type
-        regex: '^\s*(Arc|std::sync::Arc|alloc::sync::Arc)\s*$'
-    # …and its type argument must start with a banned container, optionally
-    # path-qualified (`std::collections::HashMap`, `tokio::sync::RwLock`, …).
-    # Nested matches are visited independently, so `Arc<Vec<Arc<String>>>`
-    # reports both the outer and the inner `Arc` — and `Arc<SomeHandleStruct>`
-    # never matches, because the inner head is the struct's own name.
-    - kind: generic_type
-      has:
-        field: type_arguments
-        regex: >-
-          ^<\s*(std::sync::|std::collections::|std::cell::|tokio::sync::|alloc::sync::|core::sync::atomic::|std::sync::atomic::)*(Vec|String|HashMap|BTreeMap|HashSet|BTreeSet|Option|Mutex|RwLock|AtomicBool|AtomicUsize|AtomicU64|AtomicI64|AtomicU32)\b
-    # Inline `#[cfg(test)]` items are test code, not architectural state.
+    - any:
+        # (a) An explicit `Arc<…>` annotation …
+        - all:
+            # … whose outer type is `Arc` (unqualified or path-qualified) …
+            - kind: generic_type
+              has:
+                field: type
+                regex: '^\s*(Arc|std::sync::Arc|alloc::sync::Arc)\s*$'
+            # … and whose type argument starts with a banned container, in any
+            # qualified spelling. Nested matches are visited independently, so
+            # `Arc<Vec<Arc<String>>>` reports both `Arc`s — and
+            # `Arc<SomeHandleStruct>` never matches, because the inner head is
+            # the struct's own name.
+            - kind: generic_type
+              has:
+                field: type_arguments
+                regex: >-
+                  ^<\s*(?:std::vec::|alloc::vec::|std::string::|alloc::string::|std::collections::|alloc::collections::|std::collections::hash_map::|std::collections::hash_set::|std::collections::btree_map::|std::collections::btree_set::|std::option::|core::option::|std::sync::|alloc::sync::|core::sync::atomic::|std::sync::atomic::|tokio::sync::)*(?:Vec|String|HashMap|BTreeMap|HashSet|BTreeSet|Option|Mutex|RwLock|AtomicBool|AtomicI8|AtomicI16|AtomicI32|AtomicI64|AtomicIsize|AtomicU8|AtomicU16|AtomicU32|AtomicU64|AtomicUsize|AtomicPtr)\b
+        # (b) … or a container built inline, where nothing is annotated.
+        - all:
+            - kind: call_expression
+              has:
+                field: function
+                regex: '^\s*(?:std::sync::)?Arc\s*::\s*(?:new|from)\s*$'
+            - kind: call_expression
+              any:
+                # `Arc::new(Mutex::new(…))`, `Arc::from(<container>::from(…))`,
+                # `Arc::new(Vec::<u8>::with_capacity(…))`.
+                - has:
+                    field: arguments
+                    has:
+                      kind: call_expression
+                      has:
+                        field: function
+                        regex: '^\s*(?:std::vec::|alloc::vec::|std::string::|alloc::string::|std::collections::|alloc::collections::|std::option::|core::option::|std::sync::|alloc::sync::|core::sync::atomic::|std::sync::atomic::|tokio::sync::)*(?:Mutex|RwLock|Vec|String|HashMap|BTreeMap|HashSet|BTreeSet|AtomicBool|AtomicI8|AtomicI16|AtomicI32|AtomicI64|AtomicIsize|AtomicU8|AtomicU16|AtomicU32|AtomicU64|AtomicUsize|AtomicPtr)\s*(?:::<[^<>]*>)?\s*::\s*(?:new|from|with_capacity)\s*$'
+                # `Arc::new(vec![…])` is `Arc<Vec<T>>` as well.
+                - has:
+                    field: arguments
+                    has:
+                      kind: macro_invocation
+                      has:
+                        field: macro
+                        regex: '^\s*(?:std::vec::|alloc::vec::)?vec\s*$'
+    # Test code is not architectural state — any directly or indirectly gated
+    # item, and only when the gate requires `test`.
     - not:
         inside:
-          any:
-            - kind: mod_item
-            - kind: function_item
-            - kind: impl_item
           stopBy: end
           follows:
             kind: attribute_item
-            regex: 'cfg\s*\(\s*(any\s*\(\s*)?(all\s*\(\s*)?test\s*[,)]'
+            regex: 'cfg\s*\(\s*(?:test\s*\)|all\s*\(\s*test\s*[,)])'

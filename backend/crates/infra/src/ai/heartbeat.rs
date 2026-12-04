@@ -81,7 +81,9 @@ impl LeaseHeartbeat {
         }
         let interval = renewal_interval(lease);
         let worker_id = worker_id.to_owned();
-        let lost_claim = Arc::new(AtomicBool::new(false));
+        // Construction of the justified lease-loss flag (see the field comment):
+        // the renewal task flips it, the worker loop reads it.
+        let lost_claim = Arc::new(AtomicBool::new(false)); // ast-grep-ignore: arc-non-di-container
         let flag = Arc::clone(&lost_claim);
 
         let handle = tokio::spawn(async move {

@@ -368,7 +368,9 @@ impl VaultBackedReportArchiveStorage {
             vault,
             settings_repo,
             settings_id,
-            cached: Arc::new(RwLock::new(None)),
+            // Construction of the justified lazy handle cache (see the field
+            // comment): all clones resolve through the same cell.
+            cached: Arc::new(RwLock::new(None)), // ast-grep-ignore: arc-non-di-container
         }
     }
 

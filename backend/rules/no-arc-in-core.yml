@@ -2,29 +2,29 @@
 # Copyright (C) 2024-2026 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-# No `Arc`/`Rc` in the domain core (AGENTS.md §1, issue #1001, parent #1000).
+# `crates/core` is `Arc`-free (AGENTS.md §1, issue #1001, parent #1000).
 #
-# `crates/core` is pure domain logic with unique ownership: it borrows, owns, or
-# boxes (`Box<[T]>`) — reference counting is reserved for Poor Man's DI in
-# `infra`/`api` (`Arc<dyn Port>` trait objects and composition-root handles).
-# `crates/core/clippy.toml` already blocks `Arc`/`Rc`/`RefCell` at compile time
-# via `disallowed-types`, but that gate needs a full `cargo clippy` run, while
-# the pre-commit hook must answer in milliseconds and a focused CI job must not
-# depend on the whole lint build.
+# The domain core uses unique ownership, borrowing, or `Box<[T]>`; `Arc<T>` is a
+# Poor Man's DI tool for the adapter layers (`Arc<dyn Port>` trait objects and
+# composition-root handles in `infra`/`api`). `crates/core/clippy.toml` already
+# bans `Arc` as a compile-time lint, but that gate only fires inside a Clippy run
+# of the core crate; this rule is syntax-level and cheap enough for the
+# pre-commit hook's millisecond budget.
+#
+# Both refcounted pointers are banned, not just `Arc`: `Rc` is the same shared
+# ownership in a single-threaded shape, and swapping one for the other is not the
+# fix the core wants.
 #
 # Scan scope (CI job `error-hygiene` and `backend/git-hooks/pre-commit`):
-# production files under `crates/core/src/**`. Three test shapes are excluded,
-# because a test double may legitimately share state across threads:
-#   1. `*_tests.rs` / `*_test.rs` / `test_helpers.rs` files and `*/tests/*` /
-#      `*/test_helpers/*` directories — filtered by the scan's `find`;
-#   2. a bare `tests.rs` module file (`#[cfg(test)] mod tests;` in the parent) —
-#      also filtered by the `find`, since the gate lives in the parent module
-#      and so is invisible to a per-file AST scan;
-#   3. inline `#[cfg(test)]` items in an otherwise production file — excluded
-#      structurally here (`not.inside` + `stopBy: end`), so a test module nested
-#      at any depth is skipped. `#[cfg(feature = "test-support")]` code is
-#      intentionally NOT excluded: it ships in test-support builds and is
-#      scanned like production code.
+# production files under `crates/core/src/**`, with the test-scope exclusions —
+# `*_tests.rs` / `*_test.rs` / `test_helpers.rs` / `*/tests/*` /
+# `*/test_helpers/*` and a bare `tests.rs` module filtered by the scan's `find`,
+# and inline test code excluded structurally here. The structural exclusion
+# covers *any* item a `#[cfg(test)]` gate can annotate (`mod`, `fn`, `impl`, and a
+# directly gated `struct`/`enum`/`static`/`const`/`use`/`type`), and only
+# configurations that *require* `test`: `cfg(test)` and `cfg(all(test, …))` are
+# excluded, while `cfg(any(test, feature = "x"))` and
+# `cfg(feature = "test-support")` stay in scope — CodeRabbit review, PR #1053.
 #
 # Every form is structural (an AST type/constructor node), so prose in doc
 # comments that merely *mentions* `Arc` does not match.
@@ -52,19 +52,15 @@ rule:
             field: type
             regex: '^\s*(Rc|std::rc::Rc)\s*$'
         # Constructor expressions, which may sit behind type inference.
-        - pattern: Arc::new($$$ARGS)
-        - pattern: std::sync::Arc::new($$$ARGS)
-        - pattern: alloc::sync::Arc::new($$$ARGS)
-        - pattern: Rc::new($$$ARGS)
-        - pattern: std::rc::Rc::new($$$ARGS)
-    # Inline `#[cfg(test)]` items are test code, not domain code.
+        - kind: call_expression
+          has:
+            field: function
+            regex: '^\s*(?:Arc|std::sync::Arc|alloc::sync::Arc|Rc|std::rc::Rc)\s*::\s*(?:new|from)\s*$'
+    # Test code is not domain code — any directly or indirectly gated item, and
+    # only when the gate requires `test`.
     - not:
         inside:
-          any:
-            - kind: mod_item
-            - kind: function_item
-            - kind: impl_item
           stopBy: end
           follows:
             kind: attribute_item
-            regex: 'cfg\s*\(\s*(any\s*\(\s*)?(all\s*\(\s*)?test\s*[,)]'
+            regex: 'cfg\s*\(\s*(?:test\s*\)|all\s*\(\s*test\s*[,)])'

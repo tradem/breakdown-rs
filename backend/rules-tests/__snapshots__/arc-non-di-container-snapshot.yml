@@ -42,6 +42,20 @@ snapshots:
       style: secondary
       start: 86
       end: 111
+  "// An ungated declaration is production code, gated sibling or not.\npub struct Ungated {\n    bytes: Arc<Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<Vec<u8>>
+      style: primary
+      start: 100
+      end: 112
+    - source: Arc
+      style: secondary
+      start: 100
+      end: 103
+    - source: <Vec<u8>>
+      style: secondary
+      start: 103
+      end: 112
   "// Atomics are shared state, not a DI handle.\npub struct Heartbeat {\n    lost_claim: Arc<AtomicBool>,\n}\n":
     labels:
     - source: Arc<AtomicBool>
@@ -70,6 +84,28 @@ snapshots:
       style: secondary
       start: 83
       end: 122
+  "// Inferred construction: nothing is annotated, but it is still `Arc<Mutex>`.\npub fn counter() -> u8 {\n    let state = Arc::new(Mutex::new(0));\n    let entries = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));\n    let buffer = Arc::new(vec![1u8, 2, 3]);\n    let label = Arc::new(String::from(\"x\"));\n    std::mem::drop((state, entries, buffer, label));\n    0\n}\n":
+    labels:
+    - source: Arc::new(Mutex::new(0))
+      style: primary
+      start: 119
+      end: 142
+    - source: Arc::new
+      style: secondary
+      start: 119
+      end: 127
+    - source: Mutex::new
+      style: secondary
+      start: 128
+      end: 138
+    - source: Mutex::new(0)
+      style: secondary
+      start: 128
+      end: 141
+    - source: Mutex::new(0)
+      style: secondary
+      start: 128
+      end: 141
   "// Path-qualified `tokio` lock around an `Option`.\npub struct Preview<T> {\n    values: Arc<tokio::sync::RwLock<Option<T>>>,\n}\n":
     labels:
     - source: Arc<tokio::sync::RwLock<Option<T>>>
@@ -112,3 +148,31 @@ snapshots:
       style: secondary
       start: 91
       end: 105
+  "// The standard-library paths of the same containers, and the atomics that\n// the shorter list would have missed.\npub struct Qualified {\n    bytes: Arc<std::vec::Vec<u8>>,\n    label: std::sync::Arc<std::string::String>,\n    counter: Arc<core::sync::atomic::AtomicU8>,\n    slot: Arc<AtomicPtr<Item>>,\n}\n":
+    labels:
+    - source: Arc<std::vec::Vec<u8>>
+      style: primary
+      start: 148
+      end: 170
+    - source: Arc
+      style: secondary
+      start: 148
+      end: 151
+    - source: <std::vec::Vec<u8>>
+      style: secondary
+      start: 151
+      end: 170
+  "// `cfg(any(test, …))` does not *require* test, so it stays in scope.\n#[cfg(any(test, feature = \"test-support\"))]\nmod shared_tests {\n    struct Fixture {\n        state: std::sync::Arc<std::sync::Mutex<Vec<String>>>,\n    }\n}\n":
+    labels:
+    - source: std::sync::Arc<std::sync::Mutex<Vec<String>>>
+      style: primary
+      start: 171
+      end: 216
+    - source: std::sync::Arc
+      style: secondary
+      start: 171
+      end: 185
+    - source: <std::sync::Mutex<Vec<String>>>
+      style: secondary
+      start: 185
+      end: 216

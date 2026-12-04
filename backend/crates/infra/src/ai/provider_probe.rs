@@ -627,7 +627,9 @@ impl CachedAccountProbe {
         Self {
             inner,
             ttl,
-            entries: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            // Construction of the justified shared cache (see the field doc):
+            // every clone must observe the same map.
+            entries: Arc::new(std::sync::Mutex::new(HashMap::new())), // ast-grep-ignore: arc-non-di-container
         }
     }
 

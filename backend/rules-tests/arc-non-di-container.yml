@@ -6,10 +6,12 @@
 # `ast-grep test -c sgconfig.yml -t rules-tests`.
 #
 # `valid` cases must NOT match (Poor Man's DI trait objects, composition-root
-# service handles, generic port bounds, immutable asset handles, `Box<[T]>`, and
-# test code behind `#[cfg(test)]`); `invalid` cases MUST match (an `Arc` around
-# a plain container, in every spelling the rule accepts — including a
-# path-qualified inner container and a nested one).
+# service handles, generic port bounds, immutable asset handles, `Box<[T]>`,
+# service construction behind type inference, and test code whose `cfg` gate
+# *requires* `test`); `invalid` cases MUST match (an `Arc` around a plain
+# container, in every spelling the rule accepts — a qualified container path, the
+# full atomic set, a nested container, an inferred construction, and a `cfg` gate
+# that only *may* enable test).
 id: arc-non-di-container
 language: Rust
 valid:
@@ -45,6 +47,16 @@ valid:
         routes.first()
     }
   - |
+    // Service/primitive construction behind inference stays accepted: only a
+    // container head makes `Arc::new` a finding.
+    pub fn build() -> u8 {
+        let semaphore = Arc::new(Semaphore::new(4));
+        let service = Arc::new(SceneService::new());
+        let handle = Arc::new(SomeHandle::from(Config::default()));
+        std::mem::drop((semaphore, service, handle));
+        0
+    }
+  - |
     // Test code is not architectural state: a shared fixture may use `Arc`.
     #[cfg(test)]
     mod tests {
@@ -59,6 +71,19 @@ valid:
             let seen = Arc::new(Mutex::new(Vec::<String>::new()));
             assert!(seen.lock().unwrap().is_empty());
         }
+    }
+  - |
+    // A gate that requires `test` — on a module or directly on the item.
+    #[cfg(all(test, feature = "test-support"))]
+    mod shared_tests {
+        struct Fixture {
+            state: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        }
+    }
+
+    #[cfg(test)]
+    struct DirectlyGated {
+        bytes: Arc<Vec<u8>>,
     }
 invalid:
   - |
@@ -100,4 +125,36 @@ invalid:
     // Fully path-qualified outer type.
     pub struct Probes {
         entries: std::sync::Arc<std::sync::Mutex<HashMap<String, u8>>>,
+    }
+  - |
+    // The standard-library paths of the same containers, and the atomics that
+    // the shorter list would have missed.
+    pub struct Qualified {
+        bytes: Arc<std::vec::Vec<u8>>,
+        label: std::sync::Arc<std::string::String>,
+        counter: Arc<core::sync::atomic::AtomicU8>,
+        slot: Arc<AtomicPtr<Item>>,
+    }
+  - |
+    // Inferred construction: nothing is annotated, but it is still `Arc<Mutex>`.
+    pub fn counter() -> u8 {
+        let state = Arc::new(Mutex::new(0));
+        let entries = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let buffer = Arc::new(vec![1u8, 2, 3]);
+        let label = Arc::new(String::from("x"));
+        std::mem::drop((state, entries, buffer, label));
+        0
+    }
+  - |
+    // `cfg(any(test, …))` does not *require* test, so it stays in scope.
+    #[cfg(any(test, feature = "test-support"))]
+    mod shared_tests {
+        struct Fixture {
+            state: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        }
+    }
+  - |
+    // An ungated declaration is production code, gated sibling or not.
+    pub struct Ungated {
+        bytes: Arc<Vec<u8>>,
     }
