@@ -19,6 +19,8 @@ import '../../l10n/generated/app_localizations_de.dart';
 import '../../design/components/glass_bottom_bar.dart';
 import '../../design/components/plus_action_fab.dart';
 import '../../design/material_icons.dart';
+import '../../auth/active_block.dart';
+import '../../auth/active_block_store.dart';
 import '../../auth/active_episode.dart';
 import '../../auth/active_episode_store.dart';
 import '../../auth/auth_providers.dart';
@@ -130,6 +132,13 @@ class AppShellState extends ConsumerState<AppShell> {
     for (var i = 0; i < 3; i++) LocationRouteObserver(),
   ];
 
+  /// `<seasonId>/<episodeId>` pairs whose persisted document the block scope
+  /// has abandoned (issue #1046) and which this shell lifetime already tried
+  /// to evict. The removal is a compare-and-remove whose result cannot tell
+  /// "evicted" from "already gone", so the attempt is recorded here instead of
+  /// being retried on every rebuild (no rebuild loop, one shot per pair).
+  final Set<String> _abandonedEpisodeScopes = <String>{};
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(shellControllerProvider);
@@ -146,7 +155,15 @@ class AppShellState extends ConsumerState<AppShell> {
     // scope for the active season on cold start. Watched unconditionally so
     // the shell rebuilds once the persisted map resolves.
     final episodePersisted = ref.watch(activeEpisodePersistedProvider);
-    _restoreEpisodeScope(state.activeSeason?.id, episodePersisted);
+    // Issue #1046: the BLOCK document is the authority a replayed episode has
+    // to agree with. Watched unconditionally (Riverpod: every `ref.watch` runs
+    // on every build, never inside a branch) and handed to the restore.
+    final blockPersisted = ref.watch(activeBlockPersistedProvider);
+    _restoreEpisodeScope(
+      state.activeSeason?.id,
+      episodePersisted,
+      blockPersisted,
+    );
 
     // Issue #817 (repair half of #809): a persisted active-season anchor and
     // the persisted per-season block scopes can name data a dev data reset
@@ -452,9 +469,19 @@ class AppShellState extends ConsumerState<AppShell> {
   /// season's remembered episode never seeds one); the block chip's
   /// cache-only number backfill then turns the bare id into a label without a
   /// network fetch.
+  ///
+  /// Issue #1046: that cascade is why a document may not be replayed blindly.
+  /// The block scope is the AUTHORITY over a block switch, so a document that
+  /// names another block is refused ([episodeScopeRestoreAllowed]) — the shell
+  /// rebuilds often between the pick and the (asynchronous) eviction settling,
+  /// and a replay in that window would drag the abandoned block back and leave
+  /// the Script view filtered to the old episode. A refused document is evicted
+  /// once per shell lifetime (compare-and-remove, so a fresh pick is never
+  /// deleted) instead of lingering until the next boot.
   void _restoreEpisodeScope(
     String? seasonId,
     AsyncValue<Map<String, PersistedEpisodeScope>> persisted,
+    AsyncValue<Map<String, PersistedBlockScope>> persistedBlocks,
   ) {
     if (seasonId == null) return;
     final current = ref.read(activeEpisodeProvider);
@@ -479,10 +506,40 @@ class AppShellState extends ConsumerState<AppShell> {
       );
       return;
     }
+    final persistedBlock = switch (persistedBlocks) {
+      AsyncData(:final value) => value[seasonId],
+      _ => null,
+    };
+    if (!episodeScopeRestoreAllowed(
+      saved: saved,
+      seasonId: seasonId,
+      block: ref.read(activeBlockProvider),
+      persistedBlock: persistedBlock,
+    )) {
+      _evictAbandonedEpisodeScope(seasonId, saved.episodeId);
+      return;
+    }
     unawaited(
       Future.microtask(() {
         if (!mounted) return;
         if (ref.read(activeEpisodeProvider)?.seasonId == seasonId) return;
+        // Re-checked against the LIVE scopes: the microtask may run after a
+        // block pick (issue #1046), and a replay would undo exactly that pick.
+        final liveBlock = ref.read(activeBlockProvider);
+        final livePersistedBlock = switch (ref.read(
+          activeBlockPersistedProvider,
+        )) {
+          AsyncData(:final value) => value[seasonId],
+          _ => null,
+        };
+        if (!episodeScopeRestoreAllowed(
+          saved: saved,
+          seasonId: seasonId,
+          block: liveBlock,
+          persistedBlock: livePersistedBlock,
+        )) {
+          return;
+        }
         ref
             .read(activeEpisodeProvider.notifier)
             .set(
@@ -497,6 +554,35 @@ class AppShellState extends ConsumerState<AppShell> {
               isRestore: true,
             );
       }),
+    );
+  }
+
+  /// Evicts a persisted episode document the block scope has abandoned
+  /// (issue #1046): memory and the per-season document already went through
+  /// `ActiveBlock.set` → `ActiveEpisode.clearForForeignBlock`, so this is the
+  /// CONVERGENCE half for the window in which that asynchronous write had not
+  /// settled (or failed outright).
+  ///
+  /// Once per (season, episode) pair per shell lifetime: the removal is a
+  /// compare-and-remove whose result cannot distinguish "evicted" from
+  /// "already gone", so an unconditional `invalidate` after it would rebuild
+  /// this shell into the same refusal forever. The pair stays in
+  /// [_abandonedEpisodeScopes] for the session; a failed write costs that one
+  /// attempt only, and the in-memory guard keeps the refusal correct.
+  ///
+  /// The removal is the [#879]-style compare-and-remove on the EPISODE id, so a
+  /// fresh pick that landed after the read is never deleted.
+  void _evictAbandonedEpisodeScope(String seasonId, String episodeId) {
+    if (!_abandonedEpisodeScopes.add('$seasonId/$episodeId')) return;
+    unawaited(
+      ref
+          .read(activeEpisodeStoreProvider)
+          .removeScopeIfMatch(seasonId: seasonId, episodeId: episodeId)
+          .then((r) {
+            r.fold((_) {}, (_) {});
+            if (!mounted) return;
+            ref.invalidate(activeEpisodePersistedProvider);
+          }),
     );
   }
 }

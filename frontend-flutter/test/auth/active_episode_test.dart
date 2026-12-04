@@ -8,6 +8,7 @@ import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:frontend_flutter/auth/active_block.dart';
+import 'package:frontend_flutter/auth/active_block_store.dart';
 import 'package:frontend_flutter/auth/active_episode.dart';
 import 'package:frontend_flutter/auth/active_episode_store.dart';
 
@@ -302,5 +303,88 @@ void main() {
         expect(persisted.containsKey('s-2'), isFalse);
       },
     );
+  });
+
+  // Issue #1046: a persisted episode document is replayed only when it agrees
+  // with the block scope. The guard is pure, so both sources are asserted
+  // directly instead of through a widget tree.
+  group('episodeScopeRestoreAllowed (issue #1046)', () {
+    const saved = PersistedEpisodeScope(
+      blockId: 'b-98',
+      episodeId: 'e-292',
+      episodeNumber: 292,
+    );
+
+    test('a live same-season block scope decides', () {
+      // The eviction-window case: the live scope already moved to another
+      // block, so the stale document must not come back.
+      expect(
+        episodeScopeRestoreAllowed(
+          saved: saved,
+          seasonId: 's-1',
+          block: const ActiveScope(seasonId: 's-1', blockId: 'b-100'),
+          persistedBlock: null,
+        ),
+        isFalse,
+      );
+      // Agreement replays (the ordinary cold-start case).
+      expect(
+        episodeScopeRestoreAllowed(
+          saved: saved,
+          seasonId: 's-1',
+          block: const ActiveScope(seasonId: 's-1', blockId: 'b-98'),
+          persistedBlock: const PersistedBlockScope(blockId: 'b-100'),
+        ),
+        isTrue,
+        reason: 'the LIVE scope outranks the persisted one',
+      );
+    });
+
+    test('without a live scope the persisted block document decides', () {
+      expect(
+        episodeScopeRestoreAllowed(
+          saved: saved,
+          seasonId: 's-1',
+          block: null,
+          persistedBlock: const PersistedBlockScope(blockId: 'b-100'),
+        ),
+        isFalse,
+      );
+      expect(
+        episodeScopeRestoreAllowed(
+          saved: saved,
+          seasonId: 's-1',
+          block: null,
+          persistedBlock: const PersistedBlockScope(blockId: 'b-98'),
+        ),
+        isTrue,
+      );
+    });
+
+    test('a live scope of ANOTHER season is not the authority', () {
+      // Season B's block says nothing about season A's remembered episode.
+      expect(
+        episodeScopeRestoreAllowed(
+          saved: saved,
+          seasonId: 's-1',
+          block: const ActiveScope(seasonId: 's-2', blockId: 'b-9'),
+          persistedBlock: null,
+        ),
+        isTrue,
+      );
+    });
+
+    test('with no block scope at all the replay stands', () {
+      // Nothing to disagree with: the episode still implies its block (#765).
+      expect(
+        episodeScopeRestoreAllowed(
+          saved: saved,
+          seasonId: 's-1',
+          block: null,
+          persistedBlock: null,
+        ),
+        isTrue,
+      );
+    });
   });
 }
