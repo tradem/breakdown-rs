@@ -10,9 +10,43 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../data/cache/clock.dart';
 import '../data/cache/seasons_cache_providers.dart' show clockProvider;
 import 'active_block.dart';
+import 'active_block_store.dart';
 import 'active_episode_store.dart';
 
 part 'active_episode.g.dart';
+
+/// Whether a PERSISTED episode document may be replayed into the in-memory
+/// scope (issue #1046).
+///
+/// A block switch is an explicit scope change, and the block scope is the
+/// authority for it: `ActiveBlock.set` already drops a foreign episode scope
+/// in memory AND from the per-season document, but that eviction is an
+/// asynchronous secure-storage write. Until it settles, the persisted map
+/// still serves the abandoned document, and any shell rebuild in that window
+/// would replay it — re-cascading the block the user just left. The same
+/// mismatch survives a cold start whenever the two documents disagree (a
+/// failed eviction, a data reset, or a restored pre-#765 document shape).
+///
+/// So a document may be replayed only when it agrees with the block scope:
+/// the LIVE scope when it belongs to [seasonId] (that is the case the
+/// eviction window leaves behind), otherwise the PERSISTED per-season block
+/// document (the cold-start case, where the live scope is still unset — the
+/// block resolution provider restores it from exactly that document). With
+/// neither source present there is nothing to disagree with, and the replay
+/// stands: a cold start that remembers only an episode still cascades its
+/// block (issue #765).
+bool episodeScopeRestoreAllowed({
+  required PersistedEpisodeScope saved,
+  required String seasonId,
+  required ActiveScope? block,
+  required PersistedBlockScope? persistedBlock,
+}) {
+  if (block != null && block.seasonId == seasonId) {
+    return block.blockId == saved.blockId;
+  }
+  if (persistedBlock != null) return persistedBlock.blockId == saved.blockId;
+  return true;
+}
 
 /// The client-side active-episode scope (issue #624).
 ///

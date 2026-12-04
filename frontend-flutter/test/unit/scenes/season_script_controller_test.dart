@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 // Co-authored-by: space-bunny (opencode-go)
 // Co-authored-by: glm-5.3-flash-flex (neuralwatt)
 
@@ -11,9 +12,11 @@
 
 import 'package:breakdown_api/breakdown_api.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fpdart/fpdart.dart';
 
+import 'package:frontend_flutter/auth/active_block.dart';
 import 'package:frontend_flutter/auth/active_episode.dart';
 import 'package:frontend_flutter/core/problem_error.dart';
 import 'package:frontend_flutter/core/result.dart';
@@ -21,6 +24,8 @@ import 'package:frontend_flutter/features/blocks/blocks_controller.dart';
 import 'package:frontend_flutter/features/episodes/episodes_controller.dart';
 import 'package:frontend_flutter/features/scenes/scenes_controller.dart';
 import 'package:frontend_flutter/features/scenes/season_script_controller.dart';
+
+import '../../support/fake_secure_storage.dart';
 
 BlockView _block(String id, int number) => BlockView(
   (b) => b
@@ -370,5 +375,143 @@ void main() {
         expect(script.rows, isEmpty);
       },
     );
+  });
+
+  // Issue #1046: a block switch is an explicit scope change. The episode scope
+  // and the composition inputs must move with it — in BOTH directions, and the
+  // evidence is the effective composition (which blocks/episodes are read and
+  // which rows are rendered), never the pill label alone.
+  group('block switch retargets the composition (issue #1046)', () {
+    late ProviderContainer container;
+    final episodeFetches = <String>[];
+
+    final episodesByBlock = <String, List<EpisodeView>>{
+      'b-98': [_episode('e-292', 292, 'b-98')],
+      'b-100': [
+        _episode('e-299', 299, 'b-100'),
+        _episode('e-300', 300, 'b-100'),
+      ],
+    };
+    final scenesByEpisode = <String, List<SceneView>>{
+      'e-292': [_scene('s-292', 'e-292', number: 1)],
+      'e-299': [_scene('s-299', 'e-299', number: 1)],
+      'e-300': [_scene('s-300', 'e-300', number: 2)],
+    };
+
+    setUp(() {
+      FlutterSecureStoragePlatform.instance = FakeSecureStoragePlatform();
+      episodeFetches.clear();
+      container = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [
+          blocksListFetchProvider('season-1').overrideWith(
+            (ref) async => Right([_block('b-98', 98), _block('b-100', 100)]),
+          ),
+          for (final entry in episodesByBlock.entries)
+            episodesListFetchProvider(entry.key, 'season-1').overrideWith((
+              ref,
+            ) async {
+              episodeFetches.add(entry.key);
+              return Right(entry.value);
+            }),
+          for (final entry in scenesByEpisode.entries)
+            scenesListFetchProvider(entry.key)
+                .overrideWith((ref) async => Right(entry.value)),
+        ],
+      );
+      addTearDown(container.dispose);
+    });
+
+    Future<Set<String>> composedSceneIds() async {
+      final result = await container.read(
+        seasonScriptFetchProvider(_season()).future,
+      );
+      return result
+          .getRight()
+          .toNullable()!
+          .rows
+          .map((row) => row.scene.id)
+          .toSet();
+    }
+
+    test('episode A in block A → block B → episode B → block A', () async {
+      container
+          .read(activeEpisodeProvider.notifier)
+          .set(
+            seasonId: 'season-1',
+            blockId: 'b-98',
+            episodeId: 'e-292',
+            episodeNumber: 292,
+          );
+      expect(await composedSceneIds(), {'s-292'});
+
+      // The pill pick: the block scope moves, the episode scope goes with it.
+      container
+          .read(activeBlockProvider.notifier)
+          .set(seasonId: 'season-1', blockId: 'b-100', blockNumber: 100);
+      expect(container.read(activeEpisodeProvider), isNull);
+      expect(await composedSceneIds(), {'s-299', 's-300'});
+      expect(episodeFetches, contains('b-100'));
+
+      // An explicit pick in the NEW block narrows the composition again.
+      container
+          .read(activeEpisodeProvider.notifier)
+          .set(
+            seasonId: 'season-1',
+            blockId: 'b-100',
+            episodeId: 'e-299',
+            episodeNumber: 299,
+          );
+      expect(await composedSceneIds(), {'s-299'});
+
+      // Back to block A: the episode filter is removed, its own rows compose.
+      container
+          .read(activeBlockProvider.notifier)
+          .set(seasonId: 'season-1', blockId: 'b-98', blockNumber: 98);
+      expect(container.read(activeEpisodeProvider), isNull);
+      expect(await composedSceneIds(), {'s-292'});
+    });
+
+    test('a retained episode scope would keep the composition filtered — the '
+        'regression this test exists for', () async {
+      // Guard against a green test that proves nothing: with the episode scope
+      // deliberately re-set after the block switch (the defect the issue
+      // reports), the composition DOES keep the old episode, so the assertions
+      // above are load-bearing.
+      container
+          .read(activeEpisodeProvider.notifier)
+          .set(
+            seasonId: 'season-1',
+            blockId: 'b-98',
+            episodeId: 'e-292',
+            episodeNumber: 292,
+          );
+      container
+          .read(activeEpisodeProvider.notifier)
+          .state = const ActiveEpisodeScope(
+        seasonId: 'season-1',
+        blockId: 'b-98',
+        episodeId: 'e-292',
+        episodeNumber: 292,
+      );
+      container
+          .read(activeBlockProvider.notifier)
+          .set(seasonId: 'season-1', blockId: 'b-100', blockNumber: 100);
+      // Retained by hand (bypassing the seam, as a stale replay would).
+      container
+          .read(activeEpisodeProvider.notifier)
+          .state = const ActiveEpisodeScope(
+        seasonId: 'season-1',
+        blockId: 'b-98',
+        episodeId: 'e-292',
+        episodeNumber: 292,
+      );
+
+      // The stale scope wins over the block scope: the OLD episode's scenes
+      // keep rendering and block 100's episodes are never even read — the
+      // exact symptom issue #1046 reports.
+      expect(await composedSceneIds(), {'s-292'});
+      expect(episodeFetches, isNot(contains('b-100')));
+    });
   });
 }
