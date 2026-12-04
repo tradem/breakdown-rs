@@ -65,10 +65,11 @@ root that also owns `.github/instructions/` (pi-rules resolves it per read file)
 3. **Never query a read-model projection from write-side code** (CQRS boundary):
    command adapters, sagas and aggregates must not call
    `*Repository::find_by_id` to resolve audit/derived context. The one permitted
-   shape is a *non-audit* lookup with an explicit
-   `// ast-grep-ignore: cqrs-boundary` suppression **plus** a justification
-   comment on the call line (precedent: the `ExpectedVersion` concurrency guard
-   in the photo deletion sagas). Never add such a read without both.
+   shape is a *non-audit* lookup carrying `// ast-grep-ignore: cqrs-boundary` on
+   the call line with a justification comment directly **above** it (precedent:
+   the `ExpectedVersion` concurrency guard in the photo deletion sagas). Never
+   add such a read without both — the suppression sits on the line, the reason
+   sits above it.
 4. **Never rename persisted event serde keys or change `jiff` timestamp
    serialization** (ADR-040; regression gate:
    `pre_migration_timestamps_round_trip_byte_identically`).
