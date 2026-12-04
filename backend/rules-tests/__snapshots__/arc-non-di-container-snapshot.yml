@@ -14,6 +14,20 @@ snapshots:
       style: secondary
       start: 53
       end: 62
+  "// A feature *name* containing \"test\" is not a `test` predicate.\n#[cfg(all(feature = \"test-support\"))]\nstruct FeatureNamedTest {\n    bytes: Arc<Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<Vec<u8>>
+      style: primary
+      start: 140
+      end: 152
+    - source: Arc
+      style: secondary
+      start: 140
+      end: 143
+    - source: <Vec<u8>>
+      style: secondary
+      start: 143
+      end: 152
   "// A plain string.\npub struct Header {\n    user_agent: Arc<String>,\n}\n":
     labels:
     - source: Arc<String>
@@ -296,3 +310,31 @@ snapshots:
       style: secondary
       start: 150
       end: 159
+  "// `not(any(test, …))` does not *require* test — it requires its absence.\n#[cfg(not(any(test, feature = \"x\")))]\nstruct NotAnyTest {\n    bytes: Arc<Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<Vec<u8>>
+      style: primary
+      start: 147
+      end: 159
+    - source: Arc
+      style: secondary
+      start: 147
+      end: 150
+    - source: <Vec<u8>>
+      style: secondary
+      start: 150
+      end: 159
+  "// … and neither is an identifier that merely starts with `test`.\n#[cfg(all(feature = \"x\", test_support))]\nstruct TestPrefixIdentifier {\n    bytes: Arc<Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<Vec<u8>>
+      style: primary
+      start: 150
+      end: 162
+    - source: Arc
+      style: secondary
+      start: 150
+      end: 153
+    - source: <Vec<u8>>
+      style: secondary
+      start: 153
+      end: 162

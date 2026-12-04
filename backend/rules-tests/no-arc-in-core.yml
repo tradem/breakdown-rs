@@ -71,6 +71,14 @@ valid:
     }
 
     #[cfg(test)]
+    #[derive(Clone)]
+    #[allow(dead_code)]
+    #[allow(unused)]
+    struct ThreeAttributesBetween {
+        parent: Arc<Node>,
+    }
+
+    #[cfg(test)]
     fn gated_helper() -> Rc<Cell> {
         Rc::new(make_cell())
     }
@@ -91,6 +99,12 @@ valid:
 
     #[cfg(all(feature = "x", test, any(a, b)))]
     struct NestedAfterTest {
+        parent: Arc<Node>,
+    }
+
+    // A nested group *before* the `test` predicate does not stop the match.
+    #[cfg(all(any(feature = "x", feature = "y"), test))]
+    struct NestedBeforeTest {
         parent: Arc<Node>,
     }
 invalid:
@@ -145,6 +159,24 @@ invalid:
     // `all(any(test, …))` is the same gate as `any(test, …)`.
     #[cfg(all(any(test, feature = "test-support")))]
     struct OnlyAnyInside {
+        parent: Arc<Node>,
+    }
+  - |
+    // A feature *name* containing "test" is not a `test` predicate.
+    #[cfg(all(feature = "test-support"))]
+    struct FeatureNamedTest {
+        parent: Arc<Node>,
+    }
+  - |
+    // … and neither is an identifier that merely starts with `test`.
+    #[cfg(all(feature = "x", test_support))]
+    struct TestPrefixIdentifier {
+        parent: Arc<Node>,
+    }
+  - |
+    // `not(any(test, …))` does not *require* test — it requires its absence.
+    #[cfg(not(any(test, feature = "x")))]
+    struct NotAnyTest {
         parent: Arc<Node>,
     }
   - |

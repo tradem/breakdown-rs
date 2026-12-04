@@ -10,6 +10,16 @@ snapshots:
       style: secondary
       start: 139
       end: 142
+  "// A feature *name* containing \"test\" is not a `test` predicate.\n#[cfg(all(feature = \"test-support\"))]\nstruct FeatureNamedTest {\n    parent: Arc<Node>,\n}\n":
+    labels:
+    - source: Arc<Node>
+      style: primary
+      start: 141
+      end: 150
+    - source: Arc
+      style: secondary
+      start: 141
+      end: 144
   "// A plain type position in the domain core.\npub struct Ledger {\n    usage: Arc<Vec<BilledUsage>>,\n}\n":
     labels:
     - source: Arc<Vec<BilledUsage>>
@@ -120,3 +130,23 @@ snapshots:
       style: secondary
       start: 157
       end: 160
+  "// `not(any(test, …))` does not *require* test — it requires its absence.\n#[cfg(not(any(test, feature = \"x\")))]\nstruct NotAnyTest {\n    parent: Arc<Node>,\n}\n":
+    labels:
+    - source: Arc<Node>
+      style: primary
+      start: 148
+      end: 157
+    - source: Arc
+      style: secondary
+      start: 148
+      end: 151
+  "// … and neither is an identifier that merely starts with `test`.\n#[cfg(all(feature = \"x\", test_support))]\nstruct TestPrefixIdentifier {\n    parent: Arc<Node>,\n}\n":
+    labels:
+    - source: Arc<Node>
+      style: primary
+      start: 151
+      end: 160
+    - source: Arc
+      style: secondary
+      start: 151
+      end: 154

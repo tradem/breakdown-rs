@@ -102,6 +102,20 @@ valid:
     struct TwoAttributesBetween {
         bytes: Arc<Vec<u8>>,
     }
+
+    #[cfg(test)]
+    #[derive(Clone)]
+    #[allow(dead_code)]
+    #[allow(unused)]
+    struct ThreeAttributesBetween {
+        bytes: Arc<Vec<u8>>,
+    }
+
+    // A nested group *before* the `test` predicate does not stop the match.
+    #[cfg(all(any(feature = "x", feature = "y"), test))]
+    struct NestedBeforeTest {
+        bytes: Arc<Vec<u8>>,
+    }
 invalid:
   - |
     // A byte buffer.
@@ -192,6 +206,24 @@ invalid:
     // `all(any(test, …))` is the same gate as `any(test, …)`.
     #[cfg(all(any(test, feature = "test-support")))]
     struct OnlyAnyInside {
+        bytes: Arc<Vec<u8>>,
+    }
+  - |
+    // A feature *name* containing "test" is not a `test` predicate.
+    #[cfg(all(feature = "test-support"))]
+    struct FeatureNamedTest {
+        bytes: Arc<Vec<u8>>,
+    }
+  - |
+    // … and neither is an identifier that merely starts with `test`.
+    #[cfg(all(feature = "x", test_support))]
+    struct TestPrefixIdentifier {
+        bytes: Arc<Vec<u8>>,
+    }
+  - |
+    // `not(any(test, …))` does not *require* test — it requires its absence.
+    #[cfg(not(any(test, feature = "x")))]
+    struct NotAnyTest {
         bytes: Arc<Vec<u8>>,
     }
   - |
