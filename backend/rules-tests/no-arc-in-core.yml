@@ -7,10 +7,12 @@
 #
 # `valid` cases must NOT match (unique ownership, borrowing, `Box<[T]>`, a doc
 # comment that merely mentions `Arc`, and test code whose `cfg` gate *requires*
-# `test` — `cfg(test)` behind a `mod`, `fn`, `impl` or a directly gated item);
+# `test` — `cfg(test)` behind a `mod`, `fn`, `impl` or a directly gated item, and
+# anywhere in a run of consecutive attributes);
 # `invalid` cases MUST match (every accepted spelling of `Arc`/`Rc`, both as a
-# type and as a constructor expression, plus a `cfg` gate that only *may* enable
-# test `cfg(any(test, …))`), so the scan stays honest.
+# type and as a constructor expression, plus every gate that does *not* require
+# `test` — `cfg(any(test, …))`, `cfg(feature = "test-support")`, `cfg_attr(…)`,
+# and an ungated declaration that follows a gated one).
 id: no-arc-in-core
 language: Rust
 valid:
@@ -47,8 +49,34 @@ valid:
         }
     }
   - |
-    // A gate that *requires* `test` is test code, whether it sits on a module
-    // or directly on the declaration itself.
+    // The gate is recognized anywhere in a run of consecutive attributes, in
+    // either order, and regardless of how many attributes follow it.
+    #[cfg(test)]
+    #[derive(Clone)]
+    struct GateFirst {
+        parent: Arc<Node>,
+    }
+
+    #[derive(Clone)]
+    #[cfg(test)]
+    struct GateLast {
+        parent: Arc<Node>,
+    }
+
+    #[cfg(test)]
+    #[derive(Clone)]
+    #[allow(dead_code)]
+    struct TwoAttributesBetween {
+        parent: Arc<Node>,
+    }
+
+    #[cfg(test)]
+    fn gated_helper() -> Rc<Cell> {
+        Rc::new(make_cell())
+    }
+  - |
+    // A gate that *requires* `test` — even with `test` not as the first
+    // conjunct, and even with a nested group after it.
     #[cfg(all(test, feature = "test-support"))]
     mod shared_tests {
         struct Fixture {
@@ -56,14 +84,14 @@ valid:
         }
     }
 
-    #[cfg(test)]
-    struct DirectlyGated {
+    #[cfg(all(feature = "test-support", test))]
+    struct TestNotFirst {
         parent: Arc<Node>,
     }
 
-    #[cfg(test)]
-    fn gated_helper() -> Rc<Cell> {
-        Rc::new(make_cell())
+    #[cfg(all(feature = "x", test, any(a, b)))]
+    struct NestedAfterTest {
+        parent: Arc<Node>,
     }
 invalid:
   - |
@@ -108,13 +136,30 @@ invalid:
         }
     }
   - |
+    // `cfg_attr` may expand to nothing, so it does not gate anything reliably.
+    #[cfg_attr(feature = "test-support", cfg(test))]
+    struct ViaCfgAttr {
+        parent: Arc<Node>,
+    }
+  - |
+    // `all(any(test, …))` is the same gate as `any(test, …)`.
+    #[cfg(all(any(test, feature = "test-support")))]
+    struct OnlyAnyInside {
+        parent: Arc<Node>,
+    }
+  - |
     // A `test-support` build is production code with a test profile.
     #[cfg(feature = "test-support")]
     pub struct SupportFixture {
         events: Arc<Vec<DomainEvent>>,
     }
   - |
-    // An ungated declaration is production code, gated sibling or not.
+    // An ungated declaration stays in scope even when it follows a gated one.
+    #[cfg(test)]
+    struct Gated {
+        parent: Arc<Node>,
+    }
+
     pub struct Ungated {
         parent: Arc<Node>,
     }

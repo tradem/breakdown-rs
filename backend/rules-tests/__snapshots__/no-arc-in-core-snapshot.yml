@@ -30,6 +30,16 @@ snapshots:
       style: secondary
       start: 101
       end: 104
+  "// An ungated declaration stays in scope even when it follows a gated one.\n#[cfg(test)]\nstruct Gated {\n    parent: Arc<Node>,\n}\n\npub struct Ungated {\n    parent: Arc<Node>,\n}\n":
+    labels:
+    - source: Arc<Node>
+      style: primary
+      start: 162
+      end: 171
+    - source: Arc
+      style: secondary
+      start: 162
+      end: 165
   "// Constructor expression with inferred type.\npub fn wrap(state: State) -> u8 {\n    let shared = Arc::new(state);\n    0\n}\n":
     labels:
     - source: Arc::new(state)
@@ -80,6 +90,16 @@ snapshots:
       style: secondary
       start: 78
       end: 80
+  "// `all(any(test, …))` is the same gate as `any(test, …)`.\n#[cfg(all(any(test, feature = \"test-support\")))]\nstruct OnlyAnyInside {\n    parent: Arc<Node>,\n}\n":
+    labels:
+    - source: Arc<Node>
+      style: primary
+      start: 147
+      end: 156
+    - source: Arc
+      style: secondary
+      start: 147
+      end: 150
   "// `cfg(any(test, …))` does not *require* test: the module also compiles\n// when only the feature is enabled, so this is production code.\n#[cfg(any(test, feature = \"test-support\"))]\nmod shared_tests {\n    struct Fixture {\n        seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,\n    }\n}\n":
     labels:
     - source: std::sync::Arc<std::sync::Mutex<Vec<String>>>
@@ -90,3 +110,13 @@ snapshots:
       style: secondary
       start: 238
       end: 252
+  "// `cfg_attr` may expand to nothing, so it does not gate anything reliably.\n#[cfg_attr(feature = \"test-support\", cfg(test))]\nstruct ViaCfgAttr {\n    parent: Arc<Node>,\n}\n":
+    labels:
+    - source: Arc<Node>
+      style: primary
+      start: 157
+      end: 166
+    - source: Arc
+      style: secondary
+      start: 157
+      end: 160

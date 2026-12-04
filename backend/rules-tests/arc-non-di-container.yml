@@ -8,10 +8,12 @@
 # `valid` cases must NOT match (Poor Man's DI trait objects, composition-root
 # service handles, generic port bounds, immutable asset handles, `Box<[T]>`,
 # service construction behind type inference, and test code whose `cfg` gate
-# *requires* `test`); `invalid` cases MUST match (an `Arc` around a plain
-# container, in every spelling the rule accepts — a qualified container path, the
-# full atomic set, a nested container, an inferred construction, and a `cfg` gate
-# that only *may* enable test).
+# *requires* `test`, in any attribute position);
+# `invalid` cases MUST match — one fixture per spelling, because an invalid case
+# passes as soon as *one* match is found: an `Arc` around a plain container
+# (unqualified, fully qualified, `std::vec::`/`std::string::` paths, the atomics
+# `AtomicU8`/`AtomicPtr`), a nested container, an inferred construction, and
+# every gate that does *not* require `test`.
 id: arc-non-di-container
 language: Rust
 valid:
@@ -73,7 +75,8 @@ valid:
         }
     }
   - |
-    // A gate that requires `test` — on a module or directly on the item.
+    // A gate that requires `test` — on a module or directly on the item, in any
+    // position within a run of consecutive attributes.
     #[cfg(all(test, feature = "test-support"))]
     mod shared_tests {
         struct Fixture {
@@ -82,7 +85,21 @@ valid:
     }
 
     #[cfg(test)]
-    struct DirectlyGated {
+    #[derive(Clone)]
+    struct GateFirst {
+        bytes: Arc<Vec<u8>>,
+    }
+
+    #[derive(Clone)]
+    #[cfg(all(feature = "test-support", test))]
+    struct GateLast {
+        bytes: Arc<Vec<u8>>,
+    }
+
+    #[cfg(test)]
+    #[derive(Clone)]
+    #[allow(dead_code)]
+    struct TwoAttributesBetween {
         bytes: Arc<Vec<u8>>,
     }
 invalid:
@@ -127,12 +144,23 @@ invalid:
         entries: std::sync::Arc<std::sync::Mutex<HashMap<String, u8>>>,
     }
   - |
-    // The standard-library paths of the same containers, and the atomics that
-    // the shorter list would have missed.
-    pub struct Qualified {
+    // The `std::vec::` spelling of `Vec`.
+    pub struct QualifiedVec {
         bytes: Arc<std::vec::Vec<u8>>,
+    }
+  - |
+    // The `std::string::` spelling of `String`.
+    pub struct QualifiedString {
         label: std::sync::Arc<std::string::String>,
+    }
+  - |
+    // Atomic types the shorter list used to miss.
+    pub struct QualifiedAtomic {
         counter: Arc<core::sync::atomic::AtomicU8>,
+    }
+  - |
+    // `AtomicPtr` is an `Atomic*` too.
+    pub struct AtomicPointer {
         slot: Arc<AtomicPtr<Item>>,
     }
   - |
@@ -142,7 +170,8 @@ invalid:
         let entries = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
         let buffer = Arc::new(vec![1u8, 2, 3]);
         let label = Arc::new(String::from("x"));
-        std::mem::drop((state, entries, buffer, label));
+        let reserved = Arc::new(Vec::<u8>::with_capacity(4));
+        std::mem::drop((state, entries, buffer, label, reserved));
         0
     }
   - |
@@ -154,7 +183,24 @@ invalid:
         }
     }
   - |
-    // An ungated declaration is production code, gated sibling or not.
+    // `cfg_attr` may expand to nothing, so it gates nothing reliably.
+    #[cfg_attr(feature = "test-support", cfg(test))]
+    struct ViaCfgAttr {
+        bytes: Arc<Vec<u8>>,
+    }
+  - |
+    // `all(any(test, …))` is the same gate as `any(test, …)`.
+    #[cfg(all(any(test, feature = "test-support")))]
+    struct OnlyAnyInside {
+        bytes: Arc<Vec<u8>>,
+    }
+  - |
+    // An ungated declaration stays in scope even when it follows a gated one.
+    #[cfg(test)]
+    struct Gated {
+        bytes: Arc<Vec<u8>>,
+    }
+
     pub struct Ungated {
         bytes: Arc<Vec<u8>>,
     }

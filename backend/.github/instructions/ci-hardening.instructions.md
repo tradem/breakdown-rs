@@ -56,8 +56,10 @@ applyTo:
   the same `Arc<container>` with nothing annotated, while service construction stays
   accepted (`Arc::new(Service::new())`, `Arc::new(Semaphore::new(4))`). Not modelled by
   design: a container reached by a method call other than `new`/`from`/`with_capacity`
-  (`Arc::new(x.to_string())`) or through a type alias — that needs type information, which
-  Clippy's `rc_buffer` covers. Genuine shared mutable state or a cached immutable map is
+  (`Arc::new(x.to_string())`) or through a type alias — that needs type information.
+  `rc_buffer` sees only the `Arc<Vec<_>>`/`Arc<String>` shapes, so an aliased
+  `Mutex`/`RwLock`/atomic stays outside *both* gates and is a review item (CodeRabbit
+  review, PR #1053). Genuine shared mutable state or a cached immutable map is
   permitted only with a justification comment immediately above plus
   `// ast-grep-ignore: arc-non-di-container` on the declaration line — the same escape-hatch
   convention as `cqrs-boundary`. Both rules are syntax-level (they catch the container
@@ -66,10 +68,13 @@ applyTo:
   `tests`/`test_helpers` directories, while inline test code is excluded structurally inside
   the rules — any item kind a `cfg` attribute can gate (`mod`, `fn`, `impl`, and a directly
   gated `struct`/`enum`/`static`/`const`/`use`/`type`), and only where the gate *requires*
-  `test`: `cfg(test)` and `cfg(all(test, …))` exclude the item, while
-  `cfg(any(test, feature = "x"))` and `cfg(feature = "test-support")` stay in scope because
-  they also compile in a non-test build (a `#[cfg(test)] mod tests;` gate lives in the
-  parent file, which is why the bare `tests.rs` needs the path exclusion). A final
+  `test`: `cfg(test)` and `all(…)` with `test` as a top-level conjunct (in any position)
+  exclude the item, while `cfg(any(test, …))`, `cfg(all(any(test, …)))` and
+  `cfg(feature = "test-support")` stay in scope because they also compile in a non-test
+  build, and `cfg_attr(…)` never counts because it may expand to nothing. The gate is found
+  anywhere in a run of up to four consecutive attributes on the item (a `#[cfg(test)] mod
+  tests;` gate lives in the parent file, which is why the bare `tests.rs` needs the path
+  exclusion). A final
   `error-hygiene` step runs the whole `ast-grep test -c sgconfig.yml -t rules-tests` suite
   (each rule's `valid` /
   `invalid` cases plus the checked-in snapshot baselines in
