@@ -68,14 +68,18 @@ applyTo:
   `tests`/`test_helpers` directories, while inline test code is excluded structurally inside
   the rules — any item kind a `cfg` attribute can gate (`mod`, `fn`, `impl`, and a directly
   gated `struct`/`enum`/`static`/`const`/`use`/`type`), and only where the gate *requires*
-  `test`: `cfg(test)` and `all(…)` containing a real `test` predicate (any position, nested
-  groups allowed before it) exclude the item, while `cfg(any(test, …))`,
-  `cfg(all(any(test, …)))` and `cfg(feature = "test-support")` stay in scope because they
-  also compile in a non-test build, a feature *name* containing "test" is not a predicate,
-  and `cfg_attr(…)` never counts because it may expand to nothing. The gate is found in a
-  run of up to four consecutive attributes on the item — a longer run fails closed and is
-  reported (a `#[cfg(test)] mod tests;` gate lives in the parent file, which is why the bare
-  `tests.rs` needs the path exclusion). A final
+  `test`: `cfg(test)` and `all(…)` with `test` as one of its own elements — after zero or
+  more whole elements, each either a group (`any(…)`, `not(…)`) or a plain
+  `key = "value"` — exclude the item, while `cfg(any(test, …))`, `cfg(all(any(test, …)))`,
+  `cfg(all(any(feature = "x", test)))` and `cfg(feature = "test-support")` stay in scope
+  because they also compile in a non-test build. Two look-alikes never count: a feature
+  *name* containing "test" (`feature = "test-support"`) and a `test` inside a nested group
+  — neither is a predicate of the list. `cfg_attr(…)` never counts either, because it may
+  expand to nothing. The gate is recognised up to three attributes above the item (so a run
+  of four), and every skipped sibling must itself be an attribute, so the look-back can
+  never cross into a preceding declaration; a gate further above is not seen and the item
+  is reported (a `#[cfg(test)] mod tests;` gate lives in the parent file, which is why the
+  bare `tests.rs` needs the path exclusion). A final
   `error-hygiene` step runs the whole `ast-grep test -c sgconfig.yml -t rules-tests` suite
   (each rule's `valid` /
   `invalid` cases plus the checked-in snapshot baselines in

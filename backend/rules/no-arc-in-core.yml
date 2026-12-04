@@ -22,8 +22,10 @@
 # and inline test code excluded structurally here. The structural exclusion
 # covers *any* item a `cfg` attribute can annotate (`mod`, `fn`, `impl`, and a
 # directly gated `struct`/`enum`/`static`/`const`/`use`/`type`), and only a gate
-# that *requires* `test`: `cfg(test)` and `all(…)` containing a real `test`
-# predicate (any position, nested groups allowed before it) are excluded, while
+# that *requires* `test`: `cfg(test)` and `all(…)` with `test` as one of its own
+# elements — after zero or more whole elements, each either a group
+# (`any(…)`/`not(…)`) or a plain `key = "value"` — are excluded, while a `test`
+# *inside* a nested group (`all(any(feature = "x", test))`) is not a predicate,
 # `any(test, …)`, `cfg(feature = "test-support")` and `cfg_attr(…)` (which may
 # expand to nothing) stay in scope, and a feature *name* that merely contains
 # "test" (`feature = "test-support"`) is not a predicate — CodeRabbit review,
@@ -68,9 +70,12 @@ rule:
     # after a gated one is still reported. Runs of up to four attributes (the
     # gate plus three) are recognised; a longer run fails closed and is reported.
     # The gate regex anchors at `#[cfg(` (so `cfg_attr(…, cfg(test))` never
-    # exempts) and demands a real `test` token — a parenthesised group before it
-    # is allowed, a feature *name* containing "test" (`feature = "test-support"`)
-    # is not a predicate.
+    # exempts) and demands `test` as an element of the `all(…)` list itself: whole
+    # groups may precede it (`any(…)`, `not(…)`), but a `test` inside such a group
+    # is not a predicate, and a feature *name* containing "test"
+    # (`feature = "test-support"`) is not one either. The look-back bound is
+    # three attributes *between* the gate and the item (so up to four attributes
+    # in the run); a gate further above is not seen, and the item is reported.
     - not:
         inside:
           stopBy: end
@@ -78,7 +83,7 @@ rule:
             # The gate sits directly above the item.
             - follows: &cfg_test
                 kind: attribute_item
-                regex: '^#\s*\[\s*cfg\s*\(\s*(?:test\s*\)|all\s*\(\s*(?:[^;]*?,\s*)?test\s*[,)])'
+                regex: '^#\s*\[\s*cfg\s*\(\s*(?:test\s*\)|all\s*\(\s*(?:(?:[^(),]*\([^()]*\)[^(),]*|[^(),]+)\s*,\s*)*test\s*[,)])'
             # … or one further attribute sits in between.
             - follows:
                 kind: attribute_item

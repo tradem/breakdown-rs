@@ -10,6 +10,16 @@ snapshots:
       style: secondary
       start: 139
       end: 142
+  "// A `test` *inside* a nested group is not a predicate of the `all(…)` list:\n// this compiles whenever feature `x` is enabled, with or without test.\n#[cfg(all(any(feature = \"x\", test)))]\nstruct NestedTestNotTopLevel {\n    parent: Arc<Node>,\n}\n":
+    labels:
+    - source: Arc<Node>
+      style: primary
+      start: 232
+      end: 241
+    - source: Arc
+      style: secondary
+      start: 232
+      end: 235
   "// A feature *name* containing \"test\" is not a `test` predicate.\n#[cfg(all(feature = \"test-support\"))]\nstruct FeatureNamedTest {\n    parent: Arc<Node>,\n}\n":
     labels:
     - source: Arc<Node>
@@ -20,6 +30,16 @@ snapshots:
       style: secondary
       start: 141
       end: 144
+  "// A group that mentions test after the feature element is not a predicate.\n#[cfg(all(feature = \"x\", any(test, b)))]\nstruct NestedTestAfterElement {\n    parent: Arc<Node>,\n}\n":
+    labels:
+    - source: Arc<Node>
+      style: primary
+      start: 161
+      end: 170
+    - source: Arc
+      style: secondary
+      start: 161
+      end: 164
   "// A plain type position in the domain core.\npub struct Ledger {\n    usage: Arc<Vec<BilledUsage>>,\n}\n":
     labels:
     - source: Arc<Vec<BilledUsage>>
@@ -80,6 +100,16 @@ snapshots:
       style: secondary
       start: 46
       end: 60
+  "// Same shape, with the \"test\" also appearing inside the feature name.\n#[cfg(all(any(feature = \"test-support\", test)))]\nstruct NestedTestWithSupportFeature {\n    parent: Arc<Node>,\n}\n":
+    labels:
+    - source: Arc<Node>
+      style: primary
+      start: 170
+      end: 179
+    - source: Arc
+      style: secondary
+      start: 170
+      end: 173
   "// Trait-object `Arc` is DI in infra/api — forbidden in the core as well.\npub struct Service {\n    repo: Arc<dyn SceneRepository>,\n}\n":
     labels:
     - source: Arc<dyn SceneRepository>

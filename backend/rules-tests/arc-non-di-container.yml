@@ -111,9 +111,14 @@ valid:
         bytes: Arc<Vec<u8>>,
     }
 
-    // A nested group *before* the `test` predicate does not stop the match.
+    // A whole group *before* the `test` element does not stop the match.
     #[cfg(all(any(feature = "x", feature = "y"), test))]
     struct NestedBeforeTest {
+        bytes: Arc<Vec<u8>>,
+    }
+
+    #[cfg(all(not(feature = "x"), test))]
+    struct NotBeforeTest {
         bytes: Arc<Vec<u8>>,
     }
 invalid:
@@ -218,6 +223,24 @@ invalid:
     // … and neither is an identifier that merely starts with `test`.
     #[cfg(all(feature = "x", test_support))]
     struct TestPrefixIdentifier {
+        bytes: Arc<Vec<u8>>,
+    }
+  - |
+    // A `test` *inside* a nested group is not a predicate of the `all(…)` list.
+    #[cfg(all(any(feature = "x", test)))]
+    struct NestedTestNotTopLevel {
+        bytes: Arc<Vec<u8>>,
+    }
+  - |
+    // Same shape, with the "test" also appearing inside the feature name.
+    #[cfg(all(any(feature = "test-support", test)))]
+    struct NestedTestWithSupportFeature {
+        bytes: Arc<Vec<u8>>,
+    }
+  - |
+    // A group that mentions test after the feature element is not a predicate.
+    #[cfg(all(feature = "x", any(test, b)))]
+    struct NestedTestAfterElement {
         bytes: Arc<Vec<u8>>,
     }
   - |

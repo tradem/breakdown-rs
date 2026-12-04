@@ -302,9 +302,10 @@ jobs:
           # rules themselves, and only where the gate *requires* `test`: a
           # `#[cfg(test)]` or `#[cfg(all(…, test, …))]` attribute — on a `mod`,
           # `fn`, `impl` or directly on a `struct`/`enum`/`static`/`const`/`use`/
-          # `type`, anywhere in a run of up to four consecutive attributes — excludes
-          # the item, while `#[cfg(any(test, feature = "x"))]`,
-          # `#[cfg(feature = "test-support")]` and `#[cfg_attr(…)]` stay in scope
+          # `type`, up to three attributes above the item — excludes the item,
+          # while `#[cfg(any(test, feature = "x"))]`, `#[cfg(feature =
+          # "test-support")]`, a `test` nested inside a group
+          # (`all(any(feature = "x", test))`) and `#[cfg_attr(…)]` stay in scope
           # because they also compile in a non-test build (a feature *name*
           # containing "test" is not a predicate either).
           mapfile -t CORE_PROD < <(find crates/core/src -name '*.rs' \

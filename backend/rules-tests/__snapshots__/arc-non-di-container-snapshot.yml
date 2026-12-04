@@ -1,5 +1,19 @@
 id: arc-non-di-container
 snapshots:
+  "// A `test` *inside* a nested group is not a predicate of the `all(…)` list.\n#[cfg(all(any(feature = \"x\", test)))]\nstruct NestedTestNotTopLevel {\n    bytes: Arc<Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<Vec<u8>>
+      style: primary
+      start: 159
+      end: 171
+    - source: Arc
+      style: secondary
+      start: 159
+      end: 162
+    - source: <Vec<u8>>
+      style: secondary
+      start: 162
+      end: 171
   "// A byte buffer.\npub struct Payload {\n    bytes: Arc<Vec<u8>>,\n}\n":
     labels:
     - source: Arc<Vec<u8>>
@@ -28,6 +42,20 @@ snapshots:
       style: secondary
       start: 143
       end: 152
+  "// A group that mentions test after the feature element is not a predicate.\n#[cfg(all(feature = \"x\", any(test, b)))]\nstruct NestedTestAfterElement {\n    bytes: Arc<Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<Vec<u8>>
+      style: primary
+      start: 160
+      end: 172
+    - source: Arc
+      style: secondary
+      start: 160
+      end: 163
+    - source: <Vec<u8>>
+      style: secondary
+      start: 163
+      end: 172
   "// A plain string.\npub struct Header {\n    user_agent: Arc<String>,\n}\n":
     labels:
     - source: Arc<String>
@@ -198,6 +226,20 @@ snapshots:
       style: secondary
       start: 101
       end: 134
+  "// Same shape, with the \"test\" also appearing inside the feature name.\n#[cfg(all(any(feature = \"test-support\", test)))]\nstruct NestedTestWithSupportFeature {\n    bytes: Arc<Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<Vec<u8>>
+      style: primary
+      start: 169
+      end: 181
+    - source: Arc
+      style: secondary
+      start: 169
+      end: 172
+    - source: <Vec<u8>>
+      style: secondary
+      start: 172
+      end: 181
   "// Synchronization primitives wrapped one level too deep.\npub struct Guard {\n    state: Arc<Mutex<State>>,\n}\n":
     labels:
     - source: Arc<Mutex<State>>
