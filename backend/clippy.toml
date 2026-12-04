@@ -11,9 +11,17 @@
 # lib.rs `#![cfg_attr(test, allow(...))]`; test binaries under
 # `crates/*/tests/` compile as separate crates and allow them locally.
 #
-# NOTE: Clippy loads only the *nearest* `clippy.toml` on the crate path — a
-# crate-local file REPLACES this one instead of merging with it. Consuming
-# crates must currently pin `dependency = true`.
+# Two independent opt-ins — do not conflate them:
+#
+# 1. **Lint severity** is inherited from the workspace, and crate members opt in
+#    with `[lints] workspace = true` in their own `Cargo.toml` (Cargo's
+#    inheritance setting). That line is what makes `[workspace.lints.rust]` /
+#    `[workspace.lints.clippy]` apply to the member at all — a new member
+#    without it inherits nothing, whatever this file says.
+# 2. **WHAT is disallowed** (this file) is located by a different rule: Clippy
+#    loads only the *nearest* `clippy.toml` walking up from the crate, so a
+#    crate-local file REPLACES this one instead of merging with it — which is
+#    why `crates/core/clippy.toml` repeats the entries it still wants banned.
 disallowed-types = [
     { path = "std::rc::Rc", reason = "Prefer unique ownership and borrowing (Google Rust Style Guide); Rc is !Send in our Tokio backend." },
 ]
