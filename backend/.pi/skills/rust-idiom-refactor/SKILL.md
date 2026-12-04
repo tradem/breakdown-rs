@@ -235,14 +235,16 @@ and require an empty result:
 
 ```bash
 BASE=$(git merge-base main HEAD)
-git diff --exit-code "$BASE" -- openapi.yaml   # must print nothing; never commit a regenerated artifact
+git diff --exit-code "$BASE" -- openapi.yaml          # working tree vs. baseline
+git diff --cached --exit-code "$BASE" -- openapi.yaml # index vs. baseline (what a commit would add)
 ```
 
-Comparing against `$BASE` (not the default `git diff`, which only looks at the
-working tree against the index) is what makes the gate meaningful: it covers a
-committed, a staged and an unstaged change in one command. A non-empty diff
-means the refactor changed the wire contract — revert the schema-affecting edit,
-do not commit the regenerated file.
+Both are required, and neither implies the other: `git diff "$BASE"` compares the
+baseline with the **working tree**, so it reports nothing when a staged change was
+undone in the working tree although a commit would still contain it — while
+`--cached` compares the baseline with the **index** and would miss a later
+unstaged edit. A non-empty result on either means the refactor changed the wire
+contract — revert the schema-affecting edit, do not commit the regenerated file.
 
 Optional extra when the touched crate has integration coverage worth exercising:
 `cargo test -p integration-tests` (testcontainers, tiers 1–4 — see
@@ -271,7 +273,7 @@ diff first:
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean
 - `cargo test -p <crate> --lib`: N passed
 - `cargo test -p architecture_tests`: N passed
-- `openapi.yaml`: no diff (`git diff --exit-code "$(git merge-base main HEAD)" -- openapi.yaml` empty; `openapi_drift` green)
+- `openapi.yaml`: both baseline diffs empty (`git diff "$(git merge-base main HEAD)" -- openapi.yaml` and `git diff --cached …`); `openapi_drift` green
 - Discovery evidence: <block from Step 1>
 ```
 
