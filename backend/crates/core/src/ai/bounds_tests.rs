@@ -12,13 +12,29 @@ use std::env;
 // Helper: run a closure with a temporary env var, restoring the original
 // afterwards.  Skips if the var was already set (isolated CI risk).
 // ---------------------------------------------------------------------------
+/// Serializes every environment mutation in this test module.
+///
+/// `std::env::set_var`/`remove_var` are `unsafe` in edition 2024 because a
+/// concurrent reader may observe a torn environment, and Cargo's test harness
+/// runs the tests of one binary in **parallel threads** (we do not pass
+/// `--test-threads=1` anywhere). This mutex — not an assumption about the
+/// runner — is what makes the `unsafe` blocks below sound, so `with_env` holds
+/// it for the whole set → run → restore window.
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[expect(
     unsafe_code,
-    reason = "test-only env helper; the tests that use it are serialized"
+    reason = "test-only env mutation; held under `ENV_LOCK` for the whole set/run/restore window"
 )]
 fn with_env<F: FnOnce() -> R, R>(key: &str, val: &str, f: F) -> R {
+    // A poisoned lock only means an earlier assertion failed; the env state is
+    // still ours to restore, so recover instead of panicking a second time.
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let orig = env::var(key).ok();
-    // SAFETY: test-only helper; tests run single-threaded by default.
+    // SAFETY: `ENV_LOCK` is held, so no other `with_env` call mutates or reads
+    // the process environment for the duration of this window.
     unsafe {
         env::set_var(key, val);
     }

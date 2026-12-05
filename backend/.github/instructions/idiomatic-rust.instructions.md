@@ -97,7 +97,10 @@ Q4  Anything else — Arc<Vec<T>>, Arc<String>, Arc<Box<T>>, Rc<T>?
   stops firing is itself a warning, so stale suppressions surface — and the
   `reason` is compiler-enforced, because `clippy::allow_attributes` and
   `clippy::allow_attributes_without_reason` are `deny` in
-  `[workspace.lints.clippy]` (issue #1004). This includes the
+  `[workspace.lints.clippy]`. That pair is enabled by the **test-tree slice of
+  the same change** (issue #1004): it can only flip to `deny` once no outer
+  `#[allow]` remains in the tree, which the production-source migration does
+  first. This includes the
   panic/`unsafe` family: the shipped form is
   `#[expect(clippy::unwrap_used, reason = "const-time construction from a
   known-valid literal")]`, and a migration that finds the lint no longer firing

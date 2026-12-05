@@ -6,10 +6,11 @@
 # `ast-grep test -c sgconfig.yml -t rules-tests`.
 #
 # Division of labour after issue #1004:
-# - `#[expect(lint, reason = "...")]` is the SHIPPED form. The compiler enforces
-#   the reason (`clippy::allow_attributes_without_reason = "deny"`) and reports a
-#   stale suppression (`unfulfilled_lint_expectations`), so this rule does not
-#   need to match `expect` at all — the `valid` case below pins that it does not.
+# - `#[expect(lint, reason = "...")]` is the SHIPPED form. The compiler reports a
+#   stale suppression (`unfulfilled_lint_expectations`) and, once the test-tree
+#   slice of #1004 enables `clippy::allow_attributes_without_reason = "deny"`,
+#   also enforces the reason — so this rule does not need to match `expect` at
+#   all, and the `valid` case below pins that it does not.
 # - This rule stays a BACKSTOP for a bare `#[allow(...)]` reintroduced later:
 #   the panic/`unsafe` family still needs a same-line justification
 #   (AGENTS.md §3), which the `invalid` cases pin.

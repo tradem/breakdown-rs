@@ -11,9 +11,10 @@
 #
 # Division of labour since issue #1004 — this rule is a BACKSTOP, not the
 # primary gate:
-# - SHIPPED form: `#[expect(clippy::unwrap_used, reason = "...")]`. The reason
-#   is compiler-enforced (`clippy::allow_attributes_without_reason = "deny"`)
-#   and a suppression that stops firing is itself a warning
+# - SHIPPED form: `#[expect(clippy::unwrap_used, reason = "...")]`. Once
+#   `clippy::allow_attributes_without_reason = "deny"` is on (the test-tree
+#   slice of #1004 enables it) the reason is compiler-enforced, and a
+#   suppression that stops firing is itself a warning
 #   (`unfulfilled_lint_expectations`), so a stale `expect` cannot rot.
 #   `#[expect]` therefore does NOT need this rule and is deliberately not
 #   matched (see the valid case in rules-tests/).

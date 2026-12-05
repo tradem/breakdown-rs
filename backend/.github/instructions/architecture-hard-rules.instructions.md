@@ -157,9 +157,9 @@ fallback. The workspace clippy lints `clippy::unwrap_used`,
 `-D warnings`). The escape hatch is `#[expect(<lint>, reason = "...")]`,
 acceptable only for (a) const-time construction from a known-valid literal
 (e.g. `LexicalSortKey::from_static`) or (b) test code — the `reason` is
-compiler-enforced (`clippy::allow_attributes_without_reason = "deny"`, issue
-#1004) and a suppression that stops firing must be deleted, never downgraded to
-`#[allow]`. A bare outer `#[allow]` in the panic/`unsafe` family is still
+compiler-enforced once `clippy::allow_attributes_without_reason = "deny"` (issue
+#1004; the test-tree slice of that change enables the pair), and a suppression
+that stops firing must be deleted, never downgraded to `#[allow]`. A bare outer `#[allow]` in the panic/`unsafe` family is still
 rejected by `backend/rules/allow-panic-lint-justification.yml` (backstop, with
 rule tests in `backend/rules-tests/allow-panic-lint-justification.yml`).
 
