@@ -47,7 +47,7 @@ impl SceneShootRepository for SceneShootRepositoryImpl {
             id: id.0,
         })?;
 
-        map_scene_shoot_row(row)
+        map_scene_shoot_row(&row)
     }
 
     async fn list_by_shooting_day(
@@ -69,7 +69,9 @@ impl SceneShootRepository for SceneShootRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_scene_shoot_row).collect()
+        rows.into_iter()
+            .map(|row| map_scene_shoot_row(&row))
+            .collect()
     }
 
     async fn find_by_scene_and_day(
@@ -99,7 +101,7 @@ impl SceneShootRepository for SceneShootRepositoryImpl {
             }
         })?;
 
-        map_scene_shoot_row(row)
+        map_scene_shoot_row(&row)
     }
 
     async fn list_by_scene(&self, scene_id: Uuid) -> Result<Vec<SceneShootView>, DomainError> {
@@ -118,11 +120,13 @@ impl SceneShootRepository for SceneShootRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_scene_shoot_row).collect()
+        rows.into_iter()
+            .map(|row| map_scene_shoot_row(&row))
+            .collect()
     }
 }
 
-fn map_scene_shoot_row(row: sqlx::postgres::PgRow) -> Result<SceneShootView, DomainError> {
+fn map_scene_shoot_row(row: &sqlx::postgres::PgRow) -> Result<SceneShootView, DomainError> {
     let id: Uuid = row.try_get("id").map_err(map_err)?;
     let scene_id: Uuid = row.try_get("scene_id").map_err(map_err)?;
     let shooting_day_id: Uuid = row.try_get("shooting_day_id").map_err(map_err)?;
@@ -177,6 +181,10 @@ fn map_scene_shoot_row(row: sqlx::postgres::PgRow) -> Result<SceneShootView, Dom
     })
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the sqlx error is consumed to build the `DomainError` message; a reference would push `|e| map_err(&e)` onto ~190 call sites"
+)]
 fn map_err(e: sqlx::Error) -> DomainError {
     DomainError::conflict(e.to_string())
 }

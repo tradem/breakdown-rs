@@ -43,9 +43,8 @@ impl AiConcurrencyLimiter {
         &self,
         user_id: impl Into<String>,
     ) -> Result<Option<AiConcurrencyPermit>, DomainError> {
-        let global = match Arc::clone(&self.global).try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(_) => return Ok(None),
+        let Ok(global) = Arc::clone(&self.global).try_acquire_owned() else {
+            return Ok(None);
         };
         let user_id = user_id.into();
         let user_semaphore = {

@@ -15,6 +15,7 @@ use breakdown_core::ai::{
 };
 use breakdown_core::error::DomainError;
 use breakdown_core::shared::UserId;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -980,7 +981,7 @@ async fn merge_worker_publishes_merging_and_storing_progress() {
                 scene_number: Some(1),
                 ..Default::default()
             }],
-            cast_legend: Default::default(),
+            cast_legend: BTreeMap::default(),
         },
         scenes: vec![scene],
         episode_numbers: std::collections::HashMap::new(),

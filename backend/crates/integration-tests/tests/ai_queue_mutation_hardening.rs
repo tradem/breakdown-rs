@@ -361,7 +361,7 @@ async fn mark_failed_uses_the_provider_hint_as_a_floor_on_the_ladder() -> Result
             "a hint above the ladder becomes the wait",
         ),
         (
-            Some(Duration::from_secs(86_400)),
+            Some(Duration::from_hours(24)),
             6 * 60 * 60,
             "a 24 h hint is clamped to the ladder's own 6 h ceiling",
         ),

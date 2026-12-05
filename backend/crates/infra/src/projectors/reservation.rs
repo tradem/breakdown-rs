@@ -24,7 +24,7 @@ use crate::reservations::event::{ReservationEntity, ReservationEvent, Reservatio
 #[derive(Clone, Default, Debug)]
 pub struct ReservationProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for ReservationProjector {
+impl EventHandler<Transaction<'_, Postgres>> for ReservationProjector {
     type Error = sqlx::Error;
 }
 

@@ -67,7 +67,7 @@ fn user(sub: &str) -> CurrentUser {
     CurrentUser::dummy(sub)
 }
 
-async fn state(ports: FakePorts) -> AppState<FakePorts> {
+fn state(ports: FakePorts) -> AppState<FakePorts> {
     AppState::with_ai_import(
         ports,
         /*ai_import_enabled=*/ true,
@@ -166,7 +166,7 @@ async fn the_callers_own_credential_is_probed_and_reported() {
             remaining: Some(12.5),
         }),
     };
-    let state = state(ports.clone()).await;
+    let state = state(ports.clone());
 
     let response = call(&state, USER_A, "eurouter", None)
         .await
@@ -213,7 +213,7 @@ async fn a_binding_owned_by_somebody_else_is_never_read() {
         status: AccountProbeStatus::Usable,
         budget: None,
     };
-    let state = state(ports.clone()).await;
+    let state = state(ports.clone());
 
     let response = call(&state, USER_B, "eurouter", None)
         .await
@@ -233,7 +233,7 @@ async fn a_binding_owned_by_somebody_else_is_never_read() {
 async fn an_unconfigured_caller_gets_an_answer_not_an_error() {
     let ports = FakePorts::default();
     seed_credential_member(&ports, USER_A).await;
-    let state = state(ports.clone()).await;
+    let state = state(ports.clone());
 
     let response = call(&state, USER_A, "eurouter", None)
         .await
@@ -262,7 +262,7 @@ async fn a_provider_without_a_budget_read_reports_null_never_zero() {
         status: AccountProbeStatus::Usable,
         budget: Some(AccountBudget { remaining: None }),
     };
-    let state = state(ports.clone()).await;
+    let state = state(ports.clone());
 
     let (status, body) = body_json(
         call(&state, USER_A, "eurouter", None)
@@ -295,7 +295,7 @@ async fn an_exhausted_account_is_not_usable_and_keeps_its_zero() {
             remaining: Some(0.0),
         }),
     };
-    let state = state(ports.clone()).await;
+    let state = state(ports.clone());
 
     let (_, body) = body_json(
         call(&state, USER_A, "eurouter", None)
@@ -315,7 +315,7 @@ async fn a_capability_denial_is_a_403_and_reads_nothing() {
     let ports = FakePorts::default();
     *ports.membership_repo.credential_role_override.lock().await = Some(Ok(false));
     seed_own_credential(&ports, USER_A, VAULT_KEY_A, "sk-caller-a").await;
-    let state = state(ports.clone()).await;
+    let state = state(ports.clone());
 
     let error = call(&state, USER_A, "eurouter", None)
         .await
@@ -346,7 +346,7 @@ async fn a_disabled_feature_is_404() {
 async fn an_unknown_provider_key_is_422() {
     let ports = FakePorts::default();
     seed_credential_member(&ports, USER_A).await;
-    let state = state(ports).await;
+    let state = state(ports);
 
     let error = call(&state, USER_A, "not-a-provider", None)
         .await
@@ -376,7 +376,7 @@ async fn a_breaker_row_exposes_the_trial_as_a_boolean_never_a_job_id() {
             },
         )
         .await;
-    let state = state(ports.clone()).await;
+    let state = state(ports.clone());
 
     let (status, body) = body_json(
         call(&state, USER_A, "eurouter", None)
@@ -412,7 +412,7 @@ async fn a_requested_model_scopes_the_breaker_list() {
     let ports = FakePorts::default();
     seed_credential_member(&ports, USER_A).await;
     seed_own_credential(&ports, USER_A, VAULT_KEY_A, "sk-caller-a").await;
-    let state = state(ports.clone()).await;
+    let state = state(ports.clone());
 
     let (_, body) = body_json(
         call(&state, USER_A, "eurouter", Some("some-other-model"))
@@ -442,7 +442,7 @@ async fn an_open_breaker_of_an_unconfigured_pair_is_reported() {
         trial_job: None,
         probe_started_at: None,
     }];
-    let state = state(ports.clone()).await;
+    let state = state(ports.clone());
 
     let (_, body) = body_json(
         call(&state, USER_A, "eurouter", None)
@@ -474,7 +474,7 @@ async fn a_breaker_read_failure_is_a_server_error_not_a_healthy_answer() {
     seed_credential_member(&ports, USER_A).await;
     seed_own_credential(&ports, USER_A, VAULT_KEY_A, "sk-caller-a").await;
     *ports.ai_provider_health.error.lock().await = Some("provider_health read model down".into());
-    let state = state(ports).await;
+    let state = state(ports);
 
     let error = call(&state, USER_A, "eurouter", None)
         .await
@@ -493,7 +493,7 @@ async fn a_revoked_config_is_not_a_configured_credential() {
             view.revoked = true;
         }
     }
-    let state = state(ports.clone()).await;
+    let state = state(ports.clone());
 
     let (_, body) = body_json(
         call(&state, USER_A, "eurouter", None)
@@ -513,7 +513,7 @@ async fn the_response_is_not_stored_by_any_intermediary() {
     let ports = FakePorts::default();
     seed_credential_member(&ports, USER_A).await;
     seed_own_credential(&ports, USER_A, VAULT_KEY_A, "sk-caller-a").await;
-    let state = state(ports).await;
+    let state = state(ports);
 
     let response = call(&state, USER_A, "eurouter", None)
         .await
@@ -531,7 +531,7 @@ async fn the_response_is_not_stored_by_any_intermediary() {
 async fn an_over_long_model_query_is_422() {
     let ports = FakePorts::default();
     seed_credential_member(&ports, USER_A).await;
-    let state = state(ports).await;
+    let state = state(ports);
     let too_long = Arc::new("m".repeat(201));
 
     let error = call(&state, USER_A, "eurouter", Some(too_long.as_str()))
@@ -570,7 +570,7 @@ async fn an_active_config_behind_a_page_of_revoked_ones_is_still_found() {
         status: AccountProbeStatus::Usable,
         budget: None,
     };
-    let state = state(ports.clone()).await;
+    let state = state(ports.clone());
 
     let (status, body) = body_json(
         call(&state, USER_A, "eurouter", None)
@@ -601,7 +601,7 @@ async fn a_model_scoped_read_still_reports_the_callers_provider_credential() {
         status: AccountProbeStatus::Usable,
         budget: None,
     };
-    let state = state(ports.clone()).await;
+    let state = state(ports.clone());
 
     let (_, body) = body_json(
         call(
@@ -646,7 +646,7 @@ async fn an_unfinished_config_scan_is_a_503_not_a_partial_credential_state() {
             views.insert(config.id, config);
         }
     }
-    let state = state(ports.clone()).await;
+    let state = state(ports.clone());
 
     let error = call(&state, USER_A, "eurouter", None)
         .await
@@ -667,7 +667,7 @@ async fn a_local_provider_is_measured_without_any_stored_key() {
         status: AccountProbeStatus::Usable,
         budget: None,
     };
-    let state = state(ports.clone()).await;
+    let state = state(ports.clone());
 
     let (status, body) = body_json(
         call(&state, USER_A, "ollama", None)
@@ -749,7 +749,7 @@ async fn a_same_model_vision_credential_is_its_own_credential_row() {
         )
         .await;
     let probe = ports.ai_provider_account_probe.clone();
-    let state = state(ports).await;
+    let state = state(ports);
 
     let response = call(&state, USER_A, "eurouter", None)
         .await
@@ -831,7 +831,7 @@ async fn the_configured_vision_model_appears_as_a_bound_pair() {
         config.vision_model = Some(VISION_MODEL.to_owned());
         config.vision_vault_key_id = Some(VAULT_KEY_A.to_owned());
     }
-    let state = state(ports.clone()).await;
+    let state = state(ports.clone());
 
     let response = call(&state, USER_A, "eurouter", None)
         .await

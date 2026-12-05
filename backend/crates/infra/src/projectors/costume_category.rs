@@ -25,7 +25,7 @@ use crate::db_time::sql_ts;
 #[derive(Clone, Default, Debug)]
 pub struct CostumeCategoryProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for CostumeCategoryProjector {
+impl EventHandler<Transaction<'_, Postgres>> for CostumeCategoryProjector {
     type Error = sqlx::Error;
 }
 

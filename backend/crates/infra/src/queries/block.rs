@@ -43,7 +43,7 @@ impl BlockRepository for BlockRepositoryImpl {
             id,
         })?;
 
-        map_block_row(row)
+        map_block_row(&row)
     }
 
     async fn list_by_season(
@@ -68,7 +68,7 @@ impl BlockRepository for BlockRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_block_row).collect()
+        rows.into_iter().map(|row| map_block_row(&row)).collect()
     }
 
     async fn find_by_project_and_number(
@@ -91,13 +91,13 @@ impl BlockRepository for BlockRepositoryImpl {
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
         match row {
-            Some(row) => Ok(Some(map_block_row(row)?)),
+            Some(row) => Ok(Some(map_block_row(&row)?)),
             None => Ok(None),
         }
     }
 }
 
-fn map_block_row(row: sqlx::postgres::PgRow) -> Result<BlockView, DomainError> {
+fn map_block_row(row: &sqlx::postgres::PgRow) -> Result<BlockView, DomainError> {
     Ok(BlockView {
         id: row.try_get("id").map_err(map_err)?,
         season_id: SeasonId(row.try_get("season_id").map_err(map_err)?),
@@ -110,6 +110,10 @@ fn map_block_row(row: sqlx::postgres::PgRow) -> Result<BlockView, DomainError> {
     })
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the sqlx error is consumed to build the `DomainError` message; a reference would push `|e| map_err(&e)` onto ~190 call sites"
+)]
 fn map_err(e: sqlx::Error) -> DomainError {
     DomainError::conflict(e.to_string())
 }

@@ -53,7 +53,7 @@ fn gc_config_default_values_are_sensible() {
     let config = AiPayloadGcConfig {
         enabled: true,
         interval_secs: 3600,
-        max_age_secs: 604800,
+        max_age_secs: 604_800,
         batch_size: 1000,
         dry_run: false,
     };
@@ -71,7 +71,7 @@ fn gc_config_disabled_works() {
         ..AiPayloadGcConfig {
             enabled: true,
             interval_secs: 3600,
-            max_age_secs: 604800,
+            max_age_secs: 604_800,
             batch_size: 1000,
             dry_run: false,
         }
@@ -86,7 +86,7 @@ fn gc_config_dry_run_works() {
         ..AiPayloadGcConfig {
             enabled: true,
             interval_secs: 3600,
-            max_age_secs: 604800,
+            max_age_secs: 604_800,
             batch_size: 1000,
             dry_run: false,
         }

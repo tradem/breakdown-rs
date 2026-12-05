@@ -253,9 +253,7 @@ impl AuthorizationState {
     /// Parse `AUTHZ_ENFORCE` (`"false"` / `"0"` disable), falling back to
     /// `default` when it is unset.
     fn enforce_flag_from_env(default: bool) -> bool {
-        std::env::var("AUTHZ_ENFORCE")
-            .map(|v| v != "false" && v != "0")
-            .unwrap_or(default)
+        std::env::var("AUTHZ_ENFORCE").map_or(default, |v| v != "false" && v != "0")
     }
 
     /// Build the authorization state from the environment.
@@ -515,10 +513,8 @@ pub async fn authorize_middleware(
     };
     let current_user = parts.extensions.get::<CurrentUser>().cloned();
     let req = axum::http::Request::from_parts(parts, body);
-    let current_user = match current_user {
-        // Defensive: the auth layer should have populated this already.
-        Some(u) => u,
-        None => return AuthError::Unauthorized.into_response(),
+    let Some(current_user) = current_user else {
+        return AuthError::Unauthorized.into_response();
     };
 
     let ctx = AuthContext {

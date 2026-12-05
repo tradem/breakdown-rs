@@ -560,7 +560,7 @@ fn check_schedule_expectation(
                 "sched day1_date=: expected {day1_date}, got {date}"
             )),
             None => {
-                failures.push("sched day1_date=: no day-1 row carries a parsed date".to_owned())
+                failures.push("sched day1_date=: no day-1 row carries a parsed date".to_owned());
             }
         }
         if day1_rows.count() == 0 {
@@ -612,8 +612,7 @@ fn check_schedule_expectation(
                 }
                 let expected_modifier = modifier
                     .as_deref()
-                    .map(breakdown_core::ai::ScheduleRoleModifier::parse_tag)
-                    .unwrap_or_default();
+                    .map_or_default(breakdown_core::ai::ScheduleRoleModifier::parse_tag);
                 if entry.modifier != expected_modifier {
                     failures.push(format!(
                         "sched legend=: {code} expected modifier {modifier:?}, got {:?}",
@@ -819,8 +818,7 @@ async fn evaluate(
             .collect();
         let cast_failures = expectation
             .as_ref()
-            .map(|entry| cast_failures(&segmented.cast_directory, &entry.cast))
-            .unwrap_or_default();
+            .map_or_default(|entry| cast_failures(&segmented.cast_directory, &entry.cast));
         // Issue #1023 — the SCENE IDENTITY assertions the pre-#1023 harness had
         // no form of. It asserted the chunk count and the cast categories only,
         // which is exactly why a document whose every chunk carried
@@ -934,13 +932,12 @@ fn read_manifest(path: &Path) -> Vec<Expectation> {
             continue;
         }
         let fields: Vec<&str> = line.split('\t').collect();
-        if fields.len() < 3 {
-            panic!(
-                "{}:{}: expected `file<TAB>kind<TAB>scenes[<TAB>note]`, got {line:?}",
-                path.display(),
-                index + 1
-            );
-        }
+        assert!(
+            fields.len() >= 3,
+            "{}:{}: expected `file<TAB>kind<TAB>scenes[<TAB>note]`, got {line:?}",
+            path.display(),
+            index + 1
+        );
         let file = fields[0].trim();
         let kind = DocumentClass::parse(fields[1]).unwrap_or_else(|| {
             panic!(
@@ -962,10 +959,7 @@ fn read_manifest(path: &Path) -> Vec<Expectation> {
             file: file.to_owned(),
             kind,
             scenes,
-            note: fields
-                .get(3)
-                .map(|note| note.trim().to_owned())
-                .unwrap_or_default(),
+            note: fields.get(3).map_or_default(|note| note.trim().to_owned()),
             cast: CastAssertion::parse(fields.get(4).copied().unwrap_or("-"), path, index + 1),
             sched: ScheduleExpectation::parse(
                 fields.get(5).copied().unwrap_or("-"),

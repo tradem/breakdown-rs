@@ -23,7 +23,7 @@
 
 use breakdown_core::scene::aggregate::SceneAggregate;
 use breakdown_core::scene::commands::CreateScene;
-use breakdown_core::scene::events::{SceneEvent, SceneSource};
+use breakdown_core::scene::events::{SceneDetails, SceneEvent, SceneSource};
 use breakdown_core::shared::EpisodeId;
 use breakdown_core::shooting_day::events::ShootingDaySource;
 use kameo_es::Command;
@@ -83,7 +83,7 @@ fn ai_created_scene_keeps_ai_extracted_provenance() {
                 id: Uuid::now_v7(),
                 episode_id: EpisodeId::new(),
                 project_id: None,
-                details: Default::default(),
+                details: SceneDetails::default(),
                 source: SceneSource::AiExtracted {
                     document_id,
                     external_ref: Some("scene-42".to_owned()),

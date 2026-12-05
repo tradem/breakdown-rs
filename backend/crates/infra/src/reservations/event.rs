@@ -142,13 +142,28 @@ pub fn block_number_key(project_id: Uuid, number: i32) -> String {
     format!("blocknum-{}-{number}", uuid_simple(project_id))
 }
 
+/// Lower-case hex of a byte slice.
+///
+/// `format!("{b:02x}")` per byte in a `collect()` would allocate a temporary
+/// `String` per byte (clippy::format_collect); writing straight into one
+/// pre-sized buffer does not.
+fn hex_lower(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        // Writing into a `String` cannot fail.
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
 pub fn scene_shoot_pair_key(scene_id: Uuid, shooting_day_id: Uuid) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(scene_id.as_bytes());
     hasher.update(shooting_day_id.as_bytes());
     let digest = hasher.finalize();
-    let hex: String = digest[..12].iter().map(|b| format!("{b:02x}")).collect();
+    let hex = hex_lower(&digest[..12]);
     format!("sspair-{hex}")
 }
 

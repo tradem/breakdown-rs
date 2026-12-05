@@ -88,7 +88,10 @@ fn every_bundle_key_maps_to_a_registered_code() {
     // Deprecated codes keep their messages until removal (ADR-031); the
     // registry has no deprecated entries yet — extend this set when the
     // first code is deprecated.
-    let registry_keys: HashSet<String> = PROBLEM_CODES.iter().map(|e| e.message_key()).collect();
+    let registry_keys: HashSet<String> = PROBLEM_CODES
+        .iter()
+        .map(breakdown_core::error_registry::ProblemCode::message_key)
+        .collect();
 
     let mut failures: Vec<String> = Vec::new();
     for (locale, source) in locales {

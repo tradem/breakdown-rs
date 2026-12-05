@@ -331,38 +331,34 @@ pub async fn get_ai_provider_health<P: Ports>(
     }
 
     let (credential_configured, probe_status, budget) =
-        match credentials.iter().find(|credential| credential.selected) {
-            Some(credential) => (
+        if let Some(credential) = credentials.iter().find(|credential| credential.selected) {
+            (
                 credential.credential_configured,
                 credential.probe_status,
                 credential.budget,
-            ),
-            // No credential at all. `LocalTags` (Ollama) reads its own endpoint and is
-            // measured anyway — the pre-#1013 shape, kept: "is a key stored" and "is
-            // the account usable" are different questions.
-            None => {
-                let snapshot = match probe_capability(provider) {
-                    ProbeCapability::LocalTags => {
-                        state
-                            .ports
-                            .ai_provider_account_probe()
-                            .probe_account(AccountProbeRequest {
-                                user_id: &current_user.sub,
-                                provider,
-                                vault_key_id: "",
-                                key: None,
-                            })
-                            .await
-                    }
-                    // `NoPreflight` (no verified zero-token endpoint) and
-                    // `KeyEndpoint` (nothing to read it with) stay `unknown`: a
-                    // health read never fabricates a verdict it did not measure.
-                    ProbeCapability::NoPreflight | ProbeCapability::KeyEndpoint => {
-                        AccountProbeSnapshot::unknown()
-                    }
-                };
-                (false, snapshot.status, budget_view(&snapshot))
-            }
+            )
+        } else {
+            let snapshot = match probe_capability(provider) {
+                ProbeCapability::LocalTags => {
+                    state
+                        .ports
+                        .ai_provider_account_probe()
+                        .probe_account(AccountProbeRequest {
+                            user_id: &current_user.sub,
+                            provider,
+                            vault_key_id: "",
+                            key: None,
+                        })
+                        .await
+                }
+                // `NoPreflight` (no verified zero-token endpoint) and
+                // `KeyEndpoint` (nothing to read it with) stay `unknown`: a
+                // health read never fabricates a verdict it did not measure.
+                ProbeCapability::NoPreflight | ProbeCapability::KeyEndpoint => {
+                    AccountProbeSnapshot::unknown()
+                }
+            };
+            (false, snapshot.status, budget_view(&snapshot))
         };
 
     let breakers =

@@ -137,27 +137,23 @@ async fn await_proj_version(pool: &sqlx::PgPool, table: &str, id: Uuid, min_vers
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     let col = pk_column_for(table);
     let query = if min_version > 0 {
-        format!(r#"SELECT version FROM "{}" WHERE {} = $1"#, table, col)
+        format!(r#"SELECT version FROM "{table}" WHERE {col} = $1"#)
     } else {
-        format!(
-            r#"SELECT EXISTS(SELECT 1 FROM "{}" WHERE {} = $1)"#,
-            table, col
-        )
+        format!(r#"SELECT EXISTS(SELECT 1 FROM "{table}" WHERE {col} = $1)"#)
     };
     let mut interval = tokio::time::interval(Duration::from_millis(150));
     loop {
         interval.tick().await;
-        if std::time::Instant::now() > deadline {
-            panic!(
-                "{table}({}) not projected{}",
-                id,
-                if min_version > 0 {
-                    format!(" (expected version >= {min_version})")
-                } else {
-                    String::new()
-                }
-            );
-        }
+        assert!(
+            std::time::Instant::now() <= deadline,
+            "{table}({}) not projected{}",
+            id,
+            if min_version > 0 {
+                format!(" (expected version >= {min_version})")
+            } else {
+                String::new()
+            }
+        );
         let result = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
             .bind(id)
             .fetch_optional(pool)

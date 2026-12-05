@@ -124,6 +124,11 @@ impl ScheduleConfig {
 /// Policy (v1): select shooting days with `wrapped_at IS NOT NULL` that do not
 /// yet have a succeeded archival job for the Dispo kind (proxy for "needs
 /// archival"). Static SQL only.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the config is moved into the spawned ticker task, which outlives this call; \
+a reference cannot be captured by `tokio::spawn`"
+)]
 pub fn spawn_schedule_ticker(pool: PgPool, queue: PgReportArchivalQueue, config: ScheduleConfig) {
     if !config.enabled {
         info!("report archival schedule ticker disabled");
@@ -265,8 +270,7 @@ pub async fn spawn_wrap_archival_saga(
                 <(ShootingDayAggregate,)>::event_handler_stream(&mut manager, &mut saga).await?;
             stream.run(&mut saga).await.map_err(anyhow::Error::from)
         }
-    })
-    .await?;
+    })?;
     drop(_handle);
     Ok(())
 }

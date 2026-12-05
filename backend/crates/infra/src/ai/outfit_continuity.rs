@@ -159,8 +159,8 @@ pub async fn run_outfit_continuity_pass(
                 ));
                 report.continued += 1;
             }
-            ContinuityOutcome::Infer { confidence } => match context_look_name(scene) {
-                Some(name) => {
+            ContinuityOutcome::Infer { confidence } => {
+                if let Some(name) = context_look_name(scene) {
                     tracing::info!(
                         scene_index = gap.scene_index,
                         character = %gap.character_name,
@@ -188,24 +188,21 @@ pub async fn run_outfit_continuity_pass(
                     // The reviewer must see that wardrobe was INFERRED rather
                     // than extracted, and can replace or drop it.
                     uncertainties.push(gap_uncertainty(
-                        gap,
-                        vec![DraftOutfitCandidate {
-                            origin: DraftOutfitOrigin::InferredFromContext,
-                            name,
-                            source_draft_ref: draft_row_ref(scene, gap.scene_index),
-                            source_scene_number: gap.scene_number,
-                            confidence,
-                        }],
-                        format!(
-                            "outfit of {} was inferred from the scene context (confidence {confidence:.2}); review it",
-                            gap.character_name
-                        ),
-                    ));
+                    gap,
+                    vec![DraftOutfitCandidate {
+                        origin: DraftOutfitOrigin::InferredFromContext,
+                        name,
+                        source_draft_ref: draft_row_ref(scene, gap.scene_index),
+                        source_scene_number: gap.scene_number,
+                        confidence,
+                    }],
+                    format!(
+                        "outfit of {} was inferred from the scene context (confidence {confidence:.2}); review it",
+                        gap.character_name
+                    ),
+                ));
                     report.inferred += 1;
-                }
-                // No location to derive a label from: the inference would have
-                // to invent one, so the gap is surfaced instead (design D4).
-                None => {
+                } else {
                     uncertainties.push(gap_uncertainty(
                         gap,
                         candidates,
@@ -216,7 +213,7 @@ pub async fn run_outfit_continuity_pass(
                     ));
                     report.gaps_reported += 1;
                 }
-            },
+            }
             ContinuityOutcome::Gap { confidence } => {
                 // The candidates are derived without a decision; stamp each with
                 // the probability the model just reported, so the reviewer sees

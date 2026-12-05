@@ -391,7 +391,7 @@ mod tests {
             // most of a renewal interval, so a fixed-cadence loop would drift
             // past the deadline and only notice afterward.
             || async {
-                tokio::time::sleep(interval() - Duration::from_secs(1)).await;
+                tokio::time::sleep(interval().checked_sub(Duration::from_secs(1)).unwrap()).await;
                 Err(DomainError::service_unavailable("still down"))
             },
             || id,

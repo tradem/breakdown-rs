@@ -408,8 +408,7 @@ pub fn curated_models(provider: LlmProvider) -> Vec<ModelInfo> {
             supported_reasoning_efforts: breakdown_core::ai::supported_reasoning_efforts(
                 provider, id,
             )
-            .map(<[breakdown_core::ai::ReasoningEffort]>::to_vec)
-            .unwrap_or_default(),
+            .map_or_default(<[breakdown_core::ai::ReasoningEffort]>::to_vec),
             // Issue #1013: the assistant picker keeps showing everything but can
             // hint that a tier-4 (schedule) import needs a model that sees.
             supports_vision: breakdown_core::ai::is_curated_vision_model(provider, id),

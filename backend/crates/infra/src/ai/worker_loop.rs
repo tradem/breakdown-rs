@@ -177,7 +177,7 @@ fn spawn_worker(
                 // shutdown signal wake us.
                 tokio::select! {
                     _ = shutdown.changed() => break,
-                    _ = tokio::time::sleep(EMPTY_QUEUE_SLEEP) => {}
+                    () = tokio::time::sleep(EMPTY_QUEUE_SLEEP) => {}
                 }
             }
         }
@@ -267,8 +267,7 @@ async fn hold_if_breaker_open(
             .queue
             .provider_breaker(config.provider, &config.model)
             .await
-            .map(|snapshot| snapshot.is_trial_for(job.id))
-            .unwrap_or(false),
+            .is_ok_and(|snapshot| snapshot.is_trial_for(job.id)),
     };
     // Issue #871 (D-B5): a script job may already own a stored chunk prefix, and
     // holding it must not lose that progress — the `ProviderHold` reports it so
@@ -277,8 +276,7 @@ async fn hold_if_breaker_open(
         Some(store) if job.document_kind == DocumentKind::Script => store
             .load(job.id)
             .await
-            .map(|chunks| breakdown_core::ai::resume_cursor(&chunks))
-            .unwrap_or(0),
+            .map_or(0, |chunks| breakdown_core::ai::resume_cursor(&chunks)),
         _ => 0,
     };
     hold_job(
@@ -371,21 +369,20 @@ pub(super) async fn resolve_decision(
     job_id: AiImportJobId,
     timeout: Duration,
 ) -> Option<DecisionResolution> {
-    match config.decision.as_ref() {
-        Some(decision) => Some(build_decision_client(credentials, decision, timeout).await),
-        None => {
-            // Issue #767: this path had NO log at all, so "did my saved
-            // Decision Model even reach the worker?" was unanswerable without
-            // reading the database. `config_id` names which configuration was
-            // resolved, so the answer is checkable against
-            // `GET /v1/ai-import/config/{id}`.
-            info!(
-                job_id = %job_id.as_uuid(),
-                config_id = %config.config_id,
-                "ai-import: no Decision Model configured at resolution time; running without the scoring pass (issue #767)"
-            );
-            None
-        }
+    if let Some(decision) = config.decision.as_ref() {
+        Some(build_decision_client(credentials, decision, timeout).await)
+    } else {
+        // Issue #767: this path had NO log at all, so "did my saved
+        // Decision Model even reach the worker?" was unanswerable without
+        // reading the database. `config_id` names which configuration was
+        // resolved, so the answer is checkable against
+        // `GET /v1/ai-import/config/{id}`.
+        info!(
+            job_id = %job_id.as_uuid(),
+            config_id = %config.config_id,
+            "ai-import: no Decision Model configured at resolution time; running without the scoring pass (issue #767)"
+        );
+        None
     }
 }
 
@@ -474,14 +471,11 @@ async fn resolve_schedule_vision(
         }));
     }
     let timeout = Duration::from_secs(deps.bounds.request_timeout_secs);
-    let client: Arc<dyn LlmClient> = match vision.provider {
-        // Ollama needs no bearer token (plain-HTTP curated base URL), exactly
-        // like the primary Ollama path.
-        LlmProvider::Ollama => build_ollama_client(timeout, deps.health.as_ref())?,
-        _ => {
-            let api_key = fetch_credential(deps.credentials.as_ref(), &vision.vault_key_id).await?;
-            build_openai_client(vision.provider, api_key, timeout, deps.health.as_ref()).await?
-        }
+    let client: Arc<dyn LlmClient> = if vision.provider == LlmProvider::Ollama {
+        build_ollama_client(timeout, deps.health.as_ref())?
+    } else {
+        let api_key = fetch_credential(deps.credentials.as_ref(), &vision.vault_key_id).await?;
+        build_openai_client(vision.provider, api_key, timeout, deps.health.as_ref()).await?
     };
     info!(
         provider = vision.provider.as_str(),
@@ -506,19 +500,16 @@ async fn script_worker_tick(
     // Claim first (reconciling releases an orphan permit), so we learn the
     // job's user_id before acquiring capacity — the permit is charged to the
     // user whose work it is, never to a synthetic per-worker id.
-    let (job, released) = match deps
+    let Some((job, released)) = deps
         .queue
         .claim_next_kind_reconciling(worker_id, DocumentKind::Script)
         .await?
-    {
-        Some(pair) => pair,
-        None => {
-            tokio::select! {
-                _ = shutdown.changed() => {}
-                _ = tokio::time::sleep(EMPTY_QUEUE_SLEEP) => {}
-            }
-            return Ok(());
+    else {
+        tokio::select! {
+            _ = shutdown.changed() => {}
+            () = tokio::time::sleep(EMPTY_QUEUE_SLEEP) => {}
         }
+        return Ok(());
     };
 
     if released.is_some() {
@@ -682,148 +673,145 @@ async fn script_worker_tick(
     // lifecycle and the AiJobGuard (tracked for drain) are managed in one
     // place. `Ok(None)` means the ceiling is saturated — hand the claim back
     // so the job is runnable immediately and is not charged a retry.
-    let result = match config.provider {
-        LlmProvider::Ollama => {
-            let client = match build_ollama_client(
-                Duration::from_secs(deps.bounds.request_timeout_secs),
-                deps.health.as_ref(),
-            ) {
-                Ok(client) => client,
-                Err(error) => {
-                    warn!(
+    let result = if config.provider == LlmProvider::Ollama {
+        let client = match build_ollama_client(
+            Duration::from_secs(deps.bounds.request_timeout_secs),
+            deps.health.as_ref(),
+        ) {
+            Ok(client) => client,
+            Err(error) => {
+                warn!(
+                    worker_id,
+                    job_id = %job.id.as_uuid(),
+                    %error,
+                    "failed to build Ollama client; failing job"
+                );
+                deps.queue
+                    .mark_failed(
+                        job.id,
                         worker_id,
-                        job_id = %job.id.as_uuid(),
-                        %error,
-                        "failed to build Ollama client; failing job"
-                    );
-                    deps.queue
-                        .mark_failed(
-                            job.id,
-                            worker_id,
-                            &error.to_string(),
-                            Some(error.code().code),
-                            false,
-                            // A non-retryable failure has no next attempt, so the hint cannot apply:
-                            // stating `None` is what marks the argument as inert.
-                            None,
-                        )
-                        .await?;
-                    return Ok(());
-                }
-            };
-            // Issue #1013: the same vision pair the schedule path uses, for the
-            // bounded structural-zoning pass. Resolution is best-effort here —
-            // unlike the schedule path, a missing page transport cannot fail a
-            // SCRIPT job, because the zoning pass is a fail-open helper and the
-            // deterministic pass still segments the document.
-            let primary_transport: Arc<dyn LlmClient> = Arc::clone(&client) as Arc<dyn LlmClient>;
-            let vision = match resolve_schedule_vision(deps, &config, &primary_transport).await {
-                Ok(vision) => vision,
-                Err(error) => {
-                    warn!(
-                        worker_id,
-                        job_id = %job.id.as_uuid(),
-                        %error,
-                        "could not resolve the vision slot for the structural-zoning pass;                          the script is segmented deterministically (issue #1013)"
-                    );
-                    None
-                }
-            };
-            let worker = ScriptImportWorker {
-                chunks: deps.chunks.clone(),
-                queue: Arc::clone(&deps.queue),
-                client,
-                previews: Arc::clone(&deps.previews),
-                extractor: deps.extractor.clone(),
-                provider: config.provider,
-                model: config.model,
-                prompt: config.prompt,
-                reasoning_effort: config.reasoning_effort,
-                bounds: deps.bounds,
-                pricing: deps.pricing.clone(),
-                // The Decision Model is independent of the extraction
-                // provider (issue #722): an Ollama extraction with a hosted
-                // decision model must score like any other combination.
-                decision: decision_pass.clone(),
-                vision,
-            };
-            deps.runtime
-                .run_job_as(user_id.as_str(), worker_id, || {
-                    worker.process_with_cast(&job, worker_id, &bytes, &existing_season_cast)
-                })
-                .await
-        }
-        _ => {
-            let client = match build_openai_client(
-                config.provider,
-                api_key,
-                Duration::from_secs(deps.bounds.request_timeout_secs),
-                deps.health.as_ref(),
-            )
+                        &error.to_string(),
+                        Some(error.code().code),
+                        false,
+                        // A non-retryable failure has no next attempt, so the hint cannot apply:
+                        // stating `None` is what marks the argument as inert.
+                        None,
+                    )
+                    .await?;
+                return Ok(());
+            }
+        };
+        // Issue #1013: the same vision pair the schedule path uses, for the
+        // bounded structural-zoning pass. Resolution is best-effort here —
+        // unlike the schedule path, a missing page transport cannot fail a
+        // SCRIPT job, because the zoning pass is a fail-open helper and the
+        // deterministic pass still segments the document.
+        let primary_transport: Arc<dyn LlmClient> = Arc::clone(&client) as Arc<dyn LlmClient>;
+        let vision = match resolve_schedule_vision(deps, &config, &primary_transport).await {
+            Ok(vision) => vision,
+            Err(error) => {
+                warn!(
+                    worker_id,
+                    job_id = %job.id.as_uuid(),
+                    %error,
+                    "could not resolve the vision slot for the structural-zoning pass;                          the script is segmented deterministically (issue #1013)"
+                );
+                None
+            }
+        };
+        let worker = ScriptImportWorker {
+            chunks: deps.chunks.clone(),
+            queue: Arc::clone(&deps.queue),
+            client,
+            previews: Arc::clone(&deps.previews),
+            extractor: deps.extractor.clone(),
+            provider: config.provider,
+            model: config.model,
+            prompt: config.prompt,
+            reasoning_effort: config.reasoning_effort,
+            bounds: deps.bounds,
+            pricing: deps.pricing.clone(),
+            // The Decision Model is independent of the extraction
+            // provider (issue #722): an Ollama extraction with a hosted
+            // decision model must score like any other combination.
+            decision: decision_pass.clone(),
+            vision,
+        };
+        deps.runtime
+            .run_job_as(user_id.as_str(), worker_id, || {
+                worker.process_with_cast(&job, worker_id, &bytes, &existing_season_cast)
+            })
             .await
-            {
-                Ok(client) => client,
-                Err(error) => {
-                    warn!(
+    } else {
+        let client = match build_openai_client(
+            config.provider,
+            api_key,
+            Duration::from_secs(deps.bounds.request_timeout_secs),
+            deps.health.as_ref(),
+        )
+        .await
+        {
+            Ok(client) => client,
+            Err(error) => {
+                warn!(
+                    worker_id,
+                    job_id = %job.id.as_uuid(),
+                    %error,
+                    "failed to build LLM client; failing job"
+                );
+                deps.queue
+                    .mark_failed(
+                        job.id,
                         worker_id,
-                        job_id = %job.id.as_uuid(),
-                        %error,
-                        "failed to build LLM client; failing job"
-                    );
-                    deps.queue
-                        .mark_failed(
-                            job.id,
-                            worker_id,
-                            &error.to_string(),
-                            Some(error.code().code),
-                            false,
-                            // A non-retryable failure has no next attempt, so the hint cannot apply:
-                            // stating `None` is what marks the argument as inert.
-                            None,
-                        )
-                        .await?;
-                    return Ok(());
-                }
-            };
-            // Issue #1013: the same vision pair the schedule path uses, for the
-            // bounded structural-zoning pass. Resolution is best-effort here —
-            // unlike the schedule path, a missing page transport cannot fail a
-            // SCRIPT job, because the zoning pass is a fail-open helper and the
-            // deterministic pass still segments the document.
-            let primary_transport: Arc<dyn LlmClient> = Arc::clone(&client) as Arc<dyn LlmClient>;
-            let vision = match resolve_schedule_vision(deps, &config, &primary_transport).await {
-                Ok(vision) => vision,
-                Err(error) => {
-                    warn!(
-                        worker_id,
-                        job_id = %job.id.as_uuid(),
-                        %error,
-                        "could not resolve the vision slot for the structural-zoning pass;                          the script is segmented deterministically (issue #1013)"
-                    );
-                    None
-                }
-            };
-            let worker = ScriptImportWorker {
-                chunks: deps.chunks.clone(),
-                queue: Arc::clone(&deps.queue),
-                client,
-                previews: Arc::clone(&deps.previews),
-                extractor: deps.extractor.clone(),
-                provider: config.provider,
-                model: config.model,
-                prompt: config.prompt,
-                reasoning_effort: config.reasoning_effort,
-                bounds: deps.bounds,
-                pricing: deps.pricing.clone(),
-                decision: decision_pass.clone(),
-                vision,
-            };
-            deps.runtime
-                .run_job_as(user_id.as_str(), worker_id, || {
-                    worker.process_with_cast(&job, worker_id, &bytes, &existing_season_cast)
-                })
-                .await
-        }
+                        &error.to_string(),
+                        Some(error.code().code),
+                        false,
+                        // A non-retryable failure has no next attempt, so the hint cannot apply:
+                        // stating `None` is what marks the argument as inert.
+                        None,
+                    )
+                    .await?;
+                return Ok(());
+            }
+        };
+        // Issue #1013: the same vision pair the schedule path uses, for the
+        // bounded structural-zoning pass. Resolution is best-effort here —
+        // unlike the schedule path, a missing page transport cannot fail a
+        // SCRIPT job, because the zoning pass is a fail-open helper and the
+        // deterministic pass still segments the document.
+        let primary_transport: Arc<dyn LlmClient> = Arc::clone(&client) as Arc<dyn LlmClient>;
+        let vision = match resolve_schedule_vision(deps, &config, &primary_transport).await {
+            Ok(vision) => vision,
+            Err(error) => {
+                warn!(
+                    worker_id,
+                    job_id = %job.id.as_uuid(),
+                    %error,
+                    "could not resolve the vision slot for the structural-zoning pass;                          the script is segmented deterministically (issue #1013)"
+                );
+                None
+            }
+        };
+        let worker = ScriptImportWorker {
+            chunks: deps.chunks.clone(),
+            queue: Arc::clone(&deps.queue),
+            client,
+            previews: Arc::clone(&deps.previews),
+            extractor: deps.extractor.clone(),
+            provider: config.provider,
+            model: config.model,
+            prompt: config.prompt,
+            reasoning_effort: config.reasoning_effort,
+            bounds: deps.bounds,
+            pricing: deps.pricing.clone(),
+            decision: decision_pass.clone(),
+            vision,
+        };
+        deps.runtime
+            .run_job_as(user_id.as_str(), worker_id, || {
+                worker.process_with_cast(&job, worker_id, &bytes, &existing_season_cast)
+            })
+            .await
     };
 
     handle_job_result(deps, result, worker_id, job.id).await
@@ -835,19 +823,16 @@ async fn schedule_worker_tick(
     worker_id: &str,
     shutdown: &mut ShutdownSignal,
 ) -> Result<(), DomainError> {
-    let (job, released) = match deps
+    let Some((job, released)) = deps
         .queue
         .claim_next_kind_reconciling(worker_id, DocumentKind::Schedule)
         .await?
-    {
-        Some(pair) => pair,
-        None => {
-            tokio::select! {
-                _ = shutdown.changed() => {}
-                _ = tokio::time::sleep(EMPTY_QUEUE_SLEEP) => {}
-            }
-            return Ok(());
+    else {
+        tokio::select! {
+            _ = shutdown.changed() => {}
+            () = tokio::time::sleep(EMPTY_QUEUE_SLEEP) => {}
         }
+        return Ok(());
     };
 
     if released.is_some() {
@@ -969,19 +954,53 @@ async fn schedule_worker_tick(
     )
     .await;
 
-    let result = match config.provider {
-        LlmProvider::Ollama => {
-            let client = match build_ollama_client(
-                Duration::from_secs(deps.bounds.request_timeout_secs),
-                deps.health.as_ref(),
-            ) {
-                Ok(client) => client,
+    let result = if config.provider == LlmProvider::Ollama {
+        let client = match build_ollama_client(
+            Duration::from_secs(deps.bounds.request_timeout_secs),
+            deps.health.as_ref(),
+        ) {
+            Ok(client) => client,
+            Err(error) => {
+                warn!(
+                    worker_id,
+                    job_id = %job.id.as_uuid(),
+                    %error,
+                    "failed to build Ollama client; failing job"
+                );
+                deps.queue
+                    .mark_failed(
+                        job.id,
+                        worker_id,
+                        &error.to_string(),
+                        Some(error.code().code),
+                        false,
+                        // A non-retryable failure has no next attempt, so the hint cannot apply:
+                        // stating `None` is what marks the argument as inert.
+                        None,
+                    )
+                    .await?;
+                return Ok(());
+            }
+        };
+        // Issue #1013: resolve the page-image pair before the worker is
+        // built — but ONLY for a job that actually streams page images.
+        // `resolve_schedule_vision` builds a client from a separate
+        // credential, and a build failure is terminal for the job; asking
+        // it about a native-CSV, plain-text or legacy-pdftotext job would
+        // fail an import that never sends a page on a credential it never
+        // uses (issue #1013 review). `None` is exactly the pre-#1013 shape
+        // for a job without pages: the assistant pair carries the single
+        // flat request.
+        let primary_transport: Arc<dyn LlmClient> = Arc::clone(&client) as Arc<dyn LlmClient>;
+        let vision = if super::workers::streams_page_images(job.source_format) {
+            match resolve_schedule_vision(deps, &config, &primary_transport).await {
+                Ok(vision) => vision,
                 Err(error) => {
                     warn!(
                         worker_id,
                         job_id = %job.id.as_uuid(),
                         %error,
-                        "failed to build Ollama client; failing job"
+                        "failed to resolve the vision slot; failing job"
                     );
                     deps.queue
                         .mark_failed(
@@ -989,97 +1008,96 @@ async fn schedule_worker_tick(
                             worker_id,
                             &error.to_string(),
                             Some(error.code().code),
-                            false,
-                            // A non-retryable failure has no next attempt, so the hint cannot apply:
-                            // stating `None` is what marks the argument as inert.
-                            None,
+                            error.is_retryable(),
+                            error.retry_after(),
                         )
                         .await?;
                     return Ok(());
                 }
-            };
-            // Issue #1013: resolve the page-image pair before the worker is
-            // built — but ONLY for a job that actually streams page images.
-            // `resolve_schedule_vision` builds a client from a separate
-            // credential, and a build failure is terminal for the job; asking
-            // it about a native-CSV, plain-text or legacy-pdftotext job would
-            // fail an import that never sends a page on a credential it never
-            // uses (issue #1013 review). `None` is exactly the pre-#1013 shape
-            // for a job without pages: the assistant pair carries the single
-            // flat request.
-            let primary_transport: Arc<dyn LlmClient> = Arc::clone(&client) as Arc<dyn LlmClient>;
-            let vision = if super::workers::streams_page_images(job.source_format) {
-                match resolve_schedule_vision(deps, &config, &primary_transport).await {
-                    Ok(vision) => vision,
-                    Err(error) => {
-                        warn!(
-                            worker_id,
-                            job_id = %job.id.as_uuid(),
-                            %error,
-                            "failed to resolve the vision slot; failing job"
-                        );
-                        deps.queue
-                            .mark_failed(
-                                job.id,
-                                worker_id,
-                                &error.to_string(),
-                                Some(error.code().code),
-                                error.is_retryable(),
-                                error.retry_after(),
-                            )
-                            .await?;
-                        return Ok(());
-                    }
-                }
-            } else {
-                None
-            };
-            let worker = ScheduleImportWorker {
-                queue: Arc::clone(&deps.queue),
-                client,
-                previews: Arc::clone(&deps.previews),
-                extractor: deps.extractor.clone(),
-                provider: config.provider,
-                model: config.model,
-                // CodeRabbit review, PR #967: the flat branch runs the flat
-                // prompt contract; the page-image prompt stays with the vision
-                // branch. `None` is impossible for schedule jobs (resolved in
-                // `find_worker_config`), but the fallback keeps the wiring
-                // total instead of panicking.
-                flat_prompt: config
-                    .flat_prompt
-                    .clone()
-                    .unwrap_or_else(|| config.prompt.clone()),
-                prompt: config.prompt,
-                reasoning_effort: config.reasoning_effort,
-                zdr_attested: config.zdr_attested,
-                bounds: deps.bounds,
-                pricing: deps.pricing.clone(),
-                decision: decision_pass.clone(),
-                vision,
-            };
-            deps.runtime
-                .run_job_as(user_id.as_str(), worker_id, || {
-                    worker.process(&job, worker_id, &bytes)
-                })
-                .await
-        }
-        _ => {
-            let client = match build_openai_client(
-                config.provider,
-                api_key,
-                Duration::from_secs(deps.bounds.request_timeout_secs),
-                deps.health.as_ref(),
-            )
+            }
+        } else {
+            None
+        };
+        let worker = ScheduleImportWorker {
+            queue: Arc::clone(&deps.queue),
+            client,
+            previews: Arc::clone(&deps.previews),
+            extractor: deps.extractor.clone(),
+            provider: config.provider,
+            model: config.model,
+            // CodeRabbit review, PR #967: the flat branch runs the flat
+            // prompt contract; the page-image prompt stays with the vision
+            // branch. `None` is impossible for schedule jobs (resolved in
+            // `find_worker_config`), but the fallback keeps the wiring
+            // total instead of panicking.
+            flat_prompt: config
+                .flat_prompt
+                .clone()
+                .unwrap_or_else(|| config.prompt.clone()),
+            prompt: config.prompt,
+            reasoning_effort: config.reasoning_effort,
+            zdr_attested: config.zdr_attested,
+            bounds: deps.bounds,
+            pricing: deps.pricing.clone(),
+            decision: decision_pass.clone(),
+            vision,
+        };
+        deps.runtime
+            .run_job_as(user_id.as_str(), worker_id, || {
+                worker.process(&job, worker_id, &bytes)
+            })
             .await
-            {
-                Ok(client) => client,
+    } else {
+        let client = match build_openai_client(
+            config.provider,
+            api_key,
+            Duration::from_secs(deps.bounds.request_timeout_secs),
+            deps.health.as_ref(),
+        )
+        .await
+        {
+            Ok(client) => client,
+            Err(error) => {
+                warn!(
+                    worker_id,
+                    job_id = %job.id.as_uuid(),
+                    %error,
+                    "failed to build LLM client; failing job"
+                );
+                deps.queue
+                    .mark_failed(
+                        job.id,
+                        worker_id,
+                        &error.to_string(),
+                        Some(error.code().code),
+                        false,
+                        // A non-retryable failure has no next attempt, so the hint cannot apply:
+                        // stating `None` is what marks the argument as inert.
+                        None,
+                    )
+                    .await?;
+                return Ok(());
+            }
+        };
+        // Issue #1013: resolve the page-image pair before the worker is
+        // built — but ONLY for a job that actually streams page images.
+        // `resolve_schedule_vision` builds a client from a separate
+        // credential, and a build failure is terminal for the job; asking
+        // it about a native-CSV, plain-text or legacy-pdftotext job would
+        // fail an import that never sends a page on a credential it never
+        // uses (issue #1013 review). `None` is exactly the pre-#1013 shape
+        // for a job without pages: the assistant pair carries the single
+        // flat request.
+        let primary_transport: Arc<dyn LlmClient> = Arc::clone(&client) as Arc<dyn LlmClient>;
+        let vision = if super::workers::streams_page_images(job.source_format) {
+            match resolve_schedule_vision(deps, &config, &primary_transport).await {
+                Ok(vision) => vision,
                 Err(error) => {
                     warn!(
                         worker_id,
                         job_id = %job.id.as_uuid(),
                         %error,
-                        "failed to build LLM client; failing job"
+                        "failed to resolve the vision slot; failing job"
                     );
                     deps.queue
                         .mark_failed(
@@ -1087,81 +1105,45 @@ async fn schedule_worker_tick(
                             worker_id,
                             &error.to_string(),
                             Some(error.code().code),
-                            false,
-                            // A non-retryable failure has no next attempt, so the hint cannot apply:
-                            // stating `None` is what marks the argument as inert.
-                            None,
+                            error.is_retryable(),
+                            error.retry_after(),
                         )
                         .await?;
                     return Ok(());
                 }
-            };
-            // Issue #1013: resolve the page-image pair before the worker is
-            // built — but ONLY for a job that actually streams page images.
-            // `resolve_schedule_vision` builds a client from a separate
-            // credential, and a build failure is terminal for the job; asking
-            // it about a native-CSV, plain-text or legacy-pdftotext job would
-            // fail an import that never sends a page on a credential it never
-            // uses (issue #1013 review). `None` is exactly the pre-#1013 shape
-            // for a job without pages: the assistant pair carries the single
-            // flat request.
-            let primary_transport: Arc<dyn LlmClient> = Arc::clone(&client) as Arc<dyn LlmClient>;
-            let vision = if super::workers::streams_page_images(job.source_format) {
-                match resolve_schedule_vision(deps, &config, &primary_transport).await {
-                    Ok(vision) => vision,
-                    Err(error) => {
-                        warn!(
-                            worker_id,
-                            job_id = %job.id.as_uuid(),
-                            %error,
-                            "failed to resolve the vision slot; failing job"
-                        );
-                        deps.queue
-                            .mark_failed(
-                                job.id,
-                                worker_id,
-                                &error.to_string(),
-                                Some(error.code().code),
-                                error.is_retryable(),
-                                error.retry_after(),
-                            )
-                            .await?;
-                        return Ok(());
-                    }
-                }
-            } else {
-                None
-            };
-            let worker = ScheduleImportWorker {
-                queue: Arc::clone(&deps.queue),
-                client,
-                previews: Arc::clone(&deps.previews),
-                extractor: deps.extractor.clone(),
-                provider: config.provider,
-                model: config.model,
-                // CodeRabbit review, PR #967: the flat branch runs the flat
-                // prompt contract; the page-image prompt stays with the vision
-                // branch. `None` is impossible for schedule jobs (resolved in
-                // `find_worker_config`), but the fallback keeps the wiring
-                // total instead of panicking.
-                flat_prompt: config
-                    .flat_prompt
-                    .clone()
-                    .unwrap_or_else(|| config.prompt.clone()),
-                prompt: config.prompt,
-                reasoning_effort: config.reasoning_effort,
-                zdr_attested: config.zdr_attested,
-                bounds: deps.bounds,
-                pricing: deps.pricing.clone(),
-                decision: decision_pass.clone(),
-                vision,
-            };
-            deps.runtime
-                .run_job_as(user_id.as_str(), worker_id, || {
-                    worker.process(&job, worker_id, &bytes)
-                })
-                .await
-        }
+            }
+        } else {
+            None
+        };
+        let worker = ScheduleImportWorker {
+            queue: Arc::clone(&deps.queue),
+            client,
+            previews: Arc::clone(&deps.previews),
+            extractor: deps.extractor.clone(),
+            provider: config.provider,
+            model: config.model,
+            // CodeRabbit review, PR #967: the flat branch runs the flat
+            // prompt contract; the page-image prompt stays with the vision
+            // branch. `None` is impossible for schedule jobs (resolved in
+            // `find_worker_config`), but the fallback keeps the wiring
+            // total instead of panicking.
+            flat_prompt: config
+                .flat_prompt
+                .clone()
+                .unwrap_or_else(|| config.prompt.clone()),
+            prompt: config.prompt,
+            reasoning_effort: config.reasoning_effort,
+            zdr_attested: config.zdr_attested,
+            bounds: deps.bounds,
+            pricing: deps.pricing.clone(),
+            decision: decision_pass.clone(),
+            vision,
+        };
+        deps.runtime
+            .run_job_as(user_id.as_str(), worker_id, || {
+                worker.process(&job, worker_id, &bytes)
+            })
+            .await
     };
 
     handle_job_result(deps, result, worker_id, job.id).await

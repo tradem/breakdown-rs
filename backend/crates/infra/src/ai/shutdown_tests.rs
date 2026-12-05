@@ -103,7 +103,7 @@ async fn drain_times_out_for_stuck_jobs() {
 
     // Should have waited approximately DRAIN_TIMEOUT
     assert!(
-        elapsed >= DRAIN_TIMEOUT - Duration::from_secs(1),
+        elapsed >= DRAIN_TIMEOUT.checked_sub(Duration::from_secs(1)).unwrap(),
         "drain should wait for timeout: elapsed {elapsed:?}"
     );
 }

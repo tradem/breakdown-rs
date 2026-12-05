@@ -68,7 +68,7 @@ pub struct PriorOutfit<'a> {
 /// be exactly the fabrication the Pass-1 grounding check exists to prevent.
 #[must_use]
 pub fn context_look_name(scene: &DraftScene) -> Option<String> {
-    let location = scene.location.as_deref().map(str::trim).unwrap_or_default();
+    let location = scene.location.as_deref().map_or_default(str::trim);
     if location.is_empty() {
         return None;
     }
@@ -179,8 +179,11 @@ fn context_changed(prior: &PriorOutfit<'_>, scene: &DraftScene) -> bool {
             .scene
             .shooting_day
             .as_ref()
-            .and_then(|day| day.group_key()),
-        scene.shooting_day.as_ref().and_then(|day| day.group_key()),
+            .and_then(super::preview::DraftShootingDay::group_key),
+        scene
+            .shooting_day
+            .as_ref()
+            .and_then(super::preview::DraftShootingDay::group_key),
     ) {
         (Some(before), Some(after)) => before != after,
         _ => false,
@@ -247,7 +250,7 @@ pub fn continuity_state(
             "shooting_day": prior.scene
                 .shooting_day
                 .as_ref()
-                .and_then(|day| day.display_label()),
+                .and_then(super::preview::DraftShootingDay::display_label),
             "outfit_name": prior.outfit.name,
             "outfit_pieces": prior
                 .outfit
@@ -269,7 +272,7 @@ pub fn continuity_state(
             "shooting_day": scene
                 .shooting_day
                 .as_ref()
-                .and_then(|day| day.display_label()),
+                .and_then(super::preview::DraftShootingDay::display_label),
             "summary": scene.summary,
         },
         "prior_appearance": prior_appearance,

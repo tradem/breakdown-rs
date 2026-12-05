@@ -80,9 +80,9 @@ impl PricingRefreshConfig {
     /// `AI_PRICING_REFRESH_INTERVAL_SECS` (default 21600 = 6 h, clamped to
     /// `300..=604800`).
     pub fn from_env() -> Self {
-        let enabled = std::env::var("AI_PRICING_REFRESH_ENABLED")
-            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-            .unwrap_or(true);
+        let enabled = std::env::var("AI_PRICING_REFRESH_ENABLED").map_or(true, |v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+        });
         let secs = std::env::var("AI_PRICING_REFRESH_INTERVAL_SECS")
             .ok()
             .and_then(|v| u64::from_str(v.trim()).ok())

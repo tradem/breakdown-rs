@@ -409,8 +409,8 @@ fn a_running_header_never_merges_into_body_prose() {
     const SHORT_PAGE: f32 = 200.0;
     let header = cell("Block 098", 73.0, 185.0, 60.0, 8.0);
     let body = cell("Der leere Waschraum.", 73.0, 179.0, 120.0, 8.0);
-    assert!(header.band(595.0, SHORT_PAGE) == BlockKind::PageHeader);
-    assert!(body.band(595.0, SHORT_PAGE) == BlockKind::Paragraph);
+    assert_eq!(header.band(595.0, SHORT_PAGE), BlockKind::PageHeader);
+    assert_eq!(body.band(595.0, SHORT_PAGE), BlockKind::Paragraph);
     let block = CellBlock::new(header);
     // Everything but the band agrees: same column, and the body line touches the
     // header's baseline.

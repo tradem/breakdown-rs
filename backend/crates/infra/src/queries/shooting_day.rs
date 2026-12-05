@@ -45,7 +45,7 @@ impl ShootingDayRepository for ShootingDayRepositoryImpl {
         .map_err(|e| DomainError::conflict(e.to_string()))?
         .ok_or(DomainError::NotFound { code: &SHOOTING_DAY_NOT_FOUND, resource: "shooting-day", id: id.0 })?;
 
-        map_shooting_day_row(row)
+        map_shooting_day_row(&row)
     }
 
     async fn list_by_episode(
@@ -65,7 +65,9 @@ impl ShootingDayRepository for ShootingDayRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_shooting_day_row).collect()
+        rows.into_iter()
+            .map(|row| map_shooting_day_row(&row))
+            .collect()
     }
 
     async fn scenes_by_shooting_day(
@@ -133,11 +135,13 @@ impl ShootingDayRepository for ShootingDayRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_scene_view_row).collect()
+        rows.into_iter()
+            .map(|row| map_scene_view_row(&row))
+            .collect()
     }
 }
 
-fn map_shooting_day_row(row: sqlx::postgres::PgRow) -> Result<ShootingDayView, DomainError> {
+fn map_shooting_day_row(row: &sqlx::postgres::PgRow) -> Result<ShootingDayView, DomainError> {
     let id: Uuid = row.try_get("id").map_err(map_err)?;
     let episode_id: Uuid = row.try_get("episode_id").map_err(map_err)?;
     let label: Option<String> = row.try_get("label").map_err(map_err)?;
@@ -168,13 +172,17 @@ fn map_shooting_day_row(row: sqlx::postgres::PgRow) -> Result<ShootingDayView, D
     })
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the sqlx error is consumed to build the `DomainError` message; a reference would push `|e| map_err(&e)` onto ~190 call sites"
+)]
 fn map_err(e: sqlx::Error) -> DomainError {
     DomainError::conflict(e.to_string())
 }
 
 /// Map a `projection_scene` row (joined via the scheduling link table) to a
 /// `SceneView`. Mirrors `SceneRepositoryImpl`'s mapper.
-fn map_scene_view_row(row: sqlx::postgres::PgRow) -> Result<SceneView, DomainError> {
+fn map_scene_view_row(row: &sqlx::postgres::PgRow) -> Result<SceneView, DomainError> {
     let outfit_beats_json: serde_json::Value = row.try_get("outfit_beats").map_err(map_err)?;
     let outfit_beats: Vec<SceneOutfitBeatView> = serde_json::from_value(outfit_beats_json.clone())
         .map_err(|e| {

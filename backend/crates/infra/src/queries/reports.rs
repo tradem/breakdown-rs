@@ -90,7 +90,9 @@ impl SceneShootReportRepository for SceneShootReportRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_shoot_day_row).collect()
+        rows.into_iter()
+            .map(|row| map_shoot_day_row(&row))
+            .collect()
     }
 
     async fn soll_ist_report(
@@ -144,7 +146,9 @@ impl SceneShootReportRepository for SceneShootReportRepositoryImpl {
             .map_err(|e| DomainError::conflict(e.to_string()))?;
 
         // For each scene, check if it has a Shot record on a *different* day.
-        let reshot_scenes: Vec<Uuid> = if !scene_ids.is_empty() {
+        let reshot_scenes: Vec<Uuid> = if scene_ids.is_empty() {
+            vec![]
+        } else {
             sqlx::query_scalar(
                 r#"
                 SELECT DISTINCT ss2.scene_id
@@ -159,8 +163,6 @@ impl SceneShootReportRepository for SceneShootReportRepositoryImpl {
             .fetch_all(&self.pool)
             .await
             .map_err(|e| DomainError::conflict(e.to_string()))?
-        } else {
-            vec![]
         };
 
         let diff_rows: Vec<SollIstDiffRow> = rows
@@ -410,7 +412,7 @@ fn parse_status(s: &str) -> Result<SceneShootStatus, DomainError> {
     }
 }
 
-fn map_shoot_day_row(row: sqlx::postgres::PgRow) -> Result<ShootDayRow, DomainError> {
+fn map_shoot_day_row(row: &sqlx::postgres::PgRow) -> Result<ShootDayRow, DomainError> {
     let actual_str: Option<String> = row.try_get("actual_order").map_err(map_err)?;
     let actual_order = actual_str
         .map(LexicalSortKey::new)
@@ -439,6 +441,10 @@ fn map_shoot_day_row(row: sqlx::postgres::PgRow) -> Result<ShootDayRow, DomainEr
     })
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the sqlx error is consumed to build the `DomainError` message; a reference would push `|e| map_err(&e)` onto ~190 call sites"
+)]
 fn map_err(e: sqlx::Error) -> DomainError {
     DomainError::conflict(e.to_string())
 }

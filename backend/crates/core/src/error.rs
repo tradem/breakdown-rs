@@ -918,11 +918,11 @@ impl DomainError {
     /// them honestly once persisted.
     #[must_use]
     pub fn with_billed_usage(mut self, calls: Vec<crate::ai::LlmCallUsage>) -> Self {
-        let slot = match &mut self {
-            DomainError::ServiceUnavailable { usage: slot, .. }
-            | DomainError::Validation { usage: slot, .. }
-            | DomainError::LlmProviderQuotaExhausted { usage: slot, .. } => slot,
-            _ => return self,
+        let (DomainError::ServiceUnavailable { usage: slot, .. }
+        | DomainError::Validation { usage: slot, .. }
+        | DomainError::LlmProviderQuotaExhausted { usage: slot, .. }) = &mut self
+        else {
+            return self;
         };
         *slot = Some(calls.into_boxed_slice());
         self

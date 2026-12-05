@@ -110,7 +110,7 @@ impl AiJobEventHub {
                 match rx.recv().await {
                     Ok(received) if received == id => return Some((id, rx)),
                     // Another job's notification — this stream is per-job.
-                    Ok(_) => continue,
+                    Ok(_) => {}
                     // Fell behind the burst: the handler re-reads the row on
                     // any wake-up, so treat lag as a wake-up, not a miss.
                     Err(broadcast::error::RecvError::Lagged(_)) => return Some((id, rx)),
@@ -153,7 +153,7 @@ pub fn spawn_pg_job_event_listener(
                         warn!(%error, "failed to subscribe the AI import job event listener; retrying");
                         tokio::select! {
                             _ = shutdown.changed() => return,
-                            _ = tokio::time::sleep(PG_LISTENER_RECONNECT_BACKOFF) => {}
+                            () = tokio::time::sleep(PG_LISTENER_RECONNECT_BACKOFF) => {}
                         }
                         continue;
                     }
@@ -173,14 +173,11 @@ pub fn spawn_pg_job_event_listener(
                                         // The payload is the job id written by the
                                         // fenced SQL statements; a malformed payload
                                         // is logged and skipped, never fatal.
-                                        match parse_job_id(notification.payload()) {
-                                            Some(id) => hub.notify(id),
-                                            None => warn!(
-                                                channel = JOB_EVENTS_CHANNEL,
-                                                payload = notification.payload(),
-                                                "ignoring malformed AI import job event payload"
-                                            ),
-                                        }
+                                        if let Some(id) = parse_job_id(notification.payload()) { hub.notify(id) } else { warn!(
+                                            channel = JOB_EVENTS_CHANNEL,
+                                            payload = notification.payload(),
+                                            "ignoring malformed AI import job event payload"
+                                        ); }
                                     }
                                     Err(error) => {
                                         warn!(%error, "AI import job event listener dropped; reconnecting");
@@ -203,7 +200,7 @@ pub fn spawn_pg_job_event_listener(
                 }
                 tokio::select! {
                     _ = shutdown.changed() => return,
-                    _ = tokio::time::sleep(PG_LISTENER_RECONNECT_BACKOFF * (attempt + 1)) => {}
+                    () = tokio::time::sleep(PG_LISTENER_RECONNECT_BACKOFF * (attempt + 1)) => {}
                 }
             }
         }

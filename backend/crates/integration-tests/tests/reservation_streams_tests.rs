@@ -134,7 +134,7 @@ async fn aggregate_stream_events(
 ) -> Result<usize> {
     let mut conn = redis_client.get_multiplexed_async_connection().await?;
     let value: redis::Value = redis::cmd("ESCAN")
-        .arg(format!("{aggregate_category}-{}", id))
+        .arg(format!("{aggregate_category}-{id}"))
         .arg("0")
         .arg("+") // end token of the sierradb range syntax (RangeValue::End)
         .arg("COUNT")
@@ -142,11 +142,11 @@ async fn aggregate_stream_events(
         .query_async(&mut conn)
         .await
         .map_err(|e| anyhow!("ESCAN {aggregate_category}-{id} failed: {e}"))?;
-    Ok(count_escan_events(value))
+    Ok(count_escan_events(&value))
 }
 
 /// Extracts the `events` array length from an ESCAN map reply.
-fn count_escan_events(value: redis::Value) -> usize {
+fn count_escan_events(value: &redis::Value) -> usize {
     match &value {
         redis::Value::Map(fields) => fields.iter().find_map(|(k, v)| {
             match k {
@@ -282,7 +282,7 @@ async fn create_failure_keeps_claim_reaper_consumes_realized_claim() -> Result<(
         })?;
         let now_ms = Timestamp::now().as_millisecond();
         let _: redis::Value = redis::cmd("EAPPEND")
-            .arg(format!("episode-{}", stuck_id))
+            .arg(format!("episode-{stuck_id}"))
             .arg("EpisodeCreated")
             .arg("EXPECTED_VERSION")
             .arg("EMPTY")
@@ -618,7 +618,7 @@ async fn reaper_releases_a_claim_whose_aggregate_carries_a_different_key() -> Re
         })?;
         let now_ms = Timestamp::now().as_millisecond();
         let _: redis::Value = redis::cmd("EAPPEND")
-            .arg(format!("episode-{}", stuck_id))
+            .arg(format!("episode-{stuck_id}"))
             .arg("EpisodeCreated")
             .arg("EXPECTED_VERSION")
             .arg("EMPTY")

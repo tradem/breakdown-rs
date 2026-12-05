@@ -6,6 +6,7 @@
 use breakdown_core::ai::{ShootingSchedule, ShootingScheduleRow, parse_schedule_scene_ref};
 use breakdown_core::error::DomainError;
 use jiff::civil::Date;
+use std::collections::BTreeMap;
 /// Parse a flat, header-based shooting schedule without involving an LLM.
 /// Supported headers are `scene_number`, `shooting_day_label`, `date`,
 /// `location`, and `order`; unknown columns are ignored. The `scene_number`
@@ -59,9 +60,8 @@ pub fn parse_schedule_csv(bytes: &[u8]) -> Result<ShootingSchedule, DomainError>
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
         };
-        let (episode_number, scene_number, shot_suffix) = value("scene_number")
-            .map(parse_schedule_scene_ref)
-            .unwrap_or((None, None, None));
+        let (episode_number, scene_number, shot_suffix) =
+            value("scene_number").map_or((None, None, None), parse_schedule_scene_ref);
         let order = parse_optional_u32(value("order"), "order")?;
         let date = value("date")
             .map(|raw| {
@@ -88,7 +88,7 @@ pub fn parse_schedule_csv(bytes: &[u8]) -> Result<ShootingSchedule, DomainError>
     Ok(ShootingSchedule {
         block_id: None,
         rows,
-        cast_legend: Default::default(),
+        cast_legend: BTreeMap::default(),
     })
 }
 

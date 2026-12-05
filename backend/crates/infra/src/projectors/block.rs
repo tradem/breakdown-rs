@@ -21,7 +21,7 @@ use crate::db_time::{sql_date_opt, sql_ts};
 #[derive(Clone, Default, Debug)]
 pub struct BlockProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for BlockProjector {
+impl EventHandler<Transaction<'_, Postgres>> for BlockProjector {
     type Error = sqlx::Error;
 }
 

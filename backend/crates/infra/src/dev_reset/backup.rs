@@ -29,6 +29,7 @@
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use super::events::KeepListExport;
@@ -66,22 +67,23 @@ impl BackupManifest {
     /// Renders the human-readable index the operator reads first.
     pub fn render(&self) -> String {
         let mut out = String::new();
-        out.push_str(&format!("backup of {} / {}\n", self.level, self.phase));
-        out.push_str(&format!("created:      {}\n", self.created_at));
-        out.push_str(&format!("postgres:     {}\n", self.database_target));
-        out.push_str(&format!("event store:  {}\n", self.event_store_target));
-        out.push_str(&format!(
-            "rows:         {} keep / {} business\n",
+        let _ = writeln!(out, "backup of {} / {}", self.level, self.phase);
+        let _ = writeln!(out, "created:      {}", self.created_at);
+        let _ = writeln!(out, "postgres:     {}", self.database_target);
+        let _ = writeln!(out, "event store:  {}", self.event_store_target);
+        let _ = writeln!(
+            out,
+            "rows:         {} keep / {} business",
             self.keep_rows, self.reset_rows
-        ));
+        );
         out.push_str("files:\n");
         for file in &self.files {
-            out.push_str(&format!("  {file}\n"));
+            let _ = writeln!(out, "  {file}");
         }
         if !self.external_artifacts.is_empty() {
             out.push_str("written by scripts/reset-dev-data.sh:\n");
             for file in &self.external_artifacts {
-                out.push_str(&format!("  {file}\n"));
+                let _ = writeln!(out, "  {file}");
             }
         }
         out
@@ -249,8 +251,7 @@ pub fn default_dir(now: Timestamp) -> PathBuf {
     let backend = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     backend
         .join("backups")
         .join(format!("reset-{}", super::timestamp_slug(now)))
@@ -321,8 +322,7 @@ mod tests {
         assert!(
             dir.parent()
                 .and_then(Path::parent)
-                .map(|path| path.ends_with("backend"))
-                .unwrap_or(false),
+                .is_some_and(|path| path.ends_with("backend")),
             "backup root must be backend/backups, got {}",
             dir.display()
         );

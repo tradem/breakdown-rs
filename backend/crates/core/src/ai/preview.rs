@@ -11,6 +11,7 @@
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -121,7 +122,7 @@ fn day_label(scene: &SceneChunk) -> Option<String> {
     scene
         .shooting_day
         .as_ref()
-        .and_then(|day| day.display_label())
+        .and_then(DraftShootingDay::display_label)
 }
 
 /// The location part of a scene heading (`"3 I/T - WOHNUNG ZOE"` →
@@ -230,20 +231,22 @@ pub fn render_document_context(
     if !directory.is_empty() {
         out.push_str("<cast-directory>Cast-sheet sections are authoritative, including an (OT) marker inside a listed name.\n");
         for entry in directory.entries.iter().take(MAX_DOCUMENT_CONTEXT_NAMES) {
-            out.push_str(&format!(
-                "- {} [{}]\n",
+            let _ = writeln!(
+                out,
+                "- {} [{}]",
                 entry.canonical_name,
                 entry.declared_category.as_str()
-            ));
+            );
         }
         out.push_str("</cast-directory>\n");
     }
     if let Some(neighbors) = neighbors {
-        out.push_str(&format!(
+        let _ = write!(
+            out,
             "<previous_scene>{}</previous_scene>\n<next_scene>{}</next_scene>\n",
             brief_json(neighbors.previous_scene.as_ref()),
             brief_json(neighbors.next_scene.as_ref())
-        ));
+        );
     }
     out.push_str("</document-context>");
     out
@@ -1376,7 +1379,7 @@ pub fn zero_dialogue_generic_roles(chunks: &[SceneChunk]) -> Vec<String> {
                 && cue
                     .chars()
                     .filter(|character| character.is_alphabetic())
-                    .all(|character| character.is_uppercase());
+                    .all(char::is_uppercase);
             if looks_like_cue {
                 let identity = character_identity(cue);
                 if is_generic_role(cue) && !candidates.contains(&identity) {
@@ -1849,10 +1852,7 @@ pub fn parse_schedule_scene_ref(raw: &str) -> (Option<i32>, Option<u32>, Option<
         {
             return (None, None, None);
         }
-        let digit_len = scene_part
-            .bytes()
-            .take_while(|b| b.is_ascii_digit())
-            .count();
+        let digit_len = scene_part.bytes().take_while(u8::is_ascii_digit).count();
         if digit_len == 0 {
             return (None, None, None);
         }
@@ -1873,7 +1873,7 @@ pub fn parse_schedule_scene_ref(raw: &str) -> (Option<i32>, Option<u32>, Option<
             _ => (None, None, None),
         };
     }
-    let digit_len = raw.bytes().take_while(|b| b.is_ascii_digit()).count();
+    let digit_len = raw.bytes().take_while(u8::is_ascii_digit).count();
     if digit_len == 0 {
         return (None, None, None);
     }
@@ -2019,7 +2019,7 @@ fn shooting_day_identity(normalized_label: &str) -> ShootingDayIdentity {
     let digits: String = head
         .trim()
         .chars()
-        .take_while(|c| c.is_ascii_digit())
+        .take_while(char::is_ascii_digit)
         .collect();
     if let Ok(number) = digits.parse::<u32>() {
         // A leading number only counts when it is a DAY number — the word
@@ -2097,7 +2097,7 @@ pub fn parse_date_from_day_banner(banner: &str) -> Option<Date> {
 /// parentheticals such as `"(Dummy"`, `"(Nur Stimme"`, `"(Ot"`) and stripping
 /// actor-name suffixes (`"Ben Ahlbeck - Philipp Danne"` → `"Ben Ahlbeck"`).
 #[must_use]
-pub fn normalize_schedule_legend_entry(entry: ScheduleLegendEntry) -> Option<ScheduleLegendEntry> {
+pub fn normalize_schedule_legend_entry(entry: &ScheduleLegendEntry) -> Option<ScheduleLegendEntry> {
     let code = entry.code.trim().to_owned();
     if code.is_empty() {
         return None;
@@ -2191,14 +2191,14 @@ impl ScheduleCarryOver {
         out_rows: &mut Vec<ShootingScheduleRow>,
     ) {
         for entry in page.legend_entries {
-            if let Some(normalized) = normalize_schedule_legend_entry(entry) {
+            if let Some(normalized) = normalize_schedule_legend_entry(&entry) {
                 self.cast_legend.insert(normalized.code.clone(), normalized);
             }
         }
 
         for raw_row in page.rows {
             let raw_ref_trimmed = raw_row.row_ref.trim();
-            let raw_scene_trimmed = raw_row.scene_ref.as_deref().map(str::trim).unwrap_or("");
+            let raw_scene_trimmed = raw_row.scene_ref.as_deref().map_or("", str::trim);
             if is_drehfrei_banner(raw_ref_trimmed)
                 || is_drehfrei_banner(raw_scene_trimmed)
                 || (raw_scene_trimmed.is_empty()
@@ -2217,12 +2217,7 @@ impl ScheduleCarryOver {
             // scene reference and no location, advance the active day state
             // without emitting a phantom scene row.
             if raw_scene_trimmed.is_empty()
-                && raw_row
-                    .location
-                    .as_deref()
-                    .map(str::trim)
-                    .unwrap_or("")
-                    .is_empty()
+                && raw_row.location.as_deref().map_or("", str::trim).is_empty()
                 && (is_shooting_day_banner(raw_ref_trimmed)
                     || raw_row
                         .shooting_day_label
@@ -2261,10 +2256,10 @@ impl ScheduleCarryOver {
                 self.active_date = Some(parsed_date);
             }
 
-            let effective_scene_token = if !raw_scene_trimmed.is_empty() {
-                raw_scene_trimmed
-            } else {
+            let effective_scene_token = if raw_scene_trimmed.is_empty() {
                 raw_ref_trimmed
+            } else {
+                raw_scene_trimmed
             };
             let (episode_number, scene_number, shot_suffix) =
                 parse_schedule_scene_ref(effective_scene_token);
@@ -2376,8 +2371,7 @@ pub fn render_schedule_carry_over_context(
         .unwrap_or("none");
     let active_date = carry_over
         .active_date
-        .map(|d| d.to_string())
-        .unwrap_or_else(|| "none".to_owned());
+        .map_or_else(|| "none".to_owned(), |d| d.to_string());
     format!(
         "<carry-over page=\"{page_number}\" total_pages=\"{page_count}\">\n\
          active_shooting_day_label: {active_day}\n\
@@ -2567,7 +2561,7 @@ fn extract_spatial_legend_entries(
             // would leave the second unconsumed for the inline scan.
             for (code, (line_index, raw_name)) in codes.into_iter().zip(names) {
                 consumed.insert(line_index);
-                if let Some(normalized) = normalize_schedule_legend_entry(ScheduleLegendEntry {
+                if let Some(normalized) = normalize_schedule_legend_entry(&ScheduleLegendEntry {
                     code: code.to_owned(),
                     character_name: raw_name.to_owned(),
                     modifier: ScheduleRoleModifier::None,
@@ -2619,7 +2613,7 @@ fn parse_inline_legend_line(line: &str) -> Option<ScheduleLegendEntry> {
     if let Some((left, right)) = trimmed.split_once('=') {
         let code = left.trim();
         if !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit()) {
-            return normalize_schedule_legend_entry(ScheduleLegendEntry {
+            return normalize_schedule_legend_entry(&ScheduleLegendEntry {
                 code: code.to_owned(),
                 character_name: right.trim().to_owned(),
                 modifier: ScheduleRoleModifier::None,
@@ -2630,7 +2624,7 @@ fn parse_inline_legend_line(line: &str) -> Option<ScheduleLegendEntry> {
     let code = parts.next()?.trim();
     let rest = parts.next()?.trim();
     if !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit()) && !rest.is_empty() {
-        return normalize_schedule_legend_entry(ScheduleLegendEntry {
+        return normalize_schedule_legend_entry(&ScheduleLegendEntry {
             code: code.to_owned(),
             character_name: rest.to_owned(),
             modifier: ScheduleRoleModifier::None,
@@ -2784,7 +2778,7 @@ fn extract_spatial_schedule_rows(
         }
     }
 
-    let last_row_y = ref_blocks.last().map(|block| block.bbox.y0).unwrap_or(0.0);
+    let last_row_y = ref_blocks.last().map_or(0.0, |block| block.bbox.y0);
     let trailing_banner = day_banners
         .iter()
         .rfind(|(banner_y, _, _)| *banner_y > last_row_y + 0.005);
@@ -3485,7 +3479,7 @@ fn resolve_continuation(
             .as_ref()
             .and_then(DraftOutfitProvenance::continuation_source)
         {
-            Some((source_draft_ref, _)) => current_ref = source_draft_ref.to_owned(),
+            Some((source_draft_ref, _)) => source_draft_ref.clone_into(&mut current_ref),
             None => {
                 return Some(ContinuationPlan {
                     source_draft_ref: current_ref,
@@ -3581,11 +3575,10 @@ fn validate_continuity_selections<'a>(
     // Cheap rejection before any indexing: more selections than gaps can only be
     // a stale or hand-built request, and the excess names no gap at all.
     if let Some(unknown) = selections.get(gaps.len()) {
-        let draft_ref = preview
-            .scenes
-            .get(unknown.scene_index)
-            .map(|scene| draft_row_ref(scene, unknown.scene_index))
-            .unwrap_or_else(|| unknown.scene_index.to_string());
+        let draft_ref = preview.scenes.get(unknown.scene_index).map_or_else(
+            || unknown.scene_index.to_string(),
+            |scene| draft_row_ref(scene, unknown.scene_index),
+        );
         return Err(ApplyGateError::UnknownContinuityCandidate(draft_ref));
     }
     let mut by_gap: HashMap<(usize, &str), usize> = HashMap::with_capacity(gaps.len());
@@ -3604,11 +3597,10 @@ fn validate_continuity_selections<'a>(
         let Some(&gap_position) =
             by_gap.get(&(selection.scene_index, selection.character_identity.as_str()))
         else {
-            let draft_ref = preview
-                .scenes
-                .get(selection.scene_index)
-                .map(|scene| draft_row_ref(scene, selection.scene_index))
-                .unwrap_or_else(|| selection.scene_index.to_string());
+            let draft_ref = preview.scenes.get(selection.scene_index).map_or_else(
+                || selection.scene_index.to_string(),
+                |scene| draft_row_ref(scene, selection.scene_index),
+            );
             return Err(ApplyGateError::UnknownContinuityCandidate(draft_ref));
         };
         let gap = &gaps[gap_position];
@@ -3936,26 +3928,24 @@ pub fn plan_scene_apply(
                     .provenance
                     .as_ref()
                     .and_then(DraftOutfitProvenance::continuation_source);
-                match source.and_then(|(source_draft_ref, _)| {
+                if let Some(continuation) = source.and_then(|(source_draft_ref, _)| {
                     resolve_continuation(preview, source_draft_ref, &identity)
                 }) {
-                    Some(continuation) => Some(continuation),
-                    None => {
-                        let source_draft_ref = source
-                            .map(|(source, _)| source.to_owned())
-                            .unwrap_or_else(|| "<missing>".to_owned());
-                        plan.unapplied_outfits.push(UnappliedOutfit {
-                            draft_ref: draft_ref.clone(),
-                            ordinal,
-                            character_name: outfit.character_name.clone(),
-                            name: outfit.name.clone(),
-                            reason: UnappliedOutfitReason::ContinuityUnresolved,
-                            detail: Some(format!(
-                                "source row {source_draft_ref} carries no outfit for this figure"
-                            )),
-                        });
-                        continue;
-                    }
+                    Some(continuation)
+                } else {
+                    let source_draft_ref = source
+                        .map_or_else(|| "<missing>".to_owned(), |(source, _)| source.to_owned());
+                    plan.unapplied_outfits.push(UnappliedOutfit {
+                        draft_ref: draft_ref.clone(),
+                        ordinal,
+                        character_name: outfit.character_name.clone(),
+                        name: outfit.name.clone(),
+                        reason: UnappliedOutfitReason::ContinuityUnresolved,
+                        detail: Some(format!(
+                            "source row {source_draft_ref} carries no outfit for this figure"
+                        )),
+                    });
+                    continue;
                 }
             } else {
                 None
@@ -4045,8 +4035,7 @@ pub fn plan_scene_apply(
             let draft_ordinal = characters
                 .iter()
                 .find(|known| known.identity == identity)
-                .map(|known| known.ordinal)
-                .unwrap_or_default();
+                .map_or_default(|known| known.ordinal);
             let Some((name, source_quote, continuation)) = resolved else {
                 plan.unapplied_outfits.push(UnappliedOutfit {
                     draft_ref: draft_ref.clone(),
@@ -4295,7 +4284,7 @@ impl SegmentedScript {
         // A flat string states no day column and has no index to align against,
         // so the per-chunk "day stated" flags have no consumer here.
         let (flat_chunks, _day_stated) =
-            merge_duplicate_scene_numbers(outcome.chunks, outcome.day_stated);
+            merge_duplicate_scene_numbers(outcome.chunks, &outcome.day_stated);
         Self {
             chunks: flat_chunks,
             block_number: outcome.block_number,
@@ -4364,7 +4353,7 @@ pub fn extract_scenes_with_zones(
     let index = scene_index_entries(&lines);
     let outcome = scan_zoned_lines(&lines, &index.entries);
     let (mut chunks, day_stated) =
-        merge_duplicate_scene_numbers(outcome.chunks, outcome.day_stated);
+        merge_duplicate_scene_numbers(outcome.chunks, &outcome.day_stated);
     // Issue #1023: the document's own scene list is the CONTRACT for the scene
     // set. The body headings of the real broadcast scripts carry no number (the
     // number is a block of its own in the left column), so identity comes from
@@ -4532,7 +4521,7 @@ fn scan_zoned_lines(lines: &[ZonedLine<'_>], index: &[SceneIndexEntry]) -> ScanO
         // scenes" dated the first scene of the script not at all and every
         // scene after a day change one day late.
         if trailing_day && let Some(index) = freshly_opened {
-            chunks[index].shooting_day = current_day.clone();
+            chunks[index].shooting_day.clone_from(&current_day);
             // A trailing column DATES this scene, so it is a stated day.
             if let Some(stated) = day_stated.get_mut(index) {
                 *stated = true;
@@ -4895,7 +4884,7 @@ fn index_columns(lines: &[ZonedLine<'_>]) -> Vec<IndexColumnsPage> {
                 continue;
             }
             if run_episode != episode {
-                run_episode = episode.clone();
+                run_episode.clone_from(&episode);
                 last_label = None;
             }
             // The run is compared on the FULL label, not on its numeric part
@@ -5090,11 +5079,7 @@ fn is_strippable_prefix_char(ch: char) -> bool {
 /// line of words at zero extra cost; only a digit-led candidate pays for the bounded
 /// window, which [`heading_window`] already grows until it holds the strip's answer.
 fn heading_start_offset(line: &str, offset: usize, run_end: usize) -> usize {
-    if !line
-        .as_bytes()
-        .get(offset)
-        .is_some_and(|byte| byte.is_ascii_digit())
-    {
+    if !line.as_bytes().get(offset).is_some_and(u8::is_ascii_digit) {
         return run_end;
     }
     let window = heading_window(line, offset, run_end);
@@ -5300,7 +5285,7 @@ fn inline_index_entries(lines: &[ZonedLine<'_>]) -> Vec<(u32, SceneIndexEntry)> 
             // observed layout every row prints its own column, so inheriting
             // would leave row 2 on row 1's day.
             if let Some(index) = open_entry {
-                entries[index].1.day = current_day.clone();
+                entries[index].1.day.clone_from(&current_day);
             }
             open_entry = None;
         } else {
@@ -5692,7 +5677,7 @@ fn nearest_chunk_index(label: &str, actual: &[(usize, String)]) -> usize {
 /// Total order of document scene labels: the numeric part first, then the letter
 /// suffix, so `9 < 12 < 12A` (a plain string comparison would put `12` before `9`).
 fn scene_label_order(label: &str) -> (u32, &str) {
-    let digits: String = label.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let digits: String = label.chars().take_while(char::is_ascii_digit).collect();
     let number = digits.parse::<u32>().unwrap_or(u32::MAX);
     (number, &label[digits.len()..])
 }
@@ -6127,7 +6112,7 @@ const FLAT_TEXT_PARSER_FINGERPRINT: &str = "flat-text";
 /// index alignment can keep telling an inherited day from a stated one.
 fn merge_duplicate_scene_numbers(
     chunks: Vec<SceneChunk>,
-    day_stated: Vec<bool>,
+    day_stated: &[bool],
 ) -> (Vec<SceneChunk>, Vec<bool>) {
     let mut merged: Vec<SceneChunk> = Vec::with_capacity(chunks.len());
     let mut merged_stated: Vec<bool> = Vec::with_capacity(chunks.len());
@@ -6152,53 +6137,50 @@ fn merge_duplicate_scene_numbers(
             (Some(_), _) if chunk.scene_number.is_some() => indices.get(&key).copied(),
             _ => None,
         };
-        match existing_index {
-            Some(existing_index) => {
-                let Some(existing) = merged.get_mut(existing_index) else {
-                    continue;
-                };
-                let (longer, shorter) = if chunk.text.len() >= existing.text.len() {
-                    (chunk.text.clone(), existing.text.clone())
-                } else {
-                    (existing.text.clone(), chunk.text.clone())
-                };
-                let longer_lines: std::collections::HashSet<&str> = longer.lines().collect();
-                let mut union: Vec<&str> = longer.lines().collect();
-                for line in shorter.lines() {
-                    if !longer_lines.contains(&line) {
-                        union.push(line);
-                    }
+        if let Some(existing_index) = existing_index {
+            let Some(existing) = merged.get_mut(existing_index) else {
+                continue;
+            };
+            let (longer, shorter) = if chunk.text.len() >= existing.text.len() {
+                (chunk.text.clone(), existing.text.clone())
+            } else {
+                (existing.text.clone(), chunk.text.clone())
+            };
+            let longer_lines: std::collections::HashSet<&str> = longer.lines().collect();
+            let mut union: Vec<&str> = longer.lines().collect();
+            for line in shorter.lines() {
+                if !longer_lines.contains(&line) {
+                    union.push(line);
                 }
-                existing.text = union.join("\n");
-                if existing.episode.is_none() {
-                    existing.episode = chunk.episode;
-                }
-                // The day: the occurrence that STATES it for this scene owns it,
-                // even when the other occurrence carried a day it only INHERITED
-                // (issue #1023 review — `is_none()` kept the inherited day while
-                // the flag below then claimed the row stated it, freezing a wrong
-                // day against the index). Otherwise the first KNOWN day stays.
-                let existing_stated = merged_stated.get(existing_index).copied().unwrap_or(false);
-                if stated && !existing_stated {
-                    if chunk.shooting_day.is_some() {
-                        existing.shooting_day = chunk.shooting_day;
-                    }
-                } else if existing.shooting_day.is_none() {
+            }
+            existing.text = union.join("\n");
+            if existing.episode.is_none() {
+                existing.episode = chunk.episode;
+            }
+            // The day: the occurrence that STATES it for this scene owns it,
+            // even when the other occurrence carried a day it only INHERITED
+            // (issue #1023 review — `is_none()` kept the inherited day while
+            // the flag below then claimed the row stated it, freezing a wrong
+            // day against the index). Otherwise the first KNOWN day stays.
+            let existing_stated = merged_stated.get(existing_index).copied().unwrap_or(false);
+            if stated && !existing_stated {
+                if chunk.shooting_day.is_some() {
                     existing.shooting_day = chunk.shooting_day;
                 }
-                if stated && let Some(slot) = merged_stated.get_mut(existing_index) {
-                    *slot = true;
-                }
+            } else if existing.shooting_day.is_none() {
+                existing.shooting_day = chunk.shooting_day;
             }
-            None => {
-                // Only labeled chunks are indexed — unnumbered chunks never
-                // merge, so they need no lookup entry.
-                if key.0.is_some() {
-                    indices.insert(key, merged.len());
-                }
-                merged.push(chunk);
-                merged_stated.push(stated);
+            if stated && let Some(slot) = merged_stated.get_mut(existing_index) {
+                *slot = true;
             }
+        } else {
+            // Only labeled chunks are indexed — unnumbered chunks never
+            // merge, so they need no lookup entry.
+            if key.0.is_some() {
+                indices.insert(key, merged.len());
+            }
+            merged.push(chunk);
+            merged_stated.push(stated);
         }
     }
     for (index, chunk) in merged.iter_mut().enumerate() {
@@ -6217,7 +6199,7 @@ fn title_page_entry(line: &str) -> Option<(i32, String)> {
     let after_open = &line[open + 1..];
     let digits: String = after_open
         .chars()
-        .take_while(|c| c.is_ascii_digit())
+        .take_while(char::is_ascii_digit)
         .collect();
     if digits.is_empty() || digits.len() > 4 {
         return None;
@@ -6617,7 +6599,7 @@ fn short_form_prefix(normalized: &str) -> Option<(ShortFormLocation, &str, usize
 }
 
 fn leading_scene_number(line: &str) -> Option<u32> {
-    let digits: String = line.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let digits: String = line.chars().take_while(char::is_ascii_digit).collect();
     if digits.is_empty() {
         None
     } else {

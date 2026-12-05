@@ -25,6 +25,7 @@ use breakdown_core::ai::{
     CharacterApplyPlan, OutfitApplyPlan, SceneApplyPlan, UnappliedOutfitReason,
     character_mapping_ref, scene_beat_lanes,
 };
+use breakdown_core::character::category::CharacterCategory;
 use breakdown_core::scene::aggregate::SceneAggregate;
 use breakdown_core::scene::commands::{AddOutfitBeat, AssignCharacter, CreateScene};
 use breakdown_core::scene::events::{SceneDetails, SceneSource};
@@ -42,7 +43,7 @@ fn character(ordinal: usize, name: &str, identity: &str) -> CharacterApplyPlan {
         ordinal,
         name: name.to_owned(),
         identity: identity.to_owned(),
-        category: Default::default(),
+        category: CharacterCategory::default(),
     }
 }
 

@@ -8,7 +8,7 @@ use super::{AiJobEventHub, parse_job_id};
 use breakdown_core::ai::AiImportJobId;
 
 fn job_id(seed: u8) -> AiImportJobId {
-    AiImportJobId::from_uuid(uuid::Uuid::from_fields(0, seed as u16, 0, &[0u8; 8]))
+    AiImportJobId::from_uuid(uuid::Uuid::from_fields(0, u16::from(seed), 0, &[0u8; 8]))
 }
 
 #[tokio::test]

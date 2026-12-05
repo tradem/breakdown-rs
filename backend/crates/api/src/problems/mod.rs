@@ -633,7 +633,7 @@ impl ApiError {
                 problem(AI_CONFIG_VAULT_KEY_FORBIDDEN).build()
             }
             ApiError::Internal => problem(HTTP_INTERNAL_ERROR).build(),
-            ApiError::ReportRender(err) => report_render_problem(err),
+            ApiError::ReportRender(err) => report_render_problem(&err),
         }
     }
 }
@@ -644,7 +644,7 @@ impl IntoResponse for ApiError {
     }
 }
 
-fn report_render_problem(err: breakdown_core::reporting::ReportRenderError) -> ProblemDetails {
+fn report_render_problem(err: &breakdown_core::reporting::ReportRenderError) -> ProblemDetails {
     use breakdown_core::reporting::ReportRenderError;
     match &err {
         ReportRenderError::PageLimitExceeded { .. }

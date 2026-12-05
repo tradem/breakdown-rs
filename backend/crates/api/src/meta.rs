@@ -278,7 +278,7 @@ mod tests {
                     .map(|(model, provider)| {
                         (
                             model.trim().to_string(),
-                            provider.trim_end_matches(")").trim().to_string(),
+                            provider.trim_end_matches(')').trim().to_string(),
                         )
                     })
             })

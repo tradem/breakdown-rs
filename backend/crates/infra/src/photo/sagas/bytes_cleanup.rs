@@ -111,8 +111,7 @@ pub async fn spawn_photo_bytes_cleanup_saga(
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             Ok::<_, anyhow::Error>(())
         }
-    })
-    .await?;
+    })?;
     drop(_handle);
     Ok(())
 }

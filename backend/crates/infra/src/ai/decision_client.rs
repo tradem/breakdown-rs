@@ -698,7 +698,7 @@ impl DecisionClient for HttpDecisionClient {
             .json(&body)
             .send()
             .await
-            .map_err(classify_transport_error)?;
+            .map_err(|error| classify_transport_error(&error))?;
         let status = response.status();
         // Issue #925: capture the server's retry hint before the body is
         // consumed (the error path below reads it in chunks).

@@ -227,7 +227,7 @@ fn authed_request(
         builder = builder.header(header::CONTENT_TYPE, content_type);
     }
     builder
-        .body(body.map(AxumBody::from).unwrap_or_else(AxumBody::empty))
+        .body(body.map_or_else(AxumBody::empty, AxumBody::from))
         .expect("request build")
 }
 

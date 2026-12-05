@@ -43,7 +43,7 @@ impl EpisodeRepository for EpisodeRepositoryImpl {
             id,
         })?;
 
-        map_episode_row(row)
+        map_episode_row(&row)
     }
 
     async fn list_by_block(
@@ -68,7 +68,7 @@ impl EpisodeRepository for EpisodeRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_episode_row).collect()
+        rows.into_iter().map(|row| map_episode_row(&row)).collect()
     }
 
     async fn list_by_project(
@@ -93,7 +93,7 @@ impl EpisodeRepository for EpisodeRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_episode_row).collect()
+        rows.into_iter().map(|row| map_episode_row(&row)).collect()
     }
 
     async fn find_by_project_and_number(
@@ -116,13 +116,13 @@ impl EpisodeRepository for EpisodeRepositoryImpl {
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
         match row {
-            Some(row) => Ok(Some(map_episode_row(row)?)),
+            Some(row) => Ok(Some(map_episode_row(&row)?)),
             None => Ok(None),
         }
     }
 }
 
-fn map_episode_row(row: sqlx::postgres::PgRow) -> Result<EpisodeView, DomainError> {
+fn map_episode_row(row: &sqlx::postgres::PgRow) -> Result<EpisodeView, DomainError> {
     Ok(EpisodeView {
         id: row.try_get("id").map_err(map_err)?,
         block_id: BlockId(row.try_get("block_id").map_err(map_err)?),
@@ -134,6 +134,10 @@ fn map_episode_row(row: sqlx::postgres::PgRow) -> Result<EpisodeView, DomainErro
     })
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the sqlx error is consumed to build the `DomainError` message; a reference would push `|e| map_err(&e)` onto ~190 call sites"
+)]
 fn map_err(e: sqlx::Error) -> DomainError {
     DomainError::conflict(e.to_string())
 }

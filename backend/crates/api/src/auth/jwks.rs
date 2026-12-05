@@ -126,10 +126,7 @@ impl JwksProvider for CachingJwksProvider {
             if jwk.kty != "RSA" || jwk.use_.as_deref() == Some("enc") {
                 continue;
             }
-            let kid = match jwk.kid {
-                Some(k) => k,
-                None => continue,
-            };
+            let Some(kid) = jwk.kid else { continue };
             // JWK `n`/`e` are base64url encoded. Decode them to raw bytes
             // before constructing the key; this avoids relying on a specific
             // base64 alphabet in jsonwebtoken's string-based constructor.

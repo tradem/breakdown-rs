@@ -193,7 +193,7 @@ impl AiPreviewStore for OpenDalAiPayloadStorage {
 
         op.write(&key, payload)
             .await
-            .map_err(|e| map_storage_error(&key, e))?;
+            .map_err(|e| map_storage_error(&key, &e))?;
 
         debug!(job_id = %job_id.as_uuid(), key = %key, "Stored AI preview payload");
         Ok(key)
@@ -205,7 +205,7 @@ impl AiPreviewStore for OpenDalAiPayloadStorage {
         match op.read(handle).await {
             Ok(data) => Ok(Some(data.to_vec())),
             Err(e) if is_not_found(&e) => Ok(None),
-            Err(e) => Err(map_storage_error(handle, e)),
+            Err(e) => Err(map_storage_error(handle, &e)),
         }
     }
 
@@ -221,7 +221,7 @@ impl AiPreviewStore for OpenDalAiPayloadStorage {
                 // Missing handle is a no-op
                 Ok(())
             }
-            Err(e) => Err(map_storage_error(handle, e)),
+            Err(e) => Err(map_storage_error(handle, &e)),
         }
     }
 }
@@ -238,7 +238,7 @@ impl AiDocumentSource for OpenDalAiPayloadStorage {
                 if is_not_found(&e) {
                     DomainError::not_found("ai-source")
                 } else {
-                    map_storage_error(handle, e)
+                    map_storage_error(handle, &e)
                 }
             })
     }
@@ -256,7 +256,7 @@ impl AiDocumentStore for OpenDalAiPayloadStorage {
 
         op.write(&key, payload)
             .await
-            .map_err(|e| map_storage_error(&key, e))?;
+            .map_err(|e| map_storage_error(&key, &e))?;
 
         debug!(job_id = %job_id.as_uuid(), key = %key, "Stored AI source document");
         Ok(key)
@@ -268,7 +268,7 @@ impl AiDocumentStore for OpenDalAiPayloadStorage {
         match op.read(handle).await {
             Ok(data) => Ok(Some(data.to_vec())),
             Err(e) if is_not_found(&e) => Ok(None),
-            Err(e) => Err(map_storage_error(handle, e)),
+            Err(e) => Err(map_storage_error(handle, &e)),
         }
     }
 
@@ -284,13 +284,13 @@ impl AiDocumentStore for OpenDalAiPayloadStorage {
                 // Missing handle is a no-op
                 Ok(())
             }
-            Err(e) => Err(map_storage_error(handle, e)),
+            Err(e) => Err(map_storage_error(handle, &e)),
         }
     }
 }
 
 /// Map an OpenDAL storage error to a domain error.
-fn map_storage_error(key: &str, e: opendal::Error) -> DomainError {
+fn map_storage_error(key: &str, e: &opendal::Error) -> DomainError {
     if e.is_temporary() {
         warn!(key = %key, error = %e, "Temporary AI payload storage error");
         DomainError::service_unavailable(format!("AI payload storage temporarily unavailable: {e}"))

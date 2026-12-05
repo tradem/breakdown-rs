@@ -385,7 +385,7 @@ async fn wrapped_shooting_day_flips_report_final() -> Result<()> {
     }
 
     // Seed scene (for FK)
-    let scene_stream = format!("scene-{}", scene_id);
+    let scene_stream = format!("scene-{scene_id}");
     let scene_created = breakdown_core::scene::events::SceneEvent::SceneCreated {
         id: scene_id,
         episode_id: breakdown_core::shared::EpisodeId::from_uuid(ep),
@@ -648,7 +648,7 @@ async fn aggregate_soll_ist_report_episode_and_season_scopes() -> Result<()> {
     for (sid, number) in [(scene_x, 1), (scene_y, 2)] {
         eappend(
             &client,
-            &format!("scene-{}", sid),
+            &format!("scene-{sid}"),
             "SceneCreated",
             "EMPTY",
             &encode(&breakdown_core::scene::events::SceneEvent::SceneCreated {

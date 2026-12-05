@@ -19,6 +19,25 @@ crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
 ## [0.86.0] - Unreleased
+### Changed (issue #1004)
+
+- **Borrowed parameters in the cost and schedule-legend helpers (deliberate breaking change).**
+  `cost_breakdown_unpriced`, `cost_breakdown` and `cost_breakdown_grouped` take
+  `Option<&DecisionCostBreakdown>` instead of `Option<DecisionCostBreakdown>`, and
+  `normalize_schedule_legend_entry` takes `&ScheduleLegendEntry`. All four only read the
+  value (the breakdown clones it exactly once, into the returned `CostBreakdown`), so the
+  caller now decides whether a clone is needed at all — the `clippy::pedantic`
+  `needless_pass_by_value` finding, i.e. the Google Rust Style Guide "borrow instead of
+  consuming" rule. `GDriveCredentialBundle::from_secret_value` takes `&SecretValue` for the
+  same reason (the bundle copies the material it needs). No wire contract, problem code or
+  persisted payload changed.
+- **`clippy::pedantic` is enabled workspace-wide, and the crate is clean under it.** The
+  crate carries the bulk of the findings fixed here (`map_unwrap_or`, `unnecessary_literal_bound`,
+  `redundant_closure_for_method_calls`, `uninlined_format_args`, `single_match_else`,
+  `format_collect`, …). Deviations are allow-listed **with a reason** in
+  `[workspace.lints.clippy]` (`backend/Cargo.toml`), never as per-item `#[expect]` farms —
+  e.g. `assert_is_empty`, whose suggested rewrite is `assert_eq!(x, [] as [T; 0])`.
+
 ### Changed (issue #1003)
 
 - **`DomainError`'s billed-usage ledger is a `Box<[LlmCallUsage]>`, not an `Arc<Vec<_>>`

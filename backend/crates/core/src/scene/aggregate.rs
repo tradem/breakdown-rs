@@ -568,39 +568,36 @@ impl Command<RemoveOutfitBeat> for SceneAggregate {
             .outfit_beats
             .iter()
             .any(|b| b.character_id == cmd.character_id);
-        match cmd.order {
-            Some(order) => {
-                if !self
-                    .outfit_beats
-                    .iter()
-                    .any(|b| b.character_id == cmd.character_id && b.order == order)
-                {
-                    return Err(SceneError::BeatNotFound {
-                        character_id: cmd.character_id,
-                        order,
-                    });
-                }
-                let new_version = self.version.next();
-                Ok(vec![SceneEvent::OutfitBeatRemoved {
-                    id: self.id,
+        if let Some(order) = cmd.order {
+            if !self
+                .outfit_beats
+                .iter()
+                .any(|b| b.character_id == cmd.character_id && b.order == order)
+            {
+                return Err(SceneError::BeatNotFound {
                     character_id: cmd.character_id,
                     order,
-                    version: new_version,
-                }])
+                });
             }
-            None => {
-                if !has_beats {
-                    return Err(SceneError::NoOutfitBeats {
-                        character_id: cmd.character_id,
-                    });
-                }
-                let new_version = self.version.next();
-                Ok(vec![SceneEvent::OutfitBeatsCleared {
-                    id: self.id,
+            let new_version = self.version.next();
+            Ok(vec![SceneEvent::OutfitBeatRemoved {
+                id: self.id,
+                character_id: cmd.character_id,
+                order,
+                version: new_version,
+            }])
+        } else {
+            if !has_beats {
+                return Err(SceneError::NoOutfitBeats {
                     character_id: cmd.character_id,
-                    version: new_version,
-                }])
+                });
             }
+            let new_version = self.version.next();
+            Ok(vec![SceneEvent::OutfitBeatsCleared {
+                id: self.id,
+                character_id: cmd.character_id,
+                version: new_version,
+            }])
         }
     }
 }

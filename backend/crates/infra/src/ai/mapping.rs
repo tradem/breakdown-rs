@@ -144,7 +144,11 @@ impl PgAiImportMappingRepository {
         let pool_size = self.pool.size();
         let pool_num_idle = self.pool.num_idle();
         let acquire_started = Instant::now();
-        let conn = self.pool.acquire().await.map_err(map_sqlx_error)?;
+        let conn = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx_error(&error))?;
         Ok((conn, acquire_started.elapsed(), pool_size, pool_num_idle))
     }
 }
@@ -199,8 +203,8 @@ impl AiImportMappingRepository for PgAiImportMappingRepository {
         .bind(ordinal)
         .fetch_optional(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
-        row.map(map_mapping).transpose()
+        .map_err(|error| map_sqlx_error(&error))?;
+        row.map(|error| map_mapping(&error)).transpose()
     }
 
     async fn reserve(&self, mapping: AiImportMapping) -> Result<AiImportMapping, DomainError> {
@@ -248,9 +252,9 @@ impl AiImportMappingRepository for PgAiImportMappingRepository {
             pool_size,
             pool_num_idle,
         );
-        let row = row.map_err(map_sqlx_error)?;
+        let row = row.map_err(|error| map_sqlx_error(&error))?;
         match row {
-            Some(row) => map_mapping(row),
+            Some(row) => map_mapping(&row),
             // The row vanished between conflict and return (a concurrent
             // delete). Re-read rather than invent: the caller must drive the
             // winner's id, never the id it proposed.
@@ -313,7 +317,7 @@ impl AiImportMappingRepository for PgAiImportMappingRepository {
             pool_size,
             pool_num_idle,
         );
-        executed.map_err(map_sqlx_error)?;
+        executed.map_err(|error| map_sqlx_error(&error))?;
         Ok(())
     }
 
@@ -335,8 +339,8 @@ impl AiImportMappingRepository for PgAiImportMappingRepository {
         .bind(preview_id.as_uuid())
         .fetch_all(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
-        rows.into_iter().map(map_mapping).collect()
+        .map_err(|error| map_sqlx_error(&error))?;
+        rows.into_iter().map(|error| map_mapping(&error)).collect()
     }
 }
 
@@ -447,15 +451,21 @@ fn version_to_db(version: breakdown_core::shared::AggregateVersion) -> Result<i6
     })
 }
 
-fn map_mapping(row: sqlx::postgres::PgRow) -> Result<AiImportMapping, DomainError> {
-    let preview_id: Uuid = row.try_get("preview_id").map_err(map_sqlx_error)?;
-    let aggregate_version: i64 = row.try_get("aggregate_version").map_err(map_sqlx_error)?;
+fn map_mapping(row: &sqlx::postgres::PgRow) -> Result<AiImportMapping, DomainError> {
+    let preview_id: Uuid = row
+        .try_get("preview_id")
+        .map_err(|error| map_sqlx_error(&error))?;
+    let aggregate_version: i64 = row
+        .try_get("aggregate_version")
+        .map_err(|error| map_sqlx_error(&error))?;
     if aggregate_version < 0 {
         return Err(DomainError::validation(
             "AI mapping aggregate version cannot be negative",
         ));
     }
-    let ordinal: i32 = row.try_get("ordinal").map_err(map_sqlx_error)?;
+    let ordinal: i32 = row
+        .try_get("ordinal")
+        .map_err(|error| map_sqlx_error(&error))?;
     if ordinal < PRIMARY_ORDINAL {
         // A negative ordinal would be unreadable by every `find` the apply
         // performs, so surface the corruption instead of carrying it.
@@ -465,15 +475,21 @@ fn map_mapping(row: sqlx::postgres::PgRow) -> Result<AiImportMapping, DomainErro
     }
     Ok(AiImportMapping {
         preview_id: AiImportJobId::from_uuid(preview_id),
-        draft_ref: row.try_get("draft_ref").map_err(map_sqlx_error)?,
-        aggregate_kind: row.try_get("aggregate_kind").map_err(map_sqlx_error)?,
+        draft_ref: row
+            .try_get("draft_ref")
+            .map_err(|error| map_sqlx_error(&error))?,
+        aggregate_kind: row
+            .try_get("aggregate_kind")
+            .map_err(|error| map_sqlx_error(&error))?,
         ordinal,
-        aggregate_id: row.try_get("aggregate_id").map_err(map_sqlx_error)?,
+        aggregate_id: row
+            .try_get("aggregate_id")
+            .map_err(|error| map_sqlx_error(&error))?,
         aggregate_version: breakdown_core::shared::AggregateVersion(aggregate_version as u64),
     })
 }
 
-fn map_sqlx_error(error: sqlx::Error) -> DomainError {
+fn map_sqlx_error(error: &sqlx::Error) -> DomainError {
     // The mapping table is operational state, not business truth; a database
     // failure is always retryable from the caller's point of view.
     tracing::error!(%error, "AI mapping database error");

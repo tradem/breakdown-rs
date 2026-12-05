@@ -241,8 +241,7 @@ macro_rules! run_projection_stream {
                     .await
                     .map_err(|e| anyhow::Error::from(e))
             }
-        })
-        .await?;
+        })?;
         // Drop immediately — the supervisor loop will restart and continue
         // in the background. We intentionally do not keep the JoinHandle,
         // so the supervisor is not prematurely aborted.
@@ -271,8 +270,7 @@ macro_rules! run_projection_stream_handle {
                     .await
                     .map_err(|e| anyhow::Error::from(e))
             }
-        })
-        .await?;
+        })?;
         Ok::<_, anyhow::Error>(handle)
     }};
 }
@@ -336,7 +334,7 @@ pub async fn spawn_scene_projector(
         .await?,
     );
     let actor_ref = SceneProcessor::spawn(processor);
-    run_projection_stream!(SceneAggregate, "scene", redis_client, actor_ref.clone())?;
+    run_projection_stream!(SceneAggregate, "scene", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -358,12 +356,7 @@ pub async fn spawn_character_projector(
         .await?,
     );
     let actor_ref = CharacterProcessor::spawn(processor);
-    run_projection_stream!(
-        CharacterAggregate,
-        "character",
-        redis_client,
-        actor_ref.clone()
-    )?;
+    run_projection_stream!(CharacterAggregate, "character", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -386,7 +379,7 @@ pub async fn spawn_piece_projector(
         .await?,
     );
     let actor_ref = PieceProcessor::spawn(processor);
-    run_projection_stream!(PieceAggregate, "piece", redis_client, actor_ref.clone())?;
+    run_projection_stream!(PieceAggregate, "piece", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -409,7 +402,7 @@ pub async fn spawn_outfit_projector(
         .await?,
     );
     let actor_ref = OutfitProcessor::spawn(processor);
-    run_projection_stream!(OutfitAggregate, "outfit", redis_client, actor_ref.clone())?;
+    run_projection_stream!(OutfitAggregate, "outfit", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -435,7 +428,7 @@ pub async fn spawn_costume_category_projector(
         CostumeCategoryAggregate,
         "costume_category",
         redis_client,
-        actor_ref.clone()
+        actor_ref
     )?;
     Ok(actor_ref)
 }
@@ -458,7 +451,7 @@ pub async fn spawn_season_projector(
         .await?,
     );
     let actor_ref = SeasonProcessor::spawn(processor);
-    run_projection_stream!(SeasonAggregate, "season", redis_client, actor_ref.clone())?;
+    run_projection_stream!(SeasonAggregate, "season", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -480,7 +473,7 @@ pub async fn spawn_block_projector(
         .await?,
     );
     let actor_ref = BlockProcessor::spawn(processor);
-    run_projection_stream!(BlockAggregate, "block", redis_client, actor_ref.clone())?;
+    run_projection_stream!(BlockAggregate, "block", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -502,7 +495,7 @@ pub async fn spawn_episode_projector(
         .await?,
     );
     let actor_ref = EpisodeProcessor::spawn(processor);
-    run_projection_stream!(EpisodeAggregate, "episode", redis_client, actor_ref.clone())?;
+    run_projection_stream!(EpisodeAggregate, "episode", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -533,7 +526,7 @@ pub async fn spawn_project_membership_projector(
         ProjectMembership,
         "project_membership",
         redis_client,
-        actor_ref.clone()
+        actor_ref
     )?;
     Ok(actor_ref)
 }
@@ -564,7 +557,7 @@ pub async fn spawn_reservation_projector(
         crate::reservations::event::ReservationEntity,
         crate::reservations::event::RESERVATION_CATEGORY,
         redis_client,
-        actor_ref.clone()
+        actor_ref
     )?;
     Ok(actor_ref)
 }
@@ -586,12 +579,7 @@ pub async fn spawn_membership_projector(
         .await?,
     );
     let actor_ref = MembershipProcessor::spawn(processor);
-    run_projection_stream!(
-        BlockMembership,
-        "membership",
-        redis_client,
-        actor_ref.clone()
-    )?;
+    run_projection_stream!(BlockMembership, "membership", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -615,12 +603,7 @@ pub async fn spawn_season_audit_projector(
         .await?,
     );
     let actor_ref = SeasonAuditProcessor::spawn(processor);
-    run_projection_stream_handle!(
-        SeasonAggregate,
-        "audit:season",
-        redis_client,
-        actor_ref.clone()
-    )?;
+    run_projection_stream_handle!(SeasonAggregate, "audit:season", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -642,12 +625,7 @@ pub async fn spawn_block_audit_projector(
         .await?,
     );
     let actor_ref = BlockAuditProcessor::spawn(processor);
-    run_projection_stream_handle!(
-        BlockAggregate,
-        "audit:block",
-        redis_client,
-        actor_ref.clone()
-    )?;
+    run_projection_stream_handle!(BlockAggregate, "audit:block", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -669,12 +647,7 @@ pub async fn spawn_episode_audit_projector(
         .await?,
     );
     let actor_ref = EpisodeAuditProcessor::spawn(processor);
-    run_projection_stream_handle!(
-        EpisodeAggregate,
-        "audit:episode",
-        redis_client,
-        actor_ref.clone()
-    )?;
+    run_projection_stream_handle!(EpisodeAggregate, "audit:episode", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -696,12 +669,7 @@ pub async fn spawn_scene_audit_projector(
         .await?,
     );
     let actor_ref = SceneAuditProcessor::spawn(processor);
-    run_projection_stream_handle!(
-        SceneAggregate,
-        "audit:scene",
-        redis_client,
-        actor_ref.clone()
-    )?;
+    run_projection_stream_handle!(SceneAggregate, "audit:scene", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -727,7 +695,7 @@ pub async fn spawn_scene_shoot_audit_projector(
         SceneShootAggregate,
         "audit:scene_shoot",
         redis_client,
-        actor_ref.clone()
+        actor_ref
     )?;
     Ok(actor_ref)
 }
@@ -754,7 +722,7 @@ pub async fn spawn_shooting_day_audit_projector(
         ShootingDayAggregate,
         "audit:shooting_day",
         redis_client,
-        actor_ref.clone()
+        actor_ref
     )?;
     Ok(actor_ref)
 }
@@ -781,7 +749,7 @@ pub async fn spawn_character_audit_projector(
         CharacterAggregate,
         "audit:character",
         redis_client,
-        actor_ref.clone()
+        actor_ref
     )?;
     Ok(actor_ref)
 }
@@ -804,12 +772,7 @@ pub async fn spawn_piece_audit_projector(
         .await?,
     );
     let actor_ref = PieceAuditProcessor::spawn(processor);
-    run_projection_stream_handle!(
-        PieceAggregate,
-        "audit:piece",
-        redis_client,
-        actor_ref.clone()
-    )?;
+    run_projection_stream_handle!(PieceAggregate, "audit:piece", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -831,12 +794,7 @@ pub async fn spawn_outfit_audit_projector(
         .await?,
     );
     let actor_ref = OutfitAuditProcessor::spawn(processor);
-    run_projection_stream_handle!(
-        OutfitAggregate,
-        "audit:outfit",
-        redis_client,
-        actor_ref.clone()
-    )?;
+    run_projection_stream_handle!(OutfitAggregate, "audit:outfit", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -862,7 +820,7 @@ pub async fn spawn_costume_category_audit_projector(
         CostumeCategoryAggregate,
         "audit:costume_category",
         redis_client,
-        actor_ref.clone()
+        actor_ref
     )?;
     Ok(actor_ref)
 }
@@ -885,12 +843,7 @@ pub async fn spawn_photo_audit_projector(
         .await?,
     );
     let actor_ref = PhotoAuditProcessor::spawn(processor);
-    run_projection_stream_handle!(
-        PhotoAggregate,
-        "audit:photo",
-        redis_client,
-        actor_ref.clone()
-    )?;
+    run_projection_stream_handle!(PhotoAggregate, "audit:photo", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -985,12 +938,8 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = SeasonAuditProcessor::spawn(processor);
-            let handle = run_projection_stream_handle!(
-                SeasonAggregate,
-                "audit:season",
-                redis_client,
-                ar.clone()
-            )?;
+            let handle =
+                run_projection_stream_handle!(SeasonAggregate, "audit:season", redis_client, ar)?;
             handlers.store(AuditCategory::Season as usize, handle);
         }
         AuditCategory::Block => {
@@ -1006,12 +955,8 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = BlockAuditProcessor::spawn(processor);
-            let handle = run_projection_stream_handle!(
-                BlockAggregate,
-                "audit:block",
-                redis_client,
-                ar.clone()
-            )?;
+            let handle =
+                run_projection_stream_handle!(BlockAggregate, "audit:block", redis_client, ar)?;
             handlers.store(AuditCategory::Block as usize, handle);
         }
         AuditCategory::Episode => {
@@ -1027,12 +972,8 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = EpisodeAuditProcessor::spawn(processor);
-            let handle = run_projection_stream_handle!(
-                EpisodeAggregate,
-                "audit:episode",
-                redis_client,
-                ar.clone()
-            )?;
+            let handle =
+                run_projection_stream_handle!(EpisodeAggregate, "audit:episode", redis_client, ar)?;
             handlers.store(AuditCategory::Episode as usize, handle);
         }
         AuditCategory::Scene => {
@@ -1048,12 +989,8 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = SceneAuditProcessor::spawn(processor);
-            let handle = run_projection_stream_handle!(
-                SceneAggregate,
-                "audit:scene",
-                redis_client,
-                ar.clone()
-            )?;
+            let handle =
+                run_projection_stream_handle!(SceneAggregate, "audit:scene", redis_client, ar)?;
             handlers.store(AuditCategory::Scene as usize, handle);
         }
         AuditCategory::SceneShoot => {
@@ -1073,7 +1010,7 @@ pub async fn spawn_single_audit_projector(
                 SceneShootAggregate,
                 "audit:scene_shoot",
                 redis_client,
-                ar.clone()
+                ar
             )?;
             handlers.store(AuditCategory::SceneShoot as usize, handle);
         }
@@ -1094,7 +1031,7 @@ pub async fn spawn_single_audit_projector(
                 ShootingDayAggregate,
                 "audit:shooting_day",
                 redis_client,
-                ar.clone()
+                ar
             )?;
             handlers.store(AuditCategory::ShootingDay as usize, handle);
         }
@@ -1115,7 +1052,7 @@ pub async fn spawn_single_audit_projector(
                 CharacterAggregate,
                 "audit:character",
                 redis_client,
-                ar.clone()
+                ar
             )?;
             handlers.store(AuditCategory::Character as usize, handle);
         }
@@ -1132,12 +1069,8 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = PieceAuditProcessor::spawn(processor);
-            let handle = run_projection_stream_handle!(
-                PieceAggregate,
-                "audit:piece",
-                redis_client,
-                ar.clone()
-            )?;
+            let handle =
+                run_projection_stream_handle!(PieceAggregate, "audit:piece", redis_client, ar)?;
             handlers.store(AuditCategory::Piece as usize, handle);
         }
         AuditCategory::Outfit => {
@@ -1153,12 +1086,8 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = OutfitAuditProcessor::spawn(processor);
-            let handle = run_projection_stream_handle!(
-                OutfitAggregate,
-                "audit:outfit",
-                redis_client,
-                ar.clone()
-            )?;
+            let handle =
+                run_projection_stream_handle!(OutfitAggregate, "audit:outfit", redis_client, ar)?;
             handlers.store(AuditCategory::Outfit as usize, handle);
         }
         AuditCategory::CostumeCategory => {
@@ -1178,7 +1107,7 @@ pub async fn spawn_single_audit_projector(
                 CostumeCategoryAggregate,
                 "audit:costume_category",
                 redis_client,
-                ar.clone()
+                ar
             )?;
             handlers.store(AuditCategory::CostumeCategory as usize, handle);
         }
@@ -1195,12 +1124,8 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = PhotoAuditProcessor::spawn(processor);
-            let handle = run_projection_stream_handle!(
-                PhotoAggregate,
-                "audit:photo",
-                redis_client,
-                ar.clone()
-            )?;
+            let handle =
+                run_projection_stream_handle!(PhotoAggregate, "audit:photo", redis_client, ar)?;
             handlers.store(AuditCategory::Photo as usize, handle);
         }
         AuditCategory::Membership => {
@@ -1220,7 +1145,7 @@ pub async fn spawn_single_audit_projector(
                 BlockMembership,
                 "audit:membership",
                 redis_client,
-                ar.clone()
+                ar
             )?;
             handlers.store(AuditCategory::Membership as usize, handle);
         }
@@ -1241,7 +1166,7 @@ pub async fn spawn_single_audit_projector(
                 SettingsAggregate,
                 "audit:settings",
                 redis_client,
-                ar.clone()
+                ar
             )?;
             handlers.store(AuditCategory::Settings as usize, handle);
         }
@@ -1267,12 +1192,7 @@ pub async fn spawn_membership_audit_projector(
         .await?,
     );
     let actor_ref = MembershipAuditProcessor::spawn(processor);
-    run_projection_stream!(
-        BlockMembership,
-        "audit:membership",
-        redis_client,
-        actor_ref.clone()
-    )?;
+    run_projection_stream!(BlockMembership, "audit:membership", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -1288,12 +1208,7 @@ pub async fn spawn_settings_projector(
             .await?,
     );
     let actor_ref = SettingsProcessor::spawn(processor);
-    run_projection_stream!(
-        SettingsAggregate,
-        "settings",
-        redis_client,
-        actor_ref.clone()
-    )?;
+    run_projection_stream!(SettingsAggregate, "settings", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -1315,7 +1230,7 @@ pub async fn spawn_ai_config_projector(
         .await?,
     );
     let actor_ref = AiConfigProcessor::spawn(processor);
-    run_projection_stream!(AiConfig, "ai_config", redis_client, actor_ref.clone())?;
+    run_projection_stream!(AiConfig, "ai_config", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -1341,7 +1256,7 @@ pub async fn spawn_shooting_day_projector(
         ShootingDayAggregate,
         "shooting_day",
         redis_client,
-        actor_ref.clone()
+        actor_ref
     )?;
     Ok(actor_ref)
 }
@@ -1364,7 +1279,7 @@ pub async fn spawn_photo_projector(
         .await?,
     );
     let actor_ref = PhotoProcessor::spawn(processor);
-    run_projection_stream!(PhotoAggregate, "photo", redis_client, actor_ref.clone())?;
+    run_projection_stream!(PhotoAggregate, "photo", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -1386,12 +1301,7 @@ pub async fn spawn_scene_shoot_projector(
         .await?,
     );
     let actor_ref = SceneShootProcessor::spawn(processor);
-    run_projection_stream!(
-        SceneShootAggregate,
-        "scene_shoot",
-        redis_client,
-        actor_ref.clone()
-    )?;
+    run_projection_stream!(SceneShootAggregate, "scene_shoot", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 

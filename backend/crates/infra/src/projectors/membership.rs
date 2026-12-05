@@ -31,7 +31,7 @@ use crate::db_time::sql_ts;
 #[derive(Clone, Default, Debug)]
 pub struct MembershipProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for MembershipProjector {
+impl EventHandler<Transaction<'_, Postgres>> for MembershipProjector {
     type Error = sqlx::Error;
 }
 

@@ -250,7 +250,7 @@ async fn export_phase(
         external_artifacts: if options.backup {
             SCRIPT_ARTIFACTS
                 .iter()
-                .map(|name| name.to_string())
+                .map(std::string::ToString::to_string)
                 .collect()
         } else {
             Vec::new()
@@ -663,8 +663,8 @@ pub fn keep_event_summary(plan: &ResetPlan, export: &KeepListExport) -> Vec<Stri
             "  keep {:<12} {:>5} row(s) → {:>3} stream(s), {:>4} event(s)",
             category.as_str(),
             entry.rows,
-            count.map(|count| count.streams).unwrap_or(0),
-            count.map(|count| count.events).unwrap_or(0)
+            count.map_or(0, |count| count.streams),
+            count.map_or(0, |count| count.events)
         ));
     }
     if export.event_count() == 0 && plan.keep_rows() > 0 {
@@ -756,7 +756,7 @@ async fn purge_payloads(
             match storage.delete(handle).await {
                 Ok(()) => purged += 1,
                 Err(error) => {
-                    failures.push(format!("purge preview {handle} of job {}: {error}", job.id))
+                    failures.push(format!("purge preview {handle} of job {}: {error}", job.id));
                 }
             }
         }
@@ -1018,7 +1018,7 @@ mod tests {
     #[test]
     fn phase_helpers_name_the_four_business_phases() {
         assert_eq!(
-            phases().map(|phase| phase.as_str()),
+            phases().map(super::super::plan::ResetPhase::as_str),
             ["export", "wipe", "replay", "verify"]
         );
     }

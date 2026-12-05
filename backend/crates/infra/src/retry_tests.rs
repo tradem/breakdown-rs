@@ -454,7 +454,7 @@ fn a_hint_beyond_the_clamp_is_capped_at_the_clamp() {
         hint_clamp()
     );
     assert_eq!(
-        effective_in_attempt_delay(planned, Some(Duration::from_secs(86_400))),
+        effective_in_attempt_delay(planned, Some(Duration::from_hours(24))),
         hint_clamp()
     );
 }
