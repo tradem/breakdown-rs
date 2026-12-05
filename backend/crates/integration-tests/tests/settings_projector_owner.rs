@@ -8,7 +8,8 @@
     clippy::panic,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::dbg_macro
+    clippy::dbg_macro,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 //! Contract: the settings projector populates the credential-binding owner
 //! from the persisted event metadata (issue #552).

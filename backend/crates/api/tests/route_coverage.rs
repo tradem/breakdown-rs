@@ -16,7 +16,8 @@
     clippy::panic,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::dbg_macro
+    clippy::dbg_macro,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 //! Route-coverage tests: enumerate every API route from the OpenAPI spec and
 //! verify it has a deliberate authentication + authorization requirement.

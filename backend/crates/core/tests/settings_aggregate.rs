@@ -4,7 +4,12 @@
 // Co-authored-by: glm-5.2 (neuralwatt)
 // Co-authored-by: mimo-v2.5 (opencode-go)
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
 
 use breakdown_core::settings::{
     CreateCredentialBinding, CredentialBindingState, GDriveCredentialBundle, RevokeCredential,

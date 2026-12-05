@@ -3,7 +3,12 @@
 // Co-authored-by: deepseek-v4-flash (opencode-go)
 // Co-authored-by: mimo-v2.5 (opencode-go)
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
 //! Vault adapter tests (moved from inline `#[cfg(test)]` per Issue #127
 //! Variante B): photo SSE-C key provisioning/CAS, credential envelopes, and
 //! datakey validation, driven by an in-process HTTP stub.
@@ -30,7 +35,10 @@ fn response(status: &str, body: &str) -> String {
 
 // test-only: the stub vault server runs on a plain OS thread on purpose —
 // a tokio task would need the `net` feature and its own runtime here.
-#[allow(clippy::disallowed_methods)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test stub server deliberately runs on a plain OS thread"
+)]
 fn stub_client(
     conflict: bool,
 ) -> (
@@ -300,7 +308,10 @@ async fn current_token_empty_file_returns_none() {
 #[tokio::test]
 // test-only: the stub vault server runs on a plain OS thread on purpose —
 // a tokio task would need the `net` feature and its own runtime here.
-#[allow(clippy::disallowed_methods)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test stub server deliberately runs on a plain OS thread"
+)]
 async fn photo_wrapped_key_rejects_mismatched_vault_key_id() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -423,7 +434,10 @@ async fn photo_wrapped_key_rejects_mismatched_vault_key_id() {
 #[tokio::test]
 // test-only: the stub vault server runs on a plain OS thread on purpose —
 // a tokio task would need the `net` feature and its own runtime here.
-#[allow(clippy::disallowed_methods)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test stub server deliberately runs on a plain OS thread"
+)]
 async fn photo_sse_c_kv_write_conflict_retries_with_existing_key() {
     // Stub: KV write returns 400 (CAS race), retry read returns correct binding.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -552,7 +566,10 @@ async fn photo_sse_c_kv_write_conflict_retries_with_existing_key() {
 #[tokio::test]
 // test-only: the stub vault server runs on a plain OS thread on purpose —
 // a tokio task would need the `net` feature and its own runtime here.
-#[allow(clippy::disallowed_methods)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test stub server deliberately runs on a plain OS thread"
+)]
 async fn token_valid_classifies_forbidden_as_auth_failure() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -586,7 +603,10 @@ async fn token_valid_classifies_forbidden_as_auth_failure() {
 #[tokio::test]
 // test-only: the stub vault server runs on a plain OS thread on purpose —
 // a tokio task would need the `net` feature and its own runtime here.
-#[allow(clippy::disallowed_methods)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test stub server deliberately runs on a plain OS thread"
+)]
 async fn token_valid_keeps_server_error_retryable() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();

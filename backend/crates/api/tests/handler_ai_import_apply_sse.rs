@@ -18,7 +18,10 @@
 
 // Test code: the workspace denies `clippy::expect_used`; assertions use
 // `.expect()` with explicit messages.
-#![allow(clippy::expect_used)]
+#![allow(
+    clippy::expect_used,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
 
 use api::auth::CurrentUser;
 use api::handlers::{

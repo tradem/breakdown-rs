@@ -12,7 +12,8 @@
     clippy::panic,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::dbg_macro
+    clippy::dbg_macro,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 //! Tier-4 cross-cutting audit projector integration tests (tasks 6.1–6.4).
 //!
@@ -171,7 +172,10 @@ struct InitStage {
 
 // test-only: the container stack is booted on a plain OS thread so the
 // blocking `block_on` never nests inside an async test's runtime.
-#[allow(clippy::disallowed_methods)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test stub server deliberately runs on a plain OS thread"
+)]
 fn init_containers() -> &'static SharedContainers {
     let containers = CONTAINERS.get_or_init(|| {
         // Spawn containers on a background thread to avoid nested runtime errors.

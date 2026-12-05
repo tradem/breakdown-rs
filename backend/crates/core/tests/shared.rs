@@ -8,11 +8,15 @@
     clippy::panic,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::dbg_macro
+    clippy::dbg_macro,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 use breakdown_core::shared::*;
 
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "test-support item: not every test binary in the harness uses it"
+)]
 fn assert_between(a: &str, mid: &str, b: &str) {
     let ka = LexicalSortKey::new(a).unwrap();
     let kb = LexicalSortKey::new(b).unwrap();

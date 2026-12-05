@@ -17,7 +17,10 @@
 // Test code: the workspace denies `clippy::expect_used`; assertions on
 // handler `Result` returns use `.expect()`/`.expect_err()` with explicit
 // messages. No other lints are suppressed — the allow list is kept minimal.
-#![allow(clippy::expect_used)]
+#![allow(
+    clippy::expect_used,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
 use crate::common;
 
 use api::problems::Json; // test-only alias for the wrapper extractor (ADR-031)

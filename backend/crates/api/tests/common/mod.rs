@@ -14,6 +14,16 @@
 // Co-authored-by: qwen3.8-flash (opencode-go)
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
+// Shared fake ports for every `api` integration-test binary: each harness
+// includes this module and wires only the fakes it needs, so `dead_code`
+// fires for the rest. Hoisted to the module (issue #1004) instead of ~65
+// per-item `#[expect(dead_code)]`, whose expectations would be unfulfilled in
+// the binaries that DO use the item.
+#![allow(
+    dead_code,
+    reason = "shared test-support module: each api test binary includes it and wires only a subset of the fakes"
+)]
+
 use breakdown_core::block::commands::{CreateBlock, UpdateBlockTimeSpan};
 use breakdown_core::block::ports::{BlockCommands, BlockRepository};
 use breakdown_core::block::views::BlockView;
@@ -119,7 +129,6 @@ use breakdown_core::ai::{
 use infra::ai::MemoryAiPreviewStore;
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeSceneCommands {
     /// Failure injection for the piece-beat command paths (issue #546
     /// handler tests): the next beat command fails with this error.
@@ -128,7 +137,6 @@ pub struct FakeSceneCommands {
 
 // Failure injection is used only by the beat-route test binaries; other
 // test binaries sharing `common` never call it (dead_code there).
-#[allow(dead_code)]
 impl FakeSceneCommands {
     pub async fn fail_next_beat(&self, err: DomainError) {
         *self.fail_next_beat.lock().await = Some(err);
@@ -215,7 +223,6 @@ impl SceneCommands for FakeSceneCommands {
 }
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeCharacterCommands;
 
 impl CharacterCommands for FakeCharacterCommands {
@@ -252,14 +259,12 @@ impl CharacterCommands for FakeCharacterCommands {
 
 /// A `Detail` command outcome, keyed by [`DetailCommandKind`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[allow(dead_code)] // see the note on `impl FakePieceCommands` below
 pub enum DetailCommandKind {
     Update,
     Remove,
 }
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakePieceCommands {
     /// Issue #544: programmable outcome for the detail edit/delete commands so
     /// a handler test can exercise the 404 `piece-detail.not-found` and the
@@ -281,7 +286,6 @@ pub struct FakePieceCommands {
 // This `mod common` is compiled into EVERY api test binary, but the #544
 // helpers are only used by `handler_piece_detail` — the same reason the
 // struct itself carries `#[allow(dead_code)]`.
-#[allow(dead_code)]
 impl FakePieceCommands {
     /// Force the next outcome of a detail command (e.g. a 404 or a 409).
     pub async fn fail_detail(&self, kind: DetailCommandKind, err: DomainError) {
@@ -467,7 +471,6 @@ impl OutfitCommands for FakePieceCommands {
 }
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeCostumeCategoryCommands;
 
 impl CostumeCategoryCommands for FakeCostumeCategoryCommands {
@@ -502,7 +505,6 @@ impl CostumeCategoryCommands for FakeCostumeCategoryCommands {
 }
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeSeasonCommands;
 
 impl SeasonCommands for FakeSeasonCommands {
@@ -530,7 +532,6 @@ impl SeasonCommands for FakeSeasonCommands {
 }
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeBlockCommands;
 
 impl BlockCommands for FakeBlockCommands {
@@ -551,7 +552,6 @@ impl BlockCommands for FakeBlockCommands {
 }
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeEpisodeCommands {
     /// `CreateEpisode` commands the apply dispatched (issue #581).
     pub created: Arc<Mutex<Vec<CreateEpisode>>>,
@@ -580,7 +580,6 @@ impl EpisodeCommands for FakeEpisodeCommands {
 /// In-memory membership command adapter that records the last dispatched
 /// command per method so handler tests can assert actor/target mapping.
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeMembershipCommands {
     pub last_invite: Arc<Mutex<Option<(UserId, InviteMember)>>>,
     pub last_accept: Arc<Mutex<Option<(UserId, AcceptInvitation)>>>,
@@ -647,7 +646,6 @@ type DetailedMembers = HashMap<(BlockId, UserId), (Role, MembershipStateKind)>;
 /// `crates/integration-tests/tests/membership_round_trip.rs` pin the same
 /// truth tables against real SQL.
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeMembershipRepo {
     pub members: Arc<Mutex<HashSet<(BlockId, UserId)>>>,
     /// Role/state-distinct membership rows (see the struct docs).
@@ -699,7 +697,6 @@ pub struct FakeMembershipRepo {
     pub season_projects: Arc<Mutex<HashMap<Uuid, ProjectId>>>,
 }
 
-#[allow(dead_code)]
 impl FakeMembershipRepo {
     /// Seed an *active* membership with an explicit role in a known
     /// season/series scope (block → season/series attribution included).
@@ -1085,7 +1082,6 @@ impl MembershipRepository for FakeMembershipRepo {
 }
 
 #[derive(Clone)]
-#[allow(dead_code)]
 pub struct FakeSceneRepo {
     pub scenes: Arc<Mutex<HashMap<Uuid, SceneView>>>,
 }
@@ -1128,7 +1124,6 @@ impl SceneRepository for FakeSceneRepo {
 }
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeCharacterRepo {
     pub characters: Arc<Mutex<HashMap<Uuid, CharacterView>>>,
     /// Issue #621: seeded per-character appearances.
@@ -1176,7 +1171,6 @@ impl CharacterRepository for FakeCharacterRepo {
 }
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakePieceRepo {
     pub pieces: Arc<Mutex<HashMap<Uuid, PieceView>>>,
     /// Piece → repertoire seasons (`projection_piece_season`, issue #453;
@@ -1230,7 +1224,6 @@ impl PieceRepository for FakePieceRepo {
 /// Outfit read port fake: seedable outfits plus the per-character listing the
 /// handler tests exercise.
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeOutfitRepo {
     pub outfits: Arc<Mutex<HashMap<Uuid, OutfitView>>>,
 }
@@ -1262,7 +1255,6 @@ impl OutfitRepository for FakeOutfitRepo {
 }
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeCostumeCategoryRepo {
     /// Seedable `projection_costume_category` rows (issue #543): the
     /// set-category handler pre-checks existence, `archived`, and the
@@ -1295,7 +1287,6 @@ impl CostumeCategoryRepository for FakeCostumeCategoryRepo {
 }
 
 #[derive(Clone)]
-#[allow(dead_code)]
 pub struct FakeSeasonRepo {
     /// When `false`, `find_by_id` returns a not-found error (the
     /// `season.not-found` problem). Lets handler tests cover the 404 path
@@ -1317,7 +1308,6 @@ impl Default for FakeSeasonRepo {
 /// number`, `id` as deterministic tiebreak): `HashMap::values()` has no
 /// stable order, so paginating the raw iterator would return different
 /// seasons for the same scope, offset, and limit.
-#[allow(dead_code)]
 fn sort_paginate_seasons(
     rows: impl Iterator<Item = SeasonView>,
     limit: i64,
@@ -1410,7 +1400,6 @@ impl SeasonRepository for FakeSeasonRepo {
 }
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeBlockRepo {
     pub blocks: Arc<Mutex<HashMap<Uuid, BlockView>>>,
 }
@@ -1459,7 +1448,6 @@ impl BlockRepository for FakeBlockRepo {
 }
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeEpisodeRepo {
     pub episodes: Arc<Mutex<HashMap<Uuid, EpisodeView>>>,
     /// Block the stub episode reports as its parent. `None` (default) mints a
@@ -1555,7 +1543,6 @@ impl EpisodeRepository for FakeEpisodeRepo {
 }
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeAuditRepo {
     pub entries: Arc<Mutex<Vec<AuditEntry>>>,
 }
@@ -1623,7 +1610,6 @@ impl AuditRepository for FakeAuditRepo {
 }
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeShootingDayCommands {
     pub last_reschedule: Arc<Mutex<Option<RescheduleShootingDay>>>,
     pub last_rename: Arc<Mutex<Option<RenameShootingDay>>>,
@@ -1680,7 +1666,6 @@ impl ShootingDayCommands for FakeShootingDayCommands {
 }
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeShootingDayRepo {
     pub days: Arc<Mutex<HashMap<ShootingDayId, ShootingDayView>>>,
 }
@@ -1714,7 +1699,6 @@ pub type FakePhotoObjects = Arc<Mutex<HashMap<(Uuid, PhotoVariant), (Vec<u8>, St
 
 /// Photo storage for tests — serves only the objects a test seeded.
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakePhotoStorage {
     /// Seeded object bytes, keyed by `(photo_id, variant)`. Empty by default,
     /// so `fetch` keeps the production-shaped not-found behaviour unless a
@@ -1728,7 +1712,6 @@ pub struct FakePhotoStorage {
 /// must build its 201 response from this command output, never from a
 /// synchronous projection read-back).
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakePhotoCommands {
     /// Recorded `UploadPhoto` dispatches, in order.
     pub uploads: Arc<Mutex<Vec<UploadPhoto>>>,
@@ -1736,7 +1719,6 @@ pub struct FakePhotoCommands {
 
 /// Placeholder photo repo for tests — panics if called.
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakePhotoRepo;
 
 #[async_trait]
@@ -1837,7 +1819,6 @@ impl PhotoRepository for FakePhotoRepo {
 // ─── Fake SceneShootCommands ───────────────────────────────────────
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeSceneShootCommands;
 
 impl SceneShootCommands for FakeSceneShootCommands {
@@ -1926,7 +1907,6 @@ impl SceneShootCommands for FakeSceneShootCommands {
 // ─── Fake SceneShootRepository ─────────────────────────────────────
 
 #[derive(Clone)]
-#[allow(dead_code)]
 pub struct FakeSceneShootRepo {
     pub shoots: Arc<Mutex<HashMap<SceneShootId, SceneShootView>>>,
 }
@@ -1981,7 +1961,6 @@ impl SceneShootRepository for FakeSceneShootRepo {
 // ─── Fake SceneShootReportRepository ───────────────────────────────
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeSceneShootReportRepo {
     /// Rows returned by `dispo_report` (empty by default).
     pub dispo_rows: Arc<Mutex<Vec<DispoRow>>>,
@@ -2024,7 +2003,6 @@ impl SceneShootReportRepository for FakeSceneShootReportRepo {
 
 /// A fake renderer that returns empty PDF bytes for handler tests.
 #[derive(Debug)]
-#[allow(dead_code)]
 pub struct FakeReportRenderer;
 
 #[async_trait::async_trait]
@@ -2052,10 +2030,8 @@ impl breakdown_core::reporting::ReportRenderer for FakeReportRenderer {
 /// renderer (the `data.rows` envelope contract of the Typst templates).
 // Issue #631 harness grouping: not every [[test]] harness renders PDFs, so
 // the capture seam is legitimately unused in some of them.
-#[allow(dead_code)]
 #[derive(Clone, Debug, Default)]
 pub struct CapturingReportRenderer {
-    #[allow(dead_code)]
     pub last: Arc<Mutex<Option<(breakdown_core::reporting::ReportKind, serde_json::Value)>>>,
 }
 
@@ -2087,7 +2063,6 @@ impl breakdown_core::reporting::ReportRenderer for CapturingReportRenderer {
 
 /// In-memory archival queue for handler tests (dedup by key).
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeReportArchivalQueue {
     pub jobs: Arc<tokio::sync::Mutex<HashMap<String, EnqueueArchivalResult>>>,
 }
@@ -2130,7 +2105,6 @@ type SettingsRotateResult = Arc<Mutex<Option<Result<AggregateVersion, DomainErro
 type SettingsRevokeResult = Arc<Mutex<Option<Result<AggregateVersion, DomainError>>>>;
 
 #[derive(Clone, Debug)]
-#[allow(dead_code)]
 pub struct FakeSettingsCommands {
     pub create_result: SettingsCreateResult,
     pub rotate_result: SettingsRotateResult,
@@ -2196,7 +2170,6 @@ impl SettingsCommands for FakeSettingsCommands {
 }
 
 #[derive(Clone, Debug)]
-#[allow(dead_code)]
 pub struct FakeSettingsRepo {
     pub view: Arc<Mutex<Option<SettingsView>>>,
     /// Credential references keyed by their opaque `vault_key_id` — backs the
@@ -2218,7 +2191,6 @@ impl Default for FakeSettingsRepo {
 // a helper only some binaries call (here: the AI-config provider-binding
 // pre-check) is dead code in the rest — same reason the struct above is
 // annotated.
-#[allow(dead_code)]
 impl FakeSettingsRepo {
     /// Register an active credential reference for `vault_key_id`, owned by
     /// `owner` (issue #552: the AI-config ownership pre-check resolves the
@@ -2283,7 +2255,6 @@ impl SettingsRepository for FakeSettingsRepo {
 }
 
 #[derive(Clone, Debug)]
-#[allow(dead_code)]
 pub struct FakeCredentialVault {
     /// `false` by default so Vault-unavailable handler tests remain explicit.
     pub available: Arc<Mutex<bool>>,
@@ -2359,7 +2330,6 @@ impl CredentialVault for FakeCredentialVault {
 // PostgreSQL-backed adapter.
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeAiConfigCommands {
     pub created: Arc<Mutex<Vec<CreateAiConfig>>>,
     pub updated: Arc<Mutex<Vec<UpdateAiConfig>>>,
@@ -2455,7 +2425,6 @@ impl AiConfigCommands for FakeAiConfigCommands {
 }
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeAiConfigRepo {
     pub views: Arc<Mutex<HashMap<Uuid, AiConfigView>>>,
 }
@@ -2503,7 +2472,6 @@ fn locked<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeAiImportQueue {
     pub jobs: Arc<Mutex<HashMap<Uuid, AiImportJob>>>,
     /// Dedup index (`dedup_key` → job id), mirroring the Postgres unique index.
@@ -2551,7 +2519,6 @@ pub struct FakeApplyRun {
     pub claimed_at: Option<jiff::Timestamp>,
 }
 
-#[allow(dead_code)]
 impl FakeAiImportQueue {
     /// Seed a job row directly, bypassing `enqueue` — lets a test place a job
     /// in any lifecycle state (e.g. `Succeeded` with a preview handle).
@@ -3233,7 +3200,6 @@ impl AiImportQueue for FakeAiImportQueue {
 }
 
 #[derive(Clone, Default)]
-#[allow(dead_code)]
 pub struct FakeAiImportMappingRepo {
     pub mappings: Arc<Mutex<Vec<AiImportMapping>>>,
     /// One-shot gate on the FIRST confirmed `scene` mapping (issue #864 review).
@@ -3251,7 +3217,6 @@ impl FakeAiImportMappingRepo {
     /// receiver and then parks the apply there forever.
     // Test-support module shared across harnesses; only the apply-cancellation
     // test arms it.
-    #[allow(dead_code)]
     pub async fn arm_confirm_gate(&self) -> tokio::sync::mpsc::Receiver<()> {
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         *self.confirm_gate.lock().await = Some(tx);
@@ -3271,8 +3236,10 @@ pub struct FakeAiModelPricingRepo {
 impl FakeAiModelPricingRepo {
     /// Seed pricing rows the way the refresh worker would have upserted them.
     // Test-support module shared across harnesses; some don't seed pricing.
-    #[allow(dead_code)]
-    #[allow(clippy::expect_used)] // test-only fake; a poisoned test mutex cannot be recovered meaningfully
+    #[expect(
+        clippy::expect_used,
+        reason = "test-only fake; a poisoned test mutex cannot be recovered meaningfully"
+    )]
     pub fn seed(&self, rows: Vec<breakdown_core::ai::ModelPricingRow>) {
         self.rows.lock().expect("test mutex").extend(rows);
     }
@@ -3285,7 +3252,10 @@ impl breakdown_core::ai::AiModelPricingRepository for FakeAiModelPricingRepo {
         provider: breakdown_core::ai::LlmProvider,
         model: &str,
     ) -> Result<Option<breakdown_core::ai::ModelPricing>, breakdown_core::error::DomainError> {
-        #[allow(clippy::expect_used)]
+        #[expect(
+            clippy::expect_used,
+            reason = "test-only fake: a poisoned test mutex cannot be recovered meaningfully"
+        )]
         // test-only fake; a poisoned test mutex cannot be recovered meaningfully
         Ok(self
             .rows
@@ -3300,7 +3270,10 @@ impl breakdown_core::ai::AiModelPricingRepository for FakeAiModelPricingRepo {
         &self,
         provider: breakdown_core::ai::LlmProvider,
     ) -> Result<Vec<breakdown_core::ai::ModelPricingRow>, breakdown_core::error::DomainError> {
-        #[allow(clippy::expect_used)]
+        #[expect(
+            clippy::expect_used,
+            reason = "test-only fake: a poisoned test mutex cannot be recovered meaningfully"
+        )]
         // test-only fake; a poisoned test mutex cannot be recovered meaningfully
         Ok(self
             .rows
@@ -3316,7 +3289,10 @@ impl breakdown_core::ai::AiModelPricingRepository for FakeAiModelPricingRepo {
         &self,
         entries: Vec<breakdown_core::ai::ModelPricingRow>,
     ) -> Result<(), breakdown_core::error::DomainError> {
-        #[allow(clippy::expect_used)]
+        #[expect(
+            clippy::expect_used,
+            reason = "test-only fake: a poisoned test mutex cannot be recovered meaningfully"
+        )]
         // test-only fake; a poisoned test mutex cannot be recovered meaningfully
         self.rows.lock().expect("test mutex").extend(entries);
         Ok(())
@@ -3327,7 +3303,6 @@ impl breakdown_core::ai::AiModelPricingRepository for FakeAiModelPricingRepo {
 /// `draft_ref`, so matching on the reference alone would hand one row's
 /// aggregate id to a different row — the fake must address rows the way the
 /// production primary key does.
-#[allow(dead_code)] // shared helper: not every test binary wires the mapping repo
 fn same_mapping_key(existing: &AiImportMapping, wanted: &AiImportMapping) -> bool {
     existing.preview_id == wanted.preview_id
         && existing.draft_ref == wanted.draft_ref
@@ -3472,8 +3447,10 @@ impl breakdown_core::ops::ProjectorHealthRepository for FakeProjectorHealthRepo 
 /// Await the handler future and unwrap its `202 ApplyRunAccepted`, failing the
 /// test on any other outcome. Kept in the shared harness so the tests keep
 /// reading as "apply this preview" while the wire contract is the new one.
-#[allow(dead_code)]
-#[allow(clippy::expect_used)] // test harness: a malformed answer must fail the test, not return a Result
+#[expect(
+    clippy::expect_used,
+    reason = "test harness: a malformed answer must fail the test, not return a Result"
+)]
 pub async fn dispatch_apply(
     result: Result<axum::response::Response, api::problems::ApiError>,
 ) -> (axum::http::StatusCode, breakdown_core::ai::ApplyRunAccepted) {
@@ -3494,9 +3471,14 @@ pub async fn dispatch_apply(
 /// This keeps the pre-#899 coverage intact: the handler's job is now to
 /// validate + persist + dispatch, and the run's job is to apply the rows — the
 /// test drives both halves end to end.
-#[allow(dead_code)]
-#[allow(clippy::expect_used)] // test harness: the run helper must fail the test, not return a Result
-#[allow(clippy::panic)] // …and a failed run has to surface its code as a test failure
+#[expect(
+    clippy::expect_used,
+    reason = "test harness: the run helper must fail the test, not return a Result"
+)]
+#[expect(
+    clippy::panic,
+    reason = "…and a failed run has to surface its code as a test failure"
+)]
 pub async fn run_dispatched_apply(ports: &FakePorts) -> breakdown_core::ai::ApplyImportSummary {
     let queue = ports.ai_import_queue.clone();
     let job_id = {
@@ -3525,7 +3507,6 @@ pub async fn run_dispatched_apply(ports: &FakePorts) -> breakdown_core::ai::Appl
 }
 
 #[derive(Clone)]
-#[allow(dead_code)]
 pub struct FakePorts {
     pub scene_commands: FakeSceneCommands,
     pub scene_repo: FakeSceneRepo,
@@ -3550,17 +3531,13 @@ pub struct FakePorts {
     pub audit_repo: FakeAuditRepo,
     pub shooting_day_commands: FakeShootingDayCommands,
     pub shooting_day_repo: FakeShootingDayRepo,
-    #[allow(dead_code)]
     pub photo_storage: FakePhotoStorage,
-    #[allow(dead_code)]
     pub scene_shoot_commands: FakeSceneShootCommands,
     pub scene_shoot_repo: FakeSceneShootRepo,
     pub scene_shoot_report_repo: FakeSceneShootReportRepo,
     pub photo_commands: FakePhotoCommands,
-    #[allow(dead_code)]
     pub photo_repo: FakePhotoRepo,
     pub report_archival_queue: FakeReportArchivalQueue,
-    #[allow(dead_code)]
     pub report_renderer: Arc<dyn breakdown_core::reporting::ReportRenderer>,
     pub ai_config_commands: FakeAiConfigCommands,
     pub ai_config_repo: FakeAiConfigRepo,
@@ -3646,7 +3623,6 @@ pub struct FakeProviderHealth {
 // Each test binary that includes this shared module compiles it separately, so
 // a helper only some binaries call (here: the #942 W4 health-read seeds) is dead
 // code in the rest — same reason `FakeSettingsRepo` is annotated.
-#[allow(dead_code)]
 impl FakeProviderHealth {
     /// Seed one pair's breaker row.
     pub async fn seed(
@@ -3763,7 +3739,6 @@ pub struct FakeAccountProbe {
     pub requests: Arc<Mutex<Vec<RecordedAccountProbe>>>,
 }
 
-#[allow(dead_code)] // see the note on `FakeProviderHealth`'s impl above
 impl FakeAccountProbe {
     /// The requests this fake served, in call order.
     pub async fn recorded(&self) -> Vec<RecordedAccountProbe> {

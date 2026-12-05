@@ -18,9 +18,14 @@
     clippy::panic,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::dbg_macro
+    clippy::dbg_macro,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
-#![allow(unsafe_code)] // test-only env var manipulation
+#![allow(
+    unsafe_code,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
+// test-only env var manipulation
 
 use api::auth::CurrentUser;
 use api::handlers::{

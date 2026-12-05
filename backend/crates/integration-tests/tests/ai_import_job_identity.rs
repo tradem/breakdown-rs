@@ -14,7 +14,12 @@
 //! projected scene, that scene's episode, that episode's number/title, and the
 //! exclusion of reservations and schedule mappings.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
 
 mod fixtures;
 

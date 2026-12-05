@@ -8,7 +8,8 @@
     clippy::panic,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::dbg_macro
+    clippy::dbg_macro,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 //! Tier-4 round-trip integration tests for the ShootingDay aggregate and the
 //! Scene ↔ ShootingDay scheduling link (ADR-014 / ADR-015 / ADR-016).
@@ -163,7 +164,10 @@ async fn await_scene_found(repo: &SceneRepositoryImpl, scene_id: Uuid) -> Result
 /// Poll `find_by_id` until the scene projection version reaches at least
 /// `min_version`. Used after `ShootingDayScheduled`/`ShootingDayUnscheduled`,
 /// which bump the scene version via `touch_parent`.
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "test-support item: not every test binary in the harness uses it"
+)]
 async fn await_scene_version(
     repo: &SceneRepositoryImpl,
     scene_id: Uuid,

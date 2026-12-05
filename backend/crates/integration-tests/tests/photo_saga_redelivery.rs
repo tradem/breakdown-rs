@@ -9,7 +9,8 @@
     clippy::panic,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::dbg_macro
+    clippy::dbg_macro,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 //! Tier-4 regression for issue #515: the `photo_thumbnail_saga` crash-looped
 //! with `version conflict: expected AggregateVersion(1), current

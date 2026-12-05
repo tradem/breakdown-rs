@@ -31,11 +31,13 @@
 // Test-only lint suppressions: this file asserts contracts, so a violated
 // expectation must abort the test rather than be threaded through a Result.
 #![allow(
-    // `unwrap`/`expect` on fixture setup and on claims the test just proved
-    // are present: a None here is a test-harness bug and must fail loudly.
     clippy::unwrap_used,
-    clippy::expect_used
+    clippy::expect_used,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
+
+// `unwrap`/`expect` on fixture setup and on claims the test just proved
+// are present: a None here is a test-harness bug and must fail loudly.
 mod fixtures;
 
 use std::time::Duration;

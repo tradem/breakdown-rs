@@ -19,7 +19,12 @@
 //! directly: every `Option<…>` field must render as nullable (`type: [T,
 //! null]`) and must not appear in the schema's `required` list.
 
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test code (AGENTS.md §3)
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
+// test code (AGENTS.md §3)
 
 use breakdown_core::block::commands::{CreateBlock, UpdateBlockTimeSpan};
 use breakdown_core::block::views::BlockView;

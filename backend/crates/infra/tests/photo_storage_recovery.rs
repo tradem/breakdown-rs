@@ -6,8 +6,10 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    unsafe_code // test-only env seeding (std::env::set_var is unsafe in edition 2024)
+    unsafe_code,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
+// test-only env seeding (std::env::set_var is unsafe in edition 2024),
 //! Deterministic unit tests for the recoverable photo storage adapter
 //! (issue #165): the SSE-C key is resolved lazily and re-resolved on demand,
 //! so a Vault outage at boot does not permanently disable photo storage.

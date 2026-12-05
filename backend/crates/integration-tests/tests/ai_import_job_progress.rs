@@ -7,7 +7,12 @@
 //! (issue #664): persistence + decode, `episodes_seen` accumulation,
 //! displaced-worker conflict rejection, and the retry progress reset.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
 
 use jiff::SignedDuration;
 mod fixtures;

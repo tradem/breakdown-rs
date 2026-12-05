@@ -7,7 +7,9 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    unsafe_code // test-only env seeding (std::env::set_var is unsafe in edition 2024)
+    unsafe_code,
+    // test-only env seeding (std::env::set_var is unsafe in edition 2024)
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 
 use std::io::{Read, Write};
@@ -135,7 +137,10 @@ async fn is_temporary_request_error() {
 // test-only: a plain OS thread is the shortest way to script a malformed
 // HTTP response here — a tokio task would need an extra runtime and the `net`
 // feature for no benefit.
-#[allow(clippy::disallowed_methods)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test stub server deliberately runs on a plain OS thread"
+)]
 #[tokio::test]
 async fn is_temporary_body_error() {
     // Start a TCP server that sends a valid HTTP status line with
@@ -172,7 +177,10 @@ async fn is_temporary_body_error() {
 // test-only: a plain OS thread is the shortest way to script a malformed
 // HTTP response here — a tokio task would need an extra runtime and the `net`
 // feature for no benefit.
-#[allow(clippy::disallowed_methods)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test stub server deliberately runs on a plain OS thread"
+)]
 #[tokio::test]
 async fn is_not_temporary_for_http_status_error() {
     // Start a TCP server that returns a 4xx response.
