@@ -170,7 +170,12 @@ pub async fn get_meta_credits() -> Response {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        reason = "test module: unwrap/expect/panic are the assertion mechanism (AGENTS.md §3)"
+    )]
 
     use super::*;
 

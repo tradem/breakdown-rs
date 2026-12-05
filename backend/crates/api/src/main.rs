@@ -1287,7 +1287,10 @@ mod shutdown_tests {
     async fn join_panicked_worker_does_not_panic() {
         // Test-only panic to exercise the `Ok(Err(..))` join path — the
         // clippy `panic` deny applies to production paths, not tests.
-        #[allow(clippy::panic)] // test-only: deliberate panic payload, not a production path
+        #[expect(
+            clippy::panic,
+            reason = "test-only: deliberate panic payload, not a production path"
+        )]
         let handle = tokio::spawn(async { panic!("worker boom") });
         // Wait until the task has panicked and completed.
         while !handle.is_finished() {

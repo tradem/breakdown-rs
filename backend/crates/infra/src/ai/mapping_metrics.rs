@@ -147,7 +147,6 @@ mod tests {
     /// The snapshot lives in a `Cell`, which is `!Sync` — this pins the one
     /// property that makes that safe here: the scoped future stays `Send`, so
     /// `crates/api/src/apply_runner.rs` can keep spawning it in a `JoinSet`.
-    #[allow(dead_code)] // Compile-time assertion only.
     fn assert_scope_future_is_send<T: Send>(_: T) {}
 
     #[test]

@@ -134,7 +134,6 @@ pub fn script_chunk_questions() -> std::collections::BTreeMap<String, DecisionQu
     questions
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn decide_with_quick_retry(
     client: &dyn DecisionClient,
     request: DecisionRequest,
@@ -208,7 +207,10 @@ fn score5_expected(
 /// rubric records every sub-answer it did get, so the partial pass is visible
 /// on the row itself. The single-question schedule pass has no such carrier
 /// (see [`score_schedule_rows`]).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "scoring entry point takes the full signal set explicitly; a params struct would only move the arity"
+)]
 pub async fn score_script_chunk(
     pass: &DecisionPass,
     heading: &str,

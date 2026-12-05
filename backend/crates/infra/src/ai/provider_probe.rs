@@ -160,7 +160,10 @@ impl CatalogProviderProbe {
 #[derive(Deserialize)]
 struct OllamaTags {
     #[serde(default)]
-    #[allow(dead_code)] // the body is irrelevant; a decodable answer is the signal
+    #[expect(
+        dead_code,
+        reason = "the body is irrelevant; a decodable answer is the signal"
+    )]
     models: Vec<serde_json::Value>,
 }
 

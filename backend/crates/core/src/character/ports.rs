@@ -20,7 +20,10 @@ use super::commands::{
 use super::views::{CharacterAppearanceView, CharacterView};
 
 /// Async write port for the `CharacterAggregate`.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait CharacterCommands: Send + Sync {
     async fn create(
         &self,
@@ -46,7 +49,10 @@ pub trait CharacterCommands: Send + Sync {
 }
 
 /// Async read port returning flat `CharacterView` projections.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait CharacterRepository: Send + Sync {
     async fn find_by_id(&self, id: Uuid) -> Result<CharacterView, DomainError>;
     async fn list_by_season(

@@ -21,7 +21,10 @@ use super::commands::{
 use super::views::SceneView;
 
 /// Async write port for the `SceneAggregate`. Mockable seam used by API handlers.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait SceneCommands: Send + Sync {
     /// Create a new scene aggregate. Returns the generated UUIDv7 id and the
     /// initial aggregate version (`AggregateVersion::INITIAL`).
@@ -91,7 +94,10 @@ pub trait SceneCommands: Send + Sync {
 }
 
 /// Async read port returning flat `SceneView` projections.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait SceneRepository: Send + Sync {
     /// Fetch a single scene by id.
     async fn find_by_id(&self, id: Uuid) -> Result<SceneView, DomainError>;

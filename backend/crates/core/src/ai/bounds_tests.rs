@@ -12,7 +12,10 @@ use std::env;
 // Helper: run a closure with a temporary env var, restoring the original
 // afterwards.  Skips if the var was already set (isolated CI risk).
 // ---------------------------------------------------------------------------
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "test-only env helper; the tests that use it are serialized"
+)]
 fn with_env<F: FnOnce() -> R, R>(key: &str, val: &str, f: F) -> R {
     let orig = env::var(key).ok();
     // SAFETY: test-only helper; tests run single-threaded by default.

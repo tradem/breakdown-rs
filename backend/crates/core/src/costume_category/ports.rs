@@ -19,7 +19,10 @@ use super::commands::{
 use super::views::CostumeCategoryView;
 
 /// Async write port for the `CostumeCategoryAggregate`.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait CostumeCategoryCommands: Send + Sync {
     /// Create a new costume category. Returns the generated UUIDv7 id and the
     /// initial aggregate version (`AggregateVersion::INITIAL`).
@@ -52,7 +55,10 @@ pub trait CostumeCategoryCommands: Send + Sync {
 }
 
 /// Async read port returning flat `CostumeCategoryView` projections.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait CostumeCategoryRepository: Send + Sync {
     /// List a Season's **non-archived** categories in canonical `order_key` order.
     /// Archived categories are hidden from picker queries (ADR: soft-archive).

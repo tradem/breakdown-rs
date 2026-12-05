@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-pro (neuralwatt)
+
+# Rule tests for `allow-panic-lint-justification` (issue #1004). Run via
+# `ast-grep test -c sgconfig.yml -t rules-tests`.
+#
+# Division of labour after issue #1004:
+# - `#[expect(lint, reason = "...")]` is the SHIPPED form. The compiler enforces
+#   the reason (`clippy::allow_attributes_without_reason = "deny"`) and reports a
+#   stale suppression (`unfulfilled_lint_expectations`), so this rule does not
+#   need to match `expect` at all — the `valid` case below pins that it does not.
+# - This rule stays a BACKSTOP for a bare `#[allow(...)]` reintroduced later:
+#   the panic/`unsafe` family still needs a same-line justification
+#   (AGENTS.md §3), which the `invalid` cases pin.
+id: allow-panic-lint-justification
+language: Rust
+valid:
+  - |
+    // The shipped form: `expect` carries a compiler-checked reason, so the
+    // ast-grep backstop must not fire on it even without a trailing comment.
+    #[expect(clippy::unwrap_used, reason = "const-time construction from a known-valid literal")]
+    fn seed() -> u8 {
+        "3".parse().unwrap()
+    }
+  - |
+    // A bare `allow` for the panic family WITH a same-line justification.
+    #[allow(clippy::expect_used)] // const-time seed construction from a known-valid literal
+    fn seed() -> u8 {
+        "3".parse().expect("known-valid literal")
+    }
+  - |
+    // A style/`cfg` allow outside the panic/unsafe family needs no comment.
+    #[allow(dead_code)]
+    struct WireShape {
+        field: u8,
+    }
+  - |
+    // Suppression with an explicit ignore marker and a justification above.
+    // const-time: the Berlin CET offset is always +3600s.
+    #[allow(clippy::expect_used)] // ast-grep-ignore: allow-panic-lint-justification
+    fn offset() -> i32 {
+        "+01:00".parse::<jiff::tz::Offset>().map(|o| o.seconds()).expect("const")
+    }
+invalid:
+  - |
+    // A bare `allow` for the panic family with NO justification comment.
+    #[allow(clippy::unwrap_used)]
+    fn seed() -> u8 {
+        "3".parse().unwrap()
+    }
+  - |
+    // Grouped/list-form allow, no justification.
+    #[allow(clippy::expect_used, clippy::panic)]
+    fn seed() -> u8 {
+        "3".parse().expect("literal")
+    }
+  - |
+    // `unsafe_code` is in the unsafe family too.
+    #[allow(unsafe_code)]
+    fn poke_env() {
+        unsafe { std::env::set_var("A", "B") };
+    }
+  - |
+    // A trailing BLANK `//` is not a justification.
+    #[allow(clippy::unwrap_used)] //
+    fn seed() -> u8 {
+        "3".parse().unwrap()
+    }

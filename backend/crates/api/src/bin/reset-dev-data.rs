@@ -18,7 +18,11 @@
 //! A CLI's output *is* its product, so `print_stdout`/`print_stderr` are
 //! allowed here (the workspace denies them to keep server logs on `tracing`).
 
-#![allow(clippy::print_stdout, clippy::print_stderr)]
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "CLI-boundary binary: its progress output is the user interface, not server logging"
+)]
 
 use anyhow::{Context, Result, bail};
 use infra::dev_reset::{self, ResetLevel, ResetOptions, ResetPhase};

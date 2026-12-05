@@ -872,7 +872,10 @@ impl ApplyProgress {
             return 0.0;
         }
         let done = self.applied.min(self.total);
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "display-only `f32` progress ratio; mantissa loss is irrelevant for a percentage"
+        )]
         let value = done as f32 / self.total as f32;
         value
     }

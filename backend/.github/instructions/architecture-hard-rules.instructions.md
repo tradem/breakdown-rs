@@ -154,10 +154,14 @@ forbidden** in production code paths (adapters, sagas, projectors, handlers,
 `main.rs`). Use `?` with `DomainError`/`anyhow`, or `match` with an explicit
 fallback. The workspace clippy lints `clippy::unwrap_used`,
 `clippy::expect_used`, `clippy::panic` are `deny` (CI-enforced via
-`-D warnings`). `#[allow]` is only acceptable for (a) const-time
-construction from a known-valid literal (e.g. `LexicalSortKey::from_static`)
-or (b) test code — both must carry a justification comment
-(rule `backend/rules/allow-panic-lint-justification.yml`).
+`-D warnings`). The escape hatch is `#[expect(<lint>, reason = "...")]`,
+acceptable only for (a) const-time construction from a known-valid literal
+(e.g. `LexicalSortKey::from_static`) or (b) test code — the `reason` is
+compiler-enforced (`clippy::allow_attributes_without_reason = "deny"`, issue
+#1004) and a suppression that stops firing must be deleted, never downgraded to
+`#[allow]`. A bare outer `#[allow]` in the panic/`unsafe` family is still
+rejected by `backend/rules/allow-panic-lint-justification.yml` (backstop, with
+rule tests in `backend/rules-tests/allow-panic-lint-justification.yml`).
 
 ## No string-interpolated SQL (hard rule)
 

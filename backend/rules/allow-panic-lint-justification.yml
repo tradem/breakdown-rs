@@ -5,9 +5,21 @@
 # Justified allows only: the no-panic / no-unsafe invariant is enforced by
 # the workspace clippy lints (clippy::unwrap_used, clippy::expect_used,
 # clippy::panic, rust::unsafe_code — all `deny`). The one escape hatch is a
-# local `#[allow(...)]`, which AGENTS.md §3 permits ONLY for (a) const-time
+# local attribute, which AGENTS.md §3 permits ONLY for (a) const-time
 # construction from a known-valid literal or (b) test code — and BOTH must
-# carry a justification comment on the same line.
+# carry a justification.
+#
+# Division of labour since issue #1004 — this rule is a BACKSTOP, not the
+# primary gate:
+# - SHIPPED form: `#[expect(clippy::unwrap_used, reason = "...")]`. The reason
+#   is compiler-enforced (`clippy::allow_attributes_without_reason = "deny"`)
+#   and a suppression that stops firing is itself a warning
+#   (`unfulfilled_lint_expectations`), so a stale `expect` cannot rot.
+#   `#[expect]` therefore does NOT need this rule and is deliberately not
+#   matched (see the valid case in rules-tests/).
+# - BACKSTOP: a bare `#[allow(...)]` reintroduced later still has to carry a
+#   same-line `//` justification, which is what the pattern below enforces.
+#   Test cases: `rules-tests/allow-panic-lint-justification.yml`.
 #
 # clippy cannot enforce "every allow has a comment" (it has no such lint),
 # so this gate checks the structural sibling adjacency: any `#[allow(...)]`

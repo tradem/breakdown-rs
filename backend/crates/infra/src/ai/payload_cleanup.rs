@@ -638,7 +638,10 @@ mod tests {
     /// The loop is single-threaded and runs before any other test logic, so
     /// no concurrent access is possible.
     #[test]
-    #[allow(unsafe_code)] // std::env::remove_var is unsafe; test-only, single-threaded
+    #[expect(
+        unsafe_code,
+        reason = "`std::env::remove_var` is unsafe; test-only and serialized by the single-threaded test runner"
+    )]
     fn gc_config_defaults_are_sensible() {
         let vars = [
             "AI_PAYLOAD_GC_ENABLED",

@@ -27,7 +27,10 @@ use typst_layout::PagedDocument;
 use typst_pdf::PdfOptions;
 
 /// Template content embedded at compile time.
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "wrapper is the named home of the compile-time embedded template; no reader yet"
+)]
 struct EmbeddedTemplate {
     source: String,
 }
@@ -396,7 +399,10 @@ impl RestrictedWorld {
     }
 
     /// Create a world over an indexed [`FontSet`] (faces loaded on demand).
-    #[allow(clippy::unwrap_used)] // VirtualPath::new from a const literal cannot fail
+    #[expect(
+        clippy::unwrap_used,
+        reason = "`VirtualPath::new` from a const literal cannot fail"
+    )]
     pub fn with_font_set(template_source: &str, report_json: &[u8], fonts: Arc<FontSet>) -> Self {
         let file_id = FileId::new(typst::syntax::RootedPath::new(
             typst::syntax::VirtualRoot::Project,
@@ -415,7 +421,10 @@ impl RestrictedWorld {
 
 impl RestrictedWorld {
     /// Return the FileId for the virtual `report.json`.
-    #[allow(clippy::unwrap_used)] // VirtualPath::new from a const literal cannot fail
+    #[expect(
+        clippy::unwrap_used,
+        reason = "`VirtualPath::new` from a const literal cannot fail"
+    )]
     fn report_json_id(&self) -> FileId {
         FileId::new(typst::syntax::RootedPath::new(
             typst::syntax::VirtualRoot::Project,
@@ -464,7 +473,7 @@ impl World for RestrictedWorld {
         _offset: Option<typst::foundations::Duration>,
     ) -> Option<typst::foundations::Datetime> {
         // Pin to a fixed date for deterministic rendering
-        #[allow(clippy::unwrap_used)] // const-time ymd
+        #[expect(clippy::unwrap_used, reason = "const-time ymd")]
         Some(typst::foundations::Datetime::from_ymd(2024, 6, 15).unwrap())
     }
 }
@@ -1111,7 +1120,8 @@ mod font_discovery_tests {
         clippy::expect_used,
         clippy::unwrap_used,
         clippy::panic,
-        clippy::print_stderr
+        clippy::print_stderr,
+        reason = "test module: filesystem scaffolding needs expect(); an invariant failure reports via panic!/eprintln! (AGENTS.md §3)"
     )]
 
     use super::*;

@@ -2126,7 +2126,6 @@ pub fn version_from_current(current: CurrentVersion) -> AggregateVersion {
 
 /// Map `ExpectedVersion` to the canonical domain version.
 /// Only used in error context to inform the caller what they supplied.
-#[allow(dead_code)] // reserved for future error reporting
 pub fn version_from_expected(expected: ExpectedVersion) -> AggregateVersion {
     match expected {
         ExpectedVersion::Exact(v) => AggregateVersion(v),
