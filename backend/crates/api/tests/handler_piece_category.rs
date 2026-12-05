@@ -17,7 +17,8 @@
     clippy::panic,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::dbg_macro
+    clippy::dbg_macro,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 
 use api::auth::CurrentUser;
@@ -335,6 +336,4 @@ async fn set_piece_category_none_clears_without_a_category_lookup() {
     assert_eq!(version, AggregateVersion(2));
 }
 
-// Silence unused warnings for helpers only used in some configurations.
-#[allow(dead_code)]
 fn _touch(_u: &UserId, _s: &ProjectId) {}

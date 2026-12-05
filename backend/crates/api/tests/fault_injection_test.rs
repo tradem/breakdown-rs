@@ -11,7 +11,13 @@
 //! declares the shared `common` module once for every case file.
 
 #![cfg(feature = "test-support")]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // tests
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
+// tests
 
 use std::sync::Arc;
 

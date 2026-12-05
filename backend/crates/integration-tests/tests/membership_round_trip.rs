@@ -11,7 +11,8 @@
     clippy::panic,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::dbg_macro
+    clippy::dbg_macro,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 //! Tier-3 / Tier-4 integration tests for the membership write path.
 //!
@@ -685,7 +686,10 @@ async fn has_active_membership_in_project_scopes_the_audit_gate_by_project() -> 
 /// Create a block in (`season_id`, `project_id`) and bootstrap `user` as its
 /// owner with `role`, waiting until both the block row (the season/project
 /// scope the predicates join on) and the membership row are projected.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test helper takes the full fixture set explicitly; a params struct would only rename the arity"
+)]
 async fn seed_block_with_owner(
     blocks: &BlockCommandsImpl,
     membership: &MembershipCommandsImpl,

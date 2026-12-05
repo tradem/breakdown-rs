@@ -155,6 +155,26 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
 # (AGENTS.md §3).  Test code and const-time construction may `#[allow]` them
 # with a justification comment.
 [workspace.lints.clippy]
+# ─── Suppression hygiene (#[expect], issue #1004) ─────────────────────────
+#
+# `#[allow]` hides a lint forever; `#[expect]` reports when it stops firing
+# (`unfulfilled_lint_expectations`), so a stale suppression surfaces in CI
+# instead of surviving for years. `allow_attributes` makes the `expect` form
+# mandatory for every outer attribute, and `allow_attributes_without_reason`
+# makes the justification compiler-enforced — the "carry a justification
+# comment" convention is now a build error.
+#
+# Two shapes stay `allow` on purpose, and only these:
+#  - inner `#![allow(...)]` at crate/module level (`allow_attributes` does not
+#    police inner attributes; they still need a `reason`),
+#  - `cfg`-conditional gates such as `#![cfg_attr(test, allow(...))]`, where an
+#    `expect` would be unfulfilled in the configurations that do not fire the
+#    lint.
+# `rules/allow-panic-lint-justification.yml` stays as the ast-grep backstop
+# for a reintroduced bare `#[allow]` in the panic/`unsafe` family.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+
 expect_used = "deny"
 unwrap_used = "deny"
 panic = "deny"

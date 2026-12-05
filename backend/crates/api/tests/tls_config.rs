@@ -4,8 +4,17 @@
 // Co-authored-by: deepseek-v4-flash (opencode-go)
 // Co-authored-by: mimo-v2.5 (opencode-go)
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![allow(unsafe_code)] // test-only env mutation (set_var/remove_var are unsafe in edition 2024)
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
+#![allow(
+    unsafe_code,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
+// test-only env mutation (set_var/remove_var are unsafe in edition 2024)
 
 //! Integration tests for the startup in-transit TLS gate
 //! (ADR-024 / issue #156): production connection strings must carry

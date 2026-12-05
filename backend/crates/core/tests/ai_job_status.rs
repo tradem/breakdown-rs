@@ -15,12 +15,14 @@
 //!   work failed" from "we lost the input".
 
 #![allow(
-    // A violated contract must abort the test rather than be threaded
-    // through a Result.
     clippy::unwrap_used,
     clippy::expect_used,
-    clippy::panic
+    clippy::panic,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
+
+// A violated contract must abort the test rather than be threaded
+// through a Result.
 
 use std::future::Future;
 use std::pin::pin;

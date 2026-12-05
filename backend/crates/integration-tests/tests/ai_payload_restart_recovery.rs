@@ -34,11 +34,13 @@
 //! Every state transition under test goes through the public `AiImportQueue`.
 
 #![allow(
-    // A violated contract must abort the test rather than be threaded through
-    // a Result: these tests assert invariants, not happy paths.
     clippy::unwrap_used,
-    clippy::expect_used
+    clippy::expect_used,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
+
+// A violated contract must abort the test rather than be threaded through
+// a Result: these tests assert invariants,
 mod fixtures;
 
 use anyhow::Result;

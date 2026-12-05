@@ -8,7 +8,8 @@
     clippy::panic,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::dbg_macro
+    clippy::dbg_macro,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 //! Tier-3 (Postgres-only) repository tests for the SceneShoot read model.
 //!
@@ -109,7 +110,10 @@ async fn seed_scene_shoot(
 }
 
 /// Strip version and timestamp fields for comparison.
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "test-support item: not every test binary in the harness uses it"
+)]
 fn strip_volatile(mut v: SceneShootView) -> SceneShootView {
     v.version = AggregateVersion(0);
     v.updated_at = jiff::Timestamp::UNIX_EPOCH;

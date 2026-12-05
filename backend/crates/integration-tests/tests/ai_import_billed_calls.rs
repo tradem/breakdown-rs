@@ -27,7 +27,11 @@
 //! of the `AiImportJob` view (the established adapter-test pattern of this crate
 //! — see `ai_import_queue_telemetry.rs`).
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
 
 mod fixtures;
 

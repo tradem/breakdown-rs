@@ -34,7 +34,10 @@
 
 // The whole point of this test is to be *visible* in a CI log (`--nocapture`):
 // it reports every document it wrote. Same opt-in as the corpus harness itself.
-#![allow(clippy::print_stderr)]
+#![allow(
+    clippy::print_stderr,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
 
 mod fixtures;
 

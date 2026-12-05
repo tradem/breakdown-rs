@@ -53,7 +53,12 @@
 
 // Test-only lint suppressions: an unmet expectation must abort the test rather
 // than be threaded through a Result.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
 
 mod fixtures;
 

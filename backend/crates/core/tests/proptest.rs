@@ -8,13 +8,17 @@
     clippy::panic,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::dbg_macro
+    clippy::dbg_macro,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 // test-only: proptest's `prop_oneof!` expands to a `TupleUnion` strategy that
 // names `std::sync::Arc` inside the expansion. The domain-core ban in
 // `crates/core/clippy.toml` targets hand-written domain types (there is no
 // `Arc`/`Rc`/`RefCell` in `crates/core/src`), not an external macro's internals.
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
 //! Property-based tests (proptest) for domain invariants.
 //!
 //! ## Properties tested

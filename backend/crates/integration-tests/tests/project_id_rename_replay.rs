@@ -8,7 +8,8 @@
     clippy::panic,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::dbg_macro
+    clippy::dbg_macro,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 //! Tier-4 replay proof for the `SeriesId` → `ProjectId` rename (issues #591
 //! and #599, ADR-035 D1/S1 — layers 1–3).

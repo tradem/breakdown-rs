@@ -19,7 +19,12 @@
 //! the two forms drift apart, the predicates stop matching any row and every
 //! gate built on them fails closed (issue #342).
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
 
 use breakdown_core::membership::Role;
 use breakdown_core::membership::views::MembershipStateKind;

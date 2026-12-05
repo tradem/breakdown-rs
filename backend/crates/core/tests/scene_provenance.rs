@@ -13,7 +13,13 @@
 //!    provenance (job id as `document_id`, draft ref as `external_ref`,
 //!    `confidence: None` — the honest value) and the aggregate state keeps it.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
+// test code
 
 use breakdown_core::scene::aggregate::SceneAggregate;
 use breakdown_core::scene::commands::CreateScene;

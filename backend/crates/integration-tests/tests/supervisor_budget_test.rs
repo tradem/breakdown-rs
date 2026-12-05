@@ -8,7 +8,8 @@
     clippy::panic,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::dbg_macro
+    clippy::dbg_macro,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 //! Exercises the real `run_with_restart_with_config` supervisor with a
 //! `BackoffConfig` tuned for a small `max_attempts` and millisecond backoff.
@@ -44,7 +45,10 @@ fn test_config(max_attempts: usize) -> BackoffConfig {
 #[derive(Clone)]
 enum Outcome {
     Fail,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "test-support item: not every test binary in the harness uses it"
+    )]
     Succeed,
 }
 

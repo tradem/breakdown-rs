@@ -26,7 +26,11 @@
 
 // Test-only lint suppressions: this file asserts contracts, so a violated
 // expectation must abort the test rather than be threaded through a Result.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
 mod fixtures;
 
 use anyhow::Result;
@@ -1392,9 +1396,6 @@ async fn the_flap_rule_escalates_the_open_window() -> Result<()> {
     Ok(())
 }
 
-// Keep the pure-machine import used: the counters type is part of the contract
-// these tests reason about, and an unused import would be a lint failure.
-#[allow(dead_code)]
 fn _counters_are_part_of_the_contract() -> BreakerCounters {
     BreakerCounters {
         state: ProviderBreakerState::Closed,

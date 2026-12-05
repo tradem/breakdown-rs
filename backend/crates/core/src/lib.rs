@@ -16,7 +16,12 @@
 )]
 #![cfg_attr(
     test,
-    allow(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)
+    allow(
+        clippy::print_stdout,
+        clippy::print_stderr,
+        clippy::dbg_macro,
+        reason = "cfg-conditional by design: test output/eprintln/dbg are debugging aids, the non-test build keeps them denied"
+    )
 )]
 /// The crate's own semantic version, captured at compile time from
 /// `CARGO_PKG_VERSION` (issue #656: reported by `GET /v1/meta/versions`).

@@ -2,7 +2,12 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: deepseek-v4-flash (opencode-go)
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
 //! Deterministic unit tests for the photo saga transient-failure retry
 //! (issue #165): `retry_transient` retries `ServiceUnavailable` with backoff
 //! and propagates permanent errors immediately, so a Vault outage never

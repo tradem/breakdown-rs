@@ -7,7 +7,12 @@
 //! These tests kill the remaining 16 mutations in `pg_concurrency.rs` that
 //! require a live Postgres instance. Tests use testcontainers (Tier 1–3).
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
 
 mod fixtures;
 

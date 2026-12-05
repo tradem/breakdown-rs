@@ -15,7 +15,8 @@
     clippy::panic,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::dbg_macro
+    clippy::dbg_macro,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 //! Test-harness for integration and end-to-end tests.
 //!
@@ -23,7 +24,11 @@
 //! and fixture structs (`TestApp`, `TestScene`) mirroring the former
 //! `infra::testing` API, so that Tier-1 to Tier-4 tests can spin up
 //! real Postgres and SierraDB instances deterministically.
-#![allow(dead_code)] // public API consumed by various test binaries compiled separately
+#![allow(
+    dead_code,
+    reason = "test-support module compiled into several test binaries; each harness wires only a subset of it"
+)]
+// public API consumed by various test binaries compiled separately
 
 use std::collections::HashMap;
 use std::env;

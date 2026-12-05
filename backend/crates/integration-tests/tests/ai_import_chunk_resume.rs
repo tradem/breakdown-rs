@@ -23,7 +23,11 @@
 //! Timing-safe: nothing sleeps, and no assertion compares a database timestamp
 //! against the test process' clock.
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
+)]
 use jiff::SignedDuration;
 mod fixtures;
 
