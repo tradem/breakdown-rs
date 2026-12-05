@@ -155,59 +155,84 @@ impl AiImportBounds {
     /// Read bounded overrides from the environment. Invalid, zero, or
     /// excessively large values fall back to the safe default.
     pub fn from_env() -> Self {
+        Self::from_lookup(&process_env)
+    }
+
+    /// [`Self::from_env`], with every variable resolved through `lookup`.
+    ///
+    /// The seam exists for the test suite: `std::env::set_var` is `unsafe` in
+    /// edition 2024 because a concurrent `env::var` reader can observe a torn
+    /// environment, and Cargo runs one binary's tests in parallel threads — so
+    /// a test that wants a specific value must not mutate the process
+    /// environment to get it. `from_env` passes [`process_env`]; tests pass a
+    /// closure over their own map (see `bounds_tests.rs`).
+    fn from_lookup(lookup: EnvLookup<'_>) -> Self {
         let defaults = Self::default();
         let mut bounds = Self {
             max_chunks_per_script: bounded_u32(
+                lookup,
                 "AI_IMPORT_MAX_CHUNKS_PER_SCRIPT",
                 defaults.max_chunks_per_script,
                 1,
                 10_000,
             ),
             max_tokens_per_req: bounded_u32(
+                lookup,
                 "AI_IMPORT_MAX_TOKENS_PER_REQ",
                 defaults.max_tokens_per_req,
                 1,
                 1_000_000,
             ),
             max_concurrent_jobs_global: bounded_u32(
+                lookup,
                 "AI_IMPORT_MAX_CONCURRENT_JOBS_GLOBAL",
                 defaults.max_concurrent_jobs_global,
                 1,
                 1_000,
             ),
             max_concurrent_jobs_per_user: bounded_u32(
+                lookup,
                 "AI_IMPORT_MAX_CONCURRENT_JOBS_PER_USER",
                 defaults.max_concurrent_jobs_per_user,
                 1,
                 100,
             ),
             max_document_bytes: bounded_u64(
+                lookup,
                 "AI_IMPORT_MAX_DOCUMENT_BYTES",
                 defaults.max_document_bytes,
                 1,
                 1_000_000_000,
             ),
             request_timeout_secs: bounded_u64(
+                lookup,
                 "AI_IMPORT_REQUEST_TIMEOUT_SECS",
                 defaults.request_timeout_secs,
                 1,
                 3_600,
             ),
-            max_retries: bounded_u32("AI_IMPORT_MAX_RETRIES", defaults.max_retries, 0, 20),
+            max_retries: bounded_u32(lookup, "AI_IMPORT_MAX_RETRIES", defaults.max_retries, 0, 20),
             max_attempt_retries: bounded_u32(
+                lookup,
                 "AI_IMPORT_MAX_ATTEMPT_RETRIES",
                 defaults.max_attempt_retries,
                 0,
                 10,
             ),
             breaker_failure_threshold: bounded_u32(
+                lookup,
                 "AI_IMPORT_BREAKER_FAILURE_THRESHOLD",
                 defaults.breaker_failure_threshold,
                 1,
                 10,
             ),
-            breaker_enabled: bounded_bool("AI_IMPORT_BREAKER_ENABLED", defaults.breaker_enabled),
+            breaker_enabled: bounded_bool(
+                lookup,
+                "AI_IMPORT_BREAKER_ENABLED",
+                defaults.breaker_enabled,
+            ),
             max_provider_hold_secs: bounded_u64(
+                lookup,
                 "AI_IMPORT_MAX_PROVIDER_HOLD_SECS",
                 defaults.max_provider_hold_secs,
                 60,
@@ -324,17 +349,27 @@ impl AiImportBounds {
 #[path = "bounds_tests.rs"]
 mod bounds_tests;
 
-fn bounded_u32(name: &str, default: u32, min: u32, max: u32) -> u32 {
-    std::env::var(name)
-        .ok()
+/// The lookup [`AiImportBounds::from_env`] hands to its parse helpers.
+///
+/// A reference rather than a generic parameter so the helpers stay plain `fn`s
+/// and `from_env` stays free of monomorphised copies for every closure the
+/// tests invent.
+type EnvLookup<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// The process environment, as `from_env` sees it.
+fn process_env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+fn bounded_u32(lookup: EnvLookup<'_>, name: &str, default: u32, min: u32, max: u32) -> u32 {
+    lookup(name)
         .and_then(|value| value.parse::<u32>().ok())
         .filter(|value| (*value >= min) && (*value <= max))
         .unwrap_or(default)
 }
 
-fn bounded_u64(name: &str, default: u64, min: u64, max: u64) -> u64 {
-    std::env::var(name)
-        .ok()
+fn bounded_u64(lookup: EnvLookup<'_>, name: &str, default: u64, min: u64, max: u64) -> u64 {
+    lookup(name)
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| (*value >= min) && (*value <= max))
         .unwrap_or(default)
@@ -343,8 +378,8 @@ fn bounded_u64(name: &str, default: u64, min: u64, max: u64) -> u64 {
 /// Read a boolean flag with the same accepted spellings as the rest of the
 /// AI-import switches (`AI_IMPORT_ENABLED`): `true`/`1`/`yes` and
 /// `false`/`0`/`no`, case-insensitive. Anything else keeps the default.
-fn bounded_bool(name: &str, default: bool) -> bool {
-    match std::env::var(name).ok().as_deref() {
+fn bounded_bool(lookup: EnvLookup<'_>, name: &str, default: bool) -> bool {
+    match lookup(name).as_deref() {
         Some(value) if value.eq_ignore_ascii_case("true") => true,
         Some("1") => true,
         Some(value) if value.eq_ignore_ascii_case("yes") => true,

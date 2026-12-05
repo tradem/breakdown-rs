@@ -6,44 +6,32 @@ use super::{
     AiImportBounds, HOSTED_INNER_RETRIES, MAX_ATTEMPT_BACKOFF_SECS, MAX_IN_ATTEMPT_HINT_SECS,
     OLLAMA_INNER_RETRIES, bounded_u32, bounded_u64,
 };
-use std::env;
 
 // ---------------------------------------------------------------------------
-// Helper: run a closure with a temporary env var, restoring the original
-// afterwards.  Skips if the var was already set (isolated CI risk).
+// Helper: a stand-in environment.
+//
+// `std::env::set_var`/`remove_var` are `unsafe` in edition 2024 because a
+// concurrent `env::var` reader can observe a torn environment, and Cargo runs
+// the tests of one binary in **parallel threads** (nothing in the workspace
+// passes `--test-threads=1`). A module-local mutex cannot fix that either: it
+// would also have to wrap every `from_env`/`bounded_*` call in every other test
+// module of this binary, i.e. every library reader. So these tests do not touch
+// the process environment at all — they inject the lookup that
+// `AiImportBounds::from_lookup` and the `bounded_*` helpers take.
+//
+// Side benefit: the results no longer depend on the developer's ambient
+// `AI_IMPORT_*` variables, and nothing has to be restored on panic.
 // ---------------------------------------------------------------------------
-/// Serializes every environment mutation in this test module.
-///
-/// `std::env::set_var`/`remove_var` are `unsafe` in edition 2024 because a
-/// concurrent reader may observe a torn environment, and Cargo's test harness
-/// runs the tests of one binary in **parallel threads** (we do not pass
-/// `--test-threads=1` anywhere). This mutex — not an assumption about the
-/// runner — is what makes the `unsafe` blocks below sound, so `with_env` holds
-/// it for the whole set → run → restore window.
-static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[expect(
-    unsafe_code,
-    reason = "test-only env mutation; held under `ENV_LOCK` for the whole set/run/restore window"
-)]
-fn with_env<F: FnOnce() -> R, R>(key: &str, val: &str, f: F) -> R {
-    // A poisoned lock only means an earlier assertion failed; the env state is
-    // still ours to restore, so recover instead of panicking a second time.
-    let _guard = ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let orig = env::var(key).ok();
-    // SAFETY: `ENV_LOCK` is held, so no other `with_env` call mutates or reads
-    // the process environment for the duration of this window.
-    unsafe {
-        env::set_var(key, val);
-    }
-    let r = f();
-    match orig {
-        Some(v) => unsafe { env::set_var(key, v) },
-        None => unsafe { env::remove_var(key) },
-    }
-    r
+/// A lookup answering exactly one key.
+fn env_with(key: &'static str, value: &str) -> impl Fn(&str) -> Option<String> {
+    let value = value.to_owned();
+    move |name| (name == key).then(|| value.clone())
+}
+
+/// The "no variable is set anywhere" environment.
+fn env_unset() -> impl Fn(&str) -> Option<String> {
+    |_| None
 }
 
 // ===========================================================================
@@ -143,130 +131,128 @@ fn validate_ok_for_defaults() {
 
 #[test]
 fn bounded_u32_returns_default_when_var_unset() {
-    let result = bounded_u32("AI_IMPORT_TEST_UNSET_U32", 42, 1, 100);
+    let result = bounded_u32(&env_unset(), "AI_IMPORT_TEST_UNSET_U32", 42, 1, 100);
     assert_eq!(result, 42);
 }
 
 #[test]
 fn bounded_u32_returns_default_for_unparseable_value() {
-    with_env("AI_IMPORT_TEST_UNPARSE_U32", "not-a-number", || {
-        let result = bounded_u32("AI_IMPORT_TEST_UNPARSE_U32", 42, 1, 100);
-        assert_eq!(result, 42);
-    });
+    let env = env_with("AI_IMPORT_TEST_UNPARSE_U32", "not-a-number");
+    let result = bounded_u32(&env, "AI_IMPORT_TEST_UNPARSE_U32", 42, 1, 100);
+    assert_eq!(result, 42);
 }
 
 #[test]
 fn bounded_u32_returns_default_for_zero_when_min_is_one() {
-    with_env("AI_IMPORT_TEST_ZERO_U32", "0", || {
-        let result = bounded_u32("AI_IMPORT_TEST_ZERO_U32", 42, 1, 100);
-        assert_eq!(result, 42);
-    });
+    let env = env_with("AI_IMPORT_TEST_ZERO_U32", "0");
+    let result = bounded_u32(&env, "AI_IMPORT_TEST_ZERO_U32", 42, 1, 100);
+    assert_eq!(result, 42);
 }
 
 #[test]
 fn bounded_u32_returns_value_at_min_boundary() {
-    with_env("AI_IMPORT_TEST_MIN_U32", "1", || {
-        let result = bounded_u32("AI_IMPORT_TEST_MIN_U32", 42, 1, 100);
-        assert_eq!(result, 1);
-    });
+    let env = env_with("AI_IMPORT_TEST_MIN_U32", "1");
+    let result = bounded_u32(&env, "AI_IMPORT_TEST_MIN_U32", 42, 1, 100);
+    assert_eq!(result, 1);
 }
 
 #[test]
 fn bounded_u32_returns_value_at_max_boundary() {
-    with_env("AI_IMPORT_TEST_MAX_U32", "100", || {
-        let result = bounded_u32("AI_IMPORT_TEST_MAX_U32", 42, 1, 100);
-        assert_eq!(result, 100);
-    });
+    let env = env_with("AI_IMPORT_TEST_MAX_U32", "100");
+    let result = bounded_u32(&env, "AI_IMPORT_TEST_MAX_U32", 42, 1, 100);
+    assert_eq!(result, 100);
 }
 
 #[test]
 fn bounded_u32_returns_default_above_max() {
-    with_env("AI_IMPORT_TEST_ABOVEMAX_U32", "101", || {
-        let result = bounded_u32("AI_IMPORT_TEST_ABOVEMAX_U32", 42, 1, 100);
-        assert_eq!(result, 42);
-    });
+    let env = env_with("AI_IMPORT_TEST_ABOVEMAX_U32", "101");
+    let result = bounded_u32(&env, "AI_IMPORT_TEST_ABOVEMAX_U32", 42, 1, 100);
+    assert_eq!(result, 42);
 }
 
 #[test]
 fn bounded_u32_returns_default_below_min() {
-    with_env("AI_IMPORT_TEST_BELOWMIN_U32", "0", || {
-        // min=5, value=0 → rejected
-        let result = bounded_u32("AI_IMPORT_TEST_BELOWMIN_U32", 42, 5, 100);
-        assert_eq!(result, 42);
-    });
+    let env = env_with("AI_IMPORT_TEST_BELOWMIN_U32", "0");
+    // min=5, value=0 → rejected
+    let result = bounded_u32(&env, "AI_IMPORT_TEST_BELOWMIN_U32", 42, 5, 100);
+    assert_eq!(result, 42);
 }
 
 #[test]
 fn bounded_u32_allows_zero_when_min_is_zero() {
-    with_env("AI_IMPORT_TEST_ALLOWZERO_U32", "0", || {
-        let result = bounded_u32("AI_IMPORT_TEST_ALLOWZERO_U32", 42, 0, 100);
-        assert_eq!(result, 0);
-    });
+    let env = env_with("AI_IMPORT_TEST_ALLOWZERO_U32", "0");
+    let result = bounded_u32(&env, "AI_IMPORT_TEST_ALLOWZERO_U32", 42, 0, 100);
+    assert_eq!(result, 0);
 }
 
 // --- bounded_u64: boundary values (kills >= / <= / && mutations) -----------
 
 #[test]
 fn bounded_u64_returns_default_when_var_unset() {
-    let result = bounded_u64("AI_IMPORT_TEST_UNSET_U64", 99, 1, 1000);
+    let result = bounded_u64(&env_unset(), "AI_IMPORT_TEST_UNSET_U64", 99, 1, 1000);
     assert_eq!(result, 99);
 }
 
 #[test]
 fn bounded_u64_returns_default_for_unparseable_value() {
-    with_env("AI_IMPORT_TEST_UNPARSE_U64", "nope", || {
-        let result = bounded_u64("AI_IMPORT_TEST_UNPARSE_U64", 99, 1, 1000);
-        assert_eq!(result, 99);
-    });
+    let env = env_with("AI_IMPORT_TEST_UNPARSE_U64", "nope");
+    let result = bounded_u64(&env, "AI_IMPORT_TEST_UNPARSE_U64", 99, 1, 1000);
+    assert_eq!(result, 99);
 }
 
 #[test]
 fn bounded_u64_returns_value_at_min_boundary() {
-    with_env("AI_IMPORT_TEST_MIN_U64", "1", || {
-        let result = bounded_u64("AI_IMPORT_TEST_MIN_U64", 99, 1, 1000);
-        assert_eq!(result, 1);
-    });
+    let env = env_with("AI_IMPORT_TEST_MIN_U64", "1");
+    let result = bounded_u64(&env, "AI_IMPORT_TEST_MIN_U64", 99, 1, 1000);
+    assert_eq!(result, 1);
 }
 
 #[test]
 fn bounded_u64_returns_value_at_max_boundary() {
-    with_env("AI_IMPORT_TEST_MAX_U64", "1000", || {
-        let result = bounded_u64("AI_IMPORT_TEST_MAX_U64", 99, 1, 1000);
-        assert_eq!(result, 1000);
-    });
+    let env = env_with("AI_IMPORT_TEST_MAX_U64", "1000");
+    let result = bounded_u64(&env, "AI_IMPORT_TEST_MAX_U64", 99, 1, 1000);
+    assert_eq!(result, 1000);
 }
 
 #[test]
 fn bounded_u64_returns_default_above_max() {
-    with_env("AI_IMPORT_TEST_ABOVEMAX_U64", "1001", || {
-        let result = bounded_u64("AI_IMPORT_TEST_ABOVEMAX_U64", 99, 1, 1000);
-        assert_eq!(result, 99);
-    });
+    let env = env_with("AI_IMPORT_TEST_ABOVEMAX_U64", "1001");
+    let result = bounded_u64(&env, "AI_IMPORT_TEST_ABOVEMAX_U64", 99, 1, 1000);
+    assert_eq!(result, 99);
 }
 
 #[test]
 fn bounded_u64_returns_default_below_min() {
-    with_env("AI_IMPORT_TEST_BELOWMIN_U64", "0", || {
-        let result = bounded_u64("AI_IMPORT_TEST_BELOWMIN_U64", 99, 5, 1000);
-        assert_eq!(result, 99);
-    });
+    let env = env_with("AI_IMPORT_TEST_BELOWMIN_U64", "0");
+    let result = bounded_u64(&env, "AI_IMPORT_TEST_BELOWMIN_U64", 99, 5, 1000);
+    assert_eq!(result, 99);
 }
 
 #[test]
 fn bounded_u64_allows_zero_when_min_is_zero() {
-    with_env("AI_IMPORT_TEST_ALLOWZERO_U64", "0", || {
-        let result = bounded_u64("AI_IMPORT_TEST_ALLOWZERO_U64", 99, 0, 1000);
-        assert_eq!(result, 0);
-    });
+    let env = env_with("AI_IMPORT_TEST_ALLOWZERO_U64", "0");
+    let result = bounded_u64(&env, "AI_IMPORT_TEST_ALLOWZERO_U64", 99, 0, 1000);
+    assert_eq!(result, 0);
 }
 
 // --- from_env: env-driven overrides (kills from_env → Default::default()) -
 
 #[test]
 fn from_env_clamps_user_concurrency_to_global() {
-    // Verify the clamping invariant holds for the current env state
-    // (no env var manipulation needed — avoids parallel test conflicts)
-    let b = AiImportBounds::from_env();
+    // The invariant must hold for an *arbitrary* environment, not just the
+    // developer's: hand it a configuration where per-user exceeds global by a
+    // factor of ten and assert the clamp, instead of reading the ambient env.
+    let env = |name: &str| match name {
+        "AI_IMPORT_MAX_CONCURRENT_JOBS_PER_USER" => Some("100".to_owned()),
+        "AI_IMPORT_MAX_CONCURRENT_JOBS_GLOBAL" => Some("10".to_owned()),
+        _ => None,
+    };
+    let b = AiImportBounds::from_lookup(&env);
+    assert_eq!(b.max_concurrent_jobs_global, 10);
+    assert_eq!(
+        b.max_concurrent_jobs_per_user, 10,
+        "clamped to the global cap"
+    );
     assert!(
         b.max_concurrent_jobs_per_user <= b.max_concurrent_jobs_global,
         "per-user ({}) should be <= global ({})",
@@ -277,8 +263,9 @@ fn from_env_clamps_user_concurrency_to_global() {
 
 #[test]
 fn from_env_reads_all_fields() {
-    // Verify from_env returns valid defaults (no env var mutation — safe for parallel runs)
-    let b = AiImportBounds::from_env();
+    // An empty environment yields exactly the defaults (no env var mutation —
+    // safe for parallel runs, and independent of the ambient environment).
+    let b = AiImportBounds::from_lookup(&env_unset());
     assert!(b.max_chunks_per_script > 0);
     assert!(b.max_tokens_per_req > 0);
     assert!(b.max_concurrent_jobs_global > 0);
@@ -361,60 +348,62 @@ fn a_disabled_breaker_never_reports_a_threshold_problem() {
 
 #[test]
 fn attempt_retries_env_override_is_bounded() {
-    with_env("AI_IMPORT_MAX_ATTEMPT_RETRIES", "7", || {
-        assert_eq!(AiImportBounds::from_env().max_attempt_retries, 7);
-    });
+    let env = env_with("AI_IMPORT_MAX_ATTEMPT_RETRIES", "7");
+    assert_eq!(AiImportBounds::from_lookup(&env).max_attempt_retries, 7);
     // Out of range (0..=10) falls back to the default rather than clamping.
-    with_env("AI_IMPORT_MAX_ATTEMPT_RETRIES", "11", || {
-        assert_eq!(AiImportBounds::from_env().max_attempt_retries, 2);
-    });
-    with_env("AI_IMPORT_MAX_ATTEMPT_RETRIES", "not-a-number", || {
-        assert_eq!(AiImportBounds::from_env().max_attempt_retries, 2);
-    });
+    let env = env_with("AI_IMPORT_MAX_ATTEMPT_RETRIES", "11");
+    assert_eq!(AiImportBounds::from_lookup(&env).max_attempt_retries, 2);
+    let env = env_with("AI_IMPORT_MAX_ATTEMPT_RETRIES", "not-a-number");
+    assert_eq!(AiImportBounds::from_lookup(&env).max_attempt_retries, 2);
 }
 
 #[test]
 fn breaker_threshold_env_override_is_bounded() {
-    with_env("AI_IMPORT_BREAKER_FAILURE_THRESHOLD", "1", || {
-        assert_eq!(AiImportBounds::from_env().breaker_failure_threshold, 1);
-    });
+    let env = env_with("AI_IMPORT_BREAKER_FAILURE_THRESHOLD", "1");
+    assert_eq!(
+        AiImportBounds::from_lookup(&env).breaker_failure_threshold,
+        1
+    );
     // Zero is not a valid threshold (1..=10): a breaker that opens on no
     // failure would hold every job forever.
-    with_env("AI_IMPORT_BREAKER_FAILURE_THRESHOLD", "0", || {
-        assert_eq!(AiImportBounds::from_env().breaker_failure_threshold, 3);
-    });
+    let env = env_with("AI_IMPORT_BREAKER_FAILURE_THRESHOLD", "0");
+    assert_eq!(
+        AiImportBounds::from_lookup(&env).breaker_failure_threshold,
+        3
+    );
 }
 
 #[test]
 fn breaker_switch_accepts_the_documented_spellings() {
     for value in ["true", "1", "yes", "TRUE"] {
-        with_env("AI_IMPORT_BREAKER_ENABLED", value, || {
-            assert!(AiImportBounds::from_env().breaker_enabled, "{value}");
-        });
+        let env = env_with("AI_IMPORT_BREAKER_ENABLED", value);
+        assert!(AiImportBounds::from_lookup(&env).breaker_enabled, "{value}");
     }
     for value in ["false", "0", "no", "False"] {
-        with_env("AI_IMPORT_BREAKER_ENABLED", value, || {
-            assert!(!AiImportBounds::from_env().breaker_enabled, "{value}");
-        });
+        let env = env_with("AI_IMPORT_BREAKER_ENABLED", value);
+        assert!(
+            !AiImportBounds::from_lookup(&env).breaker_enabled,
+            "{value}"
+        );
     }
     // An unrecognized value keeps the default instead of guessing.
-    with_env("AI_IMPORT_BREAKER_ENABLED", "maybe", || {
-        assert!(AiImportBounds::from_env().breaker_enabled);
-    });
+    let env = env_with("AI_IMPORT_BREAKER_ENABLED", "maybe");
+    assert!(AiImportBounds::from_lookup(&env).breaker_enabled);
 }
 
 #[test]
 fn provider_hold_window_env_override_is_bounded() {
-    with_env("AI_IMPORT_MAX_PROVIDER_HOLD_SECS", "120", || {
-        assert_eq!(AiImportBounds::from_env().max_provider_hold_secs, 120);
-    });
+    let env = env_with("AI_IMPORT_MAX_PROVIDER_HOLD_SECS", "120");
+    assert_eq!(
+        AiImportBounds::from_lookup(&env).max_provider_hold_secs,
+        120
+    );
     // Below the 60s floor falls back to the 6h default.
-    with_env("AI_IMPORT_MAX_PROVIDER_HOLD_SECS", "5", || {
-        assert_eq!(
-            AiImportBounds::from_env().max_provider_hold_secs,
-            6 * 60 * 60
-        );
-    });
+    let env = env_with("AI_IMPORT_MAX_PROVIDER_HOLD_SECS", "5");
+    assert_eq!(
+        AiImportBounds::from_lookup(&env).max_provider_hold_secs,
+        6 * 60 * 60
+    );
 }
 
 // ===========================================================================

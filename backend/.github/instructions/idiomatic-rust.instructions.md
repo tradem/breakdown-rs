@@ -94,13 +94,14 @@ Q4  Anything else — Arc<Vec<T>>, Arc<String>, Arc<Box<T>>, Rc<T>?
 ## 4. Modern Rust & lint discipline (Microsoft Pragmatic Rust Guidelines, Rust 2024)
 
 - **`#[expect(lint, reason = "...")]` over `#[allow(lint)]`**: an `expect` that
-  stops firing is itself a warning, so stale suppressions surface — and the
-  `reason` is compiler-enforced, because `clippy::allow_attributes` and
-  `clippy::allow_attributes_without_reason` are `deny` in
-  `[workspace.lints.clippy]`. That pair is enabled by the **test-tree slice of
-  the same change** (issue #1004): it can only flip to `deny` once no outer
-  `#[allow]` remains in the tree, which the production-source migration does
-  first. This includes the
+  stops firing is itself a warning, so stale suppressions surface. The `reason`
+  is enforced by the compiler **once the test-tree slice of #1004 lands**, which
+  is the slice that turns `clippy::allow_attributes` and
+  `clippy::allow_attributes_without_reason` to `deny` in
+  `[workspace.lints.clippy]`; that pair cannot flip while any outer `#[allow]`
+  is left in the tree, and removing them is exactly what the production-source
+  migration does first. Until then the `expect` form is the review rule, not a
+  build failure. This includes the
   panic/`unsafe` family: the shipped form is
   `#[expect(clippy::unwrap_used, reason = "const-time construction from a
   known-valid literal")]`, and a migration that finds the lint no longer firing
@@ -108,9 +109,11 @@ Q4  Anything else — Arc<Vec<T>>, Arc<String>, Arc<Box<T>>, Rc<T>?
   stay `#[allow]`, both deliberate: an inner `#![allow(...)]` (crate- or
   module-level, which `allow_attributes` does not police) and a
   `cfg`-conditional gate such as `#![cfg_attr(test, allow(...))]` — both carry a
-  `reason = "..."` too. A bare outer `#[allow]` is a CI error, and
-  `backend/rules/allow-panic-lint-justification.yml` remains as the backstop for
-  a reintroduced one in the panic/`unsafe` family.
+  `reason = "..."` too. While the lint pair is still off, the enforced backstop
+  against a reintroduced bare outer `#[allow]` is
+  `backend/rules/allow-panic-lint-justification.yml` (panic/`unsafe` family
+  only); once the pair is `deny`, a bare outer `#[allow]` is a build error
+  anywhere and that rule is the narrower second line of defence.
 - **No raw `std::thread::spawn`** in async backend code — `spawn_blocking` for
   blocking work (CPU-bound parsing, sync IO), `tokio::spawn` for tasks, a kameo
   actor for a supervised long-running worker.
