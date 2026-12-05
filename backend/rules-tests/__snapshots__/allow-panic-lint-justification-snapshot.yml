@@ -1,0 +1,42 @@
+id: allow-panic-lint-justification
+snapshots:
+  "// A bare `allow` for the panic family with NO justification comment.\n#[allow(clippy::unwrap_used)]\nfn seed() -> u8 {\n    \"3\".parse().unwrap()\n}\n":
+    labels:
+    - source: "#[allow(clippy::unwrap_used)]"
+      style: primary
+      start: 70
+      end: 99
+    - source: allow(clippy::unwrap_used)
+      style: secondary
+      start: 72
+      end: 98
+  "// A trailing BLANK `//` is not a justification.\n#[allow(clippy::unwrap_used)] //\nfn seed() -> u8 {\n    \"3\".parse().unwrap()\n}\n":
+    labels:
+    - source: "#[allow(clippy::unwrap_used)]"
+      style: primary
+      start: 49
+      end: 78
+    - source: allow(clippy::unwrap_used)
+      style: secondary
+      start: 51
+      end: 77
+  "// Grouped/list-form allow, no justification.\n#[allow(clippy::expect_used, clippy::panic)]\nfn seed() -> u8 {\n    \"3\".parse().expect(\"literal\")\n}\n":
+    labels:
+    - source: "#[allow(clippy::expect_used, clippy::panic)]"
+      style: primary
+      start: 46
+      end: 90
+    - source: allow(clippy::expect_used, clippy::panic)
+      style: secondary
+      start: 48
+      end: 89
+  "// `unsafe_code` is in the unsafe family too.\n#[allow(unsafe_code)]\nfn poke_env() {\n    unsafe { std::env::set_var(\"A\", \"B\") };\n}\n":
+    labels:
+    - source: "#[allow(unsafe_code)]"
+      style: primary
+      start: 46
+      end: 67
+    - source: allow(unsafe_code)
+      style: secondary
+      start: 48
+      end: 66

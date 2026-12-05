@@ -16,7 +16,10 @@ use super::commands::{
 use super::views::OutfitView;
 
 /// Async write port for the `OutfitAggregate`.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait OutfitCommands: Send + Sync {
     async fn create(
         &self,
@@ -64,7 +67,10 @@ pub trait OutfitCommands: Send + Sync {
 }
 
 /// Async read port returning flat `OutfitView` projections.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait OutfitRepository: Send + Sync {
     async fn find_by_id(&self, id: Uuid) -> Result<OutfitView, DomainError>;
     async fn list_by_character(&self, character_id: Uuid) -> Result<Vec<OutfitView>, DomainError>;

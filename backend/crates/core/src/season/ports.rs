@@ -12,7 +12,10 @@ use super::commands::{ArchiveSeason, CreateSeason, RenameSeason};
 use super::views::SeasonView;
 
 /// Async write port for the `SeasonAggregate`.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait SeasonCommands: Send + Sync {
     /// Create a new season aggregate.
     async fn create(
@@ -35,7 +38,10 @@ pub trait SeasonCommands: Send + Sync {
 }
 
 /// Async read port returning flat `SeasonView` projections.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait SeasonRepository: Send + Sync {
     async fn find_by_id(&self, id: Uuid) -> Result<SeasonView, DomainError>;
     /// List all seasons, ordered by number (deterministic `id` tiebreak).

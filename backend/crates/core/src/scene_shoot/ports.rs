@@ -22,7 +22,10 @@ use super::commands::{
 use super::views::{AggregateSollIstReport, DispoRow, SceneShootView, ShootDayRow, SollIstReport};
 
 /// Async write port for the `SceneShootAggregate`. Mockable seam used by API handlers.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait SceneShootCommands: Send + Sync {
     /// Plan a new scene shoot. Returns the id and the initial aggregate version.
     async fn plan(
@@ -103,7 +106,10 @@ pub trait SceneShootCommands: Send + Sync {
 }
 
 /// Async read port returning flat `SceneShootView` projections.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait SceneShootRepository: Send + Sync {
     /// Fetch a single scene shoot by id.
     async fn find_by_id(&self, id: SceneShootId) -> Result<SceneShootView, DomainError>;

@@ -133,7 +133,10 @@ impl AuditCategory {
 /// `project_id` is written as a nullable UUID, denormalized at dispatch time.
 /// `block_id` is set to the entity_id for backwards compatibility with the
 /// existing `idx_projection_audit_block` index.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "projector constructor takes every port explicitly (Poor Man's DI, AGENTS.md §1)"
+)]
 async fn write_audit_row(
     ctx: &mut Transaction<'_, Postgres>,
     entity_type: &str,

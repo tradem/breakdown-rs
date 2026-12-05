@@ -10,7 +10,15 @@
 // Co-authored-by: glm-5.3-flash (neuralwatt)
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        reason = "cfg-conditional by design: test code asserts with unwrap/expect/panic, the non-test build keeps them denied (AGENTS.md §3)"
+    )
+)]
 #![cfg_attr(
     test,
     allow(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)

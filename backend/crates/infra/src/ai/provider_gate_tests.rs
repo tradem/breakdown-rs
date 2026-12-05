@@ -11,7 +11,11 @@
 //! loop" case completes instantly and no assertion depends on real time
 //! (AGENTS.md §4, D-X4).
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test module: unwrap/expect are the assertion mechanism (AGENTS.md §3)"
+)]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

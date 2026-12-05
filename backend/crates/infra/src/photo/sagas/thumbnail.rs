@@ -387,7 +387,10 @@ impl PhotoThumbnailSaga {
 
     /// Decode the image bytes, read EXIF orientation, apply rotation,
     /// re-encode the original and generate thumb/medium variants.
-    #[allow(clippy::type_complexity)]
+    #[expect(
+        clippy::type_complexity,
+        reason = "the saga report is a nested page→byte-count map fixed by the saga contract; a type alias would only hide the shape"
+    )]
     fn process_image(bytes: &[u8]) -> Result<(Vec<u8>, bool, Vec<u8>, Vec<u8>)> {
         let img = image::load_from_memory(bytes)
             .map_err(|e| anyhow::anyhow!("Failed to decode image: {e}"))?;

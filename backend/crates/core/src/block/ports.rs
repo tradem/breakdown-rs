@@ -12,7 +12,10 @@ use super::commands::{CreateBlock, UpdateBlockTimeSpan};
 use super::views::BlockView;
 
 /// Async write port for the `BlockAggregate`.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait BlockCommands: Send + Sync {
     /// Create a new block aggregate.
     async fn create(
@@ -29,7 +32,10 @@ pub trait BlockCommands: Send + Sync {
 }
 
 /// Async read port returning flat `BlockView` projections.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait BlockRepository: Send + Sync {
     /// Read one block projection row.
     ///

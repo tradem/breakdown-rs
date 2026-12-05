@@ -17,7 +17,10 @@ use super::commands::{
 use super::views::PieceView;
 
 /// Async write port for the `PieceAggregate`.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait PieceCommands: Send + Sync {
     async fn create(
         &self,
@@ -84,7 +87,10 @@ pub trait PieceCommands: Send + Sync {
 }
 
 /// Async read port returning flat `PieceView` projections.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait PieceRepository: Send + Sync {
     async fn find_by_id(&self, id: Uuid) -> Result<PieceView, DomainError>;
     async fn list_by_season(

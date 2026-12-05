@@ -3954,7 +3954,6 @@ pub async fn upload_piece_photo<P: Ports>(
 /// bytes as `List<int>` without deserialization, which is what callers need.
 /// utoipa 5 has no built-in `Vec<u8>` -> binary mapping, so the schema is
 /// built by hand here.
-#[allow(dead_code)]
 struct PiecePhotoBytes;
 
 impl utoipa::PartialSchema for PiecePhotoBytes {
@@ -4048,7 +4047,7 @@ pub async fn get_piece_photo_bytes<P: Ports>(
     headers.insert(axum::http::header::CONTENT_LENGTH, content_length_header);
     headers.insert(
         axum::http::header::CACHE_CONTROL,
-        #[allow(clippy::expect_used)] // hardcoded safe header literal
+        #[expect(clippy::expect_used, reason = "hardcoded safe header literal")]
         "private, max-age=300"
             .parse()
             .expect("hardcoded safe header value"),
@@ -5342,7 +5341,6 @@ pub async fn episode_soll_ist_report<P: Ports>(
 }
 
 /// Generate a sanitized filename for the PDF response.
-#[allow(dead_code)]
 pub fn sanitize_pdf_filename(kind: &str, locale: &str) -> String {
     let safe_kind: String = kind
         .chars()
@@ -5360,7 +5358,6 @@ pub fn sanitize_pdf_filename(kind: &str, locale: &str) -> String {
 /// The status/code mapping (422 limits, 408 timeout, 500 otherwise) lives in
 /// `crate::problems::report_render_problem`; per-code registry entries land
 /// in Tranche 2.
-#[allow(dead_code)]
 pub fn map_render_error(err: breakdown_core::reporting::ReportRenderError) -> ApiError {
     ApiError::ReportRender(err)
 }

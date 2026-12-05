@@ -1195,17 +1195,17 @@ pub(crate) struct FakePorts {
     pub(crate) audit_repo: FakeAuditRepo,
     pub(crate) shooting_day_commands: FakeShootingDayCommands,
     pub(crate) shooting_day_repo: FakeShootingDayRepo,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "test-support stub field that not every handler test reads")]
     pub(crate) photo_storage: FakePhotoStorage,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "test-support stub field that not every handler test reads")]
     pub(crate) scene_shoot_commands: FakeSceneShootCommands,
     pub(crate) scene_shoot_repo: FakeSceneShootRepo,
     pub(crate) scene_shoot_report_repo: FakeSceneShootReportRepo,
     pub(crate) photo_commands: FakePhotoCommands,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "test-support stub field that not every handler test reads")]
     pub(crate) photo_repo: FakePhotoRepo,
     pub(crate) report_archival_queue: FakeReportArchivalQueue,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "test-support stub field that not every handler test reads")]
     pub(crate) report_renderer: Arc<dyn breakdown_core::reporting::ReportRenderer>,
 }
 

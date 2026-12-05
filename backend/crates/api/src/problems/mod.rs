@@ -1147,7 +1147,10 @@ mod tests {
     /// `#[allow(dead_code)]`: the fields exist only to mirror the wire
     /// schema for serde deserialization (never read by the fake handler).
     #[derive(serde::Deserialize)]
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "fields mirror the wire schema for serde deserialization only; never read"
+    )]
     struct SeasonCreateLike {
         // Mirrors the real `CreateSeasonRequest` wire shape: both the Rust
         // field and the JSON key are `project_id` (issue #599, ADR-035 S1
@@ -1161,7 +1164,10 @@ mod tests {
     }
 
     #[derive(serde::Deserialize)]
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "field mirrors the wire schema for serde deserialization only; never read"
+    )]
     struct ListLike {
         limit: i32,
     }

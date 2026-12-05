@@ -22,7 +22,10 @@ pub static ENV_LOCK: Mutex<()> = Mutex::new(());
 /// `std::env::set_var` is `unsafe` since Rust 1.82 (a concurrent reader can
 /// race with leak sanitizers). Localized here; callers serialize via
 /// [`ENV_LOCK`].
-#[allow(unsafe_code)] // test-only write; serialized through ENV_LOCK
+#[expect(
+    unsafe_code,
+    reason = "test-only env mutation; all writes are serialized through `ENV_LOCK`"
+)]
 pub fn set_env(key: &str, value: &str) {
     // SAFETY: test-only write. No reader observes a torn value because
     // `ENV_LOCK` serializes all env manipulation across the auth test
@@ -31,7 +34,10 @@ pub fn set_env(key: &str, value: &str) {
 }
 
 /// `std::env::remove_var` is `unsafe` (see [`set_env`]).
-#[allow(unsafe_code)] // test-only write; serialized through ENV_LOCK
+#[expect(
+    unsafe_code,
+    reason = "test-only env mutation; all writes are serialized through `ENV_LOCK`"
+)]
 pub fn remove_env(key: &str) {
     // SAFETY: same rationale as `set_env` — test-only, serialized by ENV_LOCK.
     unsafe { std::env::remove_var(key) };
@@ -57,7 +63,10 @@ struct EnvRestore {
     saved: Vec<(String, Option<String>)>,
 }
 
-#[allow(unsafe_code)] // test-only write; serialized through ENV_LOCK
+#[expect(
+    unsafe_code,
+    reason = "restores the env on drop; same serialization argument as `set_env`/`remove_env`"
+)]
 impl Drop for EnvRestore {
     fn drop(&mut self) {
         for (key, val) in &self.saved {

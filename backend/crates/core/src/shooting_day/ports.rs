@@ -15,7 +15,10 @@ use super::commands::{
 use super::views::ShootingDayView;
 
 /// Async write port for the `ShootingDayAggregate`. Mockable seam used by API handlers.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait ShootingDayCommands: Send + Sync {
     /// Create a new shooting-day aggregate. Returns the id and the initial
     /// aggregate version (`AggregateVersion::INITIAL`).
@@ -62,7 +65,10 @@ pub trait ShootingDayCommands: Send + Sync {
 }
 
 /// Async read port returning flat `ShootingDayView` projections.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait ShootingDayRepository: Send + Sync {
     /// Fetch a single shooting day by id (including archived).
     async fn find_by_id(&self, id: ShootingDayId) -> Result<ShootingDayView, DomainError>;

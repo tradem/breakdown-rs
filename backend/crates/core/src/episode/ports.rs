@@ -12,7 +12,10 @@ use super::commands::{CreateEpisode, RenameEpisode};
 use super::views::EpisodeView;
 
 /// Async write port for the `EpisodeAggregate`.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait EpisodeCommands: Send + Sync {
     /// Create a new episode aggregate.
     async fn create(
@@ -29,7 +32,10 @@ pub trait EpisodeCommands: Send + Sync {
 }
 
 /// Async read port returning flat `EpisodeView` projections.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "port trait declares `async fn` by design (Poor Man's DI without an `async_trait` dependency); adapters await the returned future"
+)]
 pub trait EpisodeRepository: Send + Sync {
     async fn find_by_id(&self, id: Uuid) -> Result<EpisodeView, DomainError>;
     /// List episodes of a block, ordered by number.

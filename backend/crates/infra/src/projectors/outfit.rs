@@ -243,7 +243,10 @@ impl<'a> EntityEventHandler<OutfitAggregate, Transaction<'a, Postgres>> for Outf
 }
 
 impl OutfitProjector {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "projection writer takes every column source explicitly; a params struct would only rename the arity"
+    )]
     async fn upsert_outfit<'b>(
         ctx: &mut Transaction<'b, Postgres>,
         id: Uuid,

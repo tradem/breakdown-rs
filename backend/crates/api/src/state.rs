@@ -362,7 +362,10 @@ impl ProductionPorts {
     // The composition root wires every adapter explicitly (poor man's DI); the
     // parameter count is the honest shape of that wiring. The AI group is
     // already bundled into `AiPorts` (issue #176).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "composition-root wiring constructor takes every port explicitly (Poor Man's DI, AGENTS.md §1); a params struct would only rename the arity"
+    )]
     pub fn new(
         scene_commands: SceneCommandsImpl,
         scene_repo: SceneRepositoryImpl,

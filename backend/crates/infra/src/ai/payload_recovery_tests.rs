@@ -26,7 +26,8 @@
     // A violated contract must abort the test rather than be threaded
     // through a Result.
     clippy::unwrap_used,
-    clippy::expect_used
+    clippy::expect_used,
+    reason = "test module: a violated contract aborts the test instead of being threaded through a Result"
 )]
 
 use async_trait::async_trait;

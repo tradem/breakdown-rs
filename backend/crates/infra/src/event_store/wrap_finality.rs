@@ -90,7 +90,10 @@ impl WrapFinalityGate {
 pub struct WrapDayLockGuard {
     /// Held purely for its `Drop` side effect: rolling back the (empty)
     /// transaction releases the advisory lock. Never read directly.
-    #[allow(dead_code)] // lock-release side effect, not a data field
+    #[expect(
+        dead_code,
+        reason = "held purely for its `Drop` side effect (advisory-lock release); never read"
+    )]
     tx: Transaction<'static, Postgres>,
 }
 

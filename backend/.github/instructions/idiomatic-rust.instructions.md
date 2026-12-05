@@ -94,9 +94,26 @@ Q4  Anything else — Arc<Vec<T>>, Arc<String>, Arc<Box<T>>, Rc<T>?
 ## 4. Modern Rust & lint discipline (Microsoft Pragmatic Rust Guidelines, Rust 2024)
 
 - **`#[expect(lint, reason = "...")]` over `#[allow(lint)]`**: an `expect` that
-  stops firing is itself a warning, so stale suppressions surface. The
-  panic/`unsafe` family keeps its escape hatch — `#[allow]` plus justification
-  (`backend/rules/allow-panic-lint-justification.yml`).
+  stops firing is itself a warning, so stale suppressions surface. The `reason`
+  is enforced by the compiler **once the test-tree slice of #1004 lands**, which
+  is the slice that turns `clippy::allow_attributes` and
+  `clippy::allow_attributes_without_reason` to `deny` in
+  `[workspace.lints.clippy]`; that pair cannot flip while any outer `#[allow]`
+  is left in the tree, and removing them is exactly what the production-source
+  migration does first. Until then the `expect` form is the review rule, not a
+  build failure. This includes the
+  panic/`unsafe` family: the shipped form is
+  `#[expect(clippy::unwrap_used, reason = "const-time construction from a
+  known-valid literal")]`, and a migration that finds the lint no longer firing
+  **deletes** the attribute instead of falling back to `#[allow]`. Two shapes
+  stay `#[allow]`, both deliberate: an inner `#![allow(...)]` (crate- or
+  module-level, which `allow_attributes` does not police) and a
+  `cfg`-conditional gate such as `#![cfg_attr(test, allow(...))]` — both carry a
+  `reason = "..."` too. While the lint pair is still off, the enforced backstop
+  against a reintroduced bare outer `#[allow]` is
+  `backend/rules/allow-panic-lint-justification.yml` (panic/`unsafe` family
+  only); once the pair is `deny`, a bare outer `#[allow]` is a build error
+  anywhere and that rule is the narrower second line of defence.
 - **No raw `std::thread::spawn`** in async backend code — `spawn_blocking` for
   blocking work (CPU-bound parsing, sync IO), `tokio::spawn` for tasks, a kameo
   actor for a supervised long-running worker.

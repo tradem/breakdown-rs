@@ -11,7 +11,12 @@
 //! behaviour is not something a hand-built fixture could honestly pin.
 // The `#[allow]`s cover test code only (AGENTS.md §3 allows that with a
 // justification): `unwrap`/`expect`/`panic` are the assertion mechanism here.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test module: unwrap/expect/panic are the assertion mechanism (AGENTS.md §3)"
+)]
 
 use super::*;
 

@@ -29,7 +29,10 @@ fn env_guard() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "test-only env mutation; every writer takes the shared env lock"
+)]
 fn set_var(key: &str, value: Option<&str>) {
     // SAFETY: test-only helper; callers hold `ENV_LOCK` and only this module
     // reads these variables.
@@ -212,7 +215,10 @@ fn header_invalid_override_falls_through_to_the_default() {
 /// request and answers `200`.
 // test-only: the capture server runs on a plain OS thread on purpose —
 // a tokio task would need the `net` feature and an extra runtime.
-#[allow(clippy::disallowed_methods)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test stub server deliberately runs on a plain OS thread"
+)]
 fn spawn_capture_server() -> (SocketAddr, Arc<Mutex<Option<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .unwrap_or_else(|error| panic!("cannot bind capture server: {error}"));
