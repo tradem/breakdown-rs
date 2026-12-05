@@ -26,7 +26,7 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 fn env_guard() -> MutexGuard<'static, ()> {
     ENV_LOCK
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[expect(
@@ -244,7 +244,7 @@ fn spawn_capture_server() -> (SocketAddr, Arc<Mutex<Option<String>>>) {
                 });
                 *captured
                     .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = user_agent;
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = user_agent;
                 // Test helper: the local capture server discards write errors
                 // intentionally — the client-side assertion decides the
                 // outcome. ast-grep-ignore: discard-result
@@ -276,7 +276,7 @@ async fn build_hosted_client_sends_the_default_user_agent() {
 
     let seen = captured
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
     assert_eq!(
         seen.as_deref(),
@@ -306,7 +306,7 @@ async fn ollama_production_client_sends_the_configured_user_agent() {
 
     let seen = captured
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
     assert_eq!(
         seen.as_deref(),
@@ -335,7 +335,7 @@ async fn catalog_production_client_sends_the_configured_user_agent() {
 
     let seen = captured
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
     assert_eq!(
         seen.as_deref(),

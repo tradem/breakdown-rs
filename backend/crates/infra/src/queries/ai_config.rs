@@ -116,14 +116,17 @@ impl AiConfigRepositoryImpl {
         .bind(user_id.as_str())
         .fetch_optional(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
 
         let Some(row) = row else {
             return Ok(None);
         };
 
-        let provider = parse_provider(row.try_get("provider").map_err(map_sqlx_error)?)?;
-        let prompt = parse_prompt_for_kind(&row, &kind)?;
+        let provider = parse_provider(
+            row.try_get("provider")
+                .map_err(|error| map_sqlx_error(&error))?,
+        )?;
+        let prompt = parse_prompt_for_kind(&row, kind)?;
         // CodeRabbit review, PR #967: the flat schedule path carries its own
         // prompt contract (flattened text in, `ShootingSchedule` out). A stored
         // `"schedule_flat"` key in the prompts JSONB wins; otherwise the
@@ -137,13 +140,15 @@ impl AiConfigRepositoryImpl {
         // all set (the aggregate validates the triple). A partially-set row
         // (hand-edited projection) degrades to no scoring pass — never a
         // half-configured client.
-        let decision_provider: Option<String> =
-            row.try_get("decision_provider").map_err(map_sqlx_error)?;
-        let decision_model: Option<String> =
-            row.try_get("decision_model").map_err(map_sqlx_error)?;
+        let decision_provider: Option<String> = row
+            .try_get("decision_provider")
+            .map_err(|error| map_sqlx_error(&error))?;
+        let decision_model: Option<String> = row
+            .try_get("decision_model")
+            .map_err(|error| map_sqlx_error(&error))?;
         let decision_vault_key_id: Option<String> = row
             .try_get("decision_vault_key_id")
-            .map_err(map_sqlx_error)?;
+            .map_err(|error| map_sqlx_error(&error))?;
         let decision = match (
             decision_provider.as_deref(),
             decision_model.as_deref(),
@@ -152,21 +157,17 @@ impl AiConfigRepositoryImpl {
             (Some(raw_provider), Some(model), Some(vault_key_id))
                 if !model.trim().is_empty() && !vault_key_id.trim().is_empty() =>
             {
-                match parse_provider(raw_provider.to_owned()) {
-                    Ok(provider) => Some(AiWorkerDecisionConfig {
+                if let Ok(provider) = parse_provider(raw_provider) {
+                    Some(AiWorkerDecisionConfig {
                         provider,
                         model: model.to_owned(),
                         vault_key_id: vault_key_id.to_owned(),
-                    }),
-                    // An unknown provider string is a projection-integrity
-                    // defect; degrade to no scoring pass and keep the job
-                    // runnable (the scoring pass is best-effort by design).
-                    Err(_) => {
-                        tracing::warn!(
-                            "ai worker config: unknown decision provider '{raw_provider}'; disabling the scoring pass"
-                        );
-                        None
-                    }
+                    })
+                } else {
+                    tracing::warn!(
+                        "ai worker config: unknown decision provider '{raw_provider}'; disabling the scoring pass"
+                    );
+                    None
                 }
             }
             _ => None,
@@ -176,11 +177,15 @@ impl AiConfigRepositoryImpl {
         // unused. A partially-set row (hand-edited projection) degrades to the
         // assistant-pair fallback — never a half-configured page client, and
         // never a reason to fail a job that would otherwise run.
-        let vision_provider: Option<String> =
-            row.try_get("vision_provider").map_err(map_sqlx_error)?;
-        let vision_model: Option<String> = row.try_get("vision_model").map_err(map_sqlx_error)?;
-        let vision_vault_key_id: Option<String> =
-            row.try_get("vision_vault_key_id").map_err(map_sqlx_error)?;
+        let vision_provider: Option<String> = row
+            .try_get("vision_provider")
+            .map_err(|error| map_sqlx_error(&error))?;
+        let vision_model: Option<String> = row
+            .try_get("vision_model")
+            .map_err(|error| map_sqlx_error(&error))?;
+        let vision_vault_key_id: Option<String> = row
+            .try_get("vision_vault_key_id")
+            .map_err(|error| map_sqlx_error(&error))?;
         let vision = match (
             vision_provider.as_deref(),
             vision_model.as_deref(),
@@ -189,21 +194,20 @@ impl AiConfigRepositoryImpl {
             (Some(raw_provider), Some(model), Some(vault_key_id))
                 if !model.trim().is_empty() && !vault_key_id.trim().is_empty() =>
             {
-                match parse_provider(raw_provider.to_owned()) {
-                    Ok(provider) => Some(AiWorkerVisionConfig {
+                if let Ok(provider) = parse_provider(raw_provider) {
+                    Some(AiWorkerVisionConfig {
                         provider,
                         model: model.to_owned(),
                         vault_key_id: vault_key_id.to_owned(),
-                        zdr_attested: row.try_get("vision_zdr_attested").map_err(map_sqlx_error)?,
-                    }),
-                    // A projection-integrity defect: degrade to the assistant
-                    // pair (the documented `None` contract) and say so.
-                    Err(_) => {
-                        tracing::warn!(
-                            "ai worker config: unknown vision provider '{raw_provider}'; using the assistant pair for page images"
-                        );
-                        None
-                    }
+                        zdr_attested: row
+                            .try_get("vision_zdr_attested")
+                            .map_err(|error| map_sqlx_error(&error))?,
+                    })
+                } else {
+                    tracing::warn!(
+                        "ai worker config: unknown vision provider '{raw_provider}'; using the assistant pair for page images"
+                    );
+                    None
                 }
             }
             (None, None, None) => None,
@@ -216,20 +220,24 @@ impl AiConfigRepositoryImpl {
         };
 
         Ok(Some(AiWorkerConfig {
-            config_id: row.try_get("id").map_err(map_sqlx_error)?,
+            config_id: row.try_get("id").map_err(|error| map_sqlx_error(&error))?,
             provider,
-            model: row.try_get("assistant_model").map_err(map_sqlx_error)?,
+            model: row
+                .try_get("assistant_model")
+                .map_err(|error| map_sqlx_error(&error))?,
             prompt,
             flat_prompt,
-            vault_key_id: row.try_get("vault_key_id").map_err(map_sqlx_error)?,
+            vault_key_id: row
+                .try_get("vault_key_id")
+                .map_err(|error| map_sqlx_error(&error))?,
             reasoning_effort: parse_optional_reasoning_effort(
                 row.try_get::<Option<String>, _>("reasoning_effort")
-                    .map_err(map_sqlx_error)?,
+                    .map_err(|error| map_sqlx_error(&error))?,
             ),
             decision,
             zdr_attested: row
                 .try_get::<bool, _>("zdr_attested")
-                .map_err(map_sqlx_error)?,
+                .map_err(|error| map_sqlx_error(&error))?,
             vision,
         }))
     }
@@ -254,7 +262,7 @@ impl AiConfigRepository for AiConfigRepositoryImpl {
         .bind(id)
         .fetch_optional(&self.pool)
         .await
-        .map_err(map_sqlx_error)?
+        .map_err(|error| map_sqlx_error(&error))?
         .ok_or(DomainError::NotFound {
             code: &AI_CONFIG_NOT_FOUND,
             resource: "ai-config",
@@ -298,7 +306,7 @@ impl AiConfigRepository for AiConfigRepositoryImpl {
         .bind(offset)
         .fetch_all(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         rows.iter().map(map_config_row).collect()
     }
 }
@@ -307,7 +315,10 @@ impl AiConfigRepository for AiConfigRepositoryImpl {
 /// and `list_for_user` so the parsing logic and its error messages stay in
 /// one place.
 fn map_config_row(row: &PgRow) -> Result<AiConfigView, DomainError> {
-    let provider = parse_provider(row.try_get("provider").map_err(map_sqlx_error)?)?;
+    let provider = parse_provider(
+        row.try_get("provider")
+            .map_err(|error| map_sqlx_error(&error))?,
+    )?;
     // String-keyed decode + filter back to document kinds (CodeRabbit's PR
     // #967 follow-up): the JSONB may additionally carry additive worker keys
     // such as `schedule_flat`, which a direct `HashMap<DocumentKind, _>`
@@ -326,53 +337,61 @@ fn map_config_row(row: &PgRow) -> Result<AiConfigView, DomainError> {
         .collect();
     stored_prompt_kinds.sort_by_key(|kind| kind.as_str());
     Ok(AiConfigView {
-        id: row.try_get("id").map_err(map_sqlx_error)?,
+        id: row.try_get("id").map_err(|error| map_sqlx_error(&error))?,
         user_id: UserId::from_sub(
             row.try_get::<String, _>("user_id")
-                .map_err(map_sqlx_error)?,
+                .map_err(|error| map_sqlx_error(&error))?,
         ),
         provider,
-        assistant_model: row.try_get("assistant_model").map_err(map_sqlx_error)?,
-        image_model: row.try_get("image_model").map_err(map_sqlx_error)?,
+        assistant_model: row
+            .try_get("assistant_model")
+            .map_err(|error| map_sqlx_error(&error))?,
+        image_model: row
+            .try_get("image_model")
+            .map_err(|error| map_sqlx_error(&error))?,
         prompts,
         prompt_kinds,
         stored_prompt_kinds,
-        vault_key_id: row.try_get("vault_key_id").map_err(map_sqlx_error)?,
+        vault_key_id: row
+            .try_get("vault_key_id")
+            .map_err(|error| map_sqlx_error(&error))?,
         cost_display_preference: parse_cost_display_preference(
             row.try_get("cost_display_preference")
-                .map_err(map_sqlx_error)?,
+                .map_err(|error| map_sqlx_error(&error))?,
         ),
         decision_provider: parse_optional_decision_provider(row)?,
         decision_model: row
             .try_get::<Option<String>, _>("decision_model")
-            .map_err(map_sqlx_error)?,
+            .map_err(|error| map_sqlx_error(&error))?,
         // The vault key reference is an opaque binding key, not a secret —
         // the same exposure level as `vault_key_id` on the same view.
         decision_vault_key_id: row
             .try_get::<Option<String>, _>("decision_vault_key_id")
-            .map_err(map_sqlx_error)?,
+            .map_err(|error| map_sqlx_error(&error))?,
         // Vision slot (issue #1013): NULL/NULL/NULL + FALSE is "use the
         // assistant pair", the state of every configuration written before
         // the slot existed.
         vision_provider: parse_optional_vision_provider(row)?,
         vision_model: row
             .try_get::<Option<String>, _>("vision_model")
-            .map_err(map_sqlx_error)?,
+            .map_err(|error| map_sqlx_error(&error))?,
         vision_vault_key_id: row
             .try_get::<Option<String>, _>("vision_vault_key_id")
-            .map_err(map_sqlx_error)?,
+            .map_err(|error| map_sqlx_error(&error))?,
         vision_zdr_attested: row
             .try_get::<bool, _>("vision_zdr_attested")
-            .map_err(map_sqlx_error)?,
+            .map_err(|error| map_sqlx_error(&error))?,
         reasoning_effort: parse_optional_reasoning_effort(
             row.try_get::<Option<String>, _>("reasoning_effort")
-                .map_err(map_sqlx_error)?,
+                .map_err(|error| map_sqlx_error(&error))?,
         ),
         zdr_attested: row
             .try_get::<bool, _>("zdr_attested")
-            .map_err(map_sqlx_error)?,
+            .map_err(|error| map_sqlx_error(&error))?,
         version: {
-            let raw: i64 = row.try_get("version").map_err(map_sqlx_error)?;
+            let raw: i64 = row
+                .try_get("version")
+                .map_err(|error| map_sqlx_error(&error))?;
             if raw < 0 {
                 // Projection-integrity defect: a permanent condition, not a
                 // transient service failure — retries cannot fix it.
@@ -382,7 +401,9 @@ fn map_config_row(row: &PgRow) -> Result<AiConfigView, DomainError> {
             }
             AggregateVersion(raw as u64)
         },
-        revoked: row.try_get("revoked").map_err(map_sqlx_error)?,
+        revoked: row
+            .try_get("revoked")
+            .map_err(|error| map_sqlx_error(&error))?,
     })
 }
 
@@ -390,18 +411,21 @@ fn map_config_row(row: &PgRow) -> Result<AiConfigView, DomainError> {
 /// An unknown value degrades to `None` with a warning instead of failing the
 /// read — a decision configuration must never 500 a config fetch.
 fn parse_optional_decision_provider(row: &PgRow) -> Result<Option<LlmProvider>, DomainError> {
-    let raw: Option<String> = row.try_get("decision_provider").map_err(map_sqlx_error)?;
+    let raw: Option<String> = row
+        .try_get("decision_provider")
+        .map_err(|error| map_sqlx_error(&error))?;
     Ok(match raw.as_deref() {
         None => None,
-        Some(value) => match parse_provider(value.to_owned()) {
-            Ok(provider) => Some(provider),
-            Err(_) => {
+        Some(value) => {
+            if let Ok(provider) = parse_provider(value) {
+                Some(provider)
+            } else {
                 tracing::warn!(
                     "ai config projection: unknown decision provider '{value}'; reporting none"
                 );
                 None
             }
-        },
+        }
     })
 }
 
@@ -410,23 +434,26 @@ fn parse_optional_decision_provider(row: &PgRow) -> Result<Option<LlmProvider>, 
 /// read — a vision slot must never 500 a config fetch (the worker then falls
 /// back to the assistant pair, which is the documented `None` contract).
 fn parse_optional_vision_provider(row: &PgRow) -> Result<Option<LlmProvider>, DomainError> {
-    let raw: Option<String> = row.try_get("vision_provider").map_err(map_sqlx_error)?;
+    let raw: Option<String> = row
+        .try_get("vision_provider")
+        .map_err(|error| map_sqlx_error(&error))?;
     Ok(match raw.as_deref() {
         None => None,
-        Some(value) => match parse_provider(value.to_owned()) {
-            Ok(provider) => Some(provider),
-            Err(_) => {
+        Some(value) => {
+            if let Ok(provider) = parse_provider(value) {
+                Some(provider)
+            } else {
                 tracing::warn!(
                     "ai config projection: unknown vision provider '{value}'; reporting none"
                 );
                 None
             }
-        },
+        }
     })
 }
 
-fn parse_provider(value: String) -> Result<LlmProvider, DomainError> {
-    match value.as_str() {
+fn parse_provider(value: &str) -> Result<LlmProvider, DomainError> {
+    match value {
         "openai" => Ok(LlmProvider::OpenAI),
         "gemini" | "google" => Ok(LlmProvider::Gemini),
         "openrouter" => Ok(LlmProvider::OpenRouter),
@@ -451,8 +478,8 @@ fn parse_provider(value: String) -> Result<LlmProvider, DomainError> {
 /// written before the column existed carry the migration default `token`;
 /// an unknown value falls back to `Token` instead of failing the read (a
 /// display preference must never 500 a config fetch).
-fn parse_cost_display_preference(value: String) -> CostDisplayPreference {
-    match value.as_str() {
+fn parse_cost_display_preference(value: &str) -> CostDisplayPreference {
+    match value {
         "energy" => CostDisplayPreference::Energy,
         _ => CostDisplayPreference::Token,
     }
@@ -474,8 +501,7 @@ fn parse_optional_reasoning_effort(value: Option<String>) -> ReasoningEffortChoi
     ReasoningEffort::ALL
         .into_iter()
         .find(|effort| effort.as_str() == normalized)
-        .map(ReasoningEffortChoice::from)
-        .unwrap_or(ReasoningEffortChoice::Auto)
+        .map_or(ReasoningEffortChoice::Auto, ReasoningEffortChoice::from)
 }
 
 /// Deserialize the `prompts` JSONB column and return the prompt for `kind`.
@@ -494,20 +520,20 @@ fn parse_optional_reasoning_effort(value: Option<String>) -> ReasoningEffortChoi
 /// keeps a snapshot and does not follow later default updates.
 pub(crate) fn resolve_prompt(
     stored: Option<&str>,
-    kind: &DocumentKind,
+    kind: DocumentKind,
 ) -> Result<String, DomainError> {
     match stored.filter(|prompt| !prompt.trim().is_empty()) {
         Some(prompt) => Ok(prompt.to_owned()),
-        None => crate::ai::prompts::default_prompt(*kind),
+        None => crate::ai::prompts::default_prompt(kind),
     }
 }
 
-fn parse_prompt_for_kind(row: &PgRow, kind: &DocumentKind) -> Result<String, DomainError> {
+fn parse_prompt_for_kind(row: &PgRow, kind: DocumentKind) -> Result<String, DomainError> {
     let prompts = prompts_map_from_row(row)?;
     resolve_prompt(prompts.get(kind.as_str()).map(String::as_str), kind)
 }
 
-fn map_sqlx_error(error: sqlx::Error) -> DomainError {
+fn map_sqlx_error(error: &sqlx::Error) -> DomainError {
     DomainError::service_unavailable(format!("AI config database error: {error}"))
 }
 
@@ -520,7 +546,7 @@ fn prompts_map_from_row(
 ) -> Result<std::collections::HashMap<String, String>, DomainError> {
     let value = row
         .try_get::<serde_json::Value, _>("prompts")
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
     prompts_map_from_json(&value)
 }
 
@@ -559,7 +585,7 @@ fn parse_flat_schedule_prompt(row: &PgRow) -> Result<String, DomainError> {
     let prompts = prompts_map_from_row(row)?;
     match prompts
         .get("schedule_flat")
-        .map(|prompt| prompt.as_str())
+        .map(std::string::String::as_str)
         .filter(|prompt| !prompt.trim().is_empty())
     {
         Some(prompt) => Ok(prompt.to_owned()),
@@ -605,7 +631,7 @@ mod prompt_resolution_tests {
     #[test]
     fn a_stored_prompt_wins_over_the_deployment_default() {
         let stored = "my own extraction spec".to_owned();
-        let resolved = resolve_prompt(Some(stored.as_str()), &DocumentKind::Script).unwrap();
+        let resolved = resolve_prompt(Some(stored.as_str()), DocumentKind::Script).unwrap();
         assert_eq!(resolved, stored);
         assert_ne!(
             resolved,
@@ -623,7 +649,7 @@ mod prompt_resolution_tests {
             let expected = default_prompt(kind).unwrap();
             for stored in [None, Some(String::new()), Some("   \n ".to_owned())] {
                 assert_eq!(
-                    resolve_prompt(stored.as_deref(), &kind).unwrap(),
+                    resolve_prompt(stored.as_deref(), kind).unwrap(),
                     expected,
                     "kind {kind:?} with stored {stored:?} must follow the default"
                 );

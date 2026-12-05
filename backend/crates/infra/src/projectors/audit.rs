@@ -197,18 +197,16 @@ async fn write_audit_row(
 fn extract_metadata(
     event: &Event<impl kameo_es::EventType, EventMetadata>,
 ) -> (Option<String>, String, Option<String>) {
-    event
-        .metadata
-        .data
-        .as_ref()
-        .map(|m| {
+    event.metadata.data.as_ref().map_or_else(
+        || (None, "Human".to_string(), None),
+        |m| {
             (
                 m.actor.as_ref().map(|u| u.as_str().to_string()),
                 m.provenance.as_str().to_string(),
                 m.project_id.as_ref().map(|s| s.0.to_string()),
             )
-        })
-        .unwrap_or_else(|| (None, "Human".to_string(), None))
+        },
+    )
 }
 
 // ── Category: season ──────────────────────────────────────────────────
@@ -220,7 +218,7 @@ fn extract_metadata(
 #[derive(Clone, Default, Debug)]
 pub struct SeasonAuditProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for SeasonAuditProjector {
+impl EventHandler<Transaction<'_, Postgres>> for SeasonAuditProjector {
     type Error = sqlx::Error;
 }
 
@@ -263,7 +261,7 @@ impl<'a> EntityEventHandler<SeasonAggregate, Transaction<'a, Postgres>> for Seas
 #[derive(Clone, Default, Debug)]
 pub struct BlockAuditProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for BlockAuditProjector {
+impl EventHandler<Transaction<'_, Postgres>> for BlockAuditProjector {
     type Error = sqlx::Error;
 }
 
@@ -306,7 +304,7 @@ impl<'a> EntityEventHandler<BlockAggregate, Transaction<'a, Postgres>> for Block
 #[derive(Clone, Default, Debug)]
 pub struct EpisodeAuditProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for EpisodeAuditProjector {
+impl EventHandler<Transaction<'_, Postgres>> for EpisodeAuditProjector {
     type Error = sqlx::Error;
 }
 
@@ -349,7 +347,7 @@ impl<'a> EntityEventHandler<EpisodeAggregate, Transaction<'a, Postgres>> for Epi
 #[derive(Clone, Default, Debug)]
 pub struct SceneAuditProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for SceneAuditProjector {
+impl EventHandler<Transaction<'_, Postgres>> for SceneAuditProjector {
     type Error = sqlx::Error;
 }
 
@@ -400,7 +398,7 @@ impl<'a> EntityEventHandler<SceneAggregate, Transaction<'a, Postgres>> for Scene
 #[derive(Clone, Default, Debug)]
 pub struct SceneShootAuditProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for SceneShootAuditProjector {
+impl EventHandler<Transaction<'_, Postgres>> for SceneShootAuditProjector {
     type Error = sqlx::Error;
 }
 
@@ -454,7 +452,7 @@ impl<'a> EntityEventHandler<SceneShootAggregate, Transaction<'a, Postgres>>
 #[derive(Clone, Default, Debug)]
 pub struct ShootingDayAuditProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for ShootingDayAuditProjector {
+impl EventHandler<Transaction<'_, Postgres>> for ShootingDayAuditProjector {
     type Error = sqlx::Error;
 }
 
@@ -503,7 +501,7 @@ impl<'a> EntityEventHandler<ShootingDayAggregate, Transaction<'a, Postgres>>
 #[derive(Clone, Default, Debug)]
 pub struct CharacterAuditProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for CharacterAuditProjector {
+impl EventHandler<Transaction<'_, Postgres>> for CharacterAuditProjector {
     type Error = sqlx::Error;
 }
 
@@ -551,7 +549,7 @@ impl<'a> EntityEventHandler<CharacterAggregate, Transaction<'a, Postgres>>
 #[derive(Clone, Default, Debug)]
 pub struct PieceAuditProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for PieceAuditProjector {
+impl EventHandler<Transaction<'_, Postgres>> for PieceAuditProjector {
     type Error = sqlx::Error;
 }
 
@@ -604,7 +602,7 @@ impl<'a> EntityEventHandler<PieceAggregate, Transaction<'a, Postgres>> for Piece
 #[derive(Clone, Default, Debug)]
 pub struct OutfitAuditProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for OutfitAuditProjector {
+impl EventHandler<Transaction<'_, Postgres>> for OutfitAuditProjector {
     type Error = sqlx::Error;
 }
 
@@ -654,7 +652,7 @@ impl<'a> EntityEventHandler<OutfitAggregate, Transaction<'a, Postgres>> for Outf
 #[derive(Clone, Default, Debug)]
 pub struct CostumeCategoryAuditProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for CostumeCategoryAuditProjector {
+impl EventHandler<Transaction<'_, Postgres>> for CostumeCategoryAuditProjector {
     type Error = sqlx::Error;
 }
 
@@ -700,7 +698,7 @@ impl<'a> EntityEventHandler<CostumeCategoryAggregate, Transaction<'a, Postgres>>
 #[derive(Clone, Default, Debug)]
 pub struct PhotoAuditProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for PhotoAuditProjector {
+impl EventHandler<Transaction<'_, Postgres>> for PhotoAuditProjector {
     type Error = sqlx::Error;
 }
 
@@ -758,7 +756,7 @@ pub type AuditProjector = MembershipAuditProjector;
 #[derive(Clone, Default, Debug)]
 pub struct MembershipAuditProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for MembershipAuditProjector {
+impl EventHandler<Transaction<'_, Postgres>> for MembershipAuditProjector {
     type Error = sqlx::Error;
 }
 
@@ -805,7 +803,7 @@ impl<'a> EntityEventHandler<BlockMembership, Transaction<'a, Postgres>>
 #[derive(Clone, Default, Debug)]
 pub struct SettingsAuditProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for SettingsAuditProjector {
+impl EventHandler<Transaction<'_, Postgres>> for SettingsAuditProjector {
     type Error = sqlx::Error;
 }
 
@@ -904,9 +902,7 @@ fn audit_category_coverage_is_exhaustive() {
         assert_eq!(
             cat.entity_type(),
             expected_type,
-            "entity_type mismatch for {:?} (expected '{}')",
-            cat,
-            expected_type
+            "entity_type mismatch for {cat:?} (expected '{expected_type}')"
         );
     }
 

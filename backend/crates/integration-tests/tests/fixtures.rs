@@ -111,8 +111,7 @@ pub fn build_postgres_container_request() -> ContainerRequest<PostgresImage> {
     let image = PostgresImage::default();
 
     let base = if env::var("TESTCONTAINERS_REUSE")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
     {
         image.with_reuse(ReuseDirective::Always)
     } else {
@@ -141,7 +140,7 @@ pub const SIERRADB_IMAGE_TAG: &str = "0.3.1";
 pub struct SierraDbImage;
 
 impl Image for SierraDbImage {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "tqwewe/sierradb"
     }
     fn tag(&self) -> &str {
@@ -214,17 +213,14 @@ pub async fn spawn_sierradb() -> Result<(
 
     Err(anyhow!(
         "SierraDB did not become ready: {}",
-        last_err
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "unknown".into())
+        last_err.map_or_else(|| "unknown".into(), |e| e.to_string())
     ))
 }
 
 fn build_sierradb_container_request() -> ContainerRequest<SierraDbImage> {
     let image = SierraDbImage;
     let base = if env::var("TESTCONTAINERS_REUSE")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
     {
         image.with_reuse(ReuseDirective::Always)
     } else {
@@ -242,10 +238,10 @@ fn build_sierradb_container_request() -> ContainerRequest<SierraDbImage> {
 pub struct GarageImage;
 
 impl Image for GarageImage {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "dxflrs/garage"
     }
-    fn tag(&self) -> &str {
+    fn tag(&self) -> &'static str {
         "v1.0.1"
     }
 
@@ -295,7 +291,7 @@ async fn garage_exec(container: &ContainerAsync<GarageImage>, args: &[&str]) -> 
         "-c".to_string(),
         "/etc/garage/config.toml".to_string(),
     ];
-    cmd.extend(args.iter().map(|s| s.to_string()));
+    cmd.extend(args.iter().map(std::string::ToString::to_string));
     let exec = ExecCommand::new(cmd).with_env_vars([("GARAGE_ADMIN_TOKEN", GARAGE_ADMIN_TOKEN)]);
     let mut result = container.exec(exec).await?;
     let stdout = result.stdout_to_vec().await?;
@@ -340,8 +336,7 @@ metrics_token = "test_metrics_token"
     std::fs::write(&config_path, &config_content)?;
 
     let request: ContainerRequest<GarageImage> = if env::var("TESTCONTAINERS_REUSE")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
     {
         image
             .with_reuse(ReuseDirective::Always)
@@ -617,7 +612,7 @@ pub struct VaultFixture {
 impl VaultFixture {
     pub fn client(&self) -> infra::vault::VaultClient {
         infra::vault::VaultClient::for_test(
-            self.address.clone(),
+            &self.address.clone(),
             Some(self.token_file.path().to_path_buf()),
         )
     }

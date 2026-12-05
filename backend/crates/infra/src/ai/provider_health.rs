@@ -430,8 +430,7 @@ impl ProviderHealth for PgProviderHealth {
                         flap_count: self
                             .read(lease.provider, &lease.model)
                             .await
-                            .map(|(snapshot, _)| snapshot.flap_count)
-                            .unwrap_or(0),
+                            .map_or(0, |(snapshot, _)| snapshot.flap_count),
                         closed_at: None,
                         retry_at: None,
                     },
@@ -722,8 +721,8 @@ pub fn probe_lease_is_live(started_at: Option<Timestamp>, now: Timestamp) -> boo
 /// state, D-C4). An unknown value degrades to `closed` — the honest direction:
 /// it admits claims rather than silently halting an endpoint nobody proved
 /// degraded.
-fn parse_state(raw: String) -> ProviderBreakerState {
-    match raw.as_str() {
+fn parse_state(raw: &str) -> ProviderBreakerState {
+    match raw {
         "open" => ProviderBreakerState::Open,
         "half_open" => ProviderBreakerState::HalfOpen,
         "closed" => ProviderBreakerState::Closed,

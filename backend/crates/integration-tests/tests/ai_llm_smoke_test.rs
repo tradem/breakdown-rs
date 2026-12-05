@@ -484,8 +484,7 @@ fn chunks_to_probe(chunks: &[SceneChunk]) -> Vec<usize> {
         .iter()
         .enumerate()
         .max_by_key(|(_, chunk)| source_text_of(chunk).len())
-        .map(|(index, _)| index)
-        .unwrap_or(0);
+        .map_or(0, |(index, _)| index);
     let mut probes = vec![0];
     if largest != 0 {
         probes.push(largest);
@@ -1075,16 +1074,15 @@ fn parse_nano_per_mtok(raw: &str) -> Option<u64> {
 fn probe_price(name: &str) -> Option<u64> {
     let raw = env_non_empty(name)?;
     let raw = raw.trim();
-    match parse_nano_per_mtok(raw) {
-        Some(value) => Some(value),
-        None => {
-            tracing::warn!(
-                variable = name,
-                value = %raw,
-                "not a USD-per-million-token figure — the pass reports tokens without a cost"
-            );
-            None
-        }
+    if let Some(value) = parse_nano_per_mtok(raw) {
+        Some(value)
+    } else {
+        tracing::warn!(
+            variable = name,
+            value = %raw,
+            "not a USD-per-million-token figure — the pass reports tokens without a cost"
+        );
+        None
     }
 }
 
@@ -1960,13 +1958,12 @@ async fn fetch_catalogue_ids(provider: LlmProvider, key: Option<&str>) -> Result
     Ok(payload
         .get("data")
         .and_then(serde_json::Value::as_array)
-        .map(|rows| {
+        .map_or_default(|rows| {
             rows.iter()
                 .filter_map(|row| row.get("id").and_then(serde_json::Value::as_str))
                 .map(str::to_owned)
                 .collect()
-        })
-        .unwrap_or_default())
+        }))
 }
 
 /// Zero-token preflight (`D4`): the curated catalogue IDs of every matrix
@@ -2751,13 +2748,11 @@ fn vision_defaults_resolve_to_priced_curated_providers() {
         );
         assert!(
             parse_nano_per_mtok(card.usd_in_per_mtok).is_some(),
-            "{} input price must be a USD-per-million decimal",
-            key
+            "{key} input price must be a USD-per-million decimal"
         );
         assert!(
             parse_nano_per_mtok(card.usd_out_per_mtok).is_some(),
-            "{} output price must be a USD-per-million decimal",
-            key
+            "{key} output price must be a USD-per-million decimal"
         );
     }
 }

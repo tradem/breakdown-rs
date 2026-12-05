@@ -63,7 +63,10 @@ async fn get_block_audit_returns_journal_entries_for_block() {
     assert_eq!(entries[0].entity_type, "membership");
     assert_eq!(entries[0].event_type, "OwnerBootstrapped");
     assert_eq!(
-        entries[0].actor.as_ref().map(|u| u.as_str()),
+        entries[0]
+            .actor
+            .as_ref()
+            .map(breakdown_core::shared::UserId::as_str),
         Some("user-1")
     );
 }

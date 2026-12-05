@@ -37,7 +37,8 @@ impl fmt::Debug for VaultClient {
         f.debug_struct("VaultClient")
             .field("addr", &self.addr)
             .field("configured", &self.token_file.is_some())
-            .finish()
+            // The HTTP client carries no operator-facing state.
+            .finish_non_exhaustive()
     }
 }
 
@@ -51,7 +52,7 @@ impl VaultClient {
     /// arbitrary-address constructor.
     #[doc(hidden)]
     #[cfg(feature = "test-support")]
-    pub fn for_test(addr: String, token_file: Option<PathBuf>) -> Self {
+    pub fn for_test(addr: &str, token_file: Option<PathBuf>) -> Self {
         Self {
             http: Client::new(),
             addr: addr.trim_end_matches('/').to_owned(),
@@ -753,8 +754,9 @@ const MAX_RENEW_INTERVAL_SECS: u64 = 23 * 60 * 60;
 fn parse_renew_interval(raw: Option<&str>) -> Duration {
     let secs = raw
         .and_then(|value| value.trim().parse::<u64>().ok())
-        .map(|value| value.clamp(60, MAX_RENEW_INTERVAL_SECS))
-        .unwrap_or(DEFAULT_RENEW_INTERVAL_SECS);
+        .map_or(DEFAULT_RENEW_INTERVAL_SECS, |value| {
+            value.clamp(60, MAX_RENEW_INTERVAL_SECS)
+        });
     Duration::from_secs(secs)
 }
 
@@ -817,9 +819,9 @@ pub fn settings_id_from_binding_key(key_id: &str) -> Option<Uuid> {
     // Vault-unavailable error for a reference that is PERMANENTLY malformed and
     // retried it to death instead of failing closed with a validation error.
     if !suffix.is_empty()
-        && !suffix
+        && suffix
             .strip_prefix('-')
-            .is_some_and(|rotation| Uuid::parse_str(rotation).is_ok())
+            .is_none_or(|rotation| Uuid::parse_str(rotation).is_err())
     {
         return None;
     }

@@ -387,7 +387,7 @@ async fn delete_piece_photo_allows_unassigned_piece_in_repertoire() {
     let photo_id = Uuid::now_v7();
     let state = AppState::new(ports);
 
-    let (status, Json(_)) =
+    let (status, Json(())) =
         delete_piece_photo::<FakePorts>(State(state), dummy_user(), Path((outfit_id, photo_id)))
             .await
             .expect("repertoire piece photo must be deletable");

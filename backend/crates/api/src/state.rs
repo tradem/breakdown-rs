@@ -450,12 +450,12 @@ impl ProductionPorts {
             ai_import_queue,
             ai_import_mapping,
             ai_model_pricing,
+            projector_health_repo,
             ai_preview_store,
             ai_document_store,
             ai_document_source,
             ai_provider_health,
             ai_provider_account_probe,
-            projector_health_repo,
         }
     }
 }

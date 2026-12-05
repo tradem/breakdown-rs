@@ -25,7 +25,7 @@ use crate::db_time::sql_ts;
 #[derive(Clone, Default, Debug)]
 pub struct PieceProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for PieceProjector {
+impl EventHandler<Transaction<'_, Postgres>> for PieceProjector {
     type Error = sqlx::Error;
 }
 
@@ -309,8 +309,8 @@ impl<'a> EntityEventHandler<PieceAggregate, Transaction<'a, Postgres>> for Piece
 
 impl PieceProjector {
     /// Upsert one description detail (`(piece_id, detail_id)` conflict target).
-    async fn upsert_detail<'b>(
-        ctx: &mut Transaction<'b, Postgres>,
+    async fn upsert_detail(
+        ctx: &mut Transaction<'_, Postgres>,
         piece_id: Uuid,
         detail: &breakdown_core::piece::events::PieceDetail,
     ) -> Result<(), sqlx::Error> {
@@ -336,8 +336,8 @@ impl PieceProjector {
     /// `None` when the piece has no `category_id` or the category is unknown
     /// (e.g. not yet projected) — a dangling reference stays `None` and never
     /// fails the event.
-    async fn resolve_category_name<'b>(
-        ctx: &mut Transaction<'b, Postgres>,
+    async fn resolve_category_name(
+        ctx: &mut Transaction<'_, Postgres>,
         category_id: Option<Uuid>,
     ) -> Result<Option<String>, sqlx::Error> {
         let Some(category_id) = category_id else {
@@ -351,8 +351,8 @@ impl PieceProjector {
         Ok(name)
     }
 
-    async fn touch_parent<'b>(
-        ctx: &mut Transaction<'b, Postgres>,
+    async fn touch_parent(
+        ctx: &mut Transaction<'_, Postgres>,
         id: Uuid,
         version: i64,
         updated_at: jiff::Timestamp,

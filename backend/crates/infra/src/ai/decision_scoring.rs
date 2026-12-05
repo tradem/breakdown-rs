@@ -184,7 +184,9 @@ fn score5_expected(
     answers: &BTreeMap<String, breakdown_core::ai::DecisionAnswer>,
     key: &str,
 ) -> Option<f32> {
-    answers.get(key).and_then(|answer| answer.expected_score())
+    answers
+        .get(key)
+        .and_then(breakdown_core::ai::DecisionAnswer::expected_score)
 }
 
 /// Score the scenes of one extracted script chunk (issue #722 §3.1/3.2/3.3).

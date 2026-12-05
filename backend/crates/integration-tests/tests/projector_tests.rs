@@ -34,6 +34,7 @@ use anyhow::{Result, anyhow};
 
 use breakdown_core::character::category::CharacterCategory;
 use breakdown_core::character::ports::CharacterRepository;
+use breakdown_core::character::{CharacterMeasurements, ContactInfo};
 use breakdown_core::piece::ports::PieceRepository;
 use breakdown_core::scene::events::SceneSource;
 use breakdown_core::scene::ports::SceneRepository;
@@ -60,7 +61,7 @@ async fn await_proj_row<
     loop {
         tokio::time::sleep(POLL_INTERVAL).await;
         if std::time::Instant::now() > deadline {
-            anyhow::bail!("{table} not projected within {:?}", PROJECTION_DEADLINE);
+            anyhow::bail!("{table} not projected within {PROJECTION_DEADLINE:?}");
         }
         if predicate().await {
             return Ok(());
@@ -156,7 +157,7 @@ async fn scene_created_projects_scene_details() -> Result<()> {
 
     let scene_id = Uuid::now_v7();
     let episode_id = EpisodeId::new();
-    let stream_id = format!("scene-{}", scene_id);
+    let stream_id = format!("scene-{scene_id}");
 
     let event = breakdown_core::scene::events::SceneEvent::SceneCreated {
         id: scene_id,
@@ -219,7 +220,7 @@ async fn scene_details_updated_projects_changes() -> Result<()> {
 
     let scene_id = Uuid::now_v7();
     let episode_id = EpisodeId::new();
-    let stream_id = format!("scene-{}", scene_id);
+    let stream_id = format!("scene-{scene_id}");
 
     // 1. SceneCreated
     let created = breakdown_core::scene::events::SceneEvent::SceneCreated {
@@ -301,7 +302,7 @@ async fn scene_assign_character_creates_sub_row() -> Result<()> {
     let scene_id = Uuid::now_v7();
     let character_id = Uuid::now_v7();
     let episode_id = EpisodeId::new();
-    let stream_id = format!("scene-{}", scene_id);
+    let stream_id = format!("scene-{scene_id}");
 
     // SceneCreated
     eappend_event(
@@ -369,7 +370,7 @@ async fn scene_remove_character_clears_sub_row() -> Result<()> {
     let scene_id = Uuid::now_v7();
     let character_id = Uuid::now_v7();
     let episode_id = EpisodeId::new();
-    let stream_id = format!("scene-{}", scene_id);
+    let stream_id = format!("scene-{scene_id}");
 
     eappend_event(
         Arc::clone(&redis_client),
@@ -438,7 +439,7 @@ async fn character_created_projects_basic_fields() -> Result<()> {
 
     let char_id = Uuid::now_v7();
     let season_id = SeasonId::new();
-    let stream_id = format!("character-{}", char_id);
+    let stream_id = format!("character-{char_id}");
 
     eappend_event(
         Arc::clone(&redis_client),
@@ -450,8 +451,8 @@ async fn character_created_projects_basic_fields() -> Result<()> {
             season_id,
             name: "Hero".into(),
             category: CharacterCategory::MainCast,
-            measurements: Default::default(),
-            contact_info: Default::default(),
+            measurements: CharacterMeasurements::default(),
+            contact_info: ContactInfo::default(),
             version: AggregateVersion::INITIAL,
         },
     )
@@ -482,7 +483,7 @@ async fn character_measurements_updated_projects_values() -> Result<()> {
 
     let char_id = Uuid::now_v7();
     let season_id = SeasonId::new();
-    let stream_id = format!("character-{}", char_id);
+    let stream_id = format!("character-{char_id}");
 
     // Create
     eappend_event(
@@ -495,8 +496,8 @@ async fn character_measurements_updated_projects_values() -> Result<()> {
             season_id,
             name: "Test".into(),
             category: CharacterCategory::Guest,
-            measurements: Default::default(),
-            contact_info: Default::default(),
+            measurements: CharacterMeasurements::default(),
+            contact_info: ContactInfo::default(),
             version: AggregateVersion::INITIAL,
         },
     )
@@ -549,7 +550,7 @@ async fn character_contact_info_updated_projects_values() -> Result<()> {
 
     let char_id = Uuid::now_v7();
     let season_id = SeasonId::new();
-    let stream_id = format!("character-{}", char_id);
+    let stream_id = format!("character-{char_id}");
 
     // Create
     eappend_event(
@@ -562,8 +563,8 @@ async fn character_contact_info_updated_projects_values() -> Result<()> {
             season_id,
             name: "Test".into(),
             category: CharacterCategory::Guest,
-            measurements: Default::default(),
-            contact_info: Default::default(),
+            measurements: CharacterMeasurements::default(),
+            contact_info: ContactInfo::default(),
             version: AggregateVersion::INITIAL,
         },
     )
@@ -614,7 +615,7 @@ async fn piece_created_projects_basic_fields() -> Result<()> {
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
     let piece_id = Uuid::now_v7();
-    let stream_id = format!("piece-{}", piece_id);
+    let stream_id = format!("piece-{piece_id}");
 
     eappend_event(
         Arc::clone(&redis_client),
@@ -664,7 +665,7 @@ async fn piece_notes_updated_projects_changes() -> Result<()> {
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
     let piece_id = Uuid::now_v7();
-    let stream_id = format!("piece-{}", piece_id);
+    let stream_id = format!("piece-{piece_id}");
 
     eappend_event(
         Arc::clone(&redis_client),
@@ -726,7 +727,7 @@ async fn piece_category_set_projects_name() -> Result<()> {
     let piece_id = Uuid::now_v7();
     let category_id = Uuid::now_v7();
     let season_id = breakdown_core::shared::SeasonId::new();
-    let piece_stream_id = format!("piece-{}", piece_id);
+    let piece_stream_id = format!("piece-{piece_id}");
 
     eappend_event(
         Arc::clone(&redis_client),
@@ -748,7 +749,7 @@ async fn piece_category_set_projects_name() -> Result<()> {
     await_proj_version(&pool, "projection_piece", piece_id, 1).await?;
 
     // A category in the piece's repertoire season, then the set event.
-    let category_stream_id = format!("costume_category-{}", category_id);
+    let category_stream_id = format!("costume_category-{category_id}");
     eappend_event(
         Arc::clone(&redis_client),
         &category_stream_id,
@@ -807,7 +808,7 @@ async fn piece_detail_add_remove() -> Result<()> {
 
     let piece_id = Uuid::now_v7();
     let detail_id = Uuid::now_v7();
-    let stream_id = format!("piece-{}", piece_id);
+    let stream_id = format!("piece-{piece_id}");
 
     eappend_event(
         Arc::clone(&redis_client),
@@ -918,7 +919,7 @@ async fn piece_photo_link_unlink() -> Result<()> {
 
     let piece_id = Uuid::now_v7();
     let photo_id = Uuid::now_v7();
-    let stream_id = format!("piece-{}", piece_id);
+    let stream_id = format!("piece-{piece_id}");
 
     eappend_event(
         Arc::clone(&redis_client),
@@ -1001,7 +1002,7 @@ async fn piece_created_with_repertoire_season_is_visible_in_season_stream() -> R
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
     let season_id = Uuid::now_v7();
     let piece_id = Uuid::now_v7();
-    let stream_id = format!("piece-{}", piece_id);
+    let stream_id = format!("piece-{piece_id}");
 
     eappend_event(
         Arc::clone(&redis_client),
@@ -1029,8 +1030,7 @@ async fn piece_created_with_repertoire_season_is_visible_in_season_stream() -> R
                 c_repo
                     .list_by_season(SeasonId(expected_season), 50, 0)
                     .await
-                    .map(|rows| rows.iter().any(|v| v.id == piece_id))
-                    .unwrap_or(false)
+                    .is_ok_and(|rows| rows.iter().any(|v| v.id == piece_id))
             })
         },
         "piece in season stream",
@@ -1072,7 +1072,7 @@ async fn piece_created_without_season_still_projects() -> Result<()> {
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
     let piece_id = Uuid::now_v7();
-    let stream_id = format!("piece-{}", piece_id);
+    let stream_id = format!("piece-{piece_id}");
 
     // Pre-#453 payload shape: externally tagged enum WITHOUT `season_id`,
     // UUID encoded as CBOR bytes (matching the real old events' encoder).
@@ -1159,7 +1159,7 @@ async fn piece_repertoire_spans_two_seasons_and_removal_leaves_one() -> Result<(
     let season1 = Uuid::now_v7();
     let season2 = Uuid::now_v7();
     let piece_id = Uuid::now_v7();
-    let stream_id = format!("piece-{}", piece_id);
+    let stream_id = format!("piece-{piece_id}");
 
     // Piece built for season 1.
     eappend_event(
@@ -1275,7 +1275,7 @@ async fn piece_repertoire_events_on_legacy_stream_project() -> Result<()> {
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
     let season1 = Uuid::now_v7();
     let piece_id = Uuid::now_v7();
-    let stream_id = format!("piece-{}", piece_id);
+    let stream_id = format!("piece-{piece_id}");
 
     // Pre-#453 `PieceCreated` (no `season_id`) — CBOR bytes for UUIDs.
     let legacy_cbor = ciborium::value::Value::Map(vec![(

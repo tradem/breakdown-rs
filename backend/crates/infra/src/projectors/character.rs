@@ -20,7 +20,7 @@ use crate::db_time::sql_ts;
 #[derive(Clone, Default, Debug)]
 pub struct CharacterProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for CharacterProjector {
+impl EventHandler<Transaction<'_, Postgres>> for CharacterProjector {
     type Error = sqlx::Error;
 }
 

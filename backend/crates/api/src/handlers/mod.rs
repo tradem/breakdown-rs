@@ -5350,7 +5350,7 @@ pub fn sanitize_pdf_filename(kind: &str, locale: &str) -> String {
         .chars()
         .filter(|c| c.is_alphanumeric() || *c == '-')
         .collect();
-    format!("report-{}-{}.pdf", safe_kind, safe_locale)
+    format!("report-{safe_kind}-{safe_locale}.pdf")
 }
 
 /// Map a `ReportRenderError` to an `ApiError` (ADR-031).
@@ -6523,8 +6523,14 @@ async fn authorize_ai_job<P: Ports>(
 }
 
 fn digest_hex(body: &[u8]) -> String {
+    use std::fmt::Write as _;
     let digest = Sha256::digest(body);
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        // Writing into a `String` cannot fail.
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
 
 fn ai_dedup_key(
@@ -7378,11 +7384,10 @@ where
                     apply_state: snapshot.state,
                     apply_result: outcome,
                 };
-                let event_id = frame
-                    .apply_progress
-                    .as_ref()
-                    .map(|p| format!("{}-{}", p.run_id.as_uuid(), p.updated_at.as_microsecond()))
-                    .unwrap_or_else(|| state.id.as_uuid().to_string());
+                let event_id = frame.apply_progress.as_ref().map_or_else(
+                    || state.id.as_uuid().to_string(),
+                    |p| format!("{}-{}", p.run_id.as_uuid(), p.updated_at.as_microsecond()),
+                );
                 match serde_json::to_string(&frame) {
                     Ok(data) => {
                         let event = Event::default().event("apply").id(event_id).data(data);
@@ -7451,7 +7456,7 @@ pub async fn list_ai_import_jobs<P: Ports>(
                         break;
                     }
                 }
-                Err(ApiError::AiImportForbidden(_)) | Err(ApiError::NotFound(_)) => continue,
+                Err(ApiError::AiImportForbidden(_) | ApiError::NotFound(_)) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -8732,10 +8737,10 @@ pub async fn create_ai_config<P: Ports>(
     tracing::info!(
         config_id = %id,
         version = version.0,
-        decision_provider = request.decision_provider.map(|p| p.as_str()).unwrap_or("none"),
+        decision_provider = request.decision_provider.map_or("none", breakdown_core::ai::LlmProvider::as_str),
         decision_model = logged_decision_model.as_deref().unwrap_or("none"),
         decision_key = %decision_key_binding,
-        vision_provider = request.vision_provider.map(|p| p.as_str()).unwrap_or("none"),
+        vision_provider = request.vision_provider.map_or("none", breakdown_core::ai::LlmProvider::as_str),
         vision_model = logged_vision_model.as_deref().unwrap_or("none"),
         vision_key = %vision_key_binding,
         vision_zdr_attested = request.vision_zdr_attested,
@@ -9029,10 +9034,10 @@ pub async fn update_ai_config<P: Ports>(
     tracing::info!(
         config_id = %id,
         version = version.0,
-        decision_provider = effective_decision_provider.map(|p| p.as_str()).unwrap_or("none"),
+        decision_provider = effective_decision_provider.map_or("none", breakdown_core::ai::LlmProvider::as_str),
         decision_model = effective_decision_model.as_deref().unwrap_or("none"),
         decision_key = %decision_key_binding,
-        vision_provider = effective_vision_provider.map(|p| p.as_str()).unwrap_or("none"),
+        vision_provider = effective_vision_provider.map_or("none", breakdown_core::ai::LlmProvider::as_str),
         vision_model = effective_vision_model.as_deref().unwrap_or("none"),
         vision_key = %vision_key_binding,
         "ai_config updated"

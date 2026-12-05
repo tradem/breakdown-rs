@@ -60,8 +60,7 @@ fn assert_nullable(schema: &Map<String, Value>, owner: &str, required_properties
     let required: Vec<&str> = schema
         .get("required")
         .and_then(|r| r.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
-        .unwrap_or_default();
+        .map_or_default(|a| a.iter().filter_map(|v| v.as_str()).collect());
 
     for name in required_properties {
         let prop = properties
@@ -72,7 +71,7 @@ fn assert_nullable(schema: &Map<String, Value>, owner: &str, required_properties
         // `type: [T, "null"]` — accept the scalar `nullable: true` form too.
         let nullable = match &type_field {
             Value::Array(types) => types.iter().any(|t| t == "null"),
-            _ => prop.get("nullable").map(|n| n == "true").unwrap_or(false),
+            _ => prop.get("nullable").is_some_and(|n| n == "true"),
         };
         assert!(
             nullable,

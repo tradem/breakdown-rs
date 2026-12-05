@@ -131,7 +131,7 @@ impl OllamaChatClient {
             .json(&body)
             .send()
             .await
-            .map_err(classify_transport_error)?;
+            .map_err(|error| classify_transport_error(&error))?;
         let status = response.status();
         // Issue #925: read the hint before the body is consumed. Ollama itself
         // enforces no API rate limit, but deployments front it with a gateway
@@ -205,7 +205,7 @@ impl OllamaChatClient {
             .json(&body)
             .send()
             .await
-            .map_err(classify_transport_error)?;
+            .map_err(|error| classify_transport_error(&error))?;
         let status = response.status();
         let hint = parse_retry_hint(response.headers(), status);
         log_hint("ollama_vision_chat", &hint);
@@ -258,8 +258,7 @@ impl LlmClient for OllamaChatClient {
                     // `admits_paid_call`, NOT `admits_claim` (CodeRabbit review, PR
                     // #967): this in-process gate runs inside a fenced job, so
                     // a `half_open` breaker must admit the trial holder.
-                    .map(|snapshot| snapshot.admits_paid_call())
-                    .unwrap_or(true)
+                    .map_or(true, |snapshot| snapshot.admits_paid_call())
             {
                 // Issue #970 (CodeRabbit review PR #967): prior billed
                 // responses of this attempt travel on the sentinel.
@@ -280,9 +279,10 @@ impl LlmClient for OllamaChatClient {
                 Err(error) => last_parse_error = Some(error),
             }
         }
-        let detail = last_parse_error
-            .map(|error| error.to_string())
-            .unwrap_or_else(|| "unknown JSON parse error".to_owned());
+        let detail = last_parse_error.map_or_else(
+            || "unknown JSON parse error".to_owned(),
+            |error| error.to_string(),
+        );
         // Issue #970 (CodeRabbit review PR #967 round 10): the responses of
         // this attempt billed SO FAR travel on the terminal error.
         Err(DomainError::validation(format!(
@@ -321,8 +321,7 @@ impl LlmClient for OllamaChatClient {
                 // `chat_constrained`: a `half_open` breaker admits the trial
                 // holder. An unavailable verdict admits (`unwrap_or(true)`),
                 // i.e. the pre-breaker behaviour.
-                .map(|snapshot| snapshot.admits_paid_call())
-                .unwrap_or(true)
+                .map_or(true, |snapshot| snapshot.admits_paid_call())
         {
             return Err(super::provider_health::breaker_open_error_with_usage(
                 Vec::new(),
@@ -360,8 +359,7 @@ impl LlmClient for OllamaChatClient {
                     // `admits_paid_call`, NOT `admits_claim` (CodeRabbit review, PR
                     // #967): this in-process gate runs inside a fenced job, so
                     // a `half_open` breaker must admit the trial holder.
-                    .map(|snapshot| snapshot.admits_paid_call())
-                    .unwrap_or(true)
+                    .map_or(true, |snapshot| snapshot.admits_paid_call())
             {
                 // Issue #970 (CodeRabbit review PR #967): prior billed
                 // responses of this attempt travel on the sentinel.

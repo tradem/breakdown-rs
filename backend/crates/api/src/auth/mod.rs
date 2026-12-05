@@ -409,19 +409,16 @@ pub async fn auth_middleware(
         return next.run(req).await;
     }
 
-    let token = match bearer_token(req.headers().get(AUTHORIZATION)) {
-        Some(t) => t,
-        None => return AuthError::Unauthorized.into_response(),
+    let Some(token) = bearer_token(req.headers().get(AUTHORIZATION)) else {
+        return AuthError::Unauthorized.into_response();
     };
 
     // Resolve the key by `kid` from the (cached) JWKS.
-    let header = match decode_header(&token) {
-        Ok(h) => h,
-        Err(_) => return AuthError::Unauthorized.into_response(),
+    let Ok(header) = decode_header(&token) else {
+        return AuthError::Unauthorized.into_response();
     };
-    let keys = match state.jwks.decoding_keys().await {
-        Ok(k) => k,
-        Err(_) => return AuthError::JwksUnavailable.into_response(),
+    let Ok(keys) = state.jwks.decoding_keys().await else {
+        return AuthError::JwksUnavailable.into_response();
     };
     let key: &DecodingKey = match header.kid.as_deref().and_then(|kid| keys.get(kid)) {
         Some(k) => k,
@@ -433,9 +430,8 @@ pub async fn auth_middleware(
     validation.set_audience(&[state.config.audience.as_str()]);
     validation.validate_exp = true;
 
-    let data = match decode::<Claims>(&token, key, &validation) {
-        Ok(d) => d,
-        Err(_) => return AuthError::Unauthorized.into_response(),
+    let Ok(data) = decode::<Claims>(&token, key, &validation) else {
+        return AuthError::Unauthorized.into_response();
     };
 
     req.extensions_mut().insert(CurrentUser {

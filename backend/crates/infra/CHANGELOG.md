@@ -18,6 +18,25 @@ crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
 ## [0.97.1] - Unreleased
+### Changed (issue #1004)
+
+- **Borrowed error/row/parameter types in the adapter layer (deliberate breaking change).**
+  The row mappers (`map_*_row`) take `&sqlx::postgres::PgRow`, the error mappers
+  (`classify_transport_error`, `map_storage_error`, `map_opendal_error`, `map_sqlx_error`)
+  take their error by reference, and the `parse_*` helpers take `&str` instead of `String` —
+  none of them consumes the value, which is what `clippy::pedantic`'s
+  `needless_pass_by_value` reports. `VaultClient::for_test` takes `&str`.
+  `run_with_restart_with_config` is no longer `async` (it only spawns the supervisor loop),
+  so callers drop one `.await`. Everything else keeps its signatures; the two remaining
+  by-value parameters carry a scoped `#[expect(…, reason = "…")]` (the sqlx error is
+  consumed into the `DomainError` message, and the ticker config is moved into the spawned
+  task).
+- **`clippy::pedantic` is enabled and cleaned up** — the bulk here is the AI/projection/
+  reporting adapter code (`map_unwrap_or`, `format_collect` hex encoders now write into one
+  pre-sized buffer, `needless_continue`, `elidable_lifetime_names` on the `Transaction<'_,
+  Postgres>` helpers, `unused_async`, `missing_fields_in_debug` via `finish_non_exhaustive`,
+  `default_trait_access`). Allow-list entries with reasons live in `backend/Cargo.toml`.
+
 ### Changed (issue #1003)
 
 - **Consumes `core` 0.86.0** and adapts to the new billed-usage representation: the breaker

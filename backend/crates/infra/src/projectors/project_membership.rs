@@ -43,7 +43,7 @@ const REVOKED_STATE: &str = "revoked";
 #[derive(Clone, Default, Debug)]
 pub struct ProjectMembershipProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for ProjectMembershipProjector {
+impl EventHandler<Transaction<'_, Postgres>> for ProjectMembershipProjector {
     type Error = sqlx::Error;
 }
 

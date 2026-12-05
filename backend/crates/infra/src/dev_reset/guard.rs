@@ -94,8 +94,7 @@ impl DevEnvironment {
             ai_payload_endpoint: non_empty_env("AI_PAYLOAD_S3_ENDPOINT"),
             object_storage_endpoint: non_empty_env("S3_ENDPOINT"),
             require_in_transit_tls: std::env::var("REQUIRE_IN_TRANSIT_TLS")
-                .map(|value| value.eq_ignore_ascii_case("true") || value == "1")
-                .unwrap_or(false),
+                .is_ok_and(|value| value.eq_ignore_ascii_case("true") || value == "1"),
         }
     }
 

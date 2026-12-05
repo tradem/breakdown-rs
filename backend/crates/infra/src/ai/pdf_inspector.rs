@@ -429,7 +429,10 @@ fn page_boxes(bytes: &[u8], max_pages: u32) -> Result<Vec<(f32, f32)>, DomainErr
             "the document has {count} pages, above the configured ceiling of {max_pages}"
         )));
     }
-    Ok(pages.iter().map(|page| page.base_dimensions()).collect())
+    Ok(pages
+        .iter()
+        .map(hayro::hayro_syntax::page::Page::base_dimensions)
+        .collect())
 }
 
 /// The page box the positioned items of `page` are expressed in.

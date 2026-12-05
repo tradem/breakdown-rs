@@ -228,10 +228,7 @@ fn classify_http_status_with_detail_keeps_the_class_and_appends_the_body() {
     let err = classify_http_status_with_detail(StatusCode::BAD_REQUEST, &long);
     match err {
         breakdown_core::error::DomainError::Validation { reason, .. } => {
-            let detail_part = reason
-                .split_once(" \u{2014} ")
-                .map(|(_, d)| d)
-                .unwrap_or("");
+            let detail_part = reason.split_once(" \u{2014} ").map_or("", |(_, d)| d);
             assert_eq!(
                 detail_part.chars().count(),
                 400,
@@ -287,7 +284,7 @@ impl SilentServer {
                 }
                 match listener.accept() {
                     Ok(connection) => break connection,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
                     // The listener is gone: nothing left to hold open.
                     Err(_) => return,
                 }
@@ -354,7 +351,7 @@ async fn classify_timeout_is_provider_attributed() {
     assert!(error.is_timeout(), "expected a timeout, got: {error:?}");
     assert!(!error.is_connect(), "expected no connect error: {error:?}");
 
-    let classified = classify_transport_error(error);
+    let classified = classify_transport_error(&error);
     assert!(
         matches!(
             classified,

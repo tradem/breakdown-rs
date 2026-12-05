@@ -75,6 +75,7 @@ use breakdown_core::audit::ports::AuditRepository as _;
 use breakdown_core::audit::views::AuditEntry;
 use breakdown_core::character::category::CharacterCategory;
 use breakdown_core::character::events::CharacterEvent;
+use breakdown_core::character::{CharacterMeasurements, ContactInfo};
 use breakdown_core::costume_category::events::CostumeCategoryEvent;
 use breakdown_core::costume_category::ports::CostumeCategoryRepository;
 use breakdown_core::season::events::SeasonEvent;
@@ -401,7 +402,7 @@ async fn eappend_event(
             Err(_) => {
                 last_err = Some(anyhow!(
                     "EAPPEND {event_name} exceeded {RESP_ATTEMPT_TIMEOUT:?} — SierraDB unresponsive"
-                ))
+                ));
             }
         }
     }
@@ -570,8 +571,7 @@ async fn await_audit_rows(
                  within {PROJECTION_DEADLINE:?}",
                 repo.list_by_entity(entity_type, &entity_id.to_string(), 100, 0)
                     .await
-                    .map(|l| l.len())
-                    .unwrap_or(0)
+                    .map_or(0, |l| l.len())
             );
         }
     }
@@ -609,8 +609,7 @@ async fn await_audit_by_project(
                 project_id.0,
                 repo.list_by_project(project_id, 100, 0)
                     .await
-                    .map(|l| l.len())
-                    .unwrap_or(0)
+                    .map_or(0, |l| l.len())
             );
         }
     }
@@ -707,8 +706,8 @@ async fn non_membership_events_produce_attributed_audit_rows_body() -> Result<()
         season_id: SeasonId(season_id),
         name: "Hero".into(),
         category: CharacterCategory::MainCast,
-        measurements: Default::default(),
-        contact_info: Default::default(),
+        measurements: CharacterMeasurements::default(),
+        contact_info: ContactInfo::default(),
         version: AggregateVersion::INITIAL,
     };
     let char_payload = encode_event(&char_event)?;

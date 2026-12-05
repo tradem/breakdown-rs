@@ -66,7 +66,7 @@ pub fn negotiate(header: Option<&str>) -> LanguageIdentifier {
 /// no negotiation ran (tests, fallback paths).
 pub fn current_locale() -> LanguageIdentifier {
     NEGOTIATED_LOCALE
-        .try_with(|locale| locale.clone())
+        .try_with(std::clone::Clone::clone)
         .unwrap_or(DEFAULT_LOCALE)
 }
 
@@ -159,13 +159,13 @@ pub fn localize(locale: &LanguageIdentifier, code: &str, args: &FluentArgs) -> O
 
 /// Populate Fluent args from the problem's declared extension values (only
 /// S0/S1 fields reach the message — the builder already whitelisted them).
-pub fn fluent_args<'a>(document: &'a ProblemDetails) -> FluentArgs<'a> {
+pub fn fluent_args(document: &ProblemDetails) -> FluentArgs<'_> {
     let mut args = FluentArgs::new();
     if let Some(extensions) = &document.extensions {
         for (name, value) in extensions {
             match value {
                 serde_json::Value::String(s) => {
-                    args.set(name.as_str(), fluent_bundle::FluentValue::from(s.as_str()))
+                    args.set(name.as_str(), fluent_bundle::FluentValue::from(s.as_str()));
                 }
                 serde_json::Value::Number(n) => {
                     if let Some(i) = n.as_i64() {

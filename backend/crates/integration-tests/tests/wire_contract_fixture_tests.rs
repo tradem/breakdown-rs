@@ -172,9 +172,9 @@ fn major_break_allowlisted(dto: &str, key_path: &str) -> bool {
 fn fixed_uuid(tag: u64) -> uuid::Uuid {
     // Fixed epoch-ms (2026-05-28T21:46:40Z) — no wall-clock dependency.
     const FIXED_TS_MS: u64 = 1_780_000_000_000;
-    let rand_a = (tag & 0x0FFF) as u128;
-    let rand_b = (tag as u128) & ((1u128 << 62) - 1);
-    let bits = ((FIXED_TS_MS as u128) << 80)
+    let rand_a = u128::from(tag & 0x0FFF);
+    let rand_b = u128::from(tag) & ((1u128 << 62) - 1);
+    let bits = (u128::from(FIXED_TS_MS) << 80)
         | (0x7u128 << 76)
         | (rand_a << 64)
         | (0b10u128 << 62)
@@ -482,7 +482,7 @@ fn wire_fixtures_match_live_serialization() {
 fn no_stale_wire_fixtures() {
     let on_disk: BTreeSet<String> = std::fs::read_dir(FIXTURES_DIR)
         .expect("fixtures dir must exist")
-        .filter_map(|e| e.ok())
+        .filter_map(std::result::Result::ok)
         .filter_map(|e| {
             e.file_name()
                 .into_string()

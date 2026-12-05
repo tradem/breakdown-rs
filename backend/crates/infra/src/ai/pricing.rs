@@ -20,8 +20,8 @@ use crate::db_time::{PgRowTimeExt, sql_ts};
 /// Parse a pricing row's `currency` text. Unknown values are a projection
 /// integrity defect (the CHECK constraint admits only USD/EUR) — surfaced as
 /// a validation error, not a panic.
-fn parse_currency(value: String) -> Result<Currency, DomainError> {
-    match value.as_str() {
+fn parse_currency(value: &str) -> Result<Currency, DomainError> {
+    match value {
         "USD" => Ok(Currency::Usd),
         "EUR" => Ok(Currency::Eur),
         other => Err(DomainError::validation(format!(
@@ -31,8 +31,8 @@ fn parse_currency(value: String) -> Result<Currency, DomainError> {
 }
 
 /// Parse a pricing row's `pricing_source` text (CHECK-constrained).
-fn parse_pricing_source(value: String) -> Result<PricingSource, DomainError> {
-    match value.as_str() {
+fn parse_pricing_source(value: &str) -> Result<PricingSource, DomainError> {
+    match value {
         "curated_seed" => Ok(PricingSource::CuratedSeed),
         "provider_live" => Ok(PricingSource::ProviderLive),
         "models_dev" => Ok(PricingSource::ModelsDev),
@@ -77,7 +77,7 @@ impl AiModelPricingRepository for PgAiModelPricingRepository {
         .bind(model)
         .fetch_optional(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
 
         row.map(PricingRecord::into_model_pricing).transpose()
     }
@@ -101,39 +101,47 @@ impl AiModelPricingRepository for PgAiModelPricingRepository {
         .bind(provider.as_str())
         .fetch_all(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
 
         rows.into_iter()
             .map(|row| {
                 let pricing = PricingRecord {
-                    currency: row.try_get("currency").map_err(map_sqlx_error)?,
+                    currency: row
+                        .try_get("currency")
+                        .map_err(|error| map_sqlx_error(&error))?,
                     input_nano_per_million: row
                         .try_get("input_nano_per_million")
-                        .map_err(map_sqlx_error)?,
+                        .map_err(|error| map_sqlx_error(&error))?,
                     output_nano_per_million: row
                         .try_get("output_nano_per_million")
-                        .map_err(map_sqlx_error)?,
+                        .map_err(|error| map_sqlx_error(&error))?,
                     cached_input_nano_per_million: row
                         .try_get("cached_input_nano_per_million")
-                        .map_err(map_sqlx_error)?,
+                        .map_err(|error| map_sqlx_error(&error))?,
                     energy_nano_per_kwh: row
                         .try_get("energy_nano_per_kwh")
-                        .map_err(map_sqlx_error)?,
+                        .map_err(|error| map_sqlx_error(&error))?,
                     energy_capped_by_token: row
                         .try_get("energy_capped_by_token")
-                        .map_err(map_sqlx_error)?,
+                        .map_err(|error| map_sqlx_error(&error))?,
                     image_output_nano_per_million: row
                         .try_get("image_output_nano_per_million")
-                        .map_err(map_sqlx_error)?,
+                        .map_err(|error| map_sqlx_error(&error))?,
                     image_nano_per_unit: row
                         .try_get("image_nano_per_unit")
-                        .map_err(map_sqlx_error)?,
-                    pricing_source: row.try_get("pricing_source").map_err(map_sqlx_error)?,
-                    price_as_of: row.get_ts("price_as_of").map_err(map_sqlx_error)?,
+                        .map_err(|error| map_sqlx_error(&error))?,
+                    pricing_source: row
+                        .try_get("pricing_source")
+                        .map_err(|error| map_sqlx_error(&error))?,
+                    price_as_of: row
+                        .get_ts("price_as_of")
+                        .map_err(|error| map_sqlx_error(&error))?,
                 };
                 Ok(ModelPricingRow {
                     provider,
-                    model: row.try_get("model").map_err(map_sqlx_error)?,
+                    model: row
+                        .try_get("model")
+                        .map_err(|error| map_sqlx_error(&error))?,
                     pricing: pricing.into_model_pricing()?,
                 })
             })
@@ -144,7 +152,11 @@ impl AiModelPricingRepository for PgAiModelPricingRepository {
         if entries.is_empty() {
             return Ok(());
         }
-        let mut tx = self.pool.begin().await.map_err(map_sqlx_error)?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| map_sqlx_error(&error))?;
         for entry in entries {
             sqlx::query(
                 r#"
@@ -183,9 +195,9 @@ impl AiModelPricingRepository for PgAiModelPricingRepository {
             .bind(sql_ts(entry.pricing.price_as_of))
             .execute(&mut *tx)
             .await
-            .map_err(map_sqlx_error)?;
+            .map_err(|error| map_sqlx_error(&error))?;
         }
-        tx.commit().await.map_err(map_sqlx_error)
+        tx.commit().await.map_err(|error| map_sqlx_error(&error))
     }
 }
 
@@ -197,7 +209,7 @@ fn pricing_source_str(source: PricingSource) -> &'static str {
     }
 }
 
-fn map_sqlx_error(error: sqlx::Error) -> DomainError {
+fn map_sqlx_error(error: &sqlx::Error) -> DomainError {
     DomainError::service_unavailable(format!("ai_model_pricing read model unavailable: {error}"))
 }
 
@@ -220,7 +232,7 @@ struct PricingRecord {
 impl PricingRecord {
     fn into_model_pricing(self) -> Result<ModelPricing, DomainError> {
         Ok(ModelPricing {
-            currency: parse_currency(self.currency)?,
+            currency: parse_currency(&self.currency)?,
             input_nano_per_million: self.input_nano_per_million,
             output_nano_per_million: self.output_nano_per_million,
             cached_input_nano_per_million: self.cached_input_nano_per_million,
@@ -228,7 +240,7 @@ impl PricingRecord {
             energy_capped_by_token: self.energy_capped_by_token,
             image_output_nano_per_million: self.image_output_nano_per_million,
             image_nano_per_unit: self.image_nano_per_unit,
-            pricing_source: parse_pricing_source(self.pricing_source)?,
+            pricing_source: parse_pricing_source(&self.pricing_source)?,
             price_as_of: self.price_as_of,
         })
     }

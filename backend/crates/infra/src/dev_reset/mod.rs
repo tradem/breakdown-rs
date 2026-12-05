@@ -67,6 +67,7 @@ pub mod guard;
 pub mod imports;
 pub mod plan;
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};
@@ -141,25 +142,24 @@ impl ResetReport {
             self.headline,
             self.backup_path
                 .as_ref()
-                .map(|path| path.display().to_string())
-                .unwrap_or_else(|| "none".to_string()),
+                .map_or_else(|| "none".to_string(), |path| path.display().to_string()),
             self.failures.len()
         )
     }
 
     pub fn render(&self) -> String {
         let mut out = String::new();
-        out.push_str(&format!("== reset-dev-data: {} ==\n", self.headline));
+        let _ = writeln!(out, "== reset-dev-data: {} ==", self.headline);
         for line in &self.lines {
-            out.push_str(&format!("  {line}\n"));
+            let _ = writeln!(out, "  {line}");
         }
         if let Some(path) = &self.backup_path {
-            out.push_str(&format!("  backup: {}\n", path.display()));
+            let _ = writeln!(out, "  backup: {}", path.display());
         }
         if !self.failures.is_empty() {
             out.push_str("\n  FAILURES\n");
             for failure in &self.failures {
-                out.push_str(&format!("    ! {failure}\n"));
+                let _ = writeln!(out, "    ! {failure}");
             }
         }
         if self.dry_run {

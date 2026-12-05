@@ -120,6 +120,17 @@ opinion: `unwrap_used`, `expect_used`, `panic`, `dbg_macro`, `print_stdout`,
 `print_stderr`, `exit`, `await_holding_lock`, `await_holding_refcell_ref`,
 `mem_forget`, `unsafe_code`.
 
+**`clippy::pedantic` is on** (`warn`, so `-D warnings` makes it an error) with a
+curated allow-list in `backend/Cargo.toml` under "Curated
+`clippy::pedantic` baseline (issue #1004)". Treat a pedantic hit as one of two
+things: a real idiom to fix (`map_unwrap_or`, `unnecessary_literal_bound`,
+`needless_pass_by_value`, `implicit_clone`, `cloned_instead_of_copied`,
+`manual_let_else`, `uninlined_format_args`, `redundant_closure_for_method_calls`,
+…), or a finding whose entry belongs in the allow-list **with a one-line reason**
+(doc-style preference, wire-contract shape, or a convention this backend applies
+consistently). Do not scatter per-item `#[expect]`s for a lint that fires twice
+per file, and never reshape a DTO/`openapi.yaml` for a style lint.
+
 **Already mechanical — fix, do not argue:** clippy `deny`s `rc_buffer`,
 `redundant_allocation`, `clone_on_ref_ptr` and `wildcard_imports` (issue
 #1002), `crates/core/clippy.toml` bans `Arc`/`Rc`/`RefCell` there, and since
@@ -173,8 +184,13 @@ Work top-down; finish a priority before starting the next. Each item names the
 - Bare `String`/`Uuid` carrying domain identity → newtype (`ProjectId`, `SeasonId`).
 - Production `use foo::*;` → explicit imports (permitted: `use super::*;` in an
   inline `#[cfg(test)] mod tests`, `use Enum::*;` inside one match).
-- `#[allow(lint)]` → `#[expect(lint, reason = "...")]` where the lint family
-  permits it (the panic/`unsafe` family keeps `#[allow]` + justification).
+- `#[allow(lint)]` → `#[expect(lint, reason = "...")]`. Since issue #1004 this is
+  **not optional**: `clippy::allow_attributes` and `allow_attributes_without_reason`
+  are `deny` in `[workspace.lints.clippy]`, so a bare outer `#[allow]` is a build
+  error. Two shapes stay `#[allow]` and still need `reason = "..."`: an inner
+  `#![allow(...)]` (crate/module level, not policed by `allow_attributes`) and a
+  `cfg`-conditional gate (`#![cfg_attr(test, allow(...))]`). A migrated `expect`
+  that no longer fires is **deleted**, never downgraded back to `#[allow]`.
 - Ad-hoc `to_x()`/`x_from_y()` → `From`/`TryFrom`/`Display`/`FromStr`.
 - `std::thread::spawn` in async code → `spawn_blocking` (blocking CPU/sync IO),
   `tokio::spawn` (task), kameo actor (supervised worker).

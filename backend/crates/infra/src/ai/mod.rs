@@ -143,15 +143,12 @@ pub struct AiImportFeature {
 
 impl AiImportFeature {
     pub fn from_env() -> Self {
-        let enabled = std::env::var("AI_IMPORT_ENABLED")
-            .ok()
-            .map(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes"
-                )
-            })
-            .unwrap_or(false);
+        let enabled = std::env::var("AI_IMPORT_ENABLED").is_ok_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
+        });
         Self {
             enabled,
             bounds: AiImportBounds::from_env(),

@@ -113,7 +113,7 @@ impl GDriveCredentialBundle {
     }
 
     /// Decode only at the Vault boundary.
-    pub fn from_secret_value(secret: SecretValue) -> Result<Self, DomainError> {
+    pub fn from_secret_value(secret: &SecretValue) -> Result<Self, DomainError> {
         let mut wire: GDriveCredentialWire = serde_json::from_str(secret.as_str())
             .map_err(|_| DomainError::service_unavailable("invalid GDrive credential in Vault"))?;
         let client_id = std::mem::take(&mut wire.client_id);
@@ -202,7 +202,7 @@ pub trait CredentialVault: Send + Sync {
         vault_key_id: &str,
     ) -> Result<GDriveCredentialBundle, DomainError> {
         let secret = self.fetch(settings_id, vault_key_id).await?;
-        GDriveCredentialBundle::from_secret_value(secret)
+        GDriveCredentialBundle::from_secret_value(&secret)
     }
 
     async fn destroy(&self, settings_id: Uuid, vault_key_id: &str) -> Result<(), DomainError>;

@@ -269,7 +269,7 @@ async fn test_dispo_report_pdf_sends_rows_envelope_to_renderer() {
     assert_eq!(kind, ReportKind::Dispo);
     // The template contract: an object with a `rows` array.
     assert!(
-        data.get("rows").is_some_and(|rows| rows.is_array()),
+        data.get("rows").is_some_and(serde_json::Value::is_array),
         "renderer payload must be the {{ rows: [...] }} envelope, got: {data}"
     );
 }
@@ -306,7 +306,7 @@ async fn test_shoot_day_report_pdf_sends_rows_envelope_to_renderer() {
         .expect("renderer must have been called");
     assert_eq!(kind, ReportKind::ShootDay);
     assert!(
-        data.get("rows").is_some_and(|rows| rows.is_array()),
+        data.get("rows").is_some_and(serde_json::Value::is_array),
         "renderer payload must be the {{ rows: [...] }} envelope, got: {data}"
     );
 }

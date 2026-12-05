@@ -33,6 +33,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
+use breakdown_core::character::{CharacterMeasurements, ContactInfo};
 use breakdown_core::costume_category::events::CostumeCategoryEvent;
 use breakdown_core::costume_category::ports::CostumeCategoryRepository as _;
 use breakdown_core::costume_category::views::CostumeCategoryView;
@@ -822,8 +823,8 @@ async fn end_to_end_piece_categorisation_with_character() -> Result<()> {
                 season_id,
                 name: "Lena".into(),
                 category: breakdown_core::character::category::CharacterCategory::MainCast,
-                measurements: Default::default(),
-                contact_info: Default::default(),
+                measurements: CharacterMeasurements::default(),
+                contact_info: ContactInfo::default(),
                 version: AggregateVersion::INITIAL,
             },
         )?,

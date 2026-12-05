@@ -38,7 +38,7 @@ use super::queue::PgAiImportQueue;
 ///
 /// A distinct id from the payload GC and the reservation reaper, so the three
 /// sweeps never block each other.
-const PROVIDER_WATCH_LOCK_ID: i64 = 4706751127065399629;
+const PROVIDER_WATCH_LOCK_ID: i64 = 4_706_751_127_065_399_629;
 
 /// `#822`'s registered provider code, reused as the hold's reason (D-X1).
 pub const PROVIDER_UNAVAILABLE_CODE: &str = "ai-import.llm-provider-unavailable";
@@ -321,8 +321,7 @@ mod tests {
         jiff::civil::date(y, mo, d)
             .at(h, mi, s, 0)
             .to_zoned_datetime(jiff::tz::TimeZone::UTC)
-            .map(|zdt| zdt.timestamp())
-            .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+            .map_or(jiff::Timestamp::UNIX_EPOCH, |zdt| zdt.timestamp())
     }
 
     fn now() -> jiff::Timestamp {

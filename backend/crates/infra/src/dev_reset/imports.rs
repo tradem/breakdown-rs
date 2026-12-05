@@ -49,6 +49,7 @@ use serde::{Deserialize, Serialize};
 use sierradb_client::ExpectedVersion;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use uuid::Uuid;
 
 use super::backup::{self, BackupManifest, MANIFEST_FORMAT_VERSION};
@@ -655,12 +656,12 @@ fn classify_delete<E: std::fmt::Debug>(
 
     match result {
         Ok(()) => DeleteOutcome::Deleted,
-        Err(ExecuteError::CommandServiceStopped)
-        | Err(ExecuteError::CommandServiceNotRunning)
-        | Err(ExecuteError::EventStoreActorStopped)
-        | Err(ExecuteError::EventStoreActorNotRunning) => {
-            DeleteOutcome::ServiceDead("command service stopped".to_string())
-        }
+        Err(
+            ExecuteError::CommandServiceStopped
+            | ExecuteError::CommandServiceNotRunning
+            | ExecuteError::EventStoreActorStopped
+            | ExecuteError::EventStoreActorNotRunning,
+        ) => DeleteOutcome::ServiceDead("command service stopped".to_string()),
         Err(error) => DeleteOutcome::Failed(error.to_string()),
     }
 }
@@ -824,7 +825,7 @@ async fn purge_payloads(
             match storage.delete(handle).await {
                 Ok(()) => purged += 1,
                 Err(error) => {
-                    failures.push(format!("purge preview {handle} of job {}: {error}", job.id))
+                    failures.push(format!("purge preview {handle} of job {}: {error}", job.id));
                 }
             }
         }
@@ -896,13 +897,13 @@ async fn delete_job_rows(
         (mapping, permits, jobs) => {
             let mut message = String::from("delete AI import rows:");
             if let Err(error) = mapping {
-                message.push_str(&format!(" mapping: {error};"));
+                let _ = write!(message, " mapping: {error};");
             }
             if let Err(error) = permits {
-                message.push_str(&format!(" permits: {error};"));
+                let _ = write!(message, " permits: {error};");
             }
             if let Err(error) = jobs {
-                message.push_str(&format!(" jobs: {error};"));
+                let _ = write!(message, " jobs: {error};");
             }
             report.failures.push(message);
             return;

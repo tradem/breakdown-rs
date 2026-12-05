@@ -61,12 +61,19 @@ impl GDriveDocumentSource {
         // files, and draining the whole lister would produce an unbounded Vec
         // plus unbounded round trips. Stop at a fixed maximum.
         const MAX_LISTED: usize = 1000;
-        let mut lister = self.operator.lister("").await.map_err(map_opendal_error)?;
+        let mut lister = self
+            .operator
+            .lister("")
+            .await
+            .map_err(|error| map_opendal_error(&error))?;
         let mut documents = Vec::new();
         while documents.len() < MAX_LISTED {
-            let entry = match lister.try_next().await.map_err(map_opendal_error)? {
-                Some(entry) => entry,
-                None => break,
+            let Some(entry) = lister
+                .try_next()
+                .await
+                .map_err(|error| map_opendal_error(&error))?
+            else {
+                break;
             };
             let path = entry.path().to_owned();
             if is_supported_document(&path) {
@@ -84,7 +91,7 @@ impl GDriveDocumentSource {
             .operator
             .stat(handle)
             .await
-            .map_err(map_opendal_error)?;
+            .map_err(|error| map_opendal_error(&error))?;
         if metadata.content_length() > self.max_document_bytes {
             return Err(DomainError::validation(format!(
                 "GDrive document exceeds the configured {} byte limit",
@@ -99,7 +106,7 @@ impl GDriveDocumentSource {
             .operator
             .read(handle)
             .await
-            .map_err(map_opendal_error)?
+            .map_err(|error| map_opendal_error(&error))?
             .to_vec();
         if bytes.len() as u64 > self.max_document_bytes {
             return Err(DomainError::validation(
@@ -132,7 +139,7 @@ fn is_supported_document(path: &str) -> bool {
     lower.ends_with(".pdf") || lower.ends_with(".csv")
 }
 
-fn map_opendal_error(error: opendal::Error) -> DomainError {
+fn map_opendal_error(error: &opendal::Error) -> DomainError {
     // Diagnostics WITHOUT secrets: opendal's full `Display` embeds the
     // request context, whose URI carries the OAuth `client_secret` and
     // `refresh_token` query parameters for the token endpoint — those must

@@ -24,8 +24,7 @@ fn utc(y: i16, mo: i8, d: i8, h: i8, mi: i8, s: i8) -> jiff::Timestamp {
     jiff::civil::date(y, mo, d)
         .at(h, mi, s, 0)
         .to_zoned_datetime(jiff::tz::TimeZone::UTC)
-        .map(|zdt| zdt.timestamp())
-        .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+        .map_or(jiff::Timestamp::UNIX_EPOCH, |zdt| zdt.timestamp())
 }
 
 fn now() -> jiff::Timestamp {

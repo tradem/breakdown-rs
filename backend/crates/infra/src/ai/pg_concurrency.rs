@@ -229,7 +229,11 @@ impl PgAiConcurrencyLimiter {
                 "AI concurrency user id must not be empty",
             ));
         }
-        let mut tx = self.pool.begin().await.map_err(map_sqlx_error)?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| map_sqlx_error(&error))?;
 
         // Serialise admission decisions. Without this, two concurrent
         // acquisitions could both read `count < limit` and both insert,
@@ -239,7 +243,7 @@ impl PgAiConcurrencyLimiter {
             .bind(ADMISSION_LOCK_ID)
             .execute(&mut *tx)
             .await
-            .map_err(map_sqlx_error)?;
+            .map_err(|error| map_sqlx_error(&error))?;
 
         // Crash-safety reclaim: drop everything whose lease has lapsed.
         //
@@ -257,7 +261,7 @@ impl PgAiConcurrencyLimiter {
         )
         .execute(&mut *tx)
         .await
-        .map_err(map_sqlx_error)?
+        .map_err(|error| map_sqlx_error(&error))?
         .rows_affected();
         if reclaimed > 0 {
             tracing::warn!(
@@ -273,12 +277,12 @@ impl PgAiConcurrencyLimiter {
         )
         .fetch_one(&mut *tx)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         if global >= self.max_global {
             // Commit rather than roll back: the sweep above is real work, and
             // discarding it would make every refused acquisition re-scan the
             // same dead rows.
-            tx.commit().await.map_err(map_sqlx_error)?;
+            tx.commit().await.map_err(|error| map_sqlx_error(&error))?;
             return Ok(None);
         }
 
@@ -290,9 +294,9 @@ impl PgAiConcurrencyLimiter {
         .bind(user_id)
         .fetch_one(&mut *tx)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         if per_user >= self.max_per_user {
-            tx.commit().await.map_err(map_sqlx_error)?;
+            tx.commit().await.map_err(|error| map_sqlx_error(&error))?;
             return Ok(None);
         }
 
@@ -310,7 +314,7 @@ impl PgAiConcurrencyLimiter {
         .bind(self.lease.as_secs_f64())
         .execute(&mut *tx)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
 
         // Arm the reclaim hook *before* committing, not after.
         //
@@ -335,7 +339,7 @@ impl PgAiConcurrencyLimiter {
             reclaimer: self.reclaimer.clone(),
             released: AtomicBool::new(false),
         };
-        tx.commit().await.map_err(map_sqlx_error)?;
+        tx.commit().await.map_err(|error| map_sqlx_error(&error))?;
 
         Ok(Some(permit))
     }
@@ -349,7 +353,7 @@ impl PgAiConcurrencyLimiter {
         )
         .fetch_one(&self.pool)
         .await
-        .map_err(map_sqlx_error)
+        .map_err(|error| map_sqlx_error(&error))
     }
 }
 
@@ -541,7 +545,7 @@ impl PgAiConcurrencyPermit {
         .bind(self.id)
         .fetch_optional(&self.pool)
         .await
-        .map_err(map_sqlx_error)
+        .map_err(|error| map_sqlx_error(&error))
         .map(|deadline| deadline.flatten().map(ts))
     }
 
@@ -581,7 +585,7 @@ impl PgAiConcurrencyPermit {
         .bind(self.lease.as_secs_f64())
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_error)?
+        .map_err(|error| map_sqlx_error(&error))?
         .rows_affected();
         if affected == 0 {
             // The `expires_at > clock_timestamp()` guard makes expiry
@@ -640,7 +644,7 @@ async fn delete_permit(pool: &PgPool, id: Uuid) -> Result<bool, DomainError> {
     .bind(id)
     .execute(pool)
     .await
-    .map_err(map_sqlx_error)?
+    .map_err(|error| map_sqlx_error(&error))?
     .rows_affected();
     Ok(affected > 0)
 }
@@ -659,12 +663,12 @@ async fn delete_permit(pool: &PgPool, id: Uuid) -> Result<bool, DomainError> {
 /// awaited by its holder, which may legitimately block, and a timeout there
 /// would turn a slow-but-successful release into a spurious error.
 async fn delete_permit_bounded(pool: &PgPool, id: Uuid) -> Result<bool, DomainError> {
-    let mut tx = pool.begin().await.map_err(map_sqlx_error)?;
+    let mut tx = pool.begin().await.map_err(|error| map_sqlx_error(&error))?;
     sqlx::query("SELECT set_config('lock_timeout', $1, true)")
         .bind(format!("{}ms", RECLAIM_LOCK_TIMEOUT.as_millis()))
         .execute(&mut *tx)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
     let affected = match sqlx::query(
         r#"
         DELETE FROM ai_import.concurrency_permit WHERE id = $1
@@ -680,15 +684,17 @@ async fn delete_permit_bounded(pool: &PgPool, id: Uuid) -> Result<bool, DomainEr
             // explicitly — the deletion did NOT happen — so the connection is
             // handed back clean for the next attempt. Rolling back on the
             // success path instead would silently undo the delete.
-            tx.rollback().await.map_err(map_sqlx_error)?;
-            return Err(map_sqlx_error(error));
+            tx.rollback()
+                .await
+                .map_err(|error| map_sqlx_error(&error))?;
+            return Err(map_sqlx_error(&error));
         }
     };
-    tx.commit().await.map_err(map_sqlx_error)?;
+    tx.commit().await.map_err(|error| map_sqlx_error(&error))?;
     Ok(affected > 0)
 }
 
-fn map_sqlx_error(error: sqlx::Error) -> DomainError {
+fn map_sqlx_error(error: &sqlx::Error) -> DomainError {
     DomainError::service_unavailable(format!("AI concurrency database error: {error}"))
 }
 
@@ -706,7 +712,7 @@ mod tests {
 
     #[test]
     fn renewal_interval_is_a_strict_fraction_of_the_lease() {
-        let lease = Duration::from_secs(900);
+        let lease = Duration::from_mins(15);
         let interval = permit_renewal_interval(lease);
         assert_eq!(interval, lease / RENEWALS_PER_LEASE);
         assert!(
@@ -756,14 +762,14 @@ mod tests {
     #[test]
     fn renewal_interval_computed_correctly_for_standard_lease() {
         // The default 900s lease / 3 renewals = 300s
-        let interval = permit_renewal_interval(Duration::from_secs(900));
+        let interval = permit_renewal_interval(Duration::from_mins(15));
         assert_eq!(interval, Duration::from_secs(300));
     }
 
     #[test]
     fn renewal_interval_for_large_lease() {
         let interval = permit_renewal_interval(Duration::from_secs(3600));
-        assert_eq!(interval, Duration::from_secs(1200));
+        assert_eq!(interval, Duration::from_mins(20));
     }
 
     // --- Reclaim retry policy (issue #528 follow-up) -------------------------

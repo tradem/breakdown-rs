@@ -431,7 +431,7 @@ mod tests {
     }
 
     /// One lease window; the heartbeat renews at a third of it.
-    const TEST_LEASE: Duration = Duration::from_secs(900);
+    const TEST_LEASE: Duration = Duration::from_mins(15);
 
     /// Advance the paused clock until `expected` renewals have *actually*
     /// completed, awaiting the queue's notification for each one.
@@ -555,7 +555,7 @@ mod tests {
 
     #[test]
     fn renewal_interval_is_a_strict_fraction_of_the_lease() {
-        let lease = Duration::from_secs(900);
+        let lease = Duration::from_mins(15);
         let interval = renewal_interval(lease);
         assert_eq!(interval, lease / RENEWALS_PER_LEASE);
         // Derived analytically, not by sleeping: the lease must survive a

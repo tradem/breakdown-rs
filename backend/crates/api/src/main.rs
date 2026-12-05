@@ -347,7 +347,7 @@ async fn main() -> Result<()> {
         {
             Ok(_) => info!("audit table set to INSERT-only for breakdown_app"),
             Err(e) => {
-                warn!("could not revoke UPDATE/DELETE on audit table (roles not separated?): {e}")
+                warn!("could not revoke UPDATE/DELETE on audit table (roles not separated?): {e}");
             }
         }
     }
@@ -659,44 +659,39 @@ async fn main() -> Result<()> {
     let ai_job_event_hub = ai_import_queue.event_hub();
     let ai_import_mapping = infra::ai::PgAiImportMappingRepository::new(pool.clone());
     let ai_import_enabled = env::var("AI_IMPORT_ENABLED")
-        .ok()
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false);
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
 
     let (ai_preview_store, ai_document_store, ai_document_source): (
         std::sync::Arc<dyn AiPreviewStore + Send + Sync>,
         std::sync::Arc<dyn AiDocumentStore + Send + Sync>,
         std::sync::Arc<dyn AiDocumentSource + Send + Sync>,
-    ) = match infra::ai::OpenDalAiPayloadStorage::from_env() {
-        Some(storage) => {
-            info!("AI payload storage configured — using durable S3 backend");
-            let storage = std::sync::Arc::new(storage);
-            (
-                Arc::clone(&storage) as _,
-                Arc::clone(&storage) as _,
-                storage as _,
-            )
-        }
-        None => {
-            if ai_import_enabled {
-                anyhow::bail!(
-                    "AI_IMPORT_ENABLED is set but AI payload storage is not configured. \
-                     Set AI_PAYLOAD_S3_ENDPOINT, AI_PAYLOAD_S3_ACCESS_KEY, and \
-                     AI_PAYLOAD_S3_SECRET_KEY to enable durable AI import storage."
-                );
-            }
-            // AI import is disabled, so no route and no worker can reach
-            // these ports. They are still filled with a store that *refuses*
-            // every operation rather than an in-memory one that would accept
-            // payloads and silently drop them on restart — a persisted job
-            // row must never outlive its own payload (issue #181).
-            warn!(
-                "AI payload storage not configured — AI payload ports will refuse \
-                 every operation (AI import is disabled)"
+    ) = if let Some(storage) = infra::ai::OpenDalAiPayloadStorage::from_env() {
+        info!("AI payload storage configured — using durable S3 backend");
+        let storage = std::sync::Arc::new(storage);
+        (
+            Arc::clone(&storage) as _,
+            Arc::clone(&storage) as _,
+            storage as _,
+        )
+    } else {
+        if ai_import_enabled {
+            anyhow::bail!(
+                "AI_IMPORT_ENABLED is set but AI payload storage is not configured. \
+                 Set AI_PAYLOAD_S3_ENDPOINT, AI_PAYLOAD_S3_ACCESS_KEY, and \
+                 AI_PAYLOAD_S3_SECRET_KEY to enable durable AI import storage."
             );
-            let store = std::sync::Arc::new(UnconfiguredAiPayloadStore);
-            (Arc::clone(&store) as _, Arc::clone(&store) as _, store as _)
         }
+        // AI import is disabled, so no route and no worker can reach
+        // these ports. They are still filled with a store that *refuses*
+        // every operation rather than an in-memory one that would accept
+        // payloads and silently drop them on restart — a persisted job
+        // row must never outlive its own payload (issue #181).
+        warn!(
+            "AI payload storage not configured — AI payload ports will refuse \
+             every operation (AI import is disabled)"
+        );
+        let store = std::sync::Arc::new(UnconfiguredAiPayloadStore);
+        (Arc::clone(&store) as _, Arc::clone(&store) as _, store as _)
     };
     let report_staging: std::sync::Arc<dyn breakdown_core::reporting::ReportArchiveStorage> =
         match OpenDalReportArchiveStorage::staging_from_env() {
@@ -1129,8 +1124,8 @@ async fn wait_for_shutdown() {
     };
     #[cfg(unix)]
     tokio::select! {
-        _ = ctrl_c => info!("Ctrl-C received; shutting down"),
-        _ = terminate => info!("SIGTERM received; shutting down"),
+        () = ctrl_c => info!("Ctrl-C received; shutting down"),
+        () = terminate => info!("SIGTERM received; shutting down"),
     }
     #[cfg(not(unix))]
     ctrl_c.await;
@@ -1195,11 +1190,12 @@ async fn shutdown_ai_import(
     // outlived its task) cannot block exit. On timeout the `PermitReclaimer`
     // is dropped, which aborts the reclaim task — capacity then returns when
     // the leases expire, strictly better than hanging until SIGKILL.
-    match tokio::time::timeout(RECLAIMER_SHUTDOWN_TIMEOUT, reclaimer.shutdown()).await {
-        Ok(()) => info!("AI import: permit reclaimer stopped"),
-        Err(_) => warn!(
+    if let Ok(()) = tokio::time::timeout(RECLAIMER_SHUTDOWN_TIMEOUT, reclaimer.shutdown()).await {
+        info!("AI import: permit reclaimer stopped");
+    } else {
+        warn!(
             "AI import: permit reclaimer did not drain within budget; dropping (capacity returns when leases expire)"
-        ),
+        );
     }
     info!("AI import shutdown complete");
 }

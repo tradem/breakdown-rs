@@ -508,7 +508,7 @@ pub fn spawn_apply_run_worker(
             in_flight.retain(|handle| !handle.is_finished());
             tokio::select! {
                 _ = shutdown.changed() => {}
-                _ = tokio::time::sleep(EMPTY_APPLY_SLEEP) => {}
+                () = tokio::time::sleep(EMPTY_APPLY_SLEEP) => {}
             }
         }
         // Cancel-and-join: a run interrupted by shutdown leaves a reclaimable

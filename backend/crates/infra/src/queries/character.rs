@@ -49,7 +49,7 @@ impl CharacterRepository for CharacterRepositoryImpl {
             id,
         })?;
 
-        map_character_row(row)
+        map_character_row(&row)
     }
 
     async fn list_by_season(
@@ -75,7 +75,9 @@ impl CharacterRepository for CharacterRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_character_row).collect()
+        rows.into_iter()
+            .map(|row| map_character_row(&row))
+            .collect()
     }
 
     async fn list_by_season_and_category(
@@ -104,7 +106,9 @@ impl CharacterRepository for CharacterRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_character_row).collect()
+        rows.into_iter()
+            .map(|row| map_character_row(&row))
+            .collect()
     }
 
     async fn character_appearances(
@@ -154,11 +158,13 @@ impl CharacterRepository for CharacterRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_appearance_row).collect()
+        rows.into_iter()
+            .map(|row| map_appearance_row(&row))
+            .collect()
     }
 }
 
-fn map_character_row(row: sqlx::postgres::PgRow) -> Result<CharacterView, DomainError> {
+fn map_character_row(row: &sqlx::postgres::PgRow) -> Result<CharacterView, DomainError> {
     let measurements_json: serde_json::Value = row.try_get("measurements").map_err(map_err)?;
     let contact_json: serde_json::Value = row.try_get("contact").map_err(map_err)?;
     let category_json: serde_json::Value = row.try_get("category").map_err(map_err)?;
@@ -175,7 +181,7 @@ fn map_character_row(row: sqlx::postgres::PgRow) -> Result<CharacterView, Domain
     })
 }
 
-fn map_appearance_row(row: sqlx::postgres::PgRow) -> Result<CharacterAppearanceView, DomainError> {
+fn map_appearance_row(row: &sqlx::postgres::PgRow) -> Result<CharacterAppearanceView, DomainError> {
     let outfits_json: serde_json::Value = row.try_get("outfits").map_err(map_err)?;
     let outfits: Vec<AppearanceOutfitView> =
         serde_json::from_value(outfits_json.clone()).map_err(|e| {
@@ -194,6 +200,10 @@ fn map_appearance_row(row: sqlx::postgres::PgRow) -> Result<CharacterAppearanceV
     })
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the sqlx error is consumed to build the `DomainError` message; a reference would push `|e| map_err(&e)` onto ~190 call sites"
+)]
 fn map_err(e: sqlx::Error) -> DomainError {
     DomainError::conflict(e.to_string())
 }

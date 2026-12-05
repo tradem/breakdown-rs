@@ -306,7 +306,7 @@ impl ReservationStore {
             .esver(&aggregate_stream)
             .await
             .map_err(SierraError::from)
-            .map_err(sierra_error)?
+            .map_err(|error| sierra_error(&error))?
             .is_some())
     }
 
@@ -333,7 +333,7 @@ impl ReservationStore {
             .escan(&aggregate_stream, 0, None, Some(1))
             .await
             .map_err(SierraError::from)
-            .map_err(sierra_error)?;
+            .map_err(|error| sierra_error(&error))?;
         Ok(batch.events.into_iter().next())
     }
 
@@ -413,7 +413,7 @@ impl ReservationStore {
                 .escan(stream_id, from_version, None, Some(100))
                 .await
                 .map_err(SierraError::from)
-                .map_err(sierra_error)?;
+                .map_err(|error| sierra_error(&error))?;
             let last = batch.events.last().cloned();
             if !batch.has_more {
                 return Ok(last);
@@ -464,7 +464,7 @@ impl ReservationStore {
                         kameo_es::write_metrics::record_version_conflict();
                         Ok(None)
                     }
-                    _ => Err(sierra_error(sierra)),
+                    _ => Err(sierra_error(&sierra)),
                 }
             }
         }
@@ -488,7 +488,7 @@ enum ClaimObstacle {
 /// maps raw event-store failures the same way
 /// (`crates/infra/src/event_store/command_adapters.rs` → `map_executed_result`
 /// catch-all), so this stays on one error surface.
-fn sierra_error(err: SierraError) -> DomainError {
+fn sierra_error(err: &SierraError) -> DomainError {
     DomainError::conflict(err.to_string())
 }
 

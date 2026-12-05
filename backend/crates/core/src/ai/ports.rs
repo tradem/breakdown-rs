@@ -1334,8 +1334,7 @@ pub trait AiImportQueue: Send + Sync {
         Ok(self
             .provider_breaker(provider, model)
             .await
-            .map(|snapshot| snapshot.admits_paid_call())
-            .unwrap_or(true))
+            .map_or(true, |snapshot| snapshot.admits_paid_call()))
     }
 
     /// Publish live extraction progress for a claimed job (issue #664).

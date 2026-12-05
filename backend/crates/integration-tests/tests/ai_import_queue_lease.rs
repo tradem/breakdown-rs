@@ -110,7 +110,7 @@ async fn read_claim(pool: &PgPool, id: AiImportJobId) -> (Option<String>, Option
 #[tokio::test]
 async fn claim_records_worker_id_and_lease_expiry() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;
-    let queue = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_secs(900));
+    let queue = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_mins(15));
     let id = seed_job(&queue, "lease-user", "lease-claim", DocumentKind::Script).await;
 
     let claimed = queue.claim_next("worker-a").await?.expect("job claimable");
@@ -137,7 +137,7 @@ async fn claim_records_worker_id_and_lease_expiry() -> Result<()> {
 #[tokio::test]
 async fn unexpired_lease_blocks_a_second_worker() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;
-    let queue = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_secs(900));
+    let queue = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_mins(15));
     let id = seed_job(&queue, "lease-user", "lease-block", DocumentKind::Script).await;
 
     let first = queue.claim_next("worker-a").await?.expect("job claimable");
@@ -163,7 +163,7 @@ async fn expired_lease_is_reclaimed_by_another_worker() -> Result<()> {
     // A zero-length lease is already expired when the claim commits — this is
     // the deterministic stand-in for "worker-a crashed", with no sleeping.
     let crashing = PgAiImportQueue::new(pool.clone()).with_lease(Duration::ZERO);
-    let recovering = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_secs(900));
+    let recovering = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_mins(15));
     let id = seed_job(
         &crashing,
         "lease-user",
@@ -204,7 +204,7 @@ async fn expired_lease_is_reclaimed_by_another_worker() -> Result<()> {
 async fn claim_next_kind_applies_the_same_lease_semantics() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;
     let crashing = PgAiImportQueue::new(pool.clone()).with_lease(Duration::ZERO);
-    let live = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_secs(900));
+    let live = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_mins(15));
     let id = seed_job(&crashing, "kind-user", "kind-lease", DocumentKind::Schedule).await;
 
     let first = crashing
@@ -238,7 +238,7 @@ async fn claim_next_kind_applies_the_same_lease_semantics() -> Result<()> {
 #[tokio::test]
 async fn pending_and_retryable_failed_jobs_remain_claimable() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;
-    let queue = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_secs(900));
+    let queue = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_mins(15));
     let id = seed_job(&queue, "retry-user", "retry-lease", DocumentKind::Script).await;
 
     // Pending is claimable (baseline preserved by the new predicate).
@@ -299,7 +299,7 @@ async fn pending_and_retryable_failed_jobs_remain_claimable() -> Result<()> {
 #[tokio::test]
 async fn permanent_failure_dead_letters_and_releases_the_claim() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;
-    let queue = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_secs(900));
+    let queue = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_mins(15));
     let limiter = PgAiConcurrencyLimiter::new(pool.clone(), 1, 1)?;
     let id = seed_job(
         &queue,
@@ -446,7 +446,7 @@ async fn read_state(pool: &PgPool, id: AiImportJobId) -> (String, Option<String>
 async fn displaced_worker_cannot_succeed_a_reclaimed_job() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;
     let crashing = PgAiImportQueue::new(pool.clone()).with_lease(Duration::ZERO);
-    let recovering = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_secs(900));
+    let recovering = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_mins(15));
     let id = seed_job(
         &crashing,
         "fence-user",
@@ -495,7 +495,7 @@ async fn displaced_worker_cannot_succeed_a_reclaimed_job() -> Result<()> {
 async fn displaced_worker_cannot_fail_a_reclaimed_job() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;
     let crashing = PgAiImportQueue::new(pool.clone()).with_lease(Duration::ZERO);
-    let recovering = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_secs(900));
+    let recovering = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_mins(15));
     let id = seed_job(
         &crashing,
         "fence-user",
@@ -532,7 +532,7 @@ async fn displaced_worker_cannot_fail_a_reclaimed_job() -> Result<()> {
 async fn displaced_worker_cannot_renew_a_reclaimed_lease() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;
     let crashing = PgAiImportQueue::new(pool.clone()).with_lease(Duration::ZERO);
-    let recovering = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_secs(900));
+    let recovering = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_mins(15));
     let id = seed_job(
         &crashing,
         "fence-user",
@@ -568,7 +568,7 @@ async fn displaced_worker_cannot_renew_a_reclaimed_lease() -> Result<()> {
 #[tokio::test]
 async fn lifecycle_writes_on_a_terminal_job_are_rejected() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;
-    let queue = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_secs(900));
+    let queue = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_mins(15));
     let id = seed_job(&queue, "fence-user", "fence-terminal", DocumentKind::Script).await;
 
     queue.claim_next("worker-a").await?.expect("claimable");
@@ -599,7 +599,7 @@ async fn lifecycle_writes_on_a_terminal_job_are_rejected() -> Result<()> {
 async fn displaced_worker_cannot_overwrite_telemetry() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;
     let crashing = PgAiImportQueue::new(pool.clone()).with_lease(Duration::ZERO);
-    let recovering = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_secs(900));
+    let recovering = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_mins(15));
     let id = seed_job(
         &crashing,
         "fence-user",

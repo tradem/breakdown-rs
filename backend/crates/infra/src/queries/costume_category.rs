@@ -43,7 +43,7 @@ impl CostumeCategoryRepository for CostumeCategoryRepositoryImpl {
         .await
         .map_err(|e| DomainError::internal(e.to_string()))?;
 
-        rows.into_iter().map(map_category_row).collect()
+        rows.into_iter().map(|row| map_category_row(&row)).collect()
     }
 
     async fn count_for_season(&self, season_id: SeasonId) -> Result<i64, DomainError> {
@@ -77,11 +77,11 @@ impl CostumeCategoryRepository for CostumeCategoryRepositoryImpl {
             id,
         })?;
 
-        map_category_row(row)
+        map_category_row(&row)
     }
 }
 
-fn map_category_row(row: sqlx::postgres::PgRow) -> Result<CostumeCategoryView, DomainError> {
+fn map_category_row(row: &sqlx::postgres::PgRow) -> Result<CostumeCategoryView, DomainError> {
     let id: Uuid = row.try_get("id").map_err(map_err)?;
     let season_id: Uuid = row.try_get("season_id").map_err(map_err)?;
     let name: String = row.try_get("name").map_err(map_err)?;
@@ -104,6 +104,10 @@ fn map_category_row(row: sqlx::postgres::PgRow) -> Result<CostumeCategoryView, D
     })
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the sqlx error is consumed to build the `DomainError` message; a reference would push `|e| map_err(&e)` onto ~190 call sites"
+)]
 fn map_err(e: sqlx::Error) -> DomainError {
     DomainError::internal(e.to_string())
 }

@@ -472,7 +472,7 @@ async fn membership_projector_is_idempotent_under_redelivery() -> Result<()> {
     let owner = UserId::from_sub("owner-a");
     let invitee = UserId::from_sub("invitee-b");
     // Stream id == block id (category "membership"), matching the command path.
-    let stream_id = format!("membership-{}", block_id);
+    let stream_id = format!("membership-{block_id}");
 
     let bootstrap = MembershipEvent::OwnerBootstrapped {
         block_id: BlockId::from_uuid(block_id),

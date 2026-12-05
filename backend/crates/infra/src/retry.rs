@@ -52,7 +52,7 @@ pub(crate) const BACKOFF_BASE: Duration = Duration::from_millis(500);
 /// unbounded pause. One day is comfortably above every real rate-limit window
 /// we have seen (EURouter's free tier resets within a minute, Gemini's daily
 /// quota within a day) and finite.
-pub(crate) const MAX_SERVER_HINT: Duration = Duration::from_secs(86_400);
+pub(crate) const MAX_SERVER_HINT: Duration = Duration::from_hours(24);
 
 /// `X-RateLimit-Reset` values at or above this are read as epoch seconds,
 /// smaller ones as "seconds from now".

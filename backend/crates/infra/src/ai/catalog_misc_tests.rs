@@ -295,8 +295,10 @@ fn script_prompt_element(prompt: &str, element: &str) -> String {
     prompt
         .split_once(&open)
         .and_then(|(_, rest)| rest.split_once(&close))
-        .map(|(body, _)| body.to_owned())
-        .unwrap_or_else(|| panic!("the script prompt must keep a {open} element: {prompt}"))
+        .map_or_else(
+            || panic!("the script prompt must keep a {open} element: {prompt}"),
+            |(body, _)| body.to_owned(),
+        )
 }
 
 /// Issue #826 (rule 1): `(OT)` is "Off-Text" — a figure without dialogue, i.e.

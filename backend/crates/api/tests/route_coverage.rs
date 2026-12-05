@@ -443,7 +443,7 @@ fn api_routes_have_deliberate_authorization_requirement() {
         documented.insert(*path);
         let got = requirement_for(path);
         if got != *want {
-            failures.push(format!("  {:<55} expected {want:?}, got {got:?}", path));
+            failures.push(format!("  {path:<55} expected {want:?}, got {got:?}"));
         }
     }
 
@@ -455,9 +455,8 @@ fn api_routes_have_deliberate_authorization_requirement() {
         let normalized = path.strip_prefix("/v1").unwrap_or(path.as_str());
         if !documented.contains(normalized) {
             failures.push(format!(
-                "  {:<55} MISSING from expected table — \
-                 add entry with deliberate requirement",
-                path
+                "  {path:<55} MISSING from expected table — \
+                 add entry with deliberate requirement"
             ));
         }
     }

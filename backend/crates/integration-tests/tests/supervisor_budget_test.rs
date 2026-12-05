@@ -70,7 +70,9 @@ fn make_controlled(
             let count = Arc::clone(&count_in);
             Box::pin(async move {
                 count.fetch_add(1, Ordering::SeqCst);
-                let mut guard = data.lock().unwrap_or_else(|e| e.into_inner());
+                let mut guard = data
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(val) = guard.first().cloned() {
                     guard.remove(0);
                     match val {
@@ -91,9 +93,8 @@ async fn budget_exhaustion_stops_loop_fast() -> Result<()> {
     let max_attempts = 3;
     let (_data, count, closure) = make_controlled(vec![Outcome::Fail; max_attempts + 2]);
 
-    let handle = run_with_restart_with_config("budget_test", closure, test_config(max_attempts))
-        .await
-        .unwrap();
+    let handle =
+        run_with_restart_with_config("budget_test", closure, test_config(max_attempts)).unwrap();
 
     let result = tokio::time::timeout(Duration::from_secs(2), handle).await;
 
