@@ -1,0 +1,382 @@
+id: arc-non-di-container
+snapshots:
+  "// A `test` *inside* a nested group is not a predicate of the `all(…)` list.\n#[cfg(all(any(feature = \"x\", test)))]\nstruct NestedTestNotTopLevel {\n    bytes: Arc<Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<Vec<u8>>
+      style: primary
+      start: 159
+      end: 171
+    - source: Arc
+      style: secondary
+      start: 159
+      end: 162
+    - source: <Vec<u8>>
+      style: secondary
+      start: 162
+      end: 171
+  "// A byte buffer.\npub struct Payload {\n    bytes: Arc<Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<Vec<u8>>
+      style: primary
+      start: 50
+      end: 62
+    - source: Arc
+      style: secondary
+      start: 50
+      end: 53
+    - source: <Vec<u8>>
+      style: secondary
+      start: 53
+      end: 62
+  "// A feature *name* containing \"test\" is not a `test` predicate.\n#[cfg(all(feature = \"test-support\"))]\nstruct FeatureNamedTest {\n    bytes: Arc<Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<Vec<u8>>
+      style: primary
+      start: 140
+      end: 152
+    - source: Arc
+      style: secondary
+      start: 140
+      end: 143
+    - source: <Vec<u8>>
+      style: secondary
+      start: 143
+      end: 152
+  "// A group that mentions test after the feature element is not a predicate.\n#[cfg(all(feature = \"x\", any(test, b)))]\nstruct NestedTestAfterElement {\n    bytes: Arc<Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<Vec<u8>>
+      style: primary
+      start: 160
+      end: 172
+    - source: Arc
+      style: secondary
+      start: 160
+      end: 163
+    - source: <Vec<u8>>
+      style: secondary
+      start: 163
+      end: 172
+  "// A plain string.\npub struct Header {\n    user_agent: Arc<String>,\n}\n":
+    labels:
+    - source: Arc<String>
+      style: primary
+      start: 55
+      end: 66
+    - source: Arc
+      style: secondary
+      start: 55
+      end: 58
+    - source: <String>
+      style: secondary
+      start: 58
+      end: 66
+  "// A read-mostly map shared only to avoid a clone.\npub struct Lookup {\n    routes: Arc<HashMap<String, String>>,\n}\n":
+    labels:
+    - source: Arc<HashMap<String, String>>
+      style: primary
+      start: 83
+      end: 111
+    - source: Arc
+      style: secondary
+      start: 83
+      end: 86
+    - source: <HashMap<String, String>>
+      style: secondary
+      start: 86
+      end: 111
+  "// An ungated declaration is production code, gated sibling or not.\npub struct Ungated {\n    bytes: Arc<Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<Vec<u8>>
+      style: primary
+      start: 100
+      end: 112
+    - source: Arc
+      style: secondary
+      start: 100
+      end: 103
+    - source: <Vec<u8>>
+      style: secondary
+      start: 103
+      end: 112
+  "// An ungated declaration stays in scope even when it follows a gated one.\n#[cfg(test)]\nstruct Gated {\n    bytes: Arc<Vec<u8>>,\n}\n\npub struct Ungated {\n    bytes: Arc<Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<Vec<u8>>
+      style: primary
+      start: 163
+      end: 175
+    - source: Arc
+      style: secondary
+      start: 163
+      end: 166
+    - source: <Vec<u8>>
+      style: secondary
+      start: 166
+      end: 175
+  "// Atomic types the shorter list used to miss.\npub struct QualifiedAtomic {\n    counter: Arc<core::sync::atomic::AtomicU8>,\n}\n":
+    labels:
+    - source: Arc<core::sync::atomic::AtomicU8>
+      style: primary
+      start: 89
+      end: 122
+    - source: Arc
+      style: secondary
+      start: 89
+      end: 92
+    - source: <core::sync::atomic::AtomicU8>
+      style: secondary
+      start: 92
+      end: 122
+  "// Atomics are shared state, not a DI handle.\npub struct Heartbeat {\n    lost_claim: Arc<AtomicBool>,\n}\n":
+    labels:
+    - source: Arc<AtomicBool>
+      style: primary
+      start: 85
+      end: 100
+    - source: Arc
+      style: secondary
+      start: 85
+      end: 88
+    - source: <AtomicBool>
+      style: secondary
+      start: 88
+      end: 100
+  "// Fully path-qualified outer type.\npub struct Probes {\n    entries: std::sync::Arc<std::sync::Mutex<HashMap<String, u8>>>,\n}\n":
+    labels:
+    - source: std::sync::Arc<std::sync::Mutex<HashMap<String, u8>>>
+      style: primary
+      start: 69
+      end: 122
+    - source: std::sync::Arc
+      style: secondary
+      start: 69
+      end: 83
+    - source: <std::sync::Mutex<HashMap<String, u8>>>
+      style: secondary
+      start: 83
+      end: 122
+  "// Inferred construction: nothing is annotated, but it is still `Arc<Mutex>`.\npub fn counter() -> u8 {\n    let state = Arc::new(Mutex::new(0));\n    let entries = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));\n    let buffer = Arc::new(vec![1u8, 2, 3]);\n    let label = Arc::new(String::from(\"x\"));\n    let reserved = Arc::new(Vec::<u8>::with_capacity(4));\n    std::mem::drop((state, entries, buffer, label, reserved));\n    0\n}\n":
+    labels:
+    - source: Arc::new(Mutex::new(0))
+      style: primary
+      start: 119
+      end: 142
+    - source: Arc::new
+      style: secondary
+      start: 119
+      end: 127
+    - source: Mutex::new
+      style: secondary
+      start: 128
+      end: 138
+    - source: Mutex::new(0)
+      style: secondary
+      start: 128
+      end: 141
+    - source: Mutex::new(0)
+      style: secondary
+      start: 128
+      end: 141
+  "// Inferred construction: nothing is annotated, but it is still `Arc<Mutex>`.\npub fn counter() -> u8 {\n    let state = Arc::new(Mutex::new(0));\n    let entries = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));\n    let buffer = Arc::new(vec![1u8, 2, 3]);\n    let label = Arc::new(String::from(\"x\"));\n    std::mem::drop((state, entries, buffer, label));\n    0\n}\n":
+    labels:
+    - source: Arc::new(Mutex::new(0))
+      style: primary
+      start: 119
+      end: 142
+    - source: Arc::new
+      style: secondary
+      start: 119
+      end: 127
+    - source: Mutex::new
+      style: secondary
+      start: 128
+      end: 138
+    - source: Mutex::new(0)
+      style: secondary
+      start: 128
+      end: 141
+    - source: Mutex::new(0)
+      style: secondary
+      start: 128
+      end: 141
+  "// Path-qualified `tokio` lock around an `Option`.\npub struct Preview<T> {\n    values: Arc<tokio::sync::RwLock<Option<T>>>,\n}\n":
+    labels:
+    - source: Arc<tokio::sync::RwLock<Option<T>>>
+      style: primary
+      start: 87
+      end: 122
+    - source: Arc
+      style: secondary
+      start: 87
+      end: 90
+    - source: <tokio::sync::RwLock<Option<T>>>
+      style: secondary
+      start: 90
+      end: 122
+  "// Path-qualified inner container, outer `Arc` unqualified.\npub struct Cache<K, V> {\n    entries: Arc<std::sync::Mutex<HashMap<K, V>>>,\n}\n":
+    labels:
+    - source: Arc<std::sync::Mutex<HashMap<K, V>>>
+      style: primary
+      start: 98
+      end: 134
+    - source: Arc
+      style: secondary
+      start: 98
+      end: 101
+    - source: <std::sync::Mutex<HashMap<K, V>>>
+      style: secondary
+      start: 101
+      end: 134
+  "// Same shape, with the \"test\" also appearing inside the feature name.\n#[cfg(all(any(feature = \"test-support\", test)))]\nstruct NestedTestWithSupportFeature {\n    bytes: Arc<Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<Vec<u8>>
+      style: primary
+      start: 169
+      end: 181
+    - source: Arc
+      style: secondary
+      start: 169
+      end: 172
+    - source: <Vec<u8>>
+      style: secondary
+      start: 172
+      end: 181
+  "// Synchronization primitives wrapped one level too deep.\npub struct Guard {\n    state: Arc<Mutex<State>>,\n}\n":
+    labels:
+    - source: Arc<Mutex<State>>
+      style: primary
+      start: 88
+      end: 105
+    - source: Arc
+      style: secondary
+      start: 88
+      end: 91
+    - source: <Mutex<State>>
+      style: secondary
+      start: 91
+      end: 105
+  "// The `std::string::` spelling of `String`.\npub struct QualifiedString {\n    label: std::sync::Arc<std::string::String>,\n}\n":
+    labels:
+    - source: std::sync::Arc<std::string::String>
+      style: primary
+      start: 85
+      end: 120
+    - source: std::sync::Arc
+      style: secondary
+      start: 85
+      end: 99
+    - source: <std::string::String>
+      style: secondary
+      start: 99
+      end: 120
+  "// The `std::vec::` spelling of `Vec`.\npub struct QualifiedVec {\n    bytes: Arc<std::vec::Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<std::vec::Vec<u8>>
+      style: primary
+      start: 76
+      end: 98
+    - source: Arc
+      style: secondary
+      start: 76
+      end: 79
+    - source: <std::vec::Vec<u8>>
+      style: secondary
+      start: 79
+      end: 98
+  "// The standard-library paths of the same containers, and the atomics that\n// the shorter list would have missed.\npub struct Qualified {\n    bytes: Arc<std::vec::Vec<u8>>,\n    label: std::sync::Arc<std::string::String>,\n    counter: Arc<core::sync::atomic::AtomicU8>,\n    slot: Arc<AtomicPtr<Item>>,\n}\n":
+    labels:
+    - source: Arc<std::vec::Vec<u8>>
+      style: primary
+      start: 148
+      end: 170
+    - source: Arc
+      style: secondary
+      start: 148
+      end: 151
+    - source: <std::vec::Vec<u8>>
+      style: secondary
+      start: 151
+      end: 170
+  "// `AtomicPtr` is an `Atomic*` too.\npub struct AtomicPointer {\n    slot: Arc<AtomicPtr<Item>>,\n}\n":
+    labels:
+    - source: Arc<AtomicPtr<Item>>
+      style: primary
+      start: 73
+      end: 93
+    - source: Arc
+      style: secondary
+      start: 73
+      end: 76
+    - source: <AtomicPtr<Item>>
+      style: secondary
+      start: 76
+      end: 93
+  "// `all(any(test, …))` is the same gate as `any(test, …)`.\n#[cfg(all(any(test, feature = \"test-support\")))]\nstruct OnlyAnyInside {\n    bytes: Arc<Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<Vec<u8>>
+      style: primary
+      start: 146
+      end: 158
+    - source: Arc
+      style: secondary
+      start: 146
+      end: 149
+    - source: <Vec<u8>>
+      style: secondary
+      start: 149
+      end: 158
+  "// `cfg(any(test, …))` does not *require* test, so it stays in scope.\n#[cfg(any(test, feature = \"test-support\"))]\nmod shared_tests {\n    struct Fixture {\n        state: std::sync::Arc<std::sync::Mutex<Vec<String>>>,\n    }\n}\n":
+    labels:
+    - source: std::sync::Arc<std::sync::Mutex<Vec<String>>>
+      style: primary
+      start: 171
+      end: 216
+    - source: std::sync::Arc
+      style: secondary
+      start: 171
+      end: 185
+    - source: <std::sync::Mutex<Vec<String>>>
+      style: secondary
+      start: 185
+      end: 216
+  "// `cfg_attr` may expand to nothing, so it gates nothing reliably.\n#[cfg_attr(feature = \"test-support\", cfg(test))]\nstruct ViaCfgAttr {\n    bytes: Arc<Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<Vec<u8>>
+      style: primary
+      start: 147
+      end: 159
+    - source: Arc
+      style: secondary
+      start: 147
+      end: 150
+    - source: <Vec<u8>>
+      style: secondary
+      start: 150
+      end: 159
+  "// `not(any(test, …))` does not *require* test — it requires its absence.\n#[cfg(not(any(test, feature = \"x\")))]\nstruct NotAnyTest {\n    bytes: Arc<Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<Vec<u8>>
+      style: primary
+      start: 147
+      end: 159
+    - source: Arc
+      style: secondary
+      start: 147
+      end: 150
+    - source: <Vec<u8>>
+      style: secondary
+      start: 150
+      end: 159
+  "// … and neither is an identifier that merely starts with `test`.\n#[cfg(all(feature = \"x\", test_support))]\nstruct TestPrefixIdentifier {\n    bytes: Arc<Vec<u8>>,\n}\n":
+    labels:
+    - source: Arc<Vec<u8>>
+      style: primary
+      start: 150
+      end: 162
+    - source: Arc
+      style: secondary
+      start: 150
+      end: 153
+    - source: <Vec<u8>>
+      style: secondary
+      start: 153
+      end: 162

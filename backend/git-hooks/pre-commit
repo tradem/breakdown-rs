@@ -9,7 +9,9 @@
 # To install: cd backend && ln -sf ../../git-hooks/pre-commit .git/hooks/pre-commit
 #
 # The ast-grep steps mirror the cqrs-boundary / test-shim-leak / error-hygiene
-# / rust-security-ast-grep jobs in .github/workflows/architecture-checks.yml.
+# / rust-security-ast-grep jobs in .github/workflows/architecture-checks.yml
+# (including the Arc<T>-discipline rules no-arc-in-core / arc-non-di-container,
+# issue #1001).
 # Keep the path scoping in sync with backend/rules/*.yml and the CI jobs.
 
 set -e
@@ -85,7 +87,7 @@ fi
 
 # 5. Run ast-grep guardrails on staged files (mirrors the CI jobs)
 if [ -n "$STAGED_RS_FILES" ]; then
-    echo "🛡️  Running ast-grep guardrails (cqrs-boundary / test-shim-leak / discard-result / test-helper-gate / uuid-v7-only / allow-panic-lint-justification / openapi-value-type-nullable / membership-gate / s2-extension-ban / problem-code-registry / reqwest-no-dangerous-tls / reqwest-no-hardcoded-auth)..."
+    echo "🛡️  Running ast-grep guardrails (cqrs-boundary / test-shim-leak / discard-result / test-helper-gate / uuid-v7-only / allow-panic-lint-justification / openapi-value-type-nullable / membership-gate / s2-extension-ban / no-arc-in-core / arc-non-di-container / problem-code-registry / reqwest-no-dangerous-tls / reqwest-no-hardcoded-auth)..."
     if command -v ast-grep &> /dev/null; then
         # Write-side dirs → cqrs-boundary rule (see backend/rules/cqrs-boundary.yml).
         # AI workers are write-side code too and must stay projection-free.
@@ -123,6 +125,26 @@ if [ -n "$STAGED_RS_FILES" ]; then
             # hardcoded HTTP auth credentials.
             echo "$PROD_FILES" | xargs -r ast-grep scan -r rules/reqwest-no-dangerous-tls.yml
             echo "$PROD_FILES" | xargs -r ast-grep scan -r rules/reqwest-no-hardcoded-auth.yml
+        fi
+        # Arc<T> discipline (AGENTS.md §1, issue #1001):
+        #   no-arc-in-core — the domain core uses unique ownership, borrowing or
+        #     Box<[T]>; Arc/Rc are Poor Man's DI tools for infra/api.
+        #   arc-non-di-container — in infra/api an Arc must wrap a DI handle
+        #     (Arc<dyn Port>, Arc<Service>), not a plain container; genuine shared
+        #     state or a cached immutable map carries a justification comment plus
+        #     `// ast-grep-ignore: arc-non-di-container`.
+        # Test modules are excluded: the production-file filter above, a bare
+        # `tests.rs` module file (its `#[cfg(test)]` gate lives in the parent), and
+        # inline `#[cfg(test)]` items excluded structurally by the rules.
+        CORE_PROD_FILES=$(echo "$STAGED_RS_FILES" | grep '^crates/core/src/' \
+            | grep -vE '_tests\.rs$|_test\.rs$|test_helpers\.rs$|(^|/)tests\.rs$|/tests/|/test_helpers/' || true)
+        if [ -n "$CORE_PROD_FILES" ]; then
+            echo "$CORE_PROD_FILES" | xargs -r ast-grep scan -r rules/no-arc-in-core.yml
+        fi
+        ADAPTER_PROD_FILES=$(echo "$STAGED_RS_FILES" | grep -E '^crates/(infra|api)/src/' \
+            | grep -vE '_tests\.rs$|_test\.rs$|test_helpers\.rs$|(^|/)tests\.rs$|/tests/|/test_helpers/' || true)
+        if [ -n "$ADAPTER_PROD_FILES" ]; then
+            echo "$ADAPTER_PROD_FILES" | xargs -r ast-grep scan -r rules/arc-non-di-container.yml
         fi
         # UUIDv7-only rule also applies to test files (AGENTS.md §3).
         TEST_FILES=$(echo "$STAGED_RS_FILES" | grep -E '(/tests/.*\.rs$|_tests\.rs$|_test\.rs$)' || true)

@@ -50,7 +50,10 @@ pub enum VersioningConfigError {
 pub struct DeprecationRegistry {
     /// Path prefix of a deprecated route (e.g. `/v1/seasons`) → `Sunset`
     /// HTTP-date (e.g. `Thu, 01 Oct 2026 00:00:00 GMT`).
-    routes: Arc<HashMap<String, String>>,
+    // Immutable after construction and read on every request: the `Arc` makes
+    // each Axum middleware invocation a refcount bump instead of a map clone
+    // (the value never mutates, so no lock is needed).
+    routes: Arc<HashMap<String, String>>, // ast-grep-ignore: arc-non-di-container
 }
 
 impl DeprecationRegistry {

@@ -1,0 +1,261 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# Rule tests for `arc-non-di-container` (issue #1001). Run via
+# `ast-grep test -c sgconfig.yml -t rules-tests`.
+#
+# `valid` cases must NOT match (Poor Man's DI trait objects, composition-root
+# service handles, generic port bounds, immutable asset handles, `Box<[T]>`,
+# service construction behind type inference, and test code whose `cfg` gate
+# *requires* `test`, in any attribute position);
+# `invalid` cases MUST match — one fixture per spelling, because an invalid case
+# passes as soon as *one* match is found: an `Arc` around a plain container
+# (unqualified, fully qualified, `std::vec::`/`std::string::` paths, the atomics
+# `AtomicU8`/`AtomicPtr`), a nested container, an inferred construction, and
+# every gate that does *not* require `test`.
+id: arc-non-di-container
+language: Rust
+valid:
+  - |
+    // Poor Man's DI: the trait object is the legitimate shape.
+    pub struct SceneService {
+        repo: Arc<dyn SceneRepository>,
+        commands: Arc<dyn CommandService>,
+    }
+  - |
+    // Composition-root shared service handles and generic port bounds.
+    pub struct AiRuntime<C, V> {
+        pub client: Arc<C>,
+        pub vault: Arc<V>,
+        pub concurrency: Arc<PgAiConcurrencyLimiter>,
+    }
+  - |
+    // Immutable asset and vendored handle structs.
+    pub struct Renderer {
+        fonts: Arc<FontSet>,
+        resource: Arc<FluentResource>,
+        storage: Arc<StorageInner>,
+        redis: Arc<RedisClient>,
+        auth: Arc<AuthState>,
+    }
+  - |
+    // Plain ownership / borrowing instead of a shared container.
+    pub struct VersionMap {
+        routes: Box<[(&'static str, &'static str)]>,
+    }
+
+    pub fn lookup<'a>(routes: &'a [u8], key: &str) -> Option<&'a u8> {
+        routes.first()
+    }
+  - |
+    // Service/primitive construction behind inference stays accepted: only a
+    // container head makes `Arc::new` a finding.
+    pub fn build() -> u8 {
+        let semaphore = Arc::new(Semaphore::new(4));
+        let service = Arc::new(SceneService::new());
+        let handle = Arc::new(SomeHandle::from(Config::default()));
+        std::mem::drop((semaphore, service, handle));
+        0
+    }
+  - |
+    // Test code is not architectural state: a shared fixture may use `Arc`.
+    #[cfg(test)]
+    mod tests {
+        use std::sync::Arc;
+
+        struct RecordingQueue {
+            state: Arc<Mutex<RecordingState>>,
+        }
+
+        #[test]
+        fn records_failures() {
+            let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+            assert!(seen.lock().unwrap().is_empty());
+        }
+    }
+  - |
+    // A gate that requires `test` — on a module or directly on the item, in any
+    // position within a run of consecutive attributes.
+    #[cfg(all(test, feature = "test-support"))]
+    mod shared_tests {
+        struct Fixture {
+            state: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        }
+    }
+
+    #[cfg(test)]
+    #[derive(Clone)]
+    struct GateFirst {
+        bytes: Arc<Vec<u8>>,
+    }
+
+    #[derive(Clone)]
+    #[cfg(all(feature = "test-support", test))]
+    struct GateLast {
+        bytes: Arc<Vec<u8>>,
+    }
+
+    #[cfg(test)]
+    #[derive(Clone)]
+    #[allow(dead_code)]
+    struct TwoAttributesBetween {
+        bytes: Arc<Vec<u8>>,
+    }
+
+    #[cfg(test)]
+    #[derive(Clone)]
+    #[allow(dead_code)]
+    #[allow(unused)]
+    struct ThreeAttributesBetween {
+        bytes: Arc<Vec<u8>>,
+    }
+
+    // A whole group *before* the `test` element does not stop the match.
+    #[cfg(all(any(feature = "x", feature = "y"), test))]
+    struct NestedBeforeTest {
+        bytes: Arc<Vec<u8>>,
+    }
+
+    #[cfg(all(not(feature = "x"), test))]
+    struct NotBeforeTest {
+        bytes: Arc<Vec<u8>>,
+    }
+invalid:
+  - |
+    // A byte buffer.
+    pub struct Payload {
+        bytes: Arc<Vec<u8>>,
+    }
+  - |
+    // A plain string.
+    pub struct Header {
+        user_agent: Arc<String>,
+    }
+  - |
+    // A read-mostly map shared only to avoid a clone.
+    pub struct Lookup {
+        routes: Arc<HashMap<String, String>>,
+    }
+  - |
+    // Synchronization primitives wrapped one level too deep.
+    pub struct Guard {
+        state: Arc<Mutex<State>>,
+    }
+  - |
+    // Path-qualified inner container, outer `Arc` unqualified.
+    pub struct Cache<K, V> {
+        entries: Arc<std::sync::Mutex<HashMap<K, V>>>,
+    }
+  - |
+    // Path-qualified `tokio` lock around an `Option`.
+    pub struct Preview<T> {
+        values: Arc<tokio::sync::RwLock<Option<T>>>,
+    }
+  - |
+    // Atomics are shared state, not a DI handle.
+    pub struct Heartbeat {
+        lost_claim: Arc<AtomicBool>,
+    }
+  - |
+    // Fully path-qualified outer type.
+    pub struct Probes {
+        entries: std::sync::Arc<std::sync::Mutex<HashMap<String, u8>>>,
+    }
+  - |
+    // The `std::vec::` spelling of `Vec`.
+    pub struct QualifiedVec {
+        bytes: Arc<std::vec::Vec<u8>>,
+    }
+  - |
+    // The `std::string::` spelling of `String`.
+    pub struct QualifiedString {
+        label: std::sync::Arc<std::string::String>,
+    }
+  - |
+    // Atomic types the shorter list used to miss.
+    pub struct QualifiedAtomic {
+        counter: Arc<core::sync::atomic::AtomicU8>,
+    }
+  - |
+    // `AtomicPtr` is an `Atomic*` too.
+    pub struct AtomicPointer {
+        slot: Arc<AtomicPtr<Item>>,
+    }
+  - |
+    // Inferred construction: nothing is annotated, but it is still `Arc<Mutex>`.
+    pub fn counter() -> u8 {
+        let state = Arc::new(Mutex::new(0));
+        let entries = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let buffer = Arc::new(vec![1u8, 2, 3]);
+        let label = Arc::new(String::from("x"));
+        let reserved = Arc::new(Vec::<u8>::with_capacity(4));
+        std::mem::drop((state, entries, buffer, label, reserved));
+        0
+    }
+  - |
+    // `cfg(any(test, …))` does not *require* test, so it stays in scope.
+    #[cfg(any(test, feature = "test-support"))]
+    mod shared_tests {
+        struct Fixture {
+            state: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        }
+    }
+  - |
+    // `cfg_attr` may expand to nothing, so it gates nothing reliably.
+    #[cfg_attr(feature = "test-support", cfg(test))]
+    struct ViaCfgAttr {
+        bytes: Arc<Vec<u8>>,
+    }
+  - |
+    // `all(any(test, …))` is the same gate as `any(test, …)`.
+    #[cfg(all(any(test, feature = "test-support")))]
+    struct OnlyAnyInside {
+        bytes: Arc<Vec<u8>>,
+    }
+  - |
+    // A feature *name* containing "test" is not a `test` predicate.
+    #[cfg(all(feature = "test-support"))]
+    struct FeatureNamedTest {
+        bytes: Arc<Vec<u8>>,
+    }
+  - |
+    // … and neither is an identifier that merely starts with `test`.
+    #[cfg(all(feature = "x", test_support))]
+    struct TestPrefixIdentifier {
+        bytes: Arc<Vec<u8>>,
+    }
+  - |
+    // A `test` *inside* a nested group is not a predicate of the `all(…)` list.
+    #[cfg(all(any(feature = "x", test)))]
+    struct NestedTestNotTopLevel {
+        bytes: Arc<Vec<u8>>,
+    }
+  - |
+    // Same shape, with the "test" also appearing inside the feature name.
+    #[cfg(all(any(feature = "test-support", test)))]
+    struct NestedTestWithSupportFeature {
+        bytes: Arc<Vec<u8>>,
+    }
+  - |
+    // A group that mentions test after the feature element is not a predicate.
+    #[cfg(all(feature = "x", any(test, b)))]
+    struct NestedTestAfterElement {
+        bytes: Arc<Vec<u8>>,
+    }
+  - |
+    // `not(any(test, …))` does not *require* test — it requires its absence.
+    #[cfg(not(any(test, feature = "x")))]
+    struct NotAnyTest {
+        bytes: Arc<Vec<u8>>,
+    }
+  - |
+    // An ungated declaration stays in scope even when it follows a gated one.
+    #[cfg(test)]
+    struct Gated {
+        bytes: Arc<Vec<u8>>,
+    }
+
+    pub struct Ungated {
+        bytes: Arc<Vec<u8>>,
+    }

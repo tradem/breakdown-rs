@@ -2,7 +2,7 @@
 name: rust-idiom-refactor
 description: Systematically audit and refactor backend Rust code for idiomatic ownership, Poor Man's DI Arc<T> discipline, Google/Microsoft Rust guidelines, and panic/async safety without changing behavior. Use when refactoring a Rust module, cleaning up a PR diff, or reviewing Rust idioms.
 license: AGPL-3.0
-compatibility: Requires `cargo`, `clippy` and `ast-grep` (0.45.0) plus the `codebase-memory` graph for project `breakdown-rs`.
+compatibility: Requires `cargo`, `clippy` and `ast-grep` (0.51.3 — the version pinned in `.github/workflows/architecture-checks.yml`) plus the `codebase-memory` graph for project `breakdown-rs`.
 metadata:
   author: breakdown-rs
   version: "1.0"
@@ -120,13 +120,15 @@ opinion: `unwrap_used`, `expect_used`, `panic`, `dbg_macro`, `print_stdout`,
 `print_stderr`, `exit`, `await_holding_lock`, `await_holding_refcell_ref`,
 `mem_forget`, `unsafe_code`.
 
-**Not yet mechanical — triage these in review, do not pretend they fail CI:**
-`clone_on_ref_ptr`, `wildcard_imports`, `rc_buffer`/`redundant_allocation`
-beyond clippy defaults, and the `no-arc-in-core` / `arc-non-di-container`
-ast-grep rules are pending (issues #1001, #1002, #1004). Until they land the
-`// ast-grep-ignore: arc-non-di-container` comment is a *convention*, and the
-only mechanical `Arc` gate is the `crates/core` dependency check in
-`cargo test -p architecture_tests`.
+**Already mechanical — fix, do not argue:** clippy `deny`s `rc_buffer`,
+`redundant_allocation`, `clone_on_ref_ptr` and `wildcard_imports` (issue
+#1002), `crates/core/clippy.toml` bans `Arc`/`Rc`/`RefCell` there, and since
+issue #1001 the two ast-grep rules `no-arc-in-core` (core stays refcount-free)
+and `arc-non-di-container` (infra/api `Arc<T>` is Poor Man's DI only) cover the
+container shapes clippy does not model (`Arc<HashMap<…>>`, `Arc<Option<…>>`,
+`Arc<Mutex<…>>`, `Arc<RwLock<…>>`, `Arc<Atomic*>`). Genuine shared mutable
+state therefore needs a justification comment **and**
+`// ast-grep-ignore: arc-non-di-container` on the declaration line, or CI fails.
 
 **Publish the Discovery evidence block** (canonical copy:
 `.github/PULL_REQUEST_TEMPLATE/flutter.md` *(repo root)* → "Discovery evidence") — a

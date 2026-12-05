@@ -606,7 +606,7 @@ pub struct CachedAccountProbe {
     /// Shared across clones on purpose: the cache exists to answer *the
     /// deployment's* repeated reads, so a clone (the composition root hands the
     /// same probe to `ProductionPorts`) must not start with an empty map.
-    entries: Arc<std::sync::Mutex<HashMap<AccountProbeCacheKey, (Instant, AccountProbeSnapshot)>>>,
+    entries: Arc<std::sync::Mutex<HashMap<AccountProbeCacheKey, (Instant, AccountProbeSnapshot)>>>, // ast-grep-ignore: arc-non-di-container
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -627,7 +627,9 @@ impl CachedAccountProbe {
         Self {
             inner,
             ttl,
-            entries: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            // Construction of the justified shared cache (see the field doc):
+            // every clone must observe the same map.
+            entries: Arc::new(std::sync::Mutex::new(HashMap::new())), // ast-grep-ignore: arc-non-di-container
         }
     }
 

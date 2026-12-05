@@ -17,7 +17,11 @@ mod concurrency_tests;
 /// job lifetime; dropping it releases both global and per-user capacity.
 pub struct AiConcurrencyLimiter {
     global: Arc<Semaphore>,
-    per_user: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
+    // The per-user permits are the shared state of this limiter: the guard is
+    // `Clone`d cheaply across worker tasks, and an owned map would hand each
+    // clone its own counters (so the per-user bound would never hold). The
+    // `Mutex` is short-locked and only held while handing out a permit.
+    per_user: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>, // ast-grep-ignore: arc-non-di-container
     per_user_limit: usize,
 }
 
@@ -28,7 +32,9 @@ impl AiConcurrencyLimiter {
             .map_err(|error| DomainError::validation(error.to_owned()))?;
         Ok(Self {
             global: Arc::new(Semaphore::new(bounds.max_concurrent_jobs_global as usize)),
-            per_user: Arc::new(Mutex::new(HashMap::new())),
+            // Construction of the justified per-user map above (shared across
+            // cheap clones by design, not a per-clone copy).
+            per_user: Arc::new(Mutex::new(HashMap::new())), // ast-grep-ignore: arc-non-di-container
             per_user_limit: bounds.max_concurrent_jobs_per_user as usize,
         })
     }

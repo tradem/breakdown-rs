@@ -16,7 +16,10 @@ permissions:
 #   Layer 6: error-hygiene — ast-grep: no discarded results (`let _ = <call>`), test helpers must be cfg-gated,
 #            UUIDv4 generation forbidden (UUIDv7 only), panic/unsafe-family `#[allow]` must carry a justification comment,
 #            membership predicates must route their errors through the shared
-#            `membership_gate` helper, never `.unwrap_or(false)` (issue #537)
+#            `membership_gate` helper, never `.unwrap_or(false)` (issue #537),
+#            no `Arc`/`Rc` in the domain core (`no-arc-in-core`) and no `Arc<container>`
+#            outside Poor Man's DI in infra/api (`arc-non-di-container`) — issue #1001;
+#            the rule test-suite (`ast-grep test`) must stay green
 #   Layer 7: problem-code-registry — every `pub const …: ProblemCode` must be declared through the problem_codes!
 #            macro in error_registry.rs (a standalone declaration would compile but never be registered, issue #232)
 #   Layer 8: gitleaks — blocks accidental secret commits against 150+ patterns
@@ -110,11 +113,11 @@ jobs:
           # Read-only job: no authenticated git commands are run after checkout.
           persist-credentials: false
 
-      - name: Install ast-grep 0.45.0 (SHA-pinned)
+      - name: Install ast-grep 0.51.3 (SHA-pinned)
         run: |
           set -e
-          curl -fsSL -o /tmp/ast-grep.zip https://github.com/ast-grep/ast-grep/releases/download/0.45.0/app-x86_64-unknown-linux-gnu.zip
-          echo "78931ae35ebac33d9a72b3aecea3e3d62d6e5b0b718ac8bbedfbe69d68421e41  /tmp/ast-grep.zip" | sha256sum -c -
+          curl -fsSL -o /tmp/ast-grep.zip https://github.com/ast-grep/ast-grep/releases/download/0.51.3/app-x86_64-unknown-linux-gnu.zip
+          echo "22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef47342c1ec7d80897ca47  /tmp/ast-grep.zip" | sha256sum -c -
           unzip -q /tmp/ast-grep.zip -d /tmp/ast-grep-install
           sudo mv /tmp/ast-grep-install/ast-grep /usr/local/bin/
           ast-grep --version
@@ -154,11 +157,11 @@ jobs:
           # Read-only job: no authenticated git commands are run after checkout.
           persist-credentials: false
 
-      - name: Install ast-grep 0.45.0 (SHA-pinned)
+      - name: Install ast-grep 0.51.3 (SHA-pinned)
         run: |
           set -e
-          curl -fsSL -o /tmp/ast-grep.zip https://github.com/ast-grep/ast-grep/releases/download/0.45.0/app-x86_64-unknown-linux-gnu.zip
-          echo "78931ae35ebac33d9a72b3aecea3e3d62d6e5b0b718ac8bbedfbe69d68421e41  /tmp/ast-grep.zip" | sha256sum -c -
+          curl -fsSL -o /tmp/ast-grep.zip https://github.com/ast-grep/ast-grep/releases/download/0.51.3/app-x86_64-unknown-linux-gnu.zip
+          echo "22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef47342c1ec7d80897ca47  /tmp/ast-grep.zip" | sha256sum -c -
           unzip -q /tmp/ast-grep.zip -d /tmp/ast-grep-install
           sudo mv /tmp/ast-grep-install/ast-grep /usr/local/bin/
           ast-grep --version
@@ -193,11 +196,11 @@ jobs:
           # Read-only job: no authenticated git commands are run after checkout.
           persist-credentials: false
 
-      - name: Install ast-grep 0.45.0 (SHA-pinned)
+      - name: Install ast-grep 0.51.3 (SHA-pinned)
         run: |
           set -e
-          curl -fsSL -o /tmp/ast-grep.zip https://github.com/ast-grep/ast-grep/releases/download/0.45.0/app-x86_64-unknown-linux-gnu.zip
-          echo "78931ae35ebac33d9a72b3aecea3e3d62d6e5b0b718ac8bbedfbe69d68421e41  /tmp/ast-grep.zip" | sha256sum -c -
+          curl -fsSL -o /tmp/ast-grep.zip https://github.com/ast-grep/ast-grep/releases/download/0.51.3/app-x86_64-unknown-linux-gnu.zip
+          echo "22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef47342c1ec7d80897ca47  /tmp/ast-grep.zip" | sha256sum -c -
           unzip -q /tmp/ast-grep.zip -d /tmp/ast-grep-install
           sudo mv /tmp/ast-grep-install/ast-grep /usr/local/bin/
           ast-grep --version
@@ -283,6 +286,61 @@ jobs:
           fi
           echo "OK: no discarded results / ungated test helpers / UUIDv4 / bare panic allows / no S2 extensions / dishonest value_type overrides / swallowed membership-predicate errors / stale SeriesId references found"
 
+      - name: Forbid Arc/Rc in the domain core and non-DI Arc containers (ast-grep)
+        run: |
+          set -e
+          # `Arc<T>` discipline (AGENTS.md §1, issue #1001). Clippy's `rc_buffer`
+          # only sees the crates it compiles and misses `Arc<HashMap<…>>`,
+          # `Arc<Option<…>>`, `Arc<Mutex<…>>`, `Arc<RwLock<…>>` and `Arc<Atomic*>`
+          # entirely; these two rules are the cheap syntax-level gate on top.
+          #
+          # Scan scope = production source files, with the same test exclusions as
+          # the step above PLUS a bare `tests.rs` module file (a `#[cfg(test)] mod
+          # tests;` declared in the parent module is test code, and its gate lives
+          # in that parent file, so a per-file AST scan cannot see it). Inline
+          # test code inside a production file is excluded structurally by the
+          # rules themselves, and only where the gate *requires* `test`: a
+          # `#[cfg(test)]` or `#[cfg(all(…, test, …))]` attribute — on a `mod`,
+          # `fn`, `impl` or directly on a `struct`/`enum`/`static`/`const`/`use`/
+          # `type`, at most three attributes above the item — excludes the item,
+          # while `#[cfg(any(test, feature = "x"))]`, `#[cfg(feature =
+          # "test-support")]`, a `test` nested inside a group
+          # (`all(any(feature = "x", test))`) and `#[cfg_attr(…)]` stay in scope
+          # because they also compile in a non-test build (a feature *name*
+          # containing "test" is not a predicate either).
+          mapfile -t CORE_PROD < <(find crates/core/src -name '*.rs' \
+            ! -name '*_tests.rs' ! -name '*_test.rs' ! -name 'test_helpers.rs' ! -name 'tests.rs' \
+            ! -path '*/tests/*' ! -path '*/test_helpers/*')
+          # AST-based rules:
+          #   backend/rules/no-arc-in-core.yml — the domain core must use unique
+          #     ownership, borrowing or `Box<[T]>`; `Arc`/`Rc` are Poor Man's DI
+          #     tools for infra/api (crates/core/clippy.toml bans them too).
+          #   backend/rules/arc-non-di-container.yml — in infra/api, `Arc<T>` wraps
+          #     a DI handle (`Arc<dyn Port>`, `Arc<Service>`) or nothing: an
+          #     `Arc<Vec<T>>`/`Arc<String>`/`Arc<HashMap<…>>`/`Arc<Option<…>>`/
+          #     `Arc<Mutex<…>>`/`Arc<RwLock<…>>`/`Arc<Atomic*>` needs a
+          #     justification comment plus `// ast-grep-ignore: arc-non-di-container`.
+          if [ "${#CORE_PROD[@]}" -gt 0 ]; then
+            ast-grep scan -r rules/no-arc-in-core.yml "${CORE_PROD[@]}"
+          fi
+          mapfile -t ADAPTER_PROD < <(find crates/infra/src crates/api/src -name '*.rs' \
+            ! -name '*_tests.rs' ! -name '*_test.rs' ! -name 'test_helpers.rs' ! -name 'tests.rs' \
+            ! -path '*/tests/*' ! -path '*/test_helpers/*')
+          if [ "${#ADAPTER_PROD[@]}" -gt 0 ]; then
+            ast-grep scan -r rules/arc-non-di-container.yml "${ADAPTER_PROD[@]}"
+          fi
+          echo "OK: no Arc/Rc in the domain core and no unjustified Arc containers in infra/api"
+
+      - name: Run the ast-grep rule test-suite (ast-grep test)
+        run: |
+          set -e
+          # Every rule in backend/rules/ that ships a test file in
+          # backend/rules-tests/ (`valid` must not match, `invalid` must match,
+          # plus the checked-in snapshot baselines). This keeps a rule from being
+          # silently weakened or over-matched by a later edit — the snapshot diff
+          # is how an over-match becomes visible in review (issue #1001).
+          ast-grep test -c sgconfig.yml -t rules-tests
+
   problem-code-registry:
     name: Problem-code registry (every code registered via the macro)
     runs-on: ubuntu-latest
@@ -297,11 +355,11 @@ jobs:
           # Read-only job: no authenticated git commands are run after checkout.
           persist-credentials: false
 
-      - name: Install ast-grep 0.45.0 (SHA-pinned)
+      - name: Install ast-grep 0.51.3 (SHA-pinned)
         run: |
           set -e
-          curl -fsSL -o /tmp/ast-grep.zip https://github.com/ast-grep/ast-grep/releases/download/0.45.0/app-x86_64-unknown-linux-gnu.zip
-          echo "78931ae35ebac33d9a72b3aecea3e3d62d6e5b0b718ac8bbedfbe69d68421e41  /tmp/ast-grep.zip" | sha256sum -c -
+          curl -fsSL -o /tmp/ast-grep.zip https://github.com/ast-grep/ast-grep/releases/download/0.51.3/app-x86_64-unknown-linux-gnu.zip
+          echo "22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef47342c1ec7d80897ca47  /tmp/ast-grep.zip" | sha256sum -c -
           unzip -q /tmp/ast-grep.zip -d /tmp/ast-grep-install
           sudo mv /tmp/ast-grep-install/ast-grep /usr/local/bin/
           ast-grep --version
@@ -338,11 +396,11 @@ jobs:
           # Read-only job: no authenticated git commands are run after checkout.
           persist-credentials: false
 
-      - name: Install ast-grep 0.45.0 (SHA-pinned)
+      - name: Install ast-grep 0.51.3 (SHA-pinned)
         run: |
           set -e
-          curl -fsSL -o /tmp/ast-grep.zip https://github.com/ast-grep/ast-grep/releases/download/0.45.0/app-x86_64-unknown-linux-gnu.zip
-          echo "78931ae35ebac33d9a72b3aecea3e3d62d6e5b0b718ac8bbedfbe69d68421e41  /tmp/ast-grep.zip" | sha256sum -c -
+          curl -fsSL -o /tmp/ast-grep.zip https://github.com/ast-grep/ast-grep/releases/download/0.51.3/app-x86_64-unknown-linux-gnu.zip
+          echo "22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef47342c1ec7d80897ca47  /tmp/ast-grep.zip" | sha256sum -c -
           unzip -q /tmp/ast-grep.zip -d /tmp/ast-grep-install
           sudo mv /tmp/ast-grep-install/ast-grep /usr/local/bin/
           ast-grep --version

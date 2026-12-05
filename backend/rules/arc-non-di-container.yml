@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# `Arc<T>` outside Poor Man's DI (AGENTS.md §1, issue #1001, parent #1000).
+#
+# In `infra`/`api`, `Arc<T>` has exactly one legitimate shape: a Poor Man's DI
+# trait object (`Arc<dyn Port>`) or a composition-root shared service handle
+# (`Arc<RedisClient>`, `Arc<AuthState>`, an immutable asset like `Arc<FontSet>`,
+# a generic port bound `Arc<V>`, the vendored `Arc<StorageInner>` handle struct).
+# Wrapping a plain container in an `Arc` is a different thing — `Arc<Vec<T>>`,
+# `Arc<String>`, `Arc<HashMap<…>>`, `Arc<Option<…>>`, `Arc<Mutex<…>>`,
+# `Arc<RwLock<…>>`, `Arc<Atomic*>` — and it turns cheap ownership into shared
+# mutable state or a clone that borrowing would avoid.
+#
+# Clippy's `rc_buffer` catches only `Arc<Vec<T>>`/`Arc<String>`, and only in the
+# crates Clippy actually compiles; this rule is syntax-level and cheap enough
+# for the pre-commit hook's millisecond budget.
+#
+# Two ways the container is found, because either can be the only evidence:
+#   (a) a type annotation — any qualified spelling of the same container
+#       (`std::vec::Vec`, `std::string::String`,
+#       `std::collections::hash_map::HashMap`, `core::sync::atomic::AtomicUsize`,
+#       `tokio::sync::RwLock`, …) and the complete standard atomic set;
+#   (b) inferred construction with no annotation at all —
+#       `Arc::new(Mutex::new(0))`, `Arc::new(std::sync::Mutex::new(HashMap::new()))`,
+#       `Arc::new(vec![…])`, `Arc::new(String::from(…))`, `Arc::from(…)`. Service
+#       construction stays accepted (`Arc::new(Service::new())`,
+#       `Arc::new(Semaphore::new(4))`, `Arc::new(SomeHandle::from(cfg))`), while
+#       `Arc::new(Vec::<u8>::with_capacity(0))` is caught.
+#   The two rule branches use the *same* prefix and container lists, so a
+#   spelling the type branch sees is never invisible to the constructor branch.
+#   Deliberately not modelled: a value built by a method call other than
+#   `new`/`from`/`with_capacity` (`Arc::new(x.to_string())`,
+#   `Arc::new(x.to_vec())`) and a container reached through a type alias — both
+#   need type information. `rc_buffer` covers the `Vec`/`String` shapes only, so
+#   an aliased `Mutex`/`RwLock`/atomic stays outside both gates and is a review
+#   item rather than a silent pass.
+#
+# Scan scope (CI job `error-hygiene` and `backend/git-hooks/pre-commit`):
+# production files under `crates/infra/src/**` and `crates/api/src/**`, with the
+# same three test-scope exclusions as `no-arc-in-core.yml` — `*_tests.rs` /
+# `*_test.rs` / `test_helpers.rs` / `*/tests/*` / `*/test_helpers/*` and a bare
+# `tests.rs` module filtered by the scan's `find`, and inline test code excluded
+# structurally here (a test double's shared fixture is not architectural state).
+# The structural exclusion covers *any* item a `cfg` attribute can annotate
+# (`mod`, `fn`, `impl`, and a directly gated `struct`/`enum`/`static`/`const`/
+# `use`/`type`), and only a gate that *requires* `test`: `cfg(test)` and `all(…)`
+# with `test` as one of its own elements (after zero or more whole elements, each
+# a group or a plain `key = "value"`) are excluded — a `test` inside a nested
+# group (`all(any(feature = "x", test))`) is not a predicate — while
+# `any(test, …)`, `cfg(feature = "test-support")` and
+# `cfg_attr(…)` (which may expand to nothing) stay in scope, and a feature
+# *name* that merely contains "test" is not a predicate — CodeRabbit review,
+# PR #1053.
+# `#[cfg(feature = "test-support")]` code ships in test-support builds and is
+# scanned like production code.
+#
+# Deliberate shared mutable state (a background task signalling a worker loop, a
+# short-locked TTL cache, a lazy-resolved handle shared across clones) or a
+# cached immutable map is permitted only with both:
+#   1. a justification comment immediately above, and
+#   2. `// ast-grep-ignore: arc-non-di-container` on the declaration line.
+id: arc-non-di-container
+message: >-
+  `Arc<T>` is wrapping a container rather than a Poor Man's DI handle. In
+  infra/api, `Arc<T>` is reserved for `Arc<dyn Port>` trait objects and
+  composition-root shared service handles (AGENTS.md §1); `Arc<Vec<T>>`,
+  `Arc<String>`, `Arc<HashMap<…>>`, `Arc<Option<…>>`, `Arc<Mutex<…>>`,
+  `Arc<RwLock<…>>` and `Arc<Atomic*>` turn cheap ownership into shared mutable
+  state. Pass the value by reference or by value (or `Box<[T]>`) instead.
+  Genuine shared state or a cached immutable map needs a justification comment
+  plus `// ast-grep-ignore: arc-non-di-container` on the declaration line.
+severity: error
+language: Rust
+rule:
+  all:
+    - any:
+        # (a) An explicit `Arc<…>` annotation …
+        - all:
+            # … whose outer type is `Arc` (unqualified or path-qualified) …
+            - kind: generic_type
+              has:
+                field: type
+                regex: '^\s*(Arc|std::sync::Arc|alloc::sync::Arc)\s*$'
+            # … and whose type argument starts with a banned container, in any
+            # qualified spelling. Nested matches are visited independently, so
+            # `Arc<Vec<Arc<String>>>` reports both `Arc`s — and
+            # `Arc<SomeHandleStruct>` never matches, because the inner head is
+            # the struct's own name.
+            - kind: generic_type
+              has:
+                field: type_arguments
+                regex: '^<\s*(?:std::vec::|alloc::vec::|std::string::|alloc::string::|std::collections::|alloc::collections::|std::collections::hash_map::|std::collections::hash_set::|std::collections::btree_map::|std::collections::btree_set::|std::option::|core::option::|std::sync::|alloc::sync::|core::sync::atomic::|std::sync::atomic::|tokio::sync::)*(?:Vec|String|HashMap|BTreeMap|HashSet|BTreeSet|Option|Mutex|RwLock|AtomicBool|AtomicI8|AtomicI16|AtomicI32|AtomicI64|AtomicIsize|AtomicU8|AtomicU16|AtomicU32|AtomicU64|AtomicUsize|AtomicPtr)\b'
+        # (b) … or a container built inline, where nothing is annotated.
+        - all:
+            - kind: call_expression
+              has:
+                field: function
+                regex: '^\s*(?:std::sync::)?Arc\s*::\s*(?:new|from)\s*$'
+            - kind: call_expression
+              any:
+                # `Arc::new(Mutex::new(…))`, `Arc::from(<container>::from(…))`,
+                # `Arc::new(Vec::<u8>::with_capacity(…))`.
+                - has:
+                    field: arguments
+                    has:
+                      kind: call_expression
+                      has:
+                        field: function
+                        regex: '^\s*(?:std::vec::|alloc::vec::|std::string::|alloc::string::|std::collections::|alloc::collections::|std::collections::hash_map::|std::collections::hash_set::|std::collections::btree_map::|std::collections::btree_set::|std::option::|core::option::|std::sync::|alloc::sync::|core::sync::atomic::|std::sync::atomic::|tokio::sync::)*(?:Mutex|RwLock|Vec|String|HashMap|BTreeMap|HashSet|BTreeSet|AtomicBool|AtomicI8|AtomicI16|AtomicI32|AtomicI64|AtomicIsize|AtomicU8|AtomicU16|AtomicU32|AtomicU64|AtomicUsize|AtomicPtr)\s*(?:::<[^<>]*>)?\s*::\s*(?:new|from|with_capacity)\s*$'
+                # `Arc::new(vec![…])` is `Arc<Vec<T>>` as well.
+                - has:
+                    field: arguments
+                    has:
+                      kind: macro_invocation
+                      has:
+                        field: macro
+                        regex: '^\s*(?:std::vec::|alloc::vec::)?vec\s*$'
+    # Test code is not architectural state — an item gated by an attribute run
+    # that *requires* `test`: `mod`, `fn`, `impl`, or a directly gated
+    # `struct`/`enum`/`static`/`const`/`use`/`type`. `follows` reaches only the
+    # immediate preceding sibling, so a run is walked one attribute at a time and
+    # every skipped sibling must itself be an `attribute_item` — the walk can
+    # therefore never cross into a preceding item, and an ungated declaration
+    # after a gated one is still reported. The look-back reaches three attributes
+    # *between* the gate and the item; a gate further above is not seen, so that
+    # item is reported — the limit is the distance to the gate, not run length.
+    # The gate regex anchors at `#[cfg(` (so `cfg_attr(…, cfg(test))` never
+    # exempts) and demands `test` as an element of the `all(…)` list itself: whole
+    # groups may precede it (`any(…)`, `not(…)`), but a `test` inside such a group
+    # is not a predicate, and a feature *name* containing "test"
+    # (`feature = "test-support"`) is not one either.
+    - not:
+        inside:
+          stopBy: end
+          any:
+            # The gate sits directly above the item.
+            - follows: &cfg_test
+                kind: attribute_item
+                regex: '^#\s*\[\s*cfg\s*\(\s*(?:test\s*\)|all\s*\(\s*(?:(?:[^(),]*\([^()]*\)[^(),]*|[^(),]+)\s*,\s*)*test\s*[,)])'
+            # … or one further attribute sits in between.
+            - follows:
+                kind: attribute_item
+                follows: *cfg_test
+            # … or two further attributes sit in between.
+            - follows:
+                kind: attribute_item
+                follows:
+                  kind: attribute_item
+                  follows: *cfg_test
+            # … or three further attributes sit in between — the look-back limit.
+            # A gate further above is not seen, so the item is reported.
+            - follows:
+                kind: attribute_item
+                follows:
+                  kind: attribute_item
+                  follows:
+                    kind: attribute_item
+                    follows: *cfg_test

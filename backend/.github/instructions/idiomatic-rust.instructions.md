@@ -44,9 +44,14 @@ Q4  Anything else — Arc<Vec<T>>, Arc<String>, Arc<Box<T>>, Rc<T>?
 - **Allowed with justification (Q3):** `Arc<Atomic*>`/`Arc<Mutex<_>>`/
   `Arc<RwLock<_>>` for real cross-task state, `OnceLock<Arc<FluentResource>>`
   caches (`crates/api/src/problems/locale.rs`), and a buffer handed to
-  `spawn_blocking` (`Arc<Vec<u8>>`, `crates/infra/src/ai/pdf_inspector.rs`).
-  State the *why*: the `arc-non-di-container` ast-grep rule is not wired into
-  `backend/rules/` yet, so the comment is the convention today.
+  `spawn_blocking` (`Arc<[u8]>`, `crates/infra/src/ai/pdf_inspector.rs` — a
+  refcounted *slice*, which the rule explicitly allows; `Arc<Vec<u8>>` would not pass).
+  State the *why*: the `arc-non-di-container` ast-grep rule
+  (`backend/rules/arc-non-di-container.yml`, issue #1001) enforces exactly this
+  shape — an unjustified `Arc<Vec<T>>`/`Arc<String>`/`Arc<HashMap<…>>`/
+  `Arc<Option<…>>`/`Arc<Mutex<…>>`/`Arc<RwLock<…>>`/`Arc<Atomic*>>` fails CI, and
+  the justification above the line is what the rule asks you to write. `core`
+  additionally has `backend/rules/no-arc-in-core.yml`, so no `Arc`/`Rc` at all.
 - **Always write `Arc::clone(&x)`**, never `x.clone()`, when `x: Arc<T>`
   (Google Rust Style Guide): the explicit form separates a refcount bump from a
   deep clone at review time. The tree already does (`182 × Arc::clone(` against

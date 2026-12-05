@@ -1,0 +1,221 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# Rule tests for `no-arc-in-core` (issue #1001). Run via
+# `ast-grep test -c sgconfig.yml -t rules-tests`.
+#
+# `valid` cases must NOT match (unique ownership, borrowing, `Box<[T]>`, a doc
+# comment that merely mentions `Arc`, and test code whose `cfg` gate *requires*
+# `test` — `cfg(test)` behind a `mod`, `fn`, `impl` or a directly gated item, and
+# anywhere in a run of consecutive attributes);
+# `invalid` cases MUST match (every accepted spelling of `Arc`/`Rc`, both as a
+# type and as a constructor expression, plus every gate that does *not* require
+# `test` — `cfg(any(test, …))`, `cfg(feature = "test-support")`, `cfg_attr(…)`,
+# and an ungated declaration that follows a gated one).
+id: no-arc-in-core
+language: Rust
+valid:
+  - |
+    // Unique ownership and borrowing are the core's idioms.
+    pub struct Cast {
+        outfits: Box<[OutfitId]>,
+        beats: Vec<SceneOutfitBeat>,
+    }
+
+    pub fn first(ids: &[OutfitId]) -> Option<OutfitId> {
+        ids.first().copied()
+    }
+  - |
+    /// Sharing is an adapter concern: the core never holds an `Arc` (or an
+    /// `Rc`) — this doc comment mentions one and must stay invisible.
+    pub fn borrow_or_own(rows: &[Row]) -> Vec<Row> {
+        rows.to_vec()
+    }
+  - |
+    // Test code is not domain code: a shared fixture may use `Arc`.
+    #[cfg(test)]
+    mod tests {
+        use std::sync::Arc;
+
+        struct Fixture {
+            events: Arc<Vec<DomainEvent>>,
+        }
+
+        #[test]
+        fn shares_state() {
+            let events = Arc::new(Vec::new());
+            assert!(events.is_empty());
+        }
+    }
+  - |
+    // The gate is recognized anywhere in a run of consecutive attributes, in
+    // either order, and regardless of how many attributes follow it.
+    #[cfg(test)]
+    #[derive(Clone)]
+    struct GateFirst {
+        parent: Arc<Node>,
+    }
+
+    #[derive(Clone)]
+    #[cfg(test)]
+    struct GateLast {
+        parent: Arc<Node>,
+    }
+
+    #[cfg(test)]
+    #[derive(Clone)]
+    #[allow(dead_code)]
+    struct TwoAttributesBetween {
+        parent: Arc<Node>,
+    }
+
+    #[cfg(test)]
+    #[derive(Clone)]
+    #[allow(dead_code)]
+    #[allow(unused)]
+    struct ThreeAttributesBetween {
+        parent: Arc<Node>,
+    }
+
+    #[cfg(test)]
+    fn gated_helper() -> Rc<Cell> {
+        Rc::new(make_cell())
+    }
+  - |
+    // A gate that *requires* `test` — even with `test` not as the first
+    // conjunct, and even with a nested group after it.
+    #[cfg(all(test, feature = "test-support"))]
+    mod shared_tests {
+        struct Fixture {
+            seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        }
+    }
+
+    #[cfg(all(feature = "test-support", test))]
+    struct TestNotFirst {
+        parent: Arc<Node>,
+    }
+
+    #[cfg(all(feature = "x", test, any(a, b)))]
+    struct NestedAfterTest {
+        parent: Arc<Node>,
+    }
+
+    // A whole group *before* the `test` element does not stop the match.
+    #[cfg(all(any(feature = "x", feature = "y"), test))]
+    struct NestedBeforeTest {
+        parent: Arc<Node>,
+    }
+
+    #[cfg(all(not(feature = "x"), test))]
+    struct NotBeforeTest {
+        parent: Arc<Node>,
+    }
+invalid:
+  - |
+    // A plain type position in the domain core.
+    pub struct Ledger {
+        usage: Arc<Vec<BilledUsage>>,
+    }
+  - |
+    // Path-qualified spelling.
+    pub fn cache() -> std::sync::Arc<String> {
+        todo!()
+    }
+  - |
+    // Constructor expression with inferred type.
+    pub fn wrap(state: State) -> u8 {
+        let shared = Arc::new(state);
+        0
+    }
+  - |
+    // `Rc` is banned for the same reason as `Arc`.
+    pub struct Node {
+        parent: Rc<Parent>,
+    }
+  - |
+    // Path-qualified `Rc` constructor.
+    pub fn make(inner: Inner) -> u8 {
+        let shared = std::rc::Rc::new(inner);
+        0
+    }
+  - |
+    // Trait-object `Arc` is DI in infra/api — forbidden in the core as well.
+    pub struct Service {
+        repo: Arc<dyn SceneRepository>,
+    }
+  - |
+    // `cfg(any(test, …))` does not *require* test: the module also compiles
+    // when only the feature is enabled, so this is production code.
+    #[cfg(any(test, feature = "test-support"))]
+    mod shared_tests {
+        struct Fixture {
+            seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        }
+    }
+  - |
+    // `cfg_attr` may expand to nothing, so it does not gate anything reliably.
+    #[cfg_attr(feature = "test-support", cfg(test))]
+    struct ViaCfgAttr {
+        parent: Arc<Node>,
+    }
+  - |
+    // `all(any(test, …))` is the same gate as `any(test, …)`.
+    #[cfg(all(any(test, feature = "test-support")))]
+    struct OnlyAnyInside {
+        parent: Arc<Node>,
+    }
+  - |
+    // A feature *name* containing "test" is not a `test` predicate.
+    #[cfg(all(feature = "test-support"))]
+    struct FeatureNamedTest {
+        parent: Arc<Node>,
+    }
+  - |
+    // … and neither is an identifier that merely starts with `test`.
+    #[cfg(all(feature = "x", test_support))]
+    struct TestPrefixIdentifier {
+        parent: Arc<Node>,
+    }
+  - |
+    // A `test` *inside* a nested group is not a predicate of the `all(…)` list:
+    // this compiles whenever feature `x` is enabled, with or without test.
+    #[cfg(all(any(feature = "x", test)))]
+    struct NestedTestNotTopLevel {
+        parent: Arc<Node>,
+    }
+  - |
+    // Same shape, with the "test" also appearing inside the feature name.
+    #[cfg(all(any(feature = "test-support", test)))]
+    struct NestedTestWithSupportFeature {
+        parent: Arc<Node>,
+    }
+  - |
+    // A group that mentions test after the feature element is not a predicate.
+    #[cfg(all(feature = "x", any(test, b)))]
+    struct NestedTestAfterElement {
+        parent: Arc<Node>,
+    }
+  - |
+    // `not(any(test, …))` does not *require* test — it requires its absence.
+    #[cfg(not(any(test, feature = "x")))]
+    struct NotAnyTest {
+        parent: Arc<Node>,
+    }
+  - |
+    // A `test-support` build is production code with a test profile.
+    #[cfg(feature = "test-support")]
+    pub struct SupportFixture {
+        events: Arc<Vec<DomainEvent>>,
+    }
+  - |
+    // An ungated declaration stays in scope even when it follows a gated one.
+    #[cfg(test)]
+    struct Gated {
+        parent: Arc<Node>,
+    }
+
+    pub struct Ungated {
+        parent: Arc<Node>,
+    }
