@@ -552,19 +552,26 @@ impl Outcome {
     /// [`ApplyImportSummary::is_complete`] — the one predicate a client branches
     /// on: a partially applied look and an incomplete scene are different
     /// failures, and neither is a clean success.
+    ///
+    /// Mirrors the server predicate FIELD BY FIELD, including
+    /// `completeness_recorded` (issue #1045, CodeRabbit review of #1059): a
+    /// summary whose verdict was never recorded carries an empty gap list, so a
+    /// harness that ignored the flag would report "complete" for a run the server
+    /// refuses to call measured.
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        let unapplied = self
-            .summary
-            .get("unapplied_outfits")
-            .or_else(|| {
-                self.summary
-                    .get("succeeded")
-                    .and_then(|ok| ok.get("unapplied_outfits"))
-            })
+        let field = |name: &str| {
+            self.summary
+                .get(name)
+                .or_else(|| self.summary.get("succeeded").and_then(|ok| ok.get(name)))
+        };
+        let unapplied = field("unapplied_outfits")
             .and_then(Value::as_array)
             .map_or(0, Vec::len);
-        unapplied == 0 && self.gaps().is_empty()
+        let recorded = field("completeness_recorded")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        recorded && unapplied == 0 && self.gaps().is_empty()
     }
 
     /// The gap fields in verdict order (`synopsis`, `cast`, `cast_look`,
