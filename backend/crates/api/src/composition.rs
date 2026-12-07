@@ -369,31 +369,58 @@ pub async fn build_app() -> Result<BootedApp> {
     // test boots sequentially.
     let _boot = BOOT_LOCK.lock().await;
 
-    let result = build_app_inner().await;
+    // Every supervisor this boot starts — projectors (registered at spawn), the
+    // photo sagas, the audit group, the season-seeding reactor — is collected
+    // here, so `Ok`, `Err` and a *cancelled* boot all leave nothing running.
+    let mut owned: Vec<infra::projectors::supervisor::Supervisor> = Vec::new();
+    let _scope = BootScope;
 
-    // A failed boot must not leave the loops it already started running: they
-    // registered themselves before the failure, so drain and join them here.
-    // (The drain-free loops the failed boot created are `AbortOnDrop` locals and
-    // abort as the frame unwinds — see `teardown` for the successful path.)
-    if result.is_err() {
-        let supervisors = infra::projectors::supervisor::take_supervisors();
-        let abandoned = supervisors.len();
-        for supervisor in supervisors {
-            supervisor.stop_and_join().await;
+    let result = build_app_inner(&mut owned).await;
+
+    owned.extend(infra::projectors::supervisor::take_supervisors());
+    match result {
+        Ok(mut booted) => {
+            booted.supervisors = owned;
+            Ok(booted)
         }
-        warn!(
-            abandoned,
-            "build_app failed; stopped the projector loops it had already started"
-        );
+        Err(error) => {
+            let abandoned = owned.len();
+            for supervisor in owned {
+                supervisor.stop_and_join().await;
+            }
+            warn!(
+                abandoned,
+                "build_app failed; stopped the supervisor loops it had already started"
+            );
+            Err(error)
+        }
     }
+}
 
-    result
+/// Aborts whatever a boot registered if the boot future is **dropped** (request
+/// cancelled, task aborted). Only cancellation reaches this path — the `Ok` and
+/// `Err` arms above join explicitly, because a `Drop` cannot await.
+struct BootScope;
+
+impl Drop for BootScope {
+    fn drop(&mut self) {
+        let leaked = infra::projectors::supervisor::take_supervisors();
+        if !leaked.is_empty() {
+            warn!(
+                abandoned = leaked.len(),
+                "build_app was cancelled; aborting the supervisors it had registered"
+            );
+        }
+        drop(leaked);
+    }
 }
 
 /// Serialises [`build_app`] runs (see the comment there).
 static BOOT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-async fn build_app_inner() -> Result<BootedApp> {
+async fn build_app_inner(
+    owned: &mut Vec<infra::projectors::supervisor::Supervisor>,
+) -> Result<BootedApp> {
     let database_url = env::var("DATABASE_URL").unwrap_or_else(|_| {
         warn!("DATABASE_URL not set; using local dev default");
         "postgres://postgres:postgres@localhost:5432/breakdown".into()
@@ -690,7 +717,10 @@ async fn build_app_inner() -> Result<BootedApp> {
         cmd_service.clone(),
     )
     .await?;
-    let mut supervisors = vec![season_seeding_saga];
+    owned.push(season_seeding_saga);
+    // Guarded (not discarded) and joined at teardown: the provider watch can
+    // hold and expire jobs, so it must not keep probing after shutdown.
+    let mut provider_watch: Option<infra::tasks::AbortOnDrop> = None;
     info!("projectors spawned");
 
     // Create repositories first (commands depend on them for project_id resolution)
@@ -1098,11 +1128,12 @@ async fn build_app_inner() -> Result<BootedApp> {
         // jobs for a breaker the operator just switched off. The durable rows are
         // left untouched, so re-enabling resumes with the verdicts as they were.
         if bounds.breaker_enabled {
-            infra::ai::provider_watch::spawn_provider_watch(
+            provider_watch = infra::ai::provider_watch::spawn_provider_watch(
                 pool.clone(),
                 std::sync::Arc::clone(&provider_health),
                 provider_probe,
-            );
+            )
+            .map(infra::tasks::AbortOnDrop::new);
             info!("AI provider breaker watch spawned (issue #871)");
         } else {
             warn!(
@@ -1258,11 +1289,10 @@ async fn build_app_inner() -> Result<BootedApp> {
     // `ActorRef`, so a return-value hand-off would have to change 18 signatures
     // and their test call sites). Taking the registry here is what turns "the
     // list stops on drop" into "teardown stops AND joins".
-    supervisors.extend(infra::projectors::supervisor::take_supervisors());
-    supervisors.extend(audit_handles.into_supervisors());
+    owned.extend(audit_handles.into_supervisors());
     // The wrap-archival saga is a supervised loop too, so it is joined like the
     // projectors rather than merely aborted (CodeRabbit review, PR #1060).
-    supervisors.extend(wrap_archival_saga);
+    owned.extend(wrap_archival_saga);
 
     // Drain-free loops: aborted AND joined. Dropping a bare `JoinHandle`
     // DETACHES it, which is how the report worker kept claiming archive jobs and
@@ -1270,6 +1300,7 @@ async fn build_app_inner() -> Result<BootedApp> {
     let mut tasks = [backup_poll_loop, backup_reconcile_loop, vault_token_renewal]
         .into_iter()
         .collect::<Vec<_>>();
+    tasks.extend(provider_watch);
     tasks.extend(schedule_ticker);
     tasks.extend(photo_gc_scheduler);
     tasks.extend(ai_payload_gc_scheduler);
@@ -1279,7 +1310,8 @@ async fn build_app_inner() -> Result<BootedApp> {
         app,
         app_state,
         keepalive,
-        supervisors,
+        // Filled by `build_app` with everything this boot started.
+        supervisors: Vec::new(),
         tasks,
         ai: AiShutdown {
             shutdown_tx: ai_shutdown_tx,

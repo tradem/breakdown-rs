@@ -300,20 +300,35 @@ async fn stop_and_join_waits_for_the_active_epoch() {
 /// dropped exactly this signal and the first epoch then ran forever while the
 /// teardown waited. `watch` holds the state, so the loop sees it at the head of
 /// its first iteration.
+///
+/// The assertions are two-sided on purpose: either the epoch never started (a
+/// stop that beat it is not a loss), or it started and its `Drop` guard has run
+/// — which can only happen once the epoch future is gone.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_before_the_first_epoch_is_not_lost() {
+    struct DropFlag(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
     let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let epoch_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let never = Arc::new(tokio::sync::Notify::new());
 
     let supervisor = run_with_restart("prestart_test", {
         let started = Arc::clone(&started);
-        let gate = Arc::clone(&gate);
+        let epoch_dropped = Arc::clone(&epoch_dropped);
+        let never = Arc::clone(&never);
         move || {
             let started = Arc::clone(&started);
-            let gate = Arc::clone(&gate);
+            let epoch_dropped = Arc::clone(&epoch_dropped);
+            let never = Arc::clone(&never);
             async move {
+                let _guard = DropFlag(epoch_dropped);
                 started.store(true, std::sync::atomic::Ordering::SeqCst);
-                let _permit = gate.acquire().await;
+                never.notified().await;
                 Ok(())
             }
         }
@@ -323,10 +338,11 @@ async fn a_stop_before_the_first_epoch_is_not_lost() {
     // Stop immediately — the loop has most likely not been polled yet.
     supervisor.stop_and_join().await;
 
+    let started = started.load(std::sync::atomic::Ordering::SeqCst);
+    let dropped = epoch_dropped.load(std::sync::atomic::Ordering::SeqCst);
     assert!(
-        !started.load(std::sync::atomic::Ordering::SeqCst)
-            || gate.available_permits() == 0 && started.load(std::sync::atomic::Ordering::SeqCst),
-        "the epoch must not keep running after a stop that preceded it"
+        !started || dropped,
+        "the epoch started but survived the stop: started={started} dropped={dropped}"
     );
 }
 

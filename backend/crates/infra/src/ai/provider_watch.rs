@@ -242,23 +242,24 @@ pub fn hold_for(
 /// Exits immediately when disabled or when the interval is zero, so an operator
 /// can turn it off without a code change. Env changes mid-flight are ignored
 /// (the payload-GC precedent).
+#[must_use]
 pub fn spawn_provider_watch(
     pool: PgPool,
     health: std::sync::Arc<dyn ProviderHealth>,
     probe: std::sync::Arc<dyn ProviderProbe>,
-) {
+) -> Option<tokio::task::JoinHandle<()>> {
     let config = ProviderWatchConfig::from_env();
     if !config.enabled {
         tracing::info!("AI provider watch is disabled — not spawning the sweeper");
-        return;
+        return None;
     }
     if config.interval_secs == 0 {
         tracing::warn!("AI_IMPORT_PROVIDER_SWEEP_INTERVAL_SECS is 0 — not spawning the sweeper");
-        return;
+        return None;
     }
     let queue = PgAiImportQueue::new(pool.clone());
     let interval = Duration::from_secs(config.interval_secs);
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
         loop {
             tokio::time::sleep(interval).await;
             let summary = format!(
@@ -288,7 +289,7 @@ pub fn spawn_provider_watch(
                 }
             }
         }
-    });
+    }))
 }
 
 fn read_bool(name: &str, default: bool) -> bool {
