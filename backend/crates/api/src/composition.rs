@@ -655,6 +655,11 @@ async fn build_app_inner(
         infra::projectors::ProjectorFlushConfig::default(),
     )
     .await?;
+    // Adopted into the boot scope IMMEDIATELY: a `?` further down would
+    // otherwise drop (i.e. abort, not join) audit supervisors that are already
+    // running — and a failure *inside* this call leaves the partially created
+    // ones registered, which the scope also collects (PR #1060).
+    owned.extend(audit_handles.into_supervisors());
     let shooting_day_projector = infra::projectors::spawn_shooting_day_projector(
         projector_pool.clone(),
         Arc::clone(&redis_client),
@@ -954,7 +959,11 @@ async fn build_app_inner(
                 None
             }
         };
-    if wrap_archival_saga.is_some() {
+    // Same rule as the audit group: adopted where it is created, so a later
+    // `?` still stops-and-joins it instead of just dropping it.
+    let wrap_archival_spawned = wrap_archival_saga.is_some();
+    owned.extend(wrap_archival_saga);
+    if wrap_archival_spawned {
         info!("report archival worker + triggers spawned");
     }
 
@@ -1289,10 +1298,9 @@ async fn build_app_inner(
     // `ActorRef`, so a return-value hand-off would have to change 18 signatures
     // and their test call sites). Taking the registry here is what turns "the
     // list stops on drop" into "teardown stops AND joins".
-    owned.extend(audit_handles.into_supervisors());
+
     // The wrap-archival saga is a supervised loop too, so it is joined like the
     // projectors rather than merely aborted (CodeRabbit review, PR #1060).
-    owned.extend(wrap_archival_saga);
 
     // Drain-free loops: aborted AND joined. Dropping a bare `JoinHandle`
     // DETACHES it, which is how the report worker kept claiming archive jobs and
