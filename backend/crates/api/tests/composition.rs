@@ -66,6 +66,19 @@ use test_support::containers::{
 };
 
 /// `true` when the caller asked for the full-stack cases.
+/// Serialises the cases in this file.
+///
+/// They all configure `build_app` through the **process** environment, so two of
+/// them running concurrently would read each other's configuration. A plain
+/// mutex is the smallest honest fix — the alternative (a per-case process) would
+/// hide the very sharing this suite is about.
+static ENVIRONMENT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Take the environment for the duration of a test.
+async fn own_environment() -> tokio::sync::MutexGuard<'static, ()> {
+    ENVIRONMENT.lock().await
+}
+
 fn full_stack_enabled() -> bool {
     env::var("BREAKDOWN_FULL_STACK_TESTS").is_ok_and(|value| value.trim() == "1")
 }
@@ -152,6 +165,7 @@ async fn build_app_composes_the_real_backend_and_serves_the_router() {
         return;
     }
 
+    let _environment = own_environment().await;
     let stack = Stack::start().await;
     stack.publish_environment();
 
@@ -222,6 +236,36 @@ async fn build_app_composes_the_real_backend_and_serves_the_router() {
     drop(stack);
 }
 
+/// Waits until some backend is executing a statement containing `needle`.
+///
+/// This is the "PostgreSQL has received the request" synchronisation: the test
+/// does not guess a delay, it reads the server's own activity view.
+async fn wait_until_a_backend_runs(needle: &str, database_url: &str) {
+    let observer = sqlx::PgPool::connect(database_url)
+        .await
+        .expect("the observer pool connects");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let running: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM pg_stat_activity \
+             WHERE state = 'active' AND query LIKE '%' || $1 || '%' \
+             LIMIT 1",
+        )
+        .bind(needle)
+        .fetch_optional(&observer)
+        .await
+        .expect("pg_stat_activity is readable");
+        if running.is_some() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no backend ran a statement containing {needle}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 /// Cancelling a sweep must never leave a locked session in the pool.
 ///
 /// A session-scoped `pg_try_advisory_lock` dies with its session, so "the future
@@ -245,6 +289,7 @@ async fn a_cancelled_advisory_lock_sweep_releases_its_session() {
         return;
     }
 
+    let _environment = own_environment().await;
     let stack = Stack::start().await;
     let database_url = stack.database_url.clone();
     let pool = sqlx::PgPool::connect(&database_url)
@@ -252,23 +297,32 @@ async fn a_cancelled_advisory_lock_sweep_releases_its_session() {
         .expect("the container database accepts a pool");
     const LOCK_ID: i64 = 0x4149_5F43_414E_4345;
 
-    // Asserts the lock is free from a session of its own — a pooled connection
-    // of `pool` cannot answer this, which is why it is a second pool.
+    // Asserts the lock becomes available from a session of its own — a pooled
+    // connection of `pool` cannot answer this, which is why it is a second pool.
+    // Bounded polling, not a fixed sleep: terminating a detached session is
+    // asynchronous on the server, so "free a moment later" is the correct
+    // expectation and "never free" is the failure.
     async fn lock_is_free(database_url: &str, context: &str) {
         let other_pool = sqlx::PgPool::connect(database_url)
             .await
             .expect("a second pool connects");
-        let session = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            infra::tasks::AdvisoryLockSession::try_acquire(&other_pool, LOCK_ID),
-        )
-        .await
-        .expect("the lock statement runs")
-        .expect("the lock statement runs");
-        let session = session.unwrap_or_else(|| {
-            panic!("{context}: the advisory lock is still held by a locked session")
-        });
-        session.unlock().await.expect("the final unlock succeeds");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match infra::tasks::AdvisoryLockSession::try_acquire(&other_pool, LOCK_ID).await {
+                Ok(Some(session)) => {
+                    session.unlock().await.expect("the final unlock succeeds");
+                    return;
+                }
+                Ok(None) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "{context}: the advisory lock is still held by a locked session"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                Err(error) => panic!("{context}: the lock statement failed: {error}"),
+            }
+        }
     }
 
     // (1) cancelled inside `try_acquire`, with the lock statement provably in
@@ -285,6 +339,47 @@ async fn a_cancelled_advisory_lock_sweep_releases_its_session() {
         let _ = acquire.await;
         infra::tasks::lock_hooks::clear();
         lock_is_free(&database_url, "after a cancel inside try_acquire").await;
+    }
+
+    // (2) cancelled while the LOCK STATEMENT is executing in PostgreSQL.
+    //
+    // `AI_IMPORT_TEST_ADVISORY_SQL_DELAY_SECS` makes the statement long enough to
+    // observe, and `pg_stat_activity` is the synchronisation: the test waits until
+    // a backend is running our slow statement, so the cancel really lands while
+    // PostgreSQL is executing it.
+    {
+        infra::tasks::lock_hooks::clear();
+        set_env("AI_IMPORT_TEST_ADVISORY_SQL_DELAY_SECS", "2");
+        let pool = sqlx::PgPool::connect(&database_url)
+            .await
+            .expect("a pool connects");
+        let acquire = tokio::spawn(async move {
+            infra::tasks::AdvisoryLockSession::try_acquire(&pool, LOCK_ID).await
+        });
+        wait_until_a_backend_runs("pg_try_advisory_lock", &database_url).await;
+        acquire.abort();
+        let _ = acquire.await;
+        set_env("AI_IMPORT_TEST_ADVISORY_SQL_DELAY_SECS", "0");
+        lock_is_free(&database_url, "after a cancel inside the lock statement").await;
+    }
+
+    // (3) cancelled while the UNLOCK STATEMENT is executing in PostgreSQL.
+    {
+        set_env("AI_IMPORT_TEST_ADVISORY_SQL_DELAY_SECS", "0");
+        let pool = sqlx::PgPool::connect(&database_url)
+            .await
+            .expect("a pool connects");
+        let session = infra::tasks::AdvisoryLockSession::try_acquire(&pool, LOCK_ID)
+            .await
+            .expect("the lock statement runs")
+            .expect("no other session holds this id");
+        set_env("AI_IMPORT_TEST_ADVISORY_SQL_DELAY_SECS", "2");
+        let unlock = tokio::spawn(async move { session.unlock().await });
+        wait_until_a_backend_runs("pg_advisory_unlock", &database_url).await;
+        unlock.abort();
+        let _ = unlock.await;
+        set_env("AI_IMPORT_TEST_ADVISORY_SQL_DELAY_SECS", "0");
+        lock_is_free(&database_url, "after a cancel inside the unlock statement").await;
     }
 
     // (2) cancelled while the lock is held, before the unlock statement runs.
@@ -309,17 +404,14 @@ async fn a_cancelled_advisory_lock_sweep_releases_its_session() {
 }
 
 /// A startup failure **after** the report workers and the Vault renewal start
-/// must leave nothing running.
+/// must leave nothing running — and that is now *observable*, not inferred.
 ///
-/// The order inside `build_app` is what makes this a distinct case: the
-/// report-archival poll/reconcile loops and the Vault token renewal are spawned
-/// well before the authorization state is built, so a missing auth configuration
-/// fails the boot *late*. Every guard started before that point used to be
-/// dropped — abort, not join — because it never reached the teardown list.
-///
-/// The check is a second boot in the same runtime: a loop the failed boot leaked
-/// still holds its pool and event-store connections, so the second composition
-/// cannot acquire its own.
+/// The ordering inside `build_app` puts the report-archival poll/reconcile loops
+/// and the Vault token renewal early and every environment-driven failure late
+/// (the auth state is parsed before them on purpose), so the failure point is the
+/// `test-support` seam `AI_IMPORT_TEST_FAIL_BOOT_AFTER_WORKERS` — release builds
+/// contain none of it. `tasks::live_tasks::count()` is the measurement: a guard
+/// the failed boot dropped without joining keeps its task alive and stays counted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_late_startup_failure_leaves_no_background_loop_running() {
     if !full_stack_enabled() {
@@ -330,26 +422,26 @@ async fn a_late_startup_failure_leaves_no_background_loop_running() {
         return;
     }
 
+    let _environment = own_environment().await;
     let stack = Stack::start().await;
     stack.publish_environment();
+    let baseline = infra::tasks::live_tasks::count();
 
-    // Break the LAST configuration step, so everything before it has started.
-    // `remove_var` is `unsafe` because it can race a concurrent reader; this test
-    // owns the process environment (the harness runs one boot at a time).
-    // ast-grep-ignore: unsafe-env
-    unsafe {
-        std::env::remove_var("DEV_AUTH_SUB");
-        std::env::remove_var("OIDC_ISS");
-    }
-
+    set_env("AI_IMPORT_TEST_FAIL_BOOT_AFTER_WORKERS", "1");
     let failure = api::composition::build_app().await;
     assert!(
         failure.is_err(),
-        "an unconfigured auth state must fail the boot after the workers started"
+        "the deliberate late failure must fail the boot"
     );
 
-    // Restore, then boot again: this is where a leaked worker shows up.
-    set_env("DEV_AUTH_SUB", "dev-user");
+    let leaked = infra::tasks::live_tasks::count().saturating_sub(baseline);
+    assert_eq!(
+        leaked, 0,
+        "the failed boot left {leaked} background task guard(s) alive; its error path must join them"
+    );
+
+    // And the composition still boots afterwards.
+    set_env("AI_IMPORT_TEST_FAIL_BOOT_AFTER_WORKERS", "0");
     let booted = api::composition::build_app()
         .await
         .expect("the composition must boot once the failed boot has cleaned up");
