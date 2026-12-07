@@ -36,11 +36,27 @@ impl AbortOnDrop {
         }
     }
 
-    /// Abort the task now. Idempotent; dropping the guard afterwards is a no-op.
+    /// Request cancellation now. Idempotent.
+    ///
+    /// The handle is **retained** (only [`Drop`] releases it), so a later
+    /// [`is_finished`](Self::is_finished) can observe that the task really
+    /// ended — taking it here made an `abort()` followed by a join return
+    /// without waiting (CodeRabbit review, PR #1060).
     pub fn abort(&mut self) {
-        if let Some(handle) = self.handle.take() {
+        if let Some(handle) = self.handle.as_ref() {
             handle.abort();
         }
+    }
+
+    /// Whether the task has finished (cancelled or completed on its own).
+    ///
+    /// Supervision wants this: an aborted task is finished, not merely
+    /// unreachable.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        self.handle
+            .as_ref()
+            .is_none_or(tokio::task::JoinHandle::is_finished)
     }
 }
 
@@ -55,40 +71,50 @@ impl Drop for AbortOnDrop {
 #[cfg(test)]
 mod tests {
     use super::AbortOnDrop;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     /// CodeRabbit review, PR #1060: holding (or dropping) a bare `JoinHandle`
     /// detaches the task, so a "keepalive" list of them stopped nothing. The
-    /// guard has to abort on drop — this is the property the composition root's
-    /// supervisor list claims.
-    #[tokio::test]
+    /// guard has to cancel on drop — observed here through the task's own
+    /// `Sender`, which cancellation drops, rather than through a flag the task
+    /// would only set if it ever reached it.
+    #[tokio::test(start_paused = true)]
     async fn dropping_the_guard_aborts_the_task() {
-        let finished = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&finished);
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         let guard = AbortOnDrop::new(tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(3600)).await;
-            flag.store(true, Ordering::SeqCst);
+            std::future::pending::<()>().await;
+            // Unreachable: the task is cancelled at the `pending` await.
+            drop(tx);
         }));
 
         drop(guard);
-        // One scheduler turn: the abort is delivered, the sleep never completes.
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        // `paused` time: a guard that DID NOT cancel would hang here and hit the
+        // timeout instead of passing.
+        let outcome = tokio::time::timeout(Duration::from_secs(5), rx).await;
         assert!(
-            !finished.load(Ordering::SeqCst),
-            "an aborted task must not reach its body"
+            matches!(outcome, Ok(Err(_))),
+            "dropping the guard must cancel the task (closing its sender), not detach it"
         );
     }
 
     /// The explicit `abort()` must be equivalent, and idempotent.
-    #[tokio::test]
-    async fn abort_is_idempotent() {
+    #[tokio::test(start_paused = true)]
+    async fn abort_is_idempotent_and_observable() {
         let mut guard = AbortOnDrop::new(tokio::spawn(async {
-            tokio::time::sleep(Duration::from_secs(3600)).await;
+            std::future::pending::<()>().await;
         }));
         guard.abort();
         guard.abort();
+        for _ in 0..16 {
+            if guard.is_finished() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            guard.is_finished(),
+            "the retained handle must show the cancelled task as finished"
+        );
         drop(guard);
     }
 }

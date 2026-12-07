@@ -1576,17 +1576,22 @@ mod idle_or_stop_tests {
         );
     }
 
-    #[tokio::test]
+    /// Virtual time: the assertion is about the delay being *awaited*, not about
+    /// how long the machine takes. A busy spin returns with ~0 elapsed virtual
+    /// time, so the check still fails if the wait is dropped.
+    #[tokio::test(start_paused = true)]
     async fn an_idle_wait_returns_after_the_delay_without_a_signal() {
         let (_tx, mut rx) = shutdown_signal();
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
+        let idle = Duration::from_secs(3600);
         assert!(
-            !idle_or_stop(&mut rx, Duration::from_millis(20)).await,
+            !idle_or_stop(&mut rx, idle).await,
             "no signal means keep looping"
         );
         assert!(
-            started.elapsed() >= Duration::from_millis(20),
-            "and the wait is the idle delay, not a busy spin"
+            started.elapsed() >= idle,
+            "the idle delay is awaited, not skipped: elapsed {:?}",
+            started.elapsed()
         );
     }
 }
