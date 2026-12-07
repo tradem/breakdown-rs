@@ -802,7 +802,7 @@ pub async fn build_app() -> Result<BootedApp> {
         report_loader,
         BackupWorkerConfig::default(),
     ));
-    spawn_backup_worker(backup_worker);
+    let (backup_poll_loop, backup_reconcile_loop) = spawn_backup_worker(backup_worker);
     spawn_schedule_ticker(
         pool.clone(),
         report_archival_queue.clone(),
@@ -1149,11 +1149,19 @@ pub async fn build_app() -> Result<BootedApp> {
         Box::new(scene_shoot_projector),
         Box::new(reservation_projector),
         Box::new(photo_projector),
-        Box::new(vault_token_renewal),
         // The season-seeding reactor's supervisor handle (CodeRabbit review,
         // PR #1060): the helper used to DROP it, which detaches the task, so the
         // subscription kept dispatching `CreateCostumeCategory` after teardown.
         Box::new(season_seeding_saga),
+        // The report-archive worker's two loops, and the Vault token renewal:
+        // all three are `JoinHandle`s, and dropping one DETACHES it — so they are
+        // held as abort-on-drop guards, which is what makes "dropping this list
+        // stops the background tasks" true for them too (CodeRabbit review,
+        // PR #1060). Without the guards the report worker kept claiming archive
+        // jobs, and the renewal kept running, after `shutdown()` had returned.
+        Box::new(backup_poll_loop),
+        Box::new(backup_reconcile_loop),
+        Box::new(infra::tasks::AbortOnDrop::new(vault_token_renewal)),
     ];
 
     Ok(BootedApp {
