@@ -27,6 +27,13 @@ commits (ADR-020 D5).
   `ScriptApplyResult` — no re-derivation at the edge. Additive on the wire with a serde
   default (ADR-021), so a client written before the field existed keeps decoding; a schedule
   apply reports `[]`, because a merge writes no scenes of its own. `openapi.yaml` regenerated.
+- **`ApplyImportSummary.completeness_recorded`** says whether that verdict was actually
+  recorded. The list above is additive with a serde default, so a summary persisted by an
+  earlier release deserializes with an **empty** list — the same value a measured, complete
+  run carries. `is_complete()` now requires the flag, so a historical row can no longer
+  report a verdict nobody computed (CodeRabbit review, PR #1059). Both apply paths set it;
+  a schedule apply reports `true` with an empty list, because "no scenes to check" is its
+  verdict. Additive on the wire (ADR-021); `openapi.yaml` and the Dart client regenerated.
 ### Changed (issue #1004) — dependency pins + pedantic cleanup
 
 - **Consumes `core` 0.86.0 / `infra` 0.97.1 (unreleased) with the borrowed-parameter change**

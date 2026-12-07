@@ -12,6 +12,8 @@ class _$ApplyImportSummary extends ApplyImportSummary {
   @override
   final BuiltList<AppliedEpisode>? appliedEpisodes;
   @override
+  final bool? completenessRecorded;
+  @override
   final int createdCharacters;
   @override
   final int createdDays;
@@ -37,6 +39,7 @@ class _$ApplyImportSummary extends ApplyImportSummary {
   _$ApplyImportSummary._(
       {required this.appliedCount,
       this.appliedEpisodes,
+      this.completenessRecorded,
       required this.createdCharacters,
       required this.createdDays,
       required this.createdEpisodes,
@@ -62,6 +65,7 @@ class _$ApplyImportSummary extends ApplyImportSummary {
     return other is ApplyImportSummary &&
         appliedCount == other.appliedCount &&
         appliedEpisodes == other.appliedEpisodes &&
+        completenessRecorded == other.completenessRecorded &&
         createdCharacters == other.createdCharacters &&
         createdDays == other.createdDays &&
         createdEpisodes == other.createdEpisodes &&
@@ -78,6 +82,7 @@ class _$ApplyImportSummary extends ApplyImportSummary {
     var _$hash = 0;
     _$hash = $jc(_$hash, appliedCount.hashCode);
     _$hash = $jc(_$hash, appliedEpisodes.hashCode);
+    _$hash = $jc(_$hash, completenessRecorded.hashCode);
     _$hash = $jc(_$hash, createdCharacters.hashCode);
     _$hash = $jc(_$hash, createdDays.hashCode);
     _$hash = $jc(_$hash, createdEpisodes.hashCode);
@@ -96,6 +101,7 @@ class _$ApplyImportSummary extends ApplyImportSummary {
     return (newBuiltValueToStringHelper(r'ApplyImportSummary')
           ..add('appliedCount', appliedCount)
           ..add('appliedEpisodes', appliedEpisodes)
+          ..add('completenessRecorded', completenessRecorded)
           ..add('createdCharacters', createdCharacters)
           ..add('createdDays', createdDays)
           ..add('createdEpisodes', createdEpisodes)
@@ -122,6 +128,11 @@ class ApplyImportSummaryBuilder
       _$this._appliedEpisodes ??= ListBuilder<AppliedEpisode>();
   set appliedEpisodes(ListBuilder<AppliedEpisode>? appliedEpisodes) =>
       _$this._appliedEpisodes = appliedEpisodes;
+
+  bool? _completenessRecorded;
+  bool? get completenessRecorded => _$this._completenessRecorded;
+  set completenessRecorded(bool? completenessRecorded) =>
+      _$this._completenessRecorded = completenessRecorded;
 
   int? _createdCharacters;
   int? get createdCharacters => _$this._createdCharacters;
@@ -180,6 +191,7 @@ class ApplyImportSummaryBuilder
     if ($v != null) {
       _appliedCount = $v.appliedCount;
       _appliedEpisodes = $v.appliedEpisodes?.toBuilder();
+      _completenessRecorded = $v.completenessRecorded;
       _createdCharacters = $v.createdCharacters;
       _createdDays = $v.createdDays;
       _createdEpisodes = $v.createdEpisodes;
@@ -215,6 +227,7 @@ class ApplyImportSummaryBuilder
             appliedCount: BuiltValueNullFieldError.checkNotNull(
                 appliedCount, r'ApplyImportSummary', 'appliedCount'),
             appliedEpisodes: _appliedEpisodes?.build(),
+            completenessRecorded: completenessRecorded,
             createdCharacters: BuiltValueNullFieldError.checkNotNull(
                 createdCharacters, r'ApplyImportSummary', 'createdCharacters'),
             createdDays: BuiltValueNullFieldError.checkNotNull(
