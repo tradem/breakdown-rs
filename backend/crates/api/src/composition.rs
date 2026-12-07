@@ -611,12 +611,17 @@ pub async fn build_app() -> Result<BootedApp> {
     )
     .await?;
     // Event-reactor saga: seeds default costume categories on SeasonCreated.
-    let season_seeding_saga = infra::sagas::spawn_season_seeding_saga(
-        projector_pool.clone(),
-        Arc::clone(&redis_client),
-        cmd_service.clone(),
-    )
-    .await?;
+    // Wrapped at CREATION, not at the point it lands in `keepalive`: the fallible
+    // startup steps in between return `Err` and drop this frame, and a bare
+    // `JoinHandle` would DETACH the reactor (CodeRabbit review, PR #1060).
+    let season_seeding_saga = infra::tasks::AbortOnDrop::new(
+        infra::sagas::spawn_season_seeding_saga(
+            projector_pool.clone(),
+            Arc::clone(&redis_client),
+            cmd_service.clone(),
+        )
+        .await?,
+    );
     info!("projectors spawned");
 
     // Create repositories first (commands depend on them for project_id resolution)
@@ -819,16 +824,26 @@ pub async fn build_app() -> Result<BootedApp> {
         BackupWorkerConfig::default(),
     ));
     let (backup_poll_loop, backup_reconcile_loop) = spawn_backup_worker(backup_worker);
-    spawn_schedule_ticker(
+    // Both report triggers keep their loop (and its pool) alive; guarding them at
+    // creation means an early return cannot leave them polling after a failed boot
+    // (CodeRabbit review, PR #1060).
+    let schedule_ticker = spawn_schedule_ticker(
         pool.clone(),
         report_archival_queue.clone(),
         ScheduleConfig::from_env(),
-    );
-    if let Err(e) =
-        spawn_wrap_archival_saga(report_archival_queue.clone(), Arc::clone(&redis_client)).await
-    {
-        warn!(error = %e, "failed to spawn wrap archival saga");
-    } else {
+    )
+    .map(infra::tasks::AbortOnDrop::new);
+    let wrap_archival_saga =
+        match spawn_wrap_archival_saga(report_archival_queue.clone(), Arc::clone(&redis_client))
+            .await
+        {
+            Ok(handle) => Some(infra::tasks::AbortOnDrop::new(handle)),
+            Err(e) => {
+                warn!(error = %e, "failed to spawn wrap archival saga");
+                None
+            }
+        };
+    if wrap_archival_saga.is_some() {
         info!("report archival worker + triggers spawned");
     }
 
@@ -1153,7 +1168,7 @@ pub async fn build_app() -> Result<BootedApp> {
         // PR #1060): held as an abort-on-drop guard, because holding a bare
         // `JoinHandle` only DEFERS the detach — the subscription would keep
         // dispatching `CreateCostumeCategory` after teardown.
-        Box::new(infra::tasks::AbortOnDrop::new(season_seeding_saga)),
+        Box::new(season_seeding_saga),
         // The report-archive worker's two loops, and the Vault token renewal:
         // all three are `JoinHandle`s, and dropping one DETACHES it — so they are
         // held as abort-on-drop guards, which is what makes "dropping this list
@@ -1162,6 +1177,8 @@ pub async fn build_app() -> Result<BootedApp> {
         // jobs, and the renewal kept running, after `shutdown()` had returned.
         Box::new(backup_poll_loop),
         Box::new(backup_reconcile_loop),
+        Box::new(schedule_ticker),
+        Box::new(wrap_archival_saga),
         Box::new(infra::tasks::AbortOnDrop::new(vault_token_renewal)),
     ];
 
