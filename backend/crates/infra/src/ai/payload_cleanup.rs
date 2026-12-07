@@ -599,7 +599,8 @@ where
 /// Reads config from env at startup, loops on the configured interval,
 /// and runs a single sweep per tick. The task exits if the interval is 0
 /// or GC is disabled at startup (env changes mid-flight are ignored in v1).
-pub fn spawn_gc_scheduler<S>(pool: PgPool, storage: S)
+#[must_use]
+pub fn spawn_gc_scheduler<S>(pool: PgPool, storage: S) -> Option<tokio::task::JoinHandle<()>>
 where
     S: AiPreviewStore + AiDocumentStore + 'static,
 {
@@ -607,16 +608,16 @@ where
 
     if !config.enabled {
         info!("AI payload GC is disabled — not spawning scheduler");
-        return;
+        return None;
     }
 
     let interval = Duration::from_secs(config.interval_secs);
     if interval.is_zero() {
         warn!("AI_PAYLOAD_GC_INTERVAL_SECS is 0 — not spawning scheduler");
-        return;
+        return None;
     }
 
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
         loop {
             tokio::time::sleep(interval).await;
 
@@ -624,7 +625,7 @@ where
                 error!(error = %e, "AI payload GC sweep failed");
             }
         }
-    });
+    }))
 }
 
 #[cfg(test)]

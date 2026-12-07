@@ -688,28 +688,40 @@ pub async fn build_app() -> Result<BootedApp> {
     info!("photo sagas spawned");
 
     // --- Spawn the orphan GC scheduler ---
-    spawn_gc_scheduler(pool.clone(), photo_storage.clone(), photo_repo.clone());
+    // All three background loops below are guarded at CREATION: `build_app` has
+    // fallible steps AFTER this point (payload storage, fonts, extractor config)
+    // that return `Err` and drop this frame — a bare `JoinHandle` would DETACH
+    // the loop and leave it polling its own pool forever (CodeRabbit, PR #1060).
+    let photo_gc_scheduler =
+        spawn_gc_scheduler(pool.clone(), photo_storage.clone(), photo_repo.clone())
+            .map(infra::tasks::AbortOnDrop::new);
     info!("photo GC scheduler spawned");
 
     // Spawn AI payload GC scheduler if storage is configured
-    if let Some(ai_payload_storage) = infra::ai::OpenDalAiPayloadStorage::from_env() {
-        infra::ai::payload_cleanup::spawn_gc_scheduler(pool.clone(), ai_payload_storage);
-        info!("AI payload GC scheduler spawned");
-    } else {
-        info!("AI payload storage not configured — skipping AI payload GC scheduler");
-    }
+    let ai_payload_gc_scheduler =
+        if let Some(ai_payload_storage) = infra::ai::OpenDalAiPayloadStorage::from_env() {
+            let scheduler =
+                infra::ai::payload_cleanup::spawn_gc_scheduler(pool.clone(), ai_payload_storage)
+                    .map(infra::tasks::AbortOnDrop::new);
+            info!("AI payload GC scheduler spawned");
+            scheduler
+        } else {
+            info!("AI payload storage not configured — skipping AI payload GC scheduler");
+            None
+        };
 
     // --- Spawn the reservation reaper (ADR-036 §3.2) ---
     // Required companion of the reservation streams: releases crash-orphan
     // claims after the claim TTL and consumes realized ones. Disabled only
     // via `RESERVATION_REAPER_ENABLED=false` (documented runbook risk: an
     // orphaned claim blocks its key until the reaper runs).
-    infra::reservations::reaper::spawn_reaper(
+    let reservation_reaper = infra::reservations::reaper::spawn_reaper(
         pool.clone(),
         infra::reservations::store::ReservationStore::new(kameo_es::ConnectionPool::from(
             cmd_service.conn(),
         )),
-    );
+    )
+    .map(infra::tasks::AbortOnDrop::new);
     info!("reservation reaper spawned (ADR-036 §3.2)");
 
     // --- Report archival (staging + external + worker + triggers) ---
@@ -861,7 +873,10 @@ pub async fn build_app() -> Result<BootedApp> {
     // untouched. Renewing at half the 24 h periodic TTL keeps a long-running
     // API's token alive without re-running the one-shot bootstrap.
     let vault_health_client = Arc::new(credential_vault.clone());
-    let vault_token_renewal = Arc::clone(&vault_health_client).spawn_token_renewal();
+    // Guarded where it is created: everything between here and `keepalive` (AI
+    // extractor config, report storage, ...) can return `Err` (PR #1060).
+    let vault_token_renewal =
+        infra::tasks::AbortOnDrop::new(Arc::clone(&vault_health_client).spawn_token_renewal());
     let mut health_checks: Vec<Arc<dyn crate::health::HealthCheck>> = vec![
         Arc::new(crate::health::PostgresHealthCheck::new(pool.clone())),
         Arc::new(crate::health::SierraDbHealthCheck::new(Arc::clone(
@@ -1178,8 +1193,11 @@ pub async fn build_app() -> Result<BootedApp> {
         Box::new(backup_poll_loop),
         Box::new(backup_reconcile_loop),
         Box::new(schedule_ticker),
+        Box::new(photo_gc_scheduler),
+        Box::new(ai_payload_gc_scheduler),
+        Box::new(reservation_reaper),
         Box::new(wrap_archival_saga),
-        Box::new(infra::tasks::AbortOnDrop::new(vault_token_renewal)),
+        Box::new(vault_token_renewal),
     ];
 
     Ok(BootedApp {
