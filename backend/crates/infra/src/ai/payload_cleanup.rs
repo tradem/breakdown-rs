@@ -600,7 +600,7 @@ where
 /// and runs a single sweep per tick. The task exits if the interval is 0
 /// or GC is disabled at startup (env changes mid-flight are ignored in v1).
 #[must_use]
-pub fn spawn_gc_scheduler<S>(pool: PgPool, storage: S) -> Option<tokio::task::JoinHandle<()>>
+pub fn spawn_gc_scheduler<S>(pool: PgPool, storage: S) -> Option<crate::tasks::StoppableTask>
 where
     S: AiPreviewStore + AiDocumentStore + 'static,
 {
@@ -617,15 +617,23 @@ where
         return None;
     }
 
-    Some(tokio::spawn(async move {
+    // A `StoppableTask`, not an abort-only guard: the sweep holds a
+    // session-scoped advisory lock across awaits, and aborting it would skip the
+    // unlock (the connection returns to the pool still holding it).
+    let (stop_tx, mut stop_rx) = crate::tasks::StoppableTask::channel();
+    let handle = tokio::spawn(async move {
         loop {
-            tokio::time::sleep(interval).await;
+            if crate::tasks::sleep_or_stop(interval, &mut stop_rx).await {
+                info!("AI payload GC scheduler stopped");
+                return;
+            }
 
             if let Err(e) = run_gc_sweep(&pool, &storage, &config).await {
                 error!(error = %e, "AI payload GC sweep failed");
             }
         }
-    }))
+    });
+    Some(crate::tasks::StoppableTask::new(stop_tx, handle))
 }
 
 #[cfg(test)]

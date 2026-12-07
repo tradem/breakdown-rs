@@ -136,3 +136,143 @@ mod tests {
         drop(guard);
     }
 }
+
+/// A loop that must be **asked** to stop rather than killed, because it holds
+/// state that only an orderly exit releases — today: a session-scoped Postgres
+/// advisory lock, which survives an abort if the connection returns to the pool.
+///
+/// Aborting such a loop skips its `pg_advisory_unlock`, and SQLx hands the
+/// connection back to the pool with the lock still held; every later sweep on
+/// that pool then sees "lock held elsewhere" and silently does nothing
+/// (CodeRabbit review, PR #1060). So these loops take a `watch` stop signal,
+/// finish the tick they are in, and only then return.
+#[derive(Debug)]
+pub struct StoppableTask {
+    stop: tokio::sync::watch::Sender<bool>,
+    handle: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl StoppableTask {
+    /// Build a guard from the loop's handle and its stop sender.
+    #[must_use]
+    pub fn new(
+        stop: tokio::sync::watch::Sender<bool>,
+        handle: tokio::task::JoinHandle<()>,
+    ) -> Self {
+        Self {
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    /// The pair a loop needs to observe the stop.
+    ///
+    /// Returns the guard's sender-side partner; the loop gets the receiver.
+    #[must_use]
+    pub fn channel() -> (
+        tokio::sync::watch::Sender<bool>,
+        tokio::sync::watch::Receiver<bool>,
+    ) {
+        tokio::sync::watch::channel(false)
+    }
+
+    /// Ask the loop to stop and wait for it to finish its current tick.
+    ///
+    /// This is the whole point: the join proves the unlock ran.
+    pub async fn stop_and_join(mut self) {
+        if self.stop.send(true).is_err() {
+            tracing::debug!("task already stopped");
+        }
+        if let Some(handle) = self.handle.take()
+            && let Err(err) = handle.await
+            && !err.is_cancelled()
+        {
+            tracing::warn!(error = %err, "background task ended abnormally during teardown");
+        }
+    }
+}
+
+impl Drop for StoppableTask {
+    fn drop(&mut self) {
+        // Best effort when teardown never ran: ask nicely, abort only as the
+        // last resort. `stop_and_join` is the path that guarantees the unlock.
+        if self.stop.send(true).is_err() {
+            tracing::debug!("task already stopped");
+        }
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
+    }
+}
+
+/// Race a tick delay against a stop signal.
+///
+/// `true` = stop requested (the caller should return), `false` = the delay
+/// elapsed and the next tick may run.
+pub async fn sleep_or_stop(
+    delay: std::time::Duration,
+    stop: &mut tokio::sync::watch::Receiver<bool>,
+) -> bool {
+    if *stop.borrow() || stop.has_changed().is_err() {
+        return true;
+    }
+    tokio::select! {
+        biased;
+        _changed = stop.changed() => true,
+        () = tokio::time::sleep(delay) => false,
+    }
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    /// The unlock in the real sweeps is ordinary code after the tick, so the
+    /// guarantee this must provide is: `stop_and_join` returns only after the
+    /// loop's **body** has finished — never by killing it mid-tick.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_and_join_waits_for_the_running_tick() {
+        let tick_finished = Arc::new(AtomicBool::new(false));
+        let (stop_tx, mut stop_rx) = StoppableTask::channel();
+        let handle = tokio::spawn({
+            let tick_finished = Arc::clone(&tick_finished);
+            async move {
+                // One long "tick": this stands in for a sweep holding its lock.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                tick_finished.store(true, Ordering::SeqCst);
+                if sleep_or_stop(Duration::from_secs(3600), &mut stop_rx).await {
+                    return;
+                }
+                unreachable!("the stop must arrive during the sleep");
+            }
+        });
+        let task = StoppableTask::new(stop_tx, handle);
+
+        task.stop_and_join().await;
+
+        assert!(
+            tick_finished.load(Ordering::SeqCst),
+            "stop_and_join returned before the tick finished — an abort would skip the unlock"
+        );
+    }
+
+    /// A stop that arrives while the loop sleeps between ticks returns promptly
+    /// instead of waiting out the interval.
+    #[tokio::test]
+    async fn a_stop_between_ticks_returns_promptly() {
+        let (stop_tx, mut stop_rx) = StoppableTask::channel();
+        let handle = tokio::spawn(async move {
+            assert!(
+                sleep_or_stop(Duration::from_secs(3600), &mut stop_rx).await,
+                "the stop must win the race against a one-hour interval"
+            );
+        });
+        let task = StoppableTask::new(stop_tx, handle);
+        tokio::time::timeout(Duration::from_secs(5), task.stop_and_join())
+            .await
+            .expect("a stop must not wait out the interval");
+    }
+}

@@ -221,6 +221,8 @@ pub struct BootedApp {
     /// stop **and join** them after the AI workers. Dropping one aborts it —
     /// the join path is [`teardown`], which both `serve` and `shutdown` use.
     supervisors: Vec<infra::projectors::supervisor::Supervisor>,
+    /// Loops that must exit in an orderly way (session-scoped advisory locks).
+    graceful: Vec<infra::tasks::StoppableTask>,
     /// Drain-free loops (report workers, Vault renewal, GC schedulers, ticker).
     /// They own no state worth flushing, so abort is the correct stop — but the
     /// teardown **joins** them, because "stopped" must be observable.
@@ -238,12 +240,19 @@ pub struct BootedApp {
 async fn teardown(
     ai: AiShutdown,
     supervisors: Vec<infra::projectors::supervisor::Supervisor>,
+    graceful: Vec<infra::tasks::StoppableTask>,
     tasks: Vec<infra::tasks::AbortOnDrop>,
     keepalive: Vec<Box<dyn Any + Send + Sync>>,
 ) {
     ai.shutdown().await;
     for supervisor in supervisors {
         supervisor.stop_and_join().await;
+    }
+    // Asked to stop and joined BEFORE the abort-based ones: these may be inside
+    // a tick holding a session-scoped advisory lock, and an abort would leave the
+    // lock on a connection that goes back to the pool.
+    for task in graceful {
+        task.stop_and_join().await;
     }
     for task in tasks {
         task.abort_and_join().await;
@@ -305,6 +314,7 @@ impl BootedApp {
             app,
             keepalive,
             supervisors,
+            graceful,
             tasks,
             ai,
             ..
@@ -325,7 +335,7 @@ impl BootedApp {
             .with_graceful_shutdown(wait_for_shutdown())
             .await;
 
-        teardown(ai, supervisors, tasks, keepalive).await;
+        teardown(ai, supervisors, graceful, tasks, keepalive).await;
 
         serve_result?;
 
@@ -341,11 +351,12 @@ impl BootedApp {
         let Self {
             keepalive,
             supervisors,
+            graceful,
             tasks,
             ai,
             ..
         } = self;
-        teardown(ai, supervisors, tasks, keepalive).await;
+        teardown(ai, supervisors, graceful, tasks, keepalive).await;
     }
 }
 
@@ -725,7 +736,7 @@ async fn build_app_inner(
     owned.push(season_seeding_saga);
     // Guarded (not discarded) and joined at teardown: the provider watch can
     // hold and expire jobs, so it must not keep probing after shutdown.
-    let mut provider_watch: Option<infra::tasks::AbortOnDrop> = None;
+    let mut provider_watch: Option<infra::tasks::StoppableTask> = None;
     info!("projectors spawned");
 
     // Create repositories first (commands depend on them for project_id resolution)
@@ -805,8 +816,7 @@ async fn build_app_inner(
     let ai_payload_gc_scheduler =
         if let Some(ai_payload_storage) = infra::ai::OpenDalAiPayloadStorage::from_env() {
             let scheduler =
-                infra::ai::payload_cleanup::spawn_gc_scheduler(pool.clone(), ai_payload_storage)
-                    .map(infra::tasks::AbortOnDrop::new);
+                infra::ai::payload_cleanup::spawn_gc_scheduler(pool.clone(), ai_payload_storage);
             info!("AI payload GC scheduler spawned");
             scheduler
         } else {
@@ -1141,8 +1151,7 @@ async fn build_app_inner(
                 pool.clone(),
                 std::sync::Arc::clone(&provider_health),
                 provider_probe,
-            )
-            .map(infra::tasks::AbortOnDrop::new);
+            );
             info!("AI provider breaker watch spawned (issue #871)");
         } else {
             warn!(
@@ -1308,11 +1317,15 @@ async fn build_app_inner(
     let mut tasks = [backup_poll_loop, backup_reconcile_loop, vault_token_renewal]
         .into_iter()
         .collect::<Vec<_>>();
-    tasks.extend(provider_watch);
     tasks.extend(schedule_ticker);
     tasks.extend(photo_gc_scheduler);
-    tasks.extend(ai_payload_gc_scheduler);
     tasks.extend(reservation_reaper);
+
+    // Loops that hold a session-scoped advisory lock across awaits: they are
+    // ASKED to stop and joined, never aborted, so their unlock always runs.
+    let mut graceful = Vec::new();
+    graceful.extend(provider_watch);
+    graceful.extend(ai_payload_gc_scheduler);
 
     Ok(BootedApp {
         app,
@@ -1320,6 +1333,7 @@ async fn build_app_inner(
         keepalive,
         // Filled by `build_app` with everything this boot started.
         supervisors: Vec::new(),
+        graceful,
         tasks,
         ai: AiShutdown {
             shutdown_tx: ai_shutdown_tx,
