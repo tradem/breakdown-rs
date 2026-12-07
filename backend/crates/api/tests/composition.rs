@@ -221,3 +221,95 @@ async fn build_app_composes_the_real_backend_and_serves_the_router() {
     // pull the database out from under the projectors that are still draining.
     drop(stack);
 }
+
+/// Cancelling a sweep must never leave a locked session in the pool.
+///
+/// A session-scoped `pg_try_advisory_lock` dies with its session, so "the future
+/// was dropped" is only safe if the session is closed. This drives the three
+/// cancellation points that matter and then asks a **separate** session (its own
+/// pool, so its own connection) whether the lock is obtainable.
+///
+/// Each `select!` polls the guarded future FIRST (biased-first branch) and
+/// cancels it from the second branch, so the future really reaches its `await`
+/// before it is dropped — a select that returned on the ready branch without
+/// polling would prove nothing. `pg_try_advisory_lock` answers immediately, so
+/// that ordering is the only thing that creates the window at all. A leaked lock
+/// then fails this test on the final `.expect` rather than hanging it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_advisory_lock_sweep_releases_its_session() {
+    if !full_stack_enabled() {
+        println!(
+            "skipping a_cancelled_advisory_lock_sweep_releases_its_session: \
+             BREAKDOWN_FULL_STACK_TESTS is not 1 (needs Docker for PostgreSQL)"
+        );
+        return;
+    }
+
+    let stack = Stack::start().await;
+    let database_url = stack.database_url.clone();
+    let pool = sqlx::PgPool::connect(&database_url)
+        .await
+        .expect("the container database accepts a pool");
+    // A tiny, otherwise-unused lock id: this test owns it alone.
+    const LOCK_ID: i64 = 0x4149_5F43_414E_4345;
+
+    // (1) cancelled inside `try_acquire`, after the lock statement was polled.
+    {
+        let mut acquire = Box::pin(infra::tasks::AdvisoryLockSession::try_acquire(
+            &pool, LOCK_ID,
+        ));
+        tokio::select! {
+            biased;
+            result = &mut acquire => panic!("the acquisition must not complete: {result:?}"),
+            () = tokio::task::yield_now() => {}
+        }
+    }
+
+    // (2) cancelled while holding it, mid-work.
+    {
+        let session = infra::tasks::AdvisoryLockSession::try_acquire(&pool, LOCK_ID)
+            .await
+            .expect("the lock statement runs")
+            .expect("no other session holds this id");
+        let pending = std::future::pending::<()>();
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            () = &mut pending => unreachable!("the work future is pending by construction"),
+            () = tokio::task::yield_now() => {}
+        }
+        drop(session);
+    }
+
+    // (3) cancelled inside `unlock`, after the unlock statement was polled.
+    {
+        let session = infra::tasks::AdvisoryLockSession::try_acquire(&pool, LOCK_ID)
+            .await
+            .expect("the lock statement runs")
+            .expect("no other session holds this id");
+        let mut unlock = Box::pin(session.unlock());
+        tokio::select! {
+            biased;
+            result = &mut unlock => panic!("the unlock must not complete: {result:?}"),
+            () = tokio::task::yield_now() => {}
+        }
+    }
+
+    // A DIFFERENT session must be able to take the lock now: a second pool, so a
+    // pooled connection of the first cannot be reused to answer this.
+    let other_pool = sqlx::PgPool::connect(&database_url)
+        .await
+        .expect("a second pool connects");
+    let reacquired = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        infra::tasks::AdvisoryLockSession::try_acquire(&other_pool, LOCK_ID),
+    )
+    .await
+    .expect("a cancelled sweep left the advisory lock held and blocked every later sweep")
+    .expect("the lock statement runs")
+    .expect("the lock must be obtainable from another session after three cancelled sweeps");
+    reacquired
+        .unlock()
+        .await
+        .expect("the final unlock succeeds");
+}
