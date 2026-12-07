@@ -89,17 +89,18 @@ pub fn reaper_config_from_env() -> ReaperConfig {
 /// interval → no task. Failure of one pass postpones that pass's orphan
 /// cleanup only — the claim lifecycle events are repeatable CAS actions, so
 /// a failed pass never corrupts state.
-pub fn spawn_reaper(pool: PgPool, store: ReservationStore) {
+#[must_use]
+pub fn spawn_reaper(pool: PgPool, store: ReservationStore) -> Option<tokio::task::JoinHandle<()>> {
     let config = reaper_config_from_env();
 
     if !config.enabled {
         tracing::info!("Reservation reaper is disabled — not spawning (ADR-036 §3.2)");
-        return;
+        return None;
     }
     let interval = Duration::from_secs(config.interval_secs);
     if interval.is_zero() {
         tracing::warn!("RESERVATION_REAPER_INTERVAL_SECS is 0 — not spawning reaper");
-        return;
+        return None;
     }
 
     tracing::info!(
@@ -108,7 +109,7 @@ pub fn spawn_reaper(pool: PgPool, store: ReservationStore) {
         "Reservation reaper spawned (ADR-036 §3.2)",
     );
 
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
         loop {
             tokio::time::sleep(interval).await;
             if let Err(err) = run_reaper_pass(&pool, &store, &config).await {
@@ -118,7 +119,7 @@ pub fn spawn_reaper(pool: PgPool, store: ReservationStore) {
                 );
             }
         }
-    });
+    }))
 }
 
 /// One reaper pass. Candidates from the claim projection (bounded by TTL +

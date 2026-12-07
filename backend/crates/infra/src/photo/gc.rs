@@ -206,21 +206,26 @@ async fn try_run_sweep(
 /// Reads config from env at startup, loops on the configured interval,
 /// and runs a single sweep per tick. The task exits if the interval is 0
 /// or GC is disabled at startup (env changes mid-flight are ignored in v1).
-pub fn spawn_gc_scheduler(pool: PgPool, storage: OpenDalPhotoStorage, repo: PhotoRepositoryImpl) {
+#[must_use]
+pub fn spawn_gc_scheduler(
+    pool: PgPool,
+    storage: OpenDalPhotoStorage,
+    repo: PhotoRepositoryImpl,
+) -> Option<tokio::task::JoinHandle<()>> {
     let config = gc_config_from_env();
 
     if !config.enabled {
         info!("Photo GC is disabled — not spawning scheduler");
-        return;
+        return None;
     }
 
     let interval = Duration::from_secs(config.interval_secs);
     if interval.is_zero() {
         warn!("PHOTO_GC_INTERVAL_SECS is 0 — not spawning scheduler");
-        return;
+        return None;
     }
 
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
         loop {
             tokio::time::sleep(interval).await;
 
@@ -228,5 +233,5 @@ pub fn spawn_gc_scheduler(pool: PgPool, storage: OpenDalPhotoStorage, repo: Phot
                 error!(error = %e, "Photo GC sweep failed");
             }
         }
-    });
+    }))
 }

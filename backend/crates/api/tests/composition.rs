@@ -121,4 +121,14 @@ async fn build_app_composes_the_real_backend_and_serves_the_router() {
     // The teardown is part of the seam: a composition whose AI shutdown order
     // broke would strand the permit reclaimer and hang here.
     booted.shutdown().await;
+
+    // A second boot in the same runtime, after a full teardown. This is the
+    // cheapest behavioural check that teardown left nothing behind: every task
+    // `build_app` spawns holds its own pool or event-store connection, and the
+    // second composition has to acquire fresh ones. It also proves the guards
+    // are re-creatable, not one-shot statics (CodeRabbit, PR #1060).
+    let rebooted = api::composition::build_app()
+        .await
+        .expect("a second boot after a full teardown must compose cleanly");
+    rebooted.shutdown().await;
 }
