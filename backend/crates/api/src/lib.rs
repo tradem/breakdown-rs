@@ -36,6 +36,7 @@
 pub mod ai_import_fixture;
 pub mod apply_runner;
 pub mod auth;
+pub mod composition;
 // Issue #443: the deterministic fault-injection machinery (middleware +
 // control routes) exists ONLY in `test-support` builds — compile-time
 // absence in release binaries (dev/E2E backend boots with `--features

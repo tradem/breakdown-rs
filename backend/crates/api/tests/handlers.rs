@@ -11,6 +11,9 @@
 
 mod common;
 
+#[path = "composition.rs"]
+mod composition;
+
 #[path = "handler_authz.rs"]
 mod handler_authz;
 

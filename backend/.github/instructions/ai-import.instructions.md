@@ -258,7 +258,7 @@ differs from any earlier engine's in text and boundaries by design. Since issue
 #1024 that engine is `pdf-inspector`, which segments a page into lines and then
 into column cells before merging continuations (see the adapter list below).
 
-- **Selection happens exactly once**, in `crates/api/src/main.rs`:
+- **Selection happens exactly once**, in `crates/api/src/composition.rs`:
   `ConfiguredDocumentExtractor::from_env(&bounds)` → `WorkerDeps.extractor` (by
   **value**). Never introduce `Arc<dyn DocumentStructureExtractor>`,
   `Arc<ConfiguredDocumentExtractor>`, `Arc<PdfInspectorExtractor>` or
@@ -593,7 +593,7 @@ permit. A worker that cannot load it because storage is **unreachable**
 still be there. Never collapse these two cases.
 
 The composition root must never hold an in-memory payload store: with AI import
-disabled, `main.rs` wires `infra::ai::UnconfiguredAiPayloadStore`, which refuses every
+disabled, the composition root wires `infra::ai::UnconfiguredAiPayloadStore`, which refuses every
 operation with `ServiceUnavailable` (deliberately not `NotFound`, which would
 dead-letter jobs). `MemoryAiPreviewStore` is test-only.
 

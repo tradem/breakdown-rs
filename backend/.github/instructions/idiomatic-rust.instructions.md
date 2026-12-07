@@ -24,7 +24,8 @@ Q1  Does the type live in crates/core?
 
 Q2  Is it a port (trait object) or a composition-root dependency?
       → YES: Arc<dyn Port> / Arc<SharedClient> is the intended Poor Man's DI
-        shape — wired once in main.rs / AppState / a spawned
+        shape — wired once in the composition root (`api/src/composition.rs`) /
+        AppState / a spawned
         worker/projector/saga.
 
 Q3  Is it genuine shared *mutable* state or an expensive immutable asset?
