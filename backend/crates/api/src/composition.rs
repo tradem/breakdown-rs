@@ -221,6 +221,10 @@ pub struct BootedApp {
     /// stop **and join** them after the AI workers. Dropping one aborts it —
     /// the join path is [`teardown`], which both `serve` and `shutdown` use.
     supervisors: Vec<infra::projectors::supervisor::Supervisor>,
+    /// Drain-free loops (report workers, Vault renewal, GC schedulers, ticker).
+    /// They own no state worth flushing, so abort is the correct stop — but the
+    /// teardown **joins** them, because "stopped" must be observable.
+    tasks: Vec<infra::tasks::AbortOnDrop>,
     ai: AiShutdown,
 }
 
@@ -234,11 +238,15 @@ pub struct BootedApp {
 async fn teardown(
     ai: AiShutdown,
     supervisors: Vec<infra::projectors::supervisor::Supervisor>,
+    tasks: Vec<infra::tasks::AbortOnDrop>,
     keepalive: Vec<Box<dyn Any + Send + Sync>>,
 ) {
     ai.shutdown().await;
     for supervisor in supervisors {
         supervisor.stop_and_join().await;
+    }
+    for task in tasks {
+        task.abort_and_join().await;
     }
     drop(keepalive);
 }
@@ -297,6 +305,7 @@ impl BootedApp {
             app,
             keepalive,
             supervisors,
+            tasks,
             ai,
             ..
         } = self;
@@ -316,7 +325,7 @@ impl BootedApp {
             .with_graceful_shutdown(wait_for_shutdown())
             .await;
 
-        teardown(ai, supervisors, keepalive).await;
+        teardown(ai, supervisors, tasks, keepalive).await;
 
         serve_result?;
 
@@ -332,10 +341,11 @@ impl BootedApp {
         let Self {
             keepalive,
             supervisors,
+            tasks,
             ai,
             ..
         } = self;
-        teardown(ai, supervisors, keepalive).await;
+        teardown(ai, supervisors, tasks, keepalive).await;
     }
 }
 
@@ -353,6 +363,37 @@ impl BootedApp {
 /// event store, an invalid TLS/auth/document-parser configuration, a renderer
 /// without fonts, `AI_IMPORT_ENABLED` without payload storage.
 pub async fn build_app() -> Result<BootedApp> {
+    // One boot at a time. The projector spawners register their supervisors in a
+    // process-wide slot (they return an `ActorRef`), so two concurrent boots
+    // could drain each other's loops. Production boots once; the composition
+    // test boots sequentially.
+    let _boot = BOOT_LOCK.lock().await;
+
+    let result = build_app_inner().await;
+
+    // A failed boot must not leave the loops it already started running: they
+    // registered themselves before the failure, so drain and join them here.
+    // (The drain-free loops the failed boot created are `AbortOnDrop` locals and
+    // abort as the frame unwinds — see `teardown` for the successful path.)
+    if result.is_err() {
+        let supervisors = infra::projectors::supervisor::take_supervisors();
+        let abandoned = supervisors.len();
+        for supervisor in supervisors {
+            supervisor.stop_and_join().await;
+        }
+        warn!(
+            abandoned,
+            "build_app failed; stopped the projector loops it had already started"
+        );
+    }
+
+    result
+}
+
+/// Serialises [`build_app`] runs (see the comment there).
+static BOOT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn build_app_inner() -> Result<BootedApp> {
     let database_url = env::var("DATABASE_URL").unwrap_or_else(|_| {
         warn!("DATABASE_URL not set; using local dev default");
         "postgres://postgres:postgres@localhost:5432/breakdown".into()
@@ -1211,35 +1252,35 @@ pub async fn build_app() -> Result<BootedApp> {
         // PR #1060): held as an abort-on-drop guard, because holding a bare
         // `JoinHandle` only DEFERS the detach — the subscription would keep
         // dispatching `CreateCostumeCategory` after teardown.
-
-        // The report-archive worker's two loops, and the Vault token renewal:
-        // all three are `JoinHandle`s, and dropping one DETACHES it — so they are
-        // held as abort-on-drop guards, which is what makes "dropping this list
-        // stops the background tasks" true for them too (CodeRabbit review,
-        // PR #1060). Without the guards the report worker kept claiming archive
-        // jobs, and the renewal kept running, after `shutdown()` had returned.
-        Box::new(backup_poll_loop),
-        Box::new(backup_reconcile_loop),
-        Box::new(schedule_ticker),
-        Box::new(photo_gc_scheduler),
-        Box::new(ai_payload_gc_scheduler),
-        Box::new(reservation_reaper),
-        Box::new(wrap_archival_saga),
-        Box::new(vault_token_renewal),
     ];
 
     // Every projector loop registers itself at spawn (the spawners return an
     // `ActorRef`, so a return-value hand-off would have to change 18 signatures
-    // and their test call sites). Taking the registry once here is what turns
-    // "the list stops on drop" into "teardown stops AND joins".
+    // and their test call sites). Taking the registry here is what turns "the
+    // list stops on drop" into "teardown stops AND joins".
     supervisors.extend(infra::projectors::supervisor::take_supervisors());
     supervisors.extend(audit_handles.into_supervisors());
+    // The wrap-archival saga is a supervised loop too, so it is joined like the
+    // projectors rather than merely aborted (CodeRabbit review, PR #1060).
+    supervisors.extend(wrap_archival_saga);
+
+    // Drain-free loops: aborted AND joined. Dropping a bare `JoinHandle`
+    // DETACHES it, which is how the report worker kept claiming archive jobs and
+    // the Vault renewal kept running after `shutdown()` had returned.
+    let mut tasks = [backup_poll_loop, backup_reconcile_loop, vault_token_renewal]
+        .into_iter()
+        .collect::<Vec<_>>();
+    tasks.extend(schedule_ticker);
+    tasks.extend(photo_gc_scheduler);
+    tasks.extend(ai_payload_gc_scheduler);
+    tasks.extend(reservation_reaper);
 
     Ok(BootedApp {
         app,
         app_state,
         keepalive,
         supervisors,
+        tasks,
         ai: AiShutdown {
             shutdown_tx: ai_shutdown_tx,
             listener_shutdown_tx: ai_listener_shutdown_tx,

@@ -48,6 +48,24 @@ impl AbortOnDrop {
         }
     }
 
+    /// Cancel the task and **wait** until it has ended.
+    ///
+    /// The drain-free loops this guard owns have nothing to flush, so abort is
+    /// the right stop — but a teardown that must be able to say "nothing of mine
+    /// is still running" needs the join, and a `Drop` cannot await (CodeRabbit
+    /// review, PR #1060).
+    pub async fn abort_and_join(mut self) {
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        handle.abort();
+        if let Err(err) = handle.await
+            && !err.is_cancelled()
+        {
+            tracing::warn!(error = %err, "background task ended abnormally during teardown");
+        }
+    }
+
     /// Whether the task has finished (cancelled or completed on its own).
     ///
     /// Supervision wants this: an aborted task is finished, not merely
