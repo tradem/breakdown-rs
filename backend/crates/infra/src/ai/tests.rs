@@ -13,12 +13,12 @@ use anyhow::anyhow;
 use async_trait::async_trait;
 use breakdown_core::ai::{
     AiImportBounds, AiImportEnqueueRequest, AiImportEnqueueResult, AiImportJob, AiImportJobId,
-    AiImportMapping, AiImportMappingRepository, AiImportQueue, ApplyMapping, DecisionAnswer,
-    DecisionCallOutcome, DecisionClient, DecisionRequest, DocumentKind, DraftCharacter,
-    DraftEpisode, DraftOutfit, DraftScene, DraftShootingDay, EpisodeGroupPlan, EpisodeTarget,
-    JobStatus, JobTelemetrySummary, LlmCallOutcome, LlmCallUsage, LlmChatRequest, LlmClient,
-    LlmProvider, OutfitDecision, PRIMARY_ORDINAL, ScriptContext, ShootingDayPlan, ShootingSchedule,
-    ShootingScheduleRow, SourceFormat, Telemetry, TelemetryApplyState,
+    AiImportMapping, AiImportMappingRepository, AiImportQueue, ApplyMapping, CompletenessField,
+    DecisionAnswer, DecisionCallOutcome, DecisionClient, DecisionRequest, DocumentKind,
+    DraftCharacter, DraftEpisode, DraftOutfit, DraftScene, DraftShootingDay, EpisodeGroupPlan,
+    EpisodeTarget, JobStatus, JobTelemetrySummary, LlmCallOutcome, LlmCallUsage, LlmChatRequest,
+    LlmClient, LlmProvider, OutfitDecision, PRIMARY_ORDINAL, ScriptContext, ShootingDayPlan,
+    ShootingSchedule, ShootingScheduleRow, SourceFormat, Telemetry, TelemetryApplyState,
     UNCERTAINTY_FIELD_CHARACTERS, UnappliedOutfitReason, UncertaintyKind, character_identity,
     character_mapping_ref, mapping_kind, merge_schedule_to_scenes, question_keys,
 };
@@ -4657,6 +4657,87 @@ async fn script_apply_reports_costumes_whose_figure_could_not_be_created() {
     assert_eq!(result.applied.len(), 1);
     // And the refusal is not retried once per costume.
     assert_eq!(fixture.characters.created.lock().unwrap().len(), 0);
+}
+
+/// Issue #1045: the apply reports the plan's completeness gaps, so a `done`
+/// result with `unapplied_outfits: []` can no longer read as "complete".
+///
+/// The three rows are deliberately adjacent: the first is complete, the second
+/// loses one figure's look (an extraction defect that `unapplied_outfits` can
+/// never see, because no outfit row exists to fail), the third loses its
+/// synopsis. Only the second and third may be reported.
+#[tokio::test]
+async fn script_apply_reports_the_plans_completeness_gaps() {
+    let fixture = ScriptApplyFixture::new();
+    let day = DraftShootingDay {
+        number: Some(1),
+        label: Some("Tag 1".to_owned()),
+        score: None,
+    };
+    let complete = DraftScene {
+        draft_ref: "1. INT. OP".to_owned(),
+        scene_number: Some(1),
+        summary: Some("BEN wartet auf den Befund.".to_owned()),
+        characters: vec![DraftCharacter::from("BEN")],
+        outfits: row_with_outfit("1. INT. OP", &["BEN"], &[("BEN", "OP-Kleidung")]).outfits,
+        shooting_day: Some(day.clone()),
+        ..Default::default()
+    };
+    let mut undressed = complete.clone();
+    undressed.draft_ref = "2. INT. OP".to_owned();
+    undressed.scene_number = Some(2);
+    undressed.outfits = Vec::new();
+    let mut no_synopsis = complete.clone();
+    no_synopsis.draft_ref = "3. INT. OP".to_owned();
+    no_synopsis.scene_number = Some(3);
+    no_synopsis.summary = None;
+
+    let preview = ScriptContext {
+        scenes: vec![complete, undressed, no_synopsis],
+        ..Default::default()
+    };
+    let result = fixture
+        .apply_with_day_plans(
+            &preview,
+            &[
+                create_decision("1. INT. OP"),
+                create_decision("2. INT. OP"),
+                create_decision("3. INT. OP"),
+            ],
+            Vec::new(),
+            vec![ShootingDayPlan {
+                day_ref: "day:1".to_owned(),
+                accepted: true,
+            }],
+        )
+        .await
+        .unwrap();
+
+    // Every row applied and the outfit chain dropped nothing: the OLD signal is
+    // clean, which is exactly the false success the issue measured.
+    assert_eq!(result.applied.len(), 3);
+    assert!(result.unapplied_outfits.is_empty());
+    // The completeness verdict is not.
+    let gaps: Vec<(String, CompletenessField)> = result
+        .unresolved_completeness
+        .iter()
+        .map(|gap| (gap.draft_ref.clone(), gap.field))
+        .collect();
+    assert_eq!(
+        gaps,
+        vec![
+            ("2. INT. OP".to_owned(), CompletenessField::CastLook),
+            ("3. INT. OP".to_owned(), CompletenessField::Synopsis),
+        ]
+    );
+    // The gap names the figure, so the failure report is actionable without SQL.
+    assert_eq!(
+        result.unresolved_completeness[0]
+            .character
+            .as_ref()
+            .map(|character| character.name.as_str()),
+        Some("BEN")
+    );
 }
 
 /// Spec `costume-character-binding`, "Binding fails after the costume was

@@ -35,8 +35,10 @@ commits (ADR-020 D5).
   reviewer left an offer unselected" from "the server had nothing script-grounded to offer"
   (the extraction defect). The verdict is reported, never enforced: `ensure_script_applyable`
   keeps the pre-review gate, and refusing a whole apply for one incomplete row would discard
-  the complete ones and re-charge a paid import. No wire contract changed in this step — the
-  apply summary carries the list in a follow-up.
+  the complete ones and re-charge a paid import. `ApplyImportSummary` carries the list as
+  `unresolved_completeness` (additive on the wire with a serde default, ADR-021) plus the
+  `is_complete()` predicate, so a client or an acceptance test branches on one call instead
+  of inferring completeness from an empty `unapplied_outfits`.
 ### Changed (issue #1004)
 
 - **Borrowed parameters in the cost and schedule-legend helpers (deliberate breaking change).**

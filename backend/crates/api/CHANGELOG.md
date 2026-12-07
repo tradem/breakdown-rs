@@ -19,6 +19,14 @@ crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
 ## [0.76.3] - Unreleased
+### Added (issue #1045)
+
+- **The apply result carries the scene-completeness verdict.** `ApplyImportSummary` (the
+  persisted `apply_result` served by `GET /v1/ai-import/jobs/{id}` and by the apply stream's
+  terminal frame) gains `unresolved_completeness`, mapped straight from the worker's
+  `ScriptApplyResult` — no re-derivation at the edge. Additive on the wire with a serde
+  default (ADR-021), so a client written before the field existed keeps decoding; a schedule
+  apply reports `[]`, because a merge writes no scenes of its own. `openapi.yaml` regenerated.
 ### Changed (issue #1004) — dependency pins + pedantic cleanup
 
 - **Consumes `core` 0.86.0 / `infra` 0.97.1 (unreleased) with the borrowed-parameter change**

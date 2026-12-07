@@ -15,22 +15,23 @@ use breakdown_core::ai::{
     AiImportMappingRepository, AiImportProgress, AiImportQueue, AiImportStage,
     AiModelPricingRepository, AppliedEpisode, ApplyGateError, ApplyMapping, ApplyMappingDecision,
     ApplyProgress, ApplyRunId, ApplyStage, BilledCall, CategoryVocabularyEntry, CharacterApplyPlan,
-    ChunkSetState, CostBreakdown, DEFAULT_MAX_RENDER_BYTES, DecisionClient, DecisionOutcome,
-    DecisionTelemetry, DocumentKind, DocumentStructureExtractor, DraftOutfit, DraftScene,
-    EpisodeGroupPlan, ExistingSeasonCharacter, ExtractionFingerprint, HoldEvidence, LlmCallUsage,
-    LlmChatRequest, LlmClient, LlmProvider, LlmVisionPageInput, LlmVisionRequest, MergedPreview,
-    OutfitApplyPlan, PRIMARY_ORDINAL, PieceApplyPlan, PlannedEpisode, PlannedShootingDay,
-    ProviderBreakerSnapshot, ProviderBreakerState, ProviderHold, RenderOptions, ReviewerDecisions,
-    SceneApplyCommand, SceneApplyPlan, SceneNeighbors, ScheduleCarryOver, ScriptContext,
-    SegmentedScript, ShootingDayPlan, ShootingSchedule, SourceFormat, StoredChunk, Telemetry,
-    TelemetryApplyState, UNCERTAINTY_FIELD_SCENE_NUMBER, UnappliedOutfit, UnappliedOutfitReason,
-    Uncertainty, UncertaintyAcknowledgement, UncertaintyKind, UsageAccumulator,
-    category_conflict_uncertainties, character_mapping_ref, draft_row_ref, ensure_merge_applyable,
-    extract_scenes_with_zones, is_scene_heading, mapping_kind, max_rendered_total_bytes_from_env,
-    merge_schedule_to_scenes, neighbor_brackets, normalize_kerning, parse_script_day,
-    plan_scene_apply, render_document_context, render_schedule_carry_over_context,
-    render_schedule_page_spatial_hint, resolve_character_category, sanitize_meta_summary,
-    scene_beat_lanes, scene_heading_key, stable_draft_ref, verify_draft_outfits_with_normalized,
+    ChunkSetState, CompletenessGap, CostBreakdown, DEFAULT_MAX_RENDER_BYTES, DecisionClient,
+    DecisionOutcome, DecisionTelemetry, DocumentKind, DocumentStructureExtractor, DraftOutfit,
+    DraftScene, EpisodeGroupPlan, ExistingSeasonCharacter, ExtractionFingerprint, HoldEvidence,
+    LlmCallUsage, LlmChatRequest, LlmClient, LlmProvider, LlmVisionPageInput, LlmVisionRequest,
+    MergedPreview, OutfitApplyPlan, PRIMARY_ORDINAL, PieceApplyPlan, PlannedEpisode,
+    PlannedShootingDay, ProviderBreakerSnapshot, ProviderBreakerState, ProviderHold, RenderOptions,
+    ReviewerDecisions, SceneApplyCommand, SceneApplyPlan, SceneNeighbors, ScheduleCarryOver,
+    ScriptContext, SegmentedScript, ShootingDayPlan, ShootingSchedule, SourceFormat, StoredChunk,
+    Telemetry, TelemetryApplyState, UNCERTAINTY_FIELD_SCENE_NUMBER, UnappliedOutfit,
+    UnappliedOutfitReason, Uncertainty, UncertaintyAcknowledgement, UncertaintyKind,
+    UsageAccumulator, category_conflict_uncertainties, character_mapping_ref, draft_row_ref,
+    ensure_merge_applyable, extract_scenes_with_zones, is_scene_heading, mapping_kind,
+    max_rendered_total_bytes_from_env, merge_schedule_to_scenes, neighbor_brackets,
+    normalize_kerning, parse_script_day, plan_scene_apply, render_document_context,
+    render_schedule_carry_over_context, render_schedule_page_spatial_hint,
+    resolve_character_category, sanitize_meta_summary, scene_beat_lanes, scene_completeness,
+    scene_heading_key, stable_draft_ref, verify_draft_outfits_with_normalized,
     zero_dialogue_generic_roles,
 };
 use breakdown_core::character::commands::CreateCharacter;
@@ -3594,7 +3595,17 @@ pub struct ScriptApplyResult {
     /// Outfits that did not become an `Outfit`, each with its reason. Reported,
     /// never dropped: a silently missing look is the failure mode this change
     /// exists to remove (design D5).
+    ///
+    /// This list is NOT a completeness signal (issue #1045): it only records
+    /// looks the extraction produced and the apply could not bind, so a figure
+    /// the extraction never dressed leaves no entry here at all. Read
+    /// [`Self::unresolved_completeness`] for the verdict.
     pub unapplied_outfits: Vec<UnappliedOutfit>,
+    /// The plan's completeness verdict (issue #1045): every accepted row that
+    /// applies without a synopsis, without cast, with a cast member that has no
+    /// look, or without a shooting-day assignment. Empty is the only value that
+    /// means "complete".
+    pub unresolved_completeness: Vec<CompletenessGap>,
     /// The episodes this apply dispatched rows into, in first-applied order,
     /// each with its own row count (issue #763). The apply is the only place
     /// that knows both halves — the resolved target episode of every row and how
@@ -4198,6 +4209,12 @@ where
             },
             other => DomainError::conflict(other.to_string()),
         })?;
+        // Issue #1045: the completeness verdict is derived from the plan, the
+        // only thing that knows what this run will write. Computed before the
+        // plan is consumed below, and independent of dispatch outcomes: a row
+        // whose look is refused at dispatch time is reported through
+        // `unapplied_outfits`, not here.
+        let unresolved_completeness = scene_completeness(&plan);
         // Fully specified (no `..Default` spread) so a deleted field is a
         // compile error instead of a silent default (mutation hardening,
         // issue #585; same pattern as PR #358).
@@ -4211,6 +4228,7 @@ where
             created_days: 0,
             planned_scene_shoots: 0,
             unapplied_outfits: plan.unapplied_outfits,
+            unresolved_completeness,
             applied_episodes: Vec::new(),
         };
         // NOTE: the per-row resolution maps (`figures`, `resolved_episodes`,
