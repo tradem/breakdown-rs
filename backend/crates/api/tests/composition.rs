@@ -2,13 +2,13 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-//! The composition root as a seam (issue #1045, stack step 3a).
+//! The composition root as a seam (issue #1045, stack step 3a/4a).
 //!
 //! Before this case, `main` *was* the composition: the only way to reach the
 //! real backend (Postgres + SierraDB + Vault, ~30 projectors, the photo and
 //! report sagas, the AI worker loops) was to run the binary. The AI-import
 //! acceptance harness of issue #1045 needs exactly that composition behind a
-//! router, so `api::composition::build_app` is now a library function and this
+//! router, so `api::composition::build_app` is a library function and this
 //! case is its proof.
 //!
 //! What the case can actually catch — and why each assertion is here:
@@ -16,7 +16,7 @@
 //! | Assertion | Fails when |
 //! |---|---|
 //! | `GET /v1/health` answers `200` | the router is composed without state, or a dependency link is dead |
-//! | the report names `postgres` and `sierradb` as healthy | the ports are wired to something else than the real adapters |
+//! | the report names `postgres`, `sierradb` and `vault` as healthy | the ports are wired to something else than the real adapters |
 //! | `shutdown()` returns | the AI teardown order broke (a stranded `PermitReclaimer` blocks the join budget) |
 //!
 //! The one thing it cannot catch by itself is a supervisor that `build_app`
@@ -25,13 +25,19 @@
 //! in that list, which no assertion can see. That is a review question, stated
 //! at the list itself.
 //!
-//! **Container gating.** The case needs the full local stack (PostgreSQL,
-//! SierraDB, Vault), so it only runs when `BREAKDOWN_FULL_STACK_TESTS=1`. The
-//! dev stack is:
+//! **Container gating (issue #1045, 4a).** Until 4a this case ran against the
+//! developer's `docker compose` stack and `.env.local` — neither fresh nor
+//! isolated, which is what the issue asks for. It now starts its own Postgres,
+//! SierraDB and Vault containers (via `test_support::containers`), writes the
+//! URLs into the environment `build_app` reads, and tears them down with its
+//! guards. Only two things are still host-provided, and both are documented
+//! prerequisites of `cargo run -p api` too: Docker and system fonts (the report
+//! renderer fails fast without them, issue #642).
+//!
+//! It stays gated on `BREAKDOWN_FULL_STACK_TESTS=1` so `cargo test -p api` never
+//! starts a container:
 //!
 //! ```text
-//! docker compose -f docker-compose.dev.yml -f docker-compose.dev.vault.yml up -d
-//! set -a; source .env.local; set +a
 //! BREAKDOWN_FULL_STACK_TESTS=1 cargo test -p api --test handlers composition
 //! ```
 
@@ -51,11 +57,89 @@ use std::env;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use testcontainers::ContainerAsync;
+use testcontainers_modules::postgres::Postgres as PostgresImage;
 use tower::ServiceExt;
+
+use test_support::containers::{
+    SierraDbImage, VaultFixture, spawn_postgres_url, spawn_sierradb_url, spawn_vault,
+};
 
 /// `true` when the caller asked for the full-stack cases.
 fn full_stack_enabled() -> bool {
     env::var("BREAKDOWN_FULL_STACK_TESTS").is_ok_and(|value| value.trim() == "1")
+}
+
+/// Set an environment variable for the composition root.
+///
+/// `build_app` is deliberately an *environment* seam (it reads exactly what
+/// `main` used to read: `DATABASE_URL`, `SIERRADB_URL`, `VAULT_ADDR`,
+/// `VAULT_APP_TOKEN_FILE`), so a container fixture has to hand its addresses over
+/// the same way. Edition 2024 makes `set_var` unsafe because it races any
+/// concurrent reader; this case is the only writer of these keys in the
+/// `handlers` binary and every other test there reads none of them.
+#[expect(
+    unsafe_code,
+    reason = "test-only env mutation: the composition root is configured through the environment, as in main"
+)]
+fn set_env(key: &str, value: &str) {
+    // SAFETY: see the doc comment — no other test in this binary reads or writes
+    // these variables, and the write happens before `build_app` starts threads.
+    unsafe { env::set_var(key, value) };
+}
+
+/// The containers the composition needs, kept alive for the duration of the
+/// case.
+struct Stack {
+    database_url: String,
+    sierradb_url: String,
+    vault: VaultFixture,
+    _postgres: ContainerAsync<PostgresImage>,
+    _sierradb: ContainerAsync<SierraDbImage>,
+}
+
+impl Stack {
+    async fn start() -> Self {
+        let (database_url, postgres) = spawn_postgres_url()
+            .await
+            .expect("the Postgres container starts");
+        let (sierradb_url, sierradb) = spawn_sierradb_url()
+            .await
+            .expect("the SierraDB container starts and answers ESVER");
+        let vault = spawn_vault().await.expect("the Vault container starts");
+        Self {
+            database_url,
+            sierradb_url,
+            vault,
+            _postgres: postgres,
+            _sierradb: sierradb,
+        }
+    }
+
+    /// Publish this stack to the environment `build_app` reads. `MIGRATOR_` and
+    /// `DATABASE_URL` are the same database here: the role-separated deployment
+    /// shape (a migrator role with DDL rights, an app role without) is a
+    /// production concern the container does not model.
+    fn publish_environment(&self) {
+        set_env("DATABASE_URL", &self.database_url);
+        set_env("MIGRATOR_DATABASE_URL", &self.database_url);
+        set_env("SIERRADB_URL", &self.sierradb_url);
+        set_env("VAULT_ADDR", &self.vault.address);
+        set_env(
+            "VAULT_APP_TOKEN_FILE",
+            &self.vault.token_file_path().to_string_lossy(),
+        );
+        // Dev auth: `build_app` refuses to boot without an auth configuration
+        // (OIDC issuer + audience/JWKS, or the dev-mode subject `main` gets from
+        // `.env.local`). The composition case exercises the router, not the
+        // identity provider, so one dev subject is the honest minimum.
+        set_env("DEV_AUTH_SUB", "dev-user");
+        set_env("DEV_AUTH_EMAIL", "dev@example.com");
+        // AI import stays OFF for this case: its payload storage would need a
+        // Garage container and an enabled worker loop, and the seam under test
+        // is the composition itself. The acceptance harness (4b) sets these.
+        set_env("AI_IMPORT_ENABLED", "false");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -63,21 +147,24 @@ async fn build_app_composes_the_real_backend_and_serves_the_router() {
     if !full_stack_enabled() {
         println!(
             "skipping build_app_composes_the_real_backend_and_serves_the_router: \
-             BREAKDOWN_FULL_STACK_TESTS is not 1 (needs PostgreSQL, SierraDB and Vault)"
+             BREAKDOWN_FULL_STACK_TESTS is not 1 (needs Docker for PostgreSQL, SierraDB and Vault)"
         );
         return;
     }
 
+    let stack = Stack::start().await;
+    stack.publish_environment();
+
     let booted = api::composition::build_app()
         .await
-        .expect("the real composition must boot against the dev stack");
+        .expect("the real composition must boot against the container stack");
 
     // The public readiness surface is the cheapest end-to-end probe of the whole
     // composition: it reads the health registry that `build_app` filled from the
     // real Postgres / SierraDB / Vault adapters. A `503` is an acceptable answer
     // here — it means a dependency is down, not that the composition is broken —
     // so the assertions are about WHICH dependencies the report names and that
-    // the two every dev stack has are healthy.
+    // the three the stack provides are healthy.
     let response = booted
         .router()
         .oneshot(
@@ -108,13 +195,11 @@ async fn build_app_composes_the_real_backend_and_serves_the_router() {
             entries.contains_key(dependency),
             "the composed registry must check {dependency}; got {entries:?}"
         );
-    }
-    for dependency in ["postgres", "sierradb"] {
         let entry = &entries[dependency];
         assert_eq!(
             entry.get("status").and_then(serde_json::Value::as_str),
             Some("Healthy"),
-            "{dependency} must be healthy against the dev stack; entry: {entry:?}"
+            "{dependency} must be healthy against its own container; entry: {entry:?}"
         );
     }
 
@@ -131,4 +216,8 @@ async fn build_app_composes_the_real_backend_and_serves_the_router() {
         .await
         .expect("a second boot after a full teardown must compose cleanly");
     rebooted.shutdown().await;
+
+    // The guards live until here: dropping the stack before `shutdown()` would
+    // pull the database out from under the projectors that are still draining.
+    drop(stack);
 }

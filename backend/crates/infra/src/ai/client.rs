@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use breakdown_core::ai::{
-    CuratedLlmProvider, LlmCallOutcome, LlmCallUsage, LlmChatRequest, LlmClient, LlmProvider,
-    LlmVisionRequest, SchedulePageExtraction, ScriptContext, ShootingSchedule, ShootingScheduleRow,
+    LlmCallOutcome, LlmCallUsage, LlmChatRequest, LlmClient, LlmProvider, LlmVisionRequest,
+    SchedulePageExtraction, ScriptContext, ShootingSchedule, ShootingScheduleRow,
     parse_schedule_scene_ref, vision_egress_compliant, vision_egress_policy_for_config,
 };
 use breakdown_core::error::DomainError;
@@ -27,8 +27,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::CuratedProviderUrls;
-use super::transport::build_hosted_client_with_user_agent;
+use super::transport::{build_hosted_client_with_user_agent, hosted_provider_base_url};
 use super::user_agent::resolve_user_agent;
 use crate::retry::{RetryClass, log_hint, parse_retry_hint};
 
@@ -153,12 +152,13 @@ impl OpenAiCompatibleChatClient {
         })
     }
 
-    /// Host of the curated provider base URL. The base URLs are static
-    /// literals under our control; a parse failure is a programming error and
+    /// Host of the provider base URL ([`hosted_provider_base_url`]: the curated
+    /// literal in production, the local test double under the issue-#1045
+    /// test-support override). A parse failure is a programming error and
     /// surfaces as a validation error (fail closed, no panic).
     fn hosted_origin_host(provider: LlmProvider) -> Result<String, DomainError> {
-        let base = CuratedProviderUrls::base_url(provider);
-        let url = reqwest::Url::parse(base).map_err(|error| {
+        let base = hosted_provider_base_url(provider);
+        let url = reqwest::Url::parse(&base).map_err(|error| {
             DomainError::validation(format!(
                 "invalid curated base URL for {provider:?}: {error}"
             ))
@@ -197,7 +197,7 @@ impl OpenAiCompatibleChatClient {
     fn curated_endpoint(provider: LlmProvider) -> Result<String, DomainError> {
         Ok(format!(
             "{}/chat/completions",
-            CuratedProviderUrls::base_url(provider)
+            hosted_provider_base_url(provider)
         ))
     }
 

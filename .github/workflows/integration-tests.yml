@@ -136,6 +136,28 @@ jobs:
           RUST_LOG: info
         run: cargo test -p integration-tests --test vault_fixture_test -- --nocapture
 
+      # Issue #1045 (4a): the composition root as a live seam. Until 4a this case
+      # needed the developer's `docker compose` stack and `.env.local`, so it was
+      # never run in CI. It now starts its own Postgres + SierraDB + Vault
+      # containers (all three are pre-pulled above) and gates itself on
+      # `BREAKDOWN_FULL_STACK_TESTS`, which only THIS job sets — the fast
+      # `cargo test -p api` job stays container-free.
+      #
+      # What it proves: the real composition (two Postgres pools, the SierraDB
+      # link, ~30 projectors, the photo/report sagas, the router) boots from a
+      # library call and its health report names postgres, sierradb and vault as
+      # Healthy. It also needs system fonts (the report renderer fails fast
+      # without them, issue #642); the GitHub runner image has them.
+      - name: API composition root (full stack in containers)
+        timeout-minutes: 15
+        env:
+          BREAKDOWN_FULL_STACK_TESTS: "1"
+          RUST_LOG: info
+        run: |
+          cargo test -p api --test handlers \
+            -- composition::build_app_composes_the_real_backend_and_serves_the_router \
+            --nocapture
+
       # Issue #912: the one case that composes BOTH apply-identity HTTP surfaces
       # (`GET /jobs/{id}` and the `apply-events` stream) through the real
       # PostgreSQL queue. It lives in `crates/api` — where the router and the

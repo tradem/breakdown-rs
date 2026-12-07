@@ -335,6 +335,109 @@ pub async fn build_hosted_client(
     .await
 }
 
+/// Test-support-only knob that repoints every hosted AI provider at a local
+/// test double (issue #1045, 4a).
+///
+/// The production transport is deliberately unreachable from a test: every
+/// hosted call validates that its host resolves **only** to globally routable
+/// addresses ([`validate_public_resolution`], issue #170) and refuses to follow
+/// any redirect that leaves `https://` on the pinned origin. A mock provider on
+/// `http://127.0.0.1:<port>` — in-process or in a container — is rejected by
+/// both halves of that policy *by design*, and no container changes the verdict
+/// because it changes the address, not the rule.
+///
+/// This variable therefore exists only in `test-support` builds: when it is set,
+/// every hosted provider base URL resolves to it
+/// ([`hosted_provider_base_url`]) and [`build_hosted_client_with_user_agent`]
+/// returns an unpinned client for it. Release binaries contain neither the
+/// constant nor the branch, so the issue-#170 invariant is untouched in
+/// production, and the curated registry (`CuratedProviderUrls`) stays a table of
+/// static literals — "user input is never used for these values" remains
+/// literally true, because this is operator configuration of a test build, not
+/// a request field.
+#[cfg(feature = "test-support")]
+pub const TEST_PROVIDER_BASE_URL_ENV: &str = "AI_IMPORT_TEST_PROVIDER_BASE_URL";
+
+/// Test-support: the base URL hosted provider calls are redirected to, when
+/// [`TEST_PROVIDER_BASE_URL_ENV`] is set to a non-blank value (trailing slashes
+/// are trimmed so the callers can append `/chat/completions`).
+///
+/// Read on every call rather than cached: a test binary sets the variable after
+/// `cargo test` has already started, so a `LazyLock` would capture the value of
+/// whatever ran first.
+#[cfg(feature = "test-support")]
+#[must_use]
+pub fn hosted_base_url_override() -> Option<String> {
+    parse_base_url_override(std::env::var(TEST_PROVIDER_BASE_URL_ENV).ok().as_deref())
+}
+
+/// The override's value contract, split out from the `env::var` read so a unit
+/// test can pin the trimming rules without mutating process-global state (which
+/// would race every other test in this binary that reads a base URL).
+#[cfg(feature = "test-support")]
+fn parse_base_url_override(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.trim_end_matches('/').to_owned())
+}
+
+/// Release builds: the override cannot be activated — the curated registry is
+/// the only source of a hosted provider base URL.
+#[cfg(not(feature = "test-support"))]
+#[must_use]
+pub fn hosted_base_url_override() -> Option<String> {
+    None
+}
+
+/// The base URL a hosted provider call actually targets: the curated value
+/// ([`CuratedProviderUrls::base_url`]) in production, the test double's URL when
+/// the test-support override is active.
+///
+/// Every hosted request-URL construction goes through here (the chat
+/// `/chat/completions` endpoint, the `/models` catalogue and the `/key` probe),
+/// so a provider call cannot pick up the override on one path and miss it on
+/// another — a partially redirected harness would silently hit the real provider.
+#[must_use]
+pub fn hosted_provider_base_url(provider: LlmProvider) -> String {
+    hosted_provider_base_url_for(hosted_base_url_override().as_deref(), provider)
+}
+
+/// [`hosted_provider_base_url`] with the override passed in, so the mapping is
+/// unit-testable without touching the process environment.
+pub(crate) fn hosted_provider_base_url_for(
+    override_url: Option<&str>,
+    provider: LlmProvider,
+) -> String {
+    override_url.map_or_else(
+        || CuratedProviderUrls::base_url(provider).to_owned(),
+        |url| url.trim_end_matches('/').to_owned(),
+    )
+}
+
+/// Test-support: the client the override hands back — no address validation, no
+/// redirect policy, whatever the URL's scheme (a loopback double is plain
+/// `http://`). `no_proxy` is kept: a system proxy would resolve the CONNECT
+/// target outside this process and the double would never see the request.
+///
+/// Reachable only through the [`build_hosted_client_with_user_agent`] override
+/// branch below, which exists only in `test-support` builds.
+#[cfg(feature = "test-support")]
+fn build_test_double_client(
+    timeout: Duration,
+    user_agent: HeaderValue,
+) -> Result<reqwest::Client, RedirectViolation> {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .user_agent(user_agent)
+        .no_proxy()
+        .build()
+        .map_err(|error| RedirectViolation::ClientBuildFailed {
+            error: error.to_string(),
+        })
+}
+
 /// Build the hosted-regime HTTP client for `host` with an explicit
 /// `User-Agent` (per-provider override, issue #521). See
 /// [`build_hosted_client`] for the transport policy; the agent is additive and
@@ -344,6 +447,15 @@ pub(crate) async fn build_hosted_client_with_user_agent(
     timeout: Duration,
     user_agent: HeaderValue,
 ) -> Result<reqwest::Client, RedirectViolation> {
+    // Issue #1045 (4a): the test double branch. Compiled out of release builds,
+    // documented at `TEST_PROVIDER_BASE_URL_ENV`. It must come first: the
+    // address guard below rejects the loopback address a double listens on,
+    // which is exactly the verdict that made a mock unreachable before.
+    #[cfg(feature = "test-support")]
+    if hosted_base_url_override().is_some() {
+        return build_test_double_client(timeout, user_agent);
+    }
+
     let addrs = validate_public_resolution(host).await?;
     reqwest::Client::builder()
         .timeout(timeout)
@@ -1028,6 +1140,126 @@ mod tests {
             Err(RedirectViolation::NonHttps {
                 destination: plain.to_string(),
             })
+        );
+    }
+}
+
+/// Tests for the issue-#1045 test-support seam. A sibling module so the private
+/// helpers below stay private, and separate from the policy tests above so those
+/// keep asserting production behaviour unchanged.
+#[cfg(all(test, feature = "test-support"))]
+mod test_support_seam {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    use breakdown_core::ai::LlmProvider;
+
+    use super::{
+        TEST_PROVIDER_BASE_URL_ENV, build_hosted_client, build_test_double_client,
+        hosted_provider_base_url_for, parse_base_url_override,
+    };
+
+    /// The seam's job, without touching the process environment: with an
+    /// override every provider resolves to it, without one the curated literal
+    /// is untouched.
+    #[test]
+    fn the_override_replaces_the_curated_base_url_for_every_hosted_provider() {
+        for provider in [
+            LlmProvider::OpenAI,
+            LlmProvider::OpenRouter,
+            LlmProvider::Neuralwatt,
+            LlmProvider::EURouter,
+        ] {
+            assert_eq!(
+                hosted_provider_base_url_for(Some("http://127.0.0.1:8081"), provider),
+                "http://127.0.0.1:8081",
+                "{provider:?} must target the double while the override is active"
+            );
+            let curated = hosted_provider_base_url_for(None, provider);
+            assert!(
+                curated.starts_with("https://"),
+                "without the override {provider:?} keeps its curated HTTPS origin, got {curated}"
+            );
+        }
+    }
+
+    /// A blank value means "off" and a trailing slash is trimmed, so callers can
+    /// append `/chat/completions` without producing `//chat/completions`.
+    #[test]
+    fn the_override_value_is_trimmed_and_blank_means_off() {
+        assert_eq!(parse_base_url_override(None), None);
+        assert_eq!(parse_base_url_override(Some("")), None);
+        assert_eq!(parse_base_url_override(Some("   \t ")), None);
+        assert_eq!(
+            parse_base_url_override(Some("  http://127.0.0.1:8081///  ")),
+            Some("http://127.0.0.1:8081".to_owned())
+        );
+        assert_eq!(
+            parse_base_url_override(Some("http://127.0.0.1:8081/v1")),
+            Some("http://127.0.0.1:8081/v1".to_owned())
+        );
+    }
+
+    /// The whole point of the seam: a plain `http://127.0.0.1` double is
+    /// reachable, which the production policy rejects on both counts (scheme and
+    /// address).
+    #[tokio::test]
+    async fn the_double_client_reaches_a_plain_http_loopback_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback test double");
+        let addr = listener.local_addr().expect("read the bound address");
+        // `spawn_blocking`, not `std::thread::spawn`: the workspace forbids raw
+        // OS threads in async backend code (clippy::disallowed_methods), and this
+        // test has no reason to be an exception.
+        let server = tokio::task::spawn_blocking(move || {
+            let (mut stream, _peer) = listener.accept().expect("accept the probe request");
+            let mut request = [0u8; 1024];
+            let read = stream.read(&mut request).expect("read the probe request");
+            assert!(
+                String::from_utf8_lossy(&request[..read]).starts_with("GET /chat/completions"),
+                "the double sees the same path the provider would"
+            );
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 8\r\n\r\n{\"ok\":1}")
+                .expect("answer the probe request");
+        });
+
+        let client = build_test_double_client(
+            Duration::from_secs(10),
+            reqwest::header::HeaderValue::from_static("breakdown-test-double"),
+        )
+        .expect("the seam's client builds without any address policy");
+        let response = client
+            .get(format!("http://{addr}/chat/completions"))
+            .send()
+            .await
+            .expect("the loopback double is reachable through the seam's client")
+            .text()
+            .await
+            .expect("the double's body is readable");
+        assert_eq!(response, "{\"ok\":1}");
+        server.await.expect("the double task finishes");
+    }
+
+    /// The control that justifies the seam: the identical loopback host is
+    /// refused by the production builder, so it cannot be reached by accident.
+    /// The variable is asserted to be unset first — this test must never run with
+    /// an override active, or it would prove nothing (and the override branch
+    /// would short-circuit before the address guard).
+    #[tokio::test]
+    async fn the_same_loopback_host_is_refused_without_the_override() {
+        assert!(
+            std::env::var(TEST_PROVIDER_BASE_URL_ENV).is_err(),
+            "{TEST_PROVIDER_BASE_URL_ENV} must be unset: with an override active this \
+             control would test the override branch instead of the address guard"
+        );
+        let refused = build_hosted_client("127.0.0.1", Duration::from_secs(5)).await;
+        assert!(
+            matches!(
+                refused,
+                Err(super::RedirectViolation::InternalDestination { .. })
+            ),
+            "the production builder must keep rejecting loopback destinations, got {refused:?}"
         );
     }
 }

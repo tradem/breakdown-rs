@@ -23,7 +23,13 @@ lazy_static = "1.4"
 
 breakdown_core = { path = "../core", version = "0.86.0" }
 infra = { path = "../infra", version = "0.97.1", features = ["test-support"] }
-test_support = { path = "../test_support", version = "0.3.0" }
+# Issue #1045 (4a): the shared container fixtures (`spawn_postgres`,
+# `spawn_sierradb`, `spawn_garage`, `spawn_vault`) now live in `test_support`
+# so the `api` test harness can reach them too; `tests/fixtures.rs` re-exports
+# them unchanged.
+test_support = { path = "../test_support", version = "0.3.0", features = [
+    "containers",
+] }
 
 # Event-sourcing traits used by the in-memory aggregate command checks.
 kameo_es.workspace = true

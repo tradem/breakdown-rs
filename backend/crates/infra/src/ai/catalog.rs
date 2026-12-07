@@ -12,17 +12,16 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use breakdown_core::ai::{CuratedLlmProvider, LlmModelCatalog, LlmProvider, ModelInfo};
+use breakdown_core::ai::{LlmModelCatalog, LlmProvider, ModelInfo};
 use breakdown_core::error::DomainError;
 use breakdown_core::error_registry::AI_CONFIG_EMPTY_VAULT_KEY;
 use breakdown_core::settings::SecretValue;
 use serde::Deserialize;
 
-use super::CuratedProviderUrls;
 use super::client::{classify_http_status, classify_transport_error};
 use super::transport::RedirectViolation;
-use super::transport::build_hosted_client_with_user_agent;
 use super::transport::curated_provider_redirect_policy;
+use super::transport::{build_hosted_client_with_user_agent, hosted_provider_base_url};
 use super::user_agent::resolve_user_agent;
 
 /// Deadline for curated model-catalog requests. The catalog has no
@@ -107,10 +106,11 @@ impl OpenAiCompatibleModelCatalog {
         if provider == LlmProvider::Ollama {
             return Ok(Cow::Borrowed(&self.http));
         }
-        let base = CuratedProviderUrls::base_url(provider);
-        // The curated base URLs are hardcoded operator configuration; a parse
-        // failure is a server-side defect (503), not a client input error.
-        let url = reqwest::Url::parse(base).map_err(|error| {
+        let base = hosted_provider_base_url(provider);
+        // The base URLs are operator configuration (curated literals, or the
+        // issue-#1045 test double under test-support); a parse failure is a
+        // server-side defect (503), not a client input error.
+        let url = reqwest::Url::parse(&base).map_err(|error| {
             DomainError::service_unavailable(format!(
                 "invalid curated base URL for {provider:?}: {error}"
             ))
@@ -146,7 +146,7 @@ impl LlmModelCatalog for OpenAiCompatibleModelCatalog {
             });
         }
         let key = SecretValue::new(vaulted_key.to_owned());
-        let endpoint = format!("{}/models", CuratedProviderUrls::base_url(provider));
+        let endpoint = format!("{}/models", hosted_provider_base_url(provider));
         let response = self
             .client_for(provider)
             .await?
