@@ -96,13 +96,12 @@ async fn budget_exhaustion_stops_loop_fast() -> Result<()> {
     let handle =
         run_with_restart_with_config("budget_test", closure, test_config(max_attempts)).unwrap();
 
-    let result = tokio::time::timeout(Duration::from_secs(2), handle).await;
+    let result = tokio::time::timeout(Duration::from_secs(2), handle.stop_and_join()).await;
 
     assert!(
         result.is_ok(),
         "supervisor loop did not stop after budget exhaustion within 2 s"
     );
-    let _ = result.unwrap();
 
     assert!(
         count.load(Ordering::SeqCst) >= max_attempts,

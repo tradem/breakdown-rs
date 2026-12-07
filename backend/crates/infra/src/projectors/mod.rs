@@ -230,7 +230,7 @@ macro_rules! run_projection_stream {
         let redis_client_inner = $redis_client.clone();
         let category = $category;
 
-        let _handle = supervisor::run_with_restart(category, move || {
+        let handle = supervisor::run_with_restart(category, move || {
             let mut ar = actor_ref_inner.clone();
             let client = redis_client_inner.clone();
             async move {
@@ -242,10 +242,10 @@ macro_rules! run_projection_stream {
                     .map_err(|e| anyhow::Error::from(e))
             }
         })?;
-        // Drop immediately — the supervisor loop will restart and continue
-        // in the background. We intentionally do not keep the JoinHandle,
-        // so the supervisor is not prematurely aborted.
-        drop(_handle);
+        // Hand the supervisor to the process registry instead of dropping it:
+        // a dropped handle detaches the loop, and the composition root needs a
+        // value it can stop AND join after the AI workers (PR #1060, #1066).
+        supervisor::register(handle)?;
         Ok::<_, anyhow::Error>(())
     }};
 }
@@ -279,12 +279,11 @@ macro_rules! run_projection_stream_handle {
 /// category grows the handle array — the compile-time guard below fails first.
 pub const AUDIT_CATEGORY_COUNT: usize = 13;
 
-/// Holds all supervisor `JoinHandle`s for the audit projectors.
-/// Dropping this struct drops all handles, which gracefully stops
-/// all projector subscription loops.
+/// Holds the [`supervisor::Supervisor`] of every audit projector.
+/// Dropping the struct aborts them; holding it keeps them alive.
 #[must_use = "Projector handles must be kept alive to prevent suppression"]
 pub struct AuditProjectorHandles {
-    pub handles: [Option<tokio::task::JoinHandle<()>>; AUDIT_CATEGORY_COUNT],
+    pub handles: [Option<supervisor::Supervisor>; AUDIT_CATEGORY_COUNT],
 }
 
 impl Default for AuditProjectorHandles {
@@ -300,21 +299,30 @@ impl AuditProjectorHandles {
         }
     }
 
-    pub fn store(&mut self, idx: usize, handle: tokio::task::JoinHandle<()>) {
+    pub fn store(&mut self, idx: usize, handle: supervisor::Supervisor) {
         debug_assert!(idx < AUDIT_CATEGORY_COUNT);
         self.handles[idx] = Some(handle);
     }
 }
 
-impl Drop for AuditProjectorHandles {
-    fn drop(&mut self) {
-        self.handles.iter_mut().for_each(|h| {
-            if let Some(handle) = h.take() {
-                handle.abort();
-            }
-        });
+impl AuditProjectorHandles {
+    /// Stop every audit projector and wait for each loop to end.
+    pub async fn stop_and_join(self) {
+        for supervisor in self.into_supervisors() {
+            supervisor.stop_and_join().await;
+        }
+    }
+
+    /// Release the supervisors so the caller can hand them to a common
+    /// teardown path instead of keeping a second, parallel list.
+    pub fn into_supervisors(mut self) -> Vec<supervisor::Supervisor> {
+        self.handles.iter_mut().filter_map(Option::take).collect()
     }
 }
+
+// No `Drop`: each `Supervisor`'s own `Drop` is the safety net (abort), so a
+// dropped `AuditProjectorHandles` aborts rather than detaches — the old
+// `handle.abort()` in a manual `Drop` was the same thing spelled out.
 
 /// Spawn the scene projector actor and start its SierraDB subscription loop in the background.
 pub async fn spawn_scene_projector(
@@ -603,7 +611,7 @@ pub async fn spawn_season_audit_projector(
         .await?,
     );
     let actor_ref = SeasonAuditProcessor::spawn(processor);
-    run_projection_stream_handle!(SeasonAggregate, "audit:season", redis_client, actor_ref)?;
+    run_projection_stream!(SeasonAggregate, "audit:season", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -625,7 +633,7 @@ pub async fn spawn_block_audit_projector(
         .await?,
     );
     let actor_ref = BlockAuditProcessor::spawn(processor);
-    run_projection_stream_handle!(BlockAggregate, "audit:block", redis_client, actor_ref)?;
+    run_projection_stream!(BlockAggregate, "audit:block", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -647,7 +655,7 @@ pub async fn spawn_episode_audit_projector(
         .await?,
     );
     let actor_ref = EpisodeAuditProcessor::spawn(processor);
-    run_projection_stream_handle!(EpisodeAggregate, "audit:episode", redis_client, actor_ref)?;
+    run_projection_stream!(EpisodeAggregate, "audit:episode", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -669,7 +677,7 @@ pub async fn spawn_scene_audit_projector(
         .await?,
     );
     let actor_ref = SceneAuditProcessor::spawn(processor);
-    run_projection_stream_handle!(SceneAggregate, "audit:scene", redis_client, actor_ref)?;
+    run_projection_stream!(SceneAggregate, "audit:scene", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -691,7 +699,7 @@ pub async fn spawn_scene_shoot_audit_projector(
         .await?,
     );
     let actor_ref = SceneShootAuditProcessor::spawn(processor);
-    run_projection_stream_handle!(
+    run_projection_stream!(
         SceneShootAggregate,
         "audit:scene_shoot",
         redis_client,
@@ -718,7 +726,7 @@ pub async fn spawn_shooting_day_audit_projector(
         .await?,
     );
     let actor_ref = ShootingDayAuditProcessor::spawn(processor);
-    run_projection_stream_handle!(
+    run_projection_stream!(
         ShootingDayAggregate,
         "audit:shooting_day",
         redis_client,
@@ -745,7 +753,7 @@ pub async fn spawn_character_audit_projector(
         .await?,
     );
     let actor_ref = CharacterAuditProcessor::spawn(processor);
-    run_projection_stream_handle!(
+    run_projection_stream!(
         CharacterAggregate,
         "audit:character",
         redis_client,
@@ -772,7 +780,7 @@ pub async fn spawn_piece_audit_projector(
         .await?,
     );
     let actor_ref = PieceAuditProcessor::spawn(processor);
-    run_projection_stream_handle!(PieceAggregate, "audit:piece", redis_client, actor_ref)?;
+    run_projection_stream!(PieceAggregate, "audit:piece", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -794,7 +802,7 @@ pub async fn spawn_outfit_audit_projector(
         .await?,
     );
     let actor_ref = OutfitAuditProcessor::spawn(processor);
-    run_projection_stream_handle!(OutfitAggregate, "audit:outfit", redis_client, actor_ref)?;
+    run_projection_stream!(OutfitAggregate, "audit:outfit", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -816,7 +824,7 @@ pub async fn spawn_costume_category_audit_projector(
         .await?,
     );
     let actor_ref = CostumeCategoryAuditProcessor::spawn(processor);
-    run_projection_stream_handle!(
+    run_projection_stream!(
         CostumeCategoryAggregate,
         "audit:costume_category",
         redis_client,
@@ -843,7 +851,7 @@ pub async fn spawn_photo_audit_projector(
         .await?,
     );
     let actor_ref = PhotoAuditProcessor::spawn(processor);
-    run_projection_stream_handle!(PhotoAggregate, "audit:photo", redis_client, actor_ref)?;
+    run_projection_stream!(PhotoAggregate, "audit:photo", redis_client, actor_ref)?;
     Ok(actor_ref)
 }
 
@@ -1350,63 +1358,73 @@ mod mutation_tests {
     async fn audit_projector_handles_store_records_handle() {
         let mut handles = AuditProjectorHandles::new();
         assert!(handles.handles[3].is_none());
-        let handle = tokio::spawn(async {});
+        let handle = supervisor::run_with_restart("test:audit", || async { Ok(()) })
+            .expect("a supervisor spawns");
         handles.store(3, handle);
         assert!(
             handles.handles[3].is_some(),
-            "store must record the JoinHandle at the given index"
+            "store must record the supervisor at the given index"
         );
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn audit_projector_handles_drop_aborts_stored_handles() {
-        // Park an infinite (never-notified) task; aborting it while parked on a
-        // real await cancels the future and runs the guard's Drop.
-        let never = std::sync::Arc::new(tokio::sync::Notify::new());
+    async fn audit_projector_handles_drop_aborts_stored_supervisors() {
+        // Park an infinite (never-notified) epoch; dropping the owning
+        // `Supervisor` must abort it, which cancels the future and runs the
+        // guard's `Drop`. This covers BOTH levels: the supervisor's own `Drop`
+        // and `EpochGuard::drop` (the epoch is a separate task, and a cancelled
+        // supervisor must not leave it detached).
         struct AbortFlag(Arc<AtomicBool>);
         impl Drop for AbortFlag {
             fn drop(&mut self) {
                 self.0.store(true, SeqCst);
             }
         }
-        let flag = Arc::new(AtomicBool::new(false));
-        let flag_clone = Arc::clone(&flag);
+        let never = Arc::new(tokio::sync::Notify::new());
+        let started = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::new(AtomicBool::new(false));
         let mut handles = AuditProjectorHandles::new();
-        let handle = tokio::spawn({
+        let supervisor = supervisor::run_with_restart("test:drop", {
             let never = Arc::clone(&never);
-            let guard = AbortFlag(flag_clone);
-            async move {
-                // Keep the guard alive inside the future so it is only dropped
-                // when `Drop` aborts this handle (cancelling the task). If `Drop`
-                // failed to abort, the task would hang on `never` and the flag
-                // would stay `false`, failing the assertion below.
-                let _guard = guard;
-                never.notified().await;
+            let started = Arc::clone(&started);
+            let dropped = Arc::clone(&dropped);
+            move || {
+                let never = Arc::clone(&never);
+                let started = Arc::clone(&started);
+                let dropped = Arc::clone(&dropped);
+                async move {
+                    let _guard = AbortFlag(dropped);
+                    started.store(true, SeqCst);
+                    never.notified().await;
+                    Ok(())
+                }
             }
-        });
-        handles.store(0, handle);
+        })
+        .expect("a supervisor spawns");
+        handles.store(0, supervisor);
+
+        // Let the epoch actually start before dropping, otherwise there is no
+        // task to cancel and the assertion below would prove nothing.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !started.load(SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the epoch must start");
+
         drop(handles);
-        // Event-driven wait: dropping `handles` aborts the stored handle, which
-        // cancels the parked task on its next poll and runs the guard's Drop,
-        // flipping `flag`. Yield to let the runtime poll the aborted task and
-        // return as soon as the flag flips, rather than spinning a fixed number
-        // of yields (which could be outpaced by a heavily loaded CI runner and
-        // flake). The timeout is a liveness guard so a regression — e.g. a
-        // mutant that drops the abort — fails fast instead of hanging CI; it is
-        // not a timing-based assertion.
+
+        // Event-driven wait with a liveness guard, not a timing assertion.
         let cancelled = tokio::time::timeout(Duration::from_secs(5), async {
-            while !flag.load(SeqCst) {
+            while !dropped.load(SeqCst) {
                 tokio::task::yield_now().await;
             }
         })
         .await;
         assert!(
             cancelled.is_ok(),
-            "Drop must abort stored projector handles"
-        );
-        assert!(
-            flag.load(SeqCst),
-            "Drop must abort stored projector handles"
+            "dropping the handles must abort the supervisor AND its epoch"
         );
     }
 
