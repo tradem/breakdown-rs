@@ -154,8 +154,12 @@ jobs:
           BREAKDOWN_FULL_STACK_TESTS: "1"
           RUST_LOG: info
         run: |
-          cargo test -p api --test handlers \
-            -- composition::build_app_composes_the_real_backend_and_serves_the_router \
+          # `--features test-support` enables the `infra::tasks::lock_hooks`
+          # pause points the advisory-lock cancellation case needs: two
+          # statement-wide windows cannot be hit by timing against a local
+          # database (issue #1045 review, PR #1060).
+          cargo test -p api --features test-support --test handlers \
+            -- composition:: \
             --nocapture
 
       # Issue #912: the one case that composes BOTH apply-identity HTTP surfaces

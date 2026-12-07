@@ -225,18 +225,18 @@ async fn build_app_composes_the_real_backend_and_serves_the_router() {
 /// Cancelling a sweep must never leave a locked session in the pool.
 ///
 /// A session-scoped `pg_try_advisory_lock` dies with its session, so "the future
-/// was dropped" is only safe if the session is closed. This drives the three
-/// cancellation points that matter and then asks a **separate** session (its own
-/// pool, so its own connection) whether the lock is obtainable.
-///
-/// Each `select!` polls the guarded future FIRST (biased-first branch) and
-/// cancels it from the second branch, so the future really reaches its `await`
-/// before it is dropped — a select that returned on the ready branch without
-/// polling would prove nothing. `pg_try_advisory_lock` answers immediately, so
-/// that ordering is the only thing that creates the window at all. A leaked lock
-/// then fails this test on the final `.expect` rather than hanging it.
+/// was dropped" is only safe if the session is closed. Two cancellation points
+/// exist inside the guard — the lock statement and the unlock statement — and a
+/// test cannot hit either by timing: they are microseconds wide against a local
+/// database. The `test-support` hooks park the guard at a named point, so each
+/// case cancels a future that has provably reached it, and each case then asks a
+/// **separate** session (its own pool, so its own connection) whether the lock is
+/// obtainable. `pg_try_advisory_lock` answers immediately, so a leaked lock fails
+/// the assertion instead of hanging the test.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancelled_advisory_lock_sweep_releases_its_session() {
+    use infra::tasks::lock_hooks::{Point, pause_at};
+
     if !full_stack_enabled() {
         println!(
             "skipping a_cancelled_advisory_lock_sweep_releases_its_session: \
@@ -250,66 +250,108 @@ async fn a_cancelled_advisory_lock_sweep_releases_its_session() {
     let pool = sqlx::PgPool::connect(&database_url)
         .await
         .expect("the container database accepts a pool");
-    // A tiny, otherwise-unused lock id: this test owns it alone.
     const LOCK_ID: i64 = 0x4149_5F43_414E_4345;
 
-    // (1) cancelled inside `try_acquire`, after the lock statement was polled.
-    {
-        let mut acquire = Box::pin(infra::tasks::AdvisoryLockSession::try_acquire(
-            &pool, LOCK_ID,
-        ));
-        tokio::select! {
-            biased;
-            result = &mut acquire => panic!("the acquisition must not complete: {result:?}"),
-            () = tokio::task::yield_now() => {}
-        }
+    // Asserts the lock is free from a session of its own — a pooled connection
+    // of `pool` cannot answer this, which is why it is a second pool.
+    async fn lock_is_free(database_url: &str, context: &str) {
+        let other_pool = sqlx::PgPool::connect(database_url)
+            .await
+            .expect("a second pool connects");
+        let session = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            infra::tasks::AdvisoryLockSession::try_acquire(&other_pool, LOCK_ID),
+        )
+        .await
+        .expect("the lock statement runs")
+        .expect("the lock statement runs");
+        let session = session.unwrap_or_else(|| {
+            panic!("{context}: the advisory lock is still held by a locked session")
+        });
+        session.unlock().await.expect("the final unlock succeeds");
     }
 
-    // (2) cancelled while holding it, mid-work.
+    // (1) cancelled inside `try_acquire`, with the lock statement provably in
+    // flight: the hook parks the guard after the connection was acquired.
     {
+        let pause = pause_at(Point::BeforeLock);
+        let acquire = tokio::spawn(async move {
+            infra::tasks::AdvisoryLockSession::try_acquire(&pool, LOCK_ID).await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), pause.reached.notified())
+            .await
+            .expect("the guard must reach the lock statement");
+        acquire.abort();
+        let _ = acquire.await;
+        infra::tasks::lock_hooks::clear();
+        lock_is_free(&database_url, "after a cancel inside try_acquire").await;
+    }
+
+    // (2) cancelled while the lock is held, before the unlock statement runs.
+    {
+        let pool = sqlx::PgPool::connect(&database_url)
+            .await
+            .expect("a pool connects");
+        let pause = pause_at(Point::BeforeUnlock);
         let session = infra::tasks::AdvisoryLockSession::try_acquire(&pool, LOCK_ID)
             .await
             .expect("the lock statement runs")
             .expect("no other session holds this id");
-        let pending = std::future::pending::<()>();
-        tokio::pin!(pending);
-        tokio::select! {
-            biased;
-            () = &mut pending => unreachable!("the work future is pending by construction"),
-            () = tokio::task::yield_now() => {}
-        }
-        drop(session);
-    }
-
-    // (3) cancelled inside `unlock`, after the unlock statement was polled.
-    {
-        let session = infra::tasks::AdvisoryLockSession::try_acquire(&pool, LOCK_ID)
+        let unlock = tokio::spawn(async move { session.unlock().await });
+        tokio::time::timeout(std::time::Duration::from_secs(10), pause.reached.notified())
             .await
-            .expect("the lock statement runs")
-            .expect("no other session holds this id");
-        let mut unlock = Box::pin(session.unlock());
-        tokio::select! {
-            biased;
-            result = &mut unlock => panic!("the unlock must not complete: {result:?}"),
-            () = tokio::task::yield_now() => {}
-        }
+            .expect("the guard must reach the unlock statement");
+        unlock.abort();
+        let _ = unlock.await;
+        infra::tasks::lock_hooks::clear();
+        lock_is_free(&database_url, "after a cancel before the unlock statement").await;
+    }
+}
+
+/// A startup failure **after** the report workers and the Vault renewal start
+/// must leave nothing running.
+///
+/// The order inside `build_app` is what makes this a distinct case: the
+/// report-archival poll/reconcile loops and the Vault token renewal are spawned
+/// well before the authorization state is built, so a missing auth configuration
+/// fails the boot *late*. Every guard started before that point used to be
+/// dropped — abort, not join — because it never reached the teardown list.
+///
+/// The check is a second boot in the same runtime: a loop the failed boot leaked
+/// still holds its pool and event-store connections, so the second composition
+/// cannot acquire its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_startup_failure_leaves_no_background_loop_running() {
+    if !full_stack_enabled() {
+        println!(
+            "skipping a_late_startup_failure_leaves_no_background_loop_running: \
+             BREAKDOWN_FULL_STACK_TESTS is not 1 (needs Docker for PostgreSQL, SierraDB and Vault)"
+        );
+        return;
     }
 
-    // A DIFFERENT session must be able to take the lock now: a second pool, so a
-    // pooled connection of the first cannot be reused to answer this.
-    let other_pool = sqlx::PgPool::connect(&database_url)
+    let stack = Stack::start().await;
+    stack.publish_environment();
+
+    // Break the LAST configuration step, so everything before it has started.
+    // `remove_var` is `unsafe` because it can race a concurrent reader; this test
+    // owns the process environment (the harness runs one boot at a time).
+    // ast-grep-ignore: unsafe-env
+    unsafe {
+        std::env::remove_var("DEV_AUTH_SUB");
+        std::env::remove_var("OIDC_ISS");
+    }
+
+    let failure = api::composition::build_app().await;
+    assert!(
+        failure.is_err(),
+        "an unconfigured auth state must fail the boot after the workers started"
+    );
+
+    // Restore, then boot again: this is where a leaked worker shows up.
+    set_env("DEV_AUTH_SUB", "dev-user");
+    let booted = api::composition::build_app()
         .await
-        .expect("a second pool connects");
-    let reacquired = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        infra::tasks::AdvisoryLockSession::try_acquire(&other_pool, LOCK_ID),
-    )
-    .await
-    .expect("a cancelled sweep left the advisory lock held and blocked every later sweep")
-    .expect("the lock statement runs")
-    .expect("the lock must be obtainable from another session after three cancelled sweeps");
-    reacquired
-        .unlock()
-        .await
-        .expect("the final unlock succeeds");
+        .expect("the composition must boot once the failed boot has cleaned up");
+    booted.shutdown().await;
 }
