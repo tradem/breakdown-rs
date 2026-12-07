@@ -537,3 +537,89 @@ fn a_pre_871_job_payload_decodes_with_no_hold_and_no_snapshot() {
     assert!(job.model.is_none());
     assert!(job.provider_hold.is_none());
 }
+
+// ===========================================================================
+// ApplyImportSummary: an unmeasured run is not a complete one (issue #1045,
+// CodeRabbit review PR #1059)
+// ===========================================================================
+
+use super::ApplyImportSummary;
+use crate::ai::completeness::{CompletenessField, CompletenessGap};
+
+/// The exact wire shape a release BEFORE the completeness verdict persisted: no
+/// `unresolved_completeness`, no `completeness_recorded`.
+fn pre_verdict_summary_json() -> &'static str {
+    r#"{
+        "applied_count": 3,
+        "created_days": 1,
+        "planned_scene_shoots": 3,
+        "created_characters": 2,
+        "created_pieces": 0,
+        "created_outfits": 4,
+        "created_episodes": 0,
+        "skipped_day_groups": [],
+        "unapplied_outfits": [],
+        "applied_episodes": []
+    }"#
+}
+
+#[test]
+fn a_summary_persisted_before_the_verdict_is_not_reported_as_complete() {
+    // The verdict list is additive (`serde(default)`), so an old row
+    // deserializes with an EMPTY list — the same value a measured, complete run
+    // carries. Without `completeness_recorded` the summary could not tell the two
+    // apart and would claim a verdict nobody computed.
+    let summary: ApplyImportSummary =
+        serde_json::from_str(pre_verdict_summary_json()).expect("a legacy summary still loads");
+    assert!(
+        summary.unresolved_completeness.is_empty(),
+        "the legacy payload carries no verdict, so the list is empty"
+    );
+    assert!(
+        !summary.completeness_recorded,
+        "and the flag says so instead of pretending the list is a measurement"
+    );
+    assert!(
+        !summary.is_complete(),
+        "an unmeasured run must never report completeness"
+    );
+}
+
+#[test]
+fn a_measured_run_is_complete_only_without_gaps() {
+    let clean: ApplyImportSummary = serde_json::from_str(
+        r#"{
+            "applied_count": 3,
+            "created_days": 1,
+            "planned_scene_shoots": 3,
+            "created_characters": 2,
+            "created_pieces": 0,
+            "created_outfits": 4,
+            "created_episodes": 0,
+            "skipped_day_groups": [],
+            "unapplied_outfits": [],
+            "unresolved_completeness": [],
+            "completeness_recorded": true,
+            "applied_episodes": []
+        }"#,
+    )
+    .expect("a measured summary loads");
+    assert!(clean.is_complete());
+
+    // One recorded gap is enough, and the flag alone cannot rescue it.
+    let mut defective = clean.clone();
+    defective.unresolved_completeness = vec![CompletenessGap {
+        draft_ref: "1. INT. KLINIK".to_owned(),
+        scene_number: Some(1),
+        field: CompletenessField::Synopsis,
+        character: None,
+        offered_candidates: Vec::new(),
+        offered_for_review: false,
+    }];
+    assert!(!defective.is_complete());
+
+    // And an unrecorded verdict stays incomplete even with an empty list.
+    let mut unrecorded = clean;
+    unrecorded.completeness_recorded = false;
+    assert!(!unrecorded.is_complete());
+}

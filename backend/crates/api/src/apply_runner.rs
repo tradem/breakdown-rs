@@ -302,6 +302,10 @@ impl<P: Ports> ApplyRunner<P> {
             // worker from the plan itself. `unapplied_outfits` alone cannot
             // express it — it only knows looks the extraction produced.
             unresolved_completeness: applied.unresolved_completeness,
+            // The verdict WAS computed for this run, whatever it found — the
+            // flag a reader needs to tell "complete" from "never measured"
+            // (issue #1045, CodeRabbit review PR #1059).
+            completeness_recorded: true,
             applied_episodes: applied.applied_episodes,
         })
     }
@@ -385,6 +389,10 @@ impl<P: Ports> ApplyRunner<P> {
             // A schedule merge writes no scenes, so it has no scene
             // completeness to report (issue #1045) — never an invented verdict.
             unresolved_completeness: Vec::new(),
+            // But the absence IS this run's verdict: a schedule apply has no
+            // scenes to be incomplete, so `is_complete()` must be able to say
+            // "measured, nothing to find" instead of "not measured".
+            completeness_recorded: true,
             // A schedule merge lands rows in the project's existing scenes and
             // days; it names no target episode, so it records none (issue #763
             // — never an invented one).
