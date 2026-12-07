@@ -6,6 +6,7 @@
 
 // ignore_for_file: unused_element
 import 'package:built_collection/built_collection.dart';
+import 'package:breakdown_api/src/model/completeness_gap.dart';
 import 'package:breakdown_api/src/model/applied_episode.dart';
 import 'package:breakdown_api/src/model/unapplied_outfit.dart';
 import 'package:built_value/built_value.dart';
@@ -25,7 +26,8 @@ part 'apply_import_summary.g.dart';
 /// * [createdPieces] - Fundus pieces the script apply created — the garments of the extracted outfits.
 /// * [plannedSceneShoots]
 /// * [skippedDayGroups] - Day groups the reviewer rejected — their rows applied unscheduled (issue #706). Reported so the reviewer sees the deliberate omission, never a silent one.
-/// * [unappliedOutfits] - Outfit rows that were **not** fully applied, each with the reason. An apply that created a piece but could not assemble the look reports the row here while `created_pieces` still counts the pieces — a partially applied row must never look like a fully applied one.
+/// * [unappliedOutfits] - Outfit rows that were **not** fully applied, each with the reason. An apply that created a piece but could not assemble the look reports the row here while `created_pieces` still counts the pieces — a partially applied row must never look like a fully applied one.  An **empty** list is not a completeness signal (issue #1045): it only records looks the extraction produced and the apply could not bind, so a figure the extraction never dressed leaves no entry. Read [`Self::unresolved_completeness`] — and [`Self::is_complete`] — for the verdict.
+/// * [unresolvedCompleteness] - The completeness verdict of a script apply (issue #1045): every accepted scene that applies without a synopsis, without cast, with a cast member that has no look, or without a shooting-day assignment. `[]` is the only value that means \"complete\"; a non-empty list on a `Succeeded` outcome is the machine-readable \"applied, but not complete\" and must never be rendered as a clean success. Empty for a schedule apply, which writes no scenes of its own.
 @BuiltValue()
 abstract class ApplyImportSummary
     implements Built<ApplyImportSummary, ApplyImportSummaryBuilder> {
@@ -62,9 +64,13 @@ abstract class ApplyImportSummary
   @BuiltValueField(wireName: r'skipped_day_groups')
   BuiltList<String>? get skippedDayGroups;
 
-  /// Outfit rows that were **not** fully applied, each with the reason. An apply that created a piece but could not assemble the look reports the row here while `created_pieces` still counts the pieces — a partially applied row must never look like a fully applied one.
+  /// Outfit rows that were **not** fully applied, each with the reason. An apply that created a piece but could not assemble the look reports the row here while `created_pieces` still counts the pieces — a partially applied row must never look like a fully applied one.  An **empty** list is not a completeness signal (issue #1045): it only records looks the extraction produced and the apply could not bind, so a figure the extraction never dressed leaves no entry. Read [`Self::unresolved_completeness`] — and [`Self::is_complete`] — for the verdict.
   @BuiltValueField(wireName: r'unapplied_outfits')
   BuiltList<UnappliedOutfit>? get unappliedOutfits;
+
+  /// The completeness verdict of a script apply (issue #1045): every accepted scene that applies without a synopsis, without cast, with a cast member that has no look, or without a shooting-day assignment. `[]` is the only value that means \"complete\"; a non-empty list on a `Succeeded` outcome is the machine-readable \"applied, but not complete\" and must never be rendered as a clean success. Empty for a schedule apply, which writes no scenes of its own.
+  @BuiltValueField(wireName: r'unresolved_completeness')
+  BuiltList<CompletenessGap>? get unresolvedCompleteness;
 
   ApplyImportSummary._();
 
@@ -146,6 +152,13 @@ class _$ApplyImportSummarySerializer
       yield serializers.serialize(
         object.unappliedOutfits,
         specifiedType: const FullType(BuiltList, [FullType(UnappliedOutfit)]),
+      );
+    }
+    if (object.unresolvedCompleteness != null) {
+      yield r'unresolved_completeness';
+      yield serializers.serialize(
+        object.unresolvedCompleteness,
+        specifiedType: const FullType(BuiltList, [FullType(CompletenessGap)]),
       );
     }
   }
@@ -248,6 +261,15 @@ class _$ApplyImportSummarySerializer
           ) as BuiltList<UnappliedOutfit>?;
           if (valueDes == null) continue;
           result.unappliedOutfits.replace(valueDes);
+          break;
+        case r'unresolved_completeness':
+          final valueDes = serializers.deserialize(
+            value,
+            specifiedType:
+                const FullType.nullable(BuiltList, [FullType(CompletenessGap)]),
+          ) as BuiltList<CompletenessGap>?;
+          if (valueDes == null) continue;
+          result.unresolvedCompleteness.replace(valueDes);
           break;
         default:
           unhandled.add(key);

@@ -27,6 +27,8 @@ class _$ApplyImportSummary extends ApplyImportSummary {
   final BuiltList<String>? skippedDayGroups;
   @override
   final BuiltList<UnappliedOutfit>? unappliedOutfits;
+  @override
+  final BuiltList<CompletenessGap>? unresolvedCompleteness;
 
   factory _$ApplyImportSummary(
           [void Function(ApplyImportSummaryBuilder)? updates]) =>
@@ -42,7 +44,8 @@ class _$ApplyImportSummary extends ApplyImportSummary {
       required this.createdPieces,
       required this.plannedSceneShoots,
       this.skippedDayGroups,
-      this.unappliedOutfits})
+      this.unappliedOutfits,
+      this.unresolvedCompleteness})
       : super._();
   @override
   ApplyImportSummary rebuild(
@@ -66,7 +69,8 @@ class _$ApplyImportSummary extends ApplyImportSummary {
         createdPieces == other.createdPieces &&
         plannedSceneShoots == other.plannedSceneShoots &&
         skippedDayGroups == other.skippedDayGroups &&
-        unappliedOutfits == other.unappliedOutfits;
+        unappliedOutfits == other.unappliedOutfits &&
+        unresolvedCompleteness == other.unresolvedCompleteness;
   }
 
   @override
@@ -82,6 +86,7 @@ class _$ApplyImportSummary extends ApplyImportSummary {
     _$hash = $jc(_$hash, plannedSceneShoots.hashCode);
     _$hash = $jc(_$hash, skippedDayGroups.hashCode);
     _$hash = $jc(_$hash, unappliedOutfits.hashCode);
+    _$hash = $jc(_$hash, unresolvedCompleteness.hashCode);
     _$hash = $jf(_$hash);
     return _$hash;
   }
@@ -98,7 +103,8 @@ class _$ApplyImportSummary extends ApplyImportSummary {
           ..add('createdPieces', createdPieces)
           ..add('plannedSceneShoots', plannedSceneShoots)
           ..add('skippedDayGroups', skippedDayGroups)
-          ..add('unappliedOutfits', unappliedOutfits))
+          ..add('unappliedOutfits', unappliedOutfits)
+          ..add('unresolvedCompleteness', unresolvedCompleteness))
         .toString();
   }
 }
@@ -158,6 +164,13 @@ class ApplyImportSummaryBuilder
   set unappliedOutfits(ListBuilder<UnappliedOutfit>? unappliedOutfits) =>
       _$this._unappliedOutfits = unappliedOutfits;
 
+  ListBuilder<CompletenessGap>? _unresolvedCompleteness;
+  ListBuilder<CompletenessGap> get unresolvedCompleteness =>
+      _$this._unresolvedCompleteness ??= ListBuilder<CompletenessGap>();
+  set unresolvedCompleteness(
+          ListBuilder<CompletenessGap>? unresolvedCompleteness) =>
+      _$this._unresolvedCompleteness = unresolvedCompleteness;
+
   ApplyImportSummaryBuilder() {
     ApplyImportSummary._defaults(this);
   }
@@ -175,6 +188,7 @@ class ApplyImportSummaryBuilder
       _plannedSceneShoots = $v.plannedSceneShoots;
       _skippedDayGroups = $v.skippedDayGroups?.toBuilder();
       _unappliedOutfits = $v.unappliedOutfits?.toBuilder();
+      _unresolvedCompleteness = $v.unresolvedCompleteness?.toBuilder();
       _$v = null;
     }
     return this;
@@ -217,6 +231,7 @@ class ApplyImportSummaryBuilder
                 'plannedSceneShoots'),
             skippedDayGroups: _skippedDayGroups?.build(),
             unappliedOutfits: _unappliedOutfits?.build(),
+            unresolvedCompleteness: _unresolvedCompleteness?.build(),
           );
     } catch (_) {
       late String _$failedField;
@@ -228,6 +243,8 @@ class ApplyImportSummaryBuilder
         _skippedDayGroups?.build();
         _$failedField = 'unappliedOutfits';
         _unappliedOutfits?.build();
+        _$failedField = 'unresolvedCompleteness';
+        _unresolvedCompleteness?.build();
       } catch (e) {
         throw BuiltValueNestedFieldError(
             r'ApplyImportSummary', _$failedField, e.toString());
