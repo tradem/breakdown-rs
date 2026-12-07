@@ -335,8 +335,8 @@ pub async fn build_hosted_client(
     .await
 }
 
-/// Test-support-only knob that repoints every hosted AI provider at a local
-/// test double (issue #1045, 4a).
+/// Test-support-only knob that repoints the hosted provider URLs derived from
+/// the curated registry at a local test double (issue #1045, 4a).
 ///
 /// The production transport is deliberately unreachable from a test: every
 /// hosted call validates that its host resolves **only** to globally routable
@@ -347,9 +347,10 @@ pub async fn build_hosted_client(
 /// because it changes the address, not the rule.
 ///
 /// This variable therefore exists only in `test-support` builds: when it is set,
-/// every hosted provider base URL resolves to it
-/// ([`hosted_provider_base_url`]) and [`build_hosted_client_with_user_agent`]
-/// returns an unpinned client for it. Release binaries contain neither the
+/// [`hosted_provider_base_url`] answers with it instead of
+/// [`CuratedProviderUrls::base_url`], and
+/// [`build_hosted_client_with_user_agent`] returns an unpinned client — for every
+/// host, since the one it is handed is the override's own. Release binaries contain neither the
 /// constant nor the branch, so the issue-#170 invariant is untouched in
 /// production, and the curated registry (`CuratedProviderUrls`) stays a table of
 /// static literals — "user input is never used for these values" remains
@@ -395,10 +396,21 @@ pub fn hosted_base_url_override() -> Option<String> {
 /// ([`CuratedProviderUrls::base_url`]) in production, the test double's URL when
 /// the test-support override is active.
 ///
-/// Every hosted request-URL construction goes through here (the chat
-/// `/chat/completions` endpoint, the `/models` catalogue and the `/key` probe),
-/// so a provider call cannot pick up the override on one path and miss it on
-/// another — a partially redirected harness would silently hit the real provider.
+/// Every hosted request URL **derived from the registry** goes through here: the
+/// chat `/chat/completions` endpoint, the `/models` catalogue and the `/key`
+/// account probe. Those three cannot drift apart, which is the point — a harness
+/// that redirected one and missed another would report a test result produced
+/// against the real provider.
+///
+/// Two hosted paths are deliberately NOT repointed, because their URLs do not
+/// come from the registry: the Decision client's endpoint table
+/// (`decision_client::decision_endpoint`) and the pricing-refresh catalogue URLs
+/// (`pricing_refresh`). A `test-support` build that exercises either of them
+/// keeps talking to the real host — with the double's fake credential, so it
+/// fails loudly rather than silently succeeding against the double. The issue
+/// #1045 acceptance harness leaves both unconfigured (no `decision_*` slot, no
+/// pricing refresh), which is why that is acceptable today; a future case that
+/// needs them must repoint them explicitly.
 #[must_use]
 pub fn hosted_provider_base_url(provider: LlmProvider) -> String {
     hosted_provider_base_url_for(hosted_base_url_override().as_deref(), provider)
