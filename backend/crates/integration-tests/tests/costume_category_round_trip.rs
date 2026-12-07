@@ -267,7 +267,9 @@ async fn season_created_seeds_exactly_five_categories_and_is_idempotent() -> Res
     )
     .await?;
     // Spawn the saga BEFORE emitting SeasonCreated so it catches the event.
-    infra::sagas::spawn_season_seeding_saga(
+    // The returned `Supervisor` owns the reactor loop; keeping it alive for the
+    // test body is what makes the loop run at all (a dropped one aborts).
+    let _season_seeding = infra::sagas::spawn_season_seeding_saga(
         pool.clone(),
         Arc::clone(&redis_client),
         cmd_service.clone(),

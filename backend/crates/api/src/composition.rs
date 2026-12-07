@@ -217,7 +217,30 @@ pub struct BootedApp {
     app_state: AppState<ProductionPorts>,
     /// Dropping this stops the background tasks behind the handles.
     keepalive: Vec<Box<dyn Any + Send + Sync>>,
+    /// Projector (and projector-like saga) loops, kept typed so teardown can
+    /// stop **and join** them after the AI workers. Dropping one aborts it —
+    /// the join path is [`teardown`], which both `serve` and `shutdown` use.
+    supervisors: Vec<infra::projectors::supervisor::Supervisor>,
     ai: AiShutdown,
+}
+
+/// The one teardown both [`BootedApp::serve`] and [`BootedApp::shutdown`] run.
+///
+/// Order is load-bearing: AI workers can still dispatch commands until they are
+/// joined, so the projectors stay alive through the AI teardown and only then
+/// stop — and they are *joined*, not merely signalled, so a caller that returns
+/// from here knows no projector is still consuming the event store (CodeRabbit
+/// review, PR #1060).
+async fn teardown(
+    ai: AiShutdown,
+    supervisors: Vec<infra::projectors::supervisor::Supervisor>,
+    keepalive: Vec<Box<dyn Any + Send + Sync>>,
+) {
+    ai.shutdown().await;
+    for supervisor in supervisors {
+        supervisor.stop_and_join().await;
+    }
+    drop(keepalive);
 }
 
 /// The AI-import worker teardown state, carried from [`build_app`] to
@@ -271,7 +294,11 @@ impl BootedApp {
     /// previously got for free from `main`'s scope.
     pub async fn serve(self, listener: tokio::net::TcpListener) -> Result<()> {
         let Self {
-            app, keepalive, ai, ..
+            app,
+            keepalive,
+            supervisors,
+            ai,
+            ..
         } = self;
         let bind_addr = listener
             .local_addr()
@@ -289,8 +316,7 @@ impl BootedApp {
             .with_graceful_shutdown(wait_for_shutdown())
             .await;
 
-        ai.shutdown().await;
-        drop(keepalive);
+        teardown(ai, supervisors, keepalive).await;
 
         serve_result?;
 
@@ -303,9 +329,13 @@ impl BootedApp {
     /// worker loops) and drives the router itself: the same shutdown sequence as
     /// [`Self::serve`], so no test leaves a reclaimer holding capacity.
     pub async fn shutdown(self) {
-        let Self { keepalive, ai, .. } = self;
-        ai.shutdown().await;
-        drop(keepalive);
+        let Self {
+            keepalive,
+            supervisors,
+            ai,
+            ..
+        } = self;
+        teardown(ai, supervisors, keepalive).await;
     }
 }
 
@@ -611,17 +641,15 @@ pub async fn build_app() -> Result<BootedApp> {
     )
     .await?;
     // Event-reactor saga: seeds default costume categories on SeasonCreated.
-    // Wrapped at CREATION, not at the point it lands in `keepalive`: the fallible
-    // startup steps in between return `Err` and drop this frame, and a bare
-    // `JoinHandle` would DETACH the reactor (CodeRabbit review, PR #1060).
-    let season_seeding_saga = infra::tasks::AbortOnDrop::new(
-        infra::sagas::spawn_season_seeding_saga(
-            projector_pool.clone(),
-            Arc::clone(&redis_client),
-            cmd_service.clone(),
-        )
-        .await?,
-    );
+    // A `Supervisor`: dropping it aborts, so the fallible startup steps below
+    // cannot detach the reactor, and `teardown` joins it (PR #1060).
+    let season_seeding_saga = infra::sagas::spawn_season_seeding_saga(
+        projector_pool.clone(),
+        Arc::clone(&redis_client),
+        cmd_service.clone(),
+    )
+    .await?;
+    let mut supervisors = vec![season_seeding_saga];
     info!("projectors spawned");
 
     // Create repositories first (commands depend on them for project_id resolution)
@@ -849,7 +877,7 @@ pub async fn build_app() -> Result<BootedApp> {
         match spawn_wrap_archival_saga(report_archival_queue.clone(), Arc::clone(&redis_client))
             .await
         {
-            Ok(handle) => Some(infra::tasks::AbortOnDrop::new(handle)),
+            Ok(handle) => Some(handle),
             Err(e) => {
                 warn!(error = %e, "failed to spawn wrap archival saga");
                 None
@@ -1171,7 +1199,7 @@ pub async fn build_app() -> Result<BootedApp> {
         Box::new(outfit_projector),
         Box::new(membership_projector),
         Box::new(project_membership_projector),
-        Box::new(audit_handles),
+        // moved into `supervisors` below
         Box::new(shooting_day_projector),
         Box::new(costume_category_projector),
         Box::new(settings_projector),
@@ -1183,7 +1211,7 @@ pub async fn build_app() -> Result<BootedApp> {
         // PR #1060): held as an abort-on-drop guard, because holding a bare
         // `JoinHandle` only DEFERS the detach — the subscription would keep
         // dispatching `CreateCostumeCategory` after teardown.
-        Box::new(season_seeding_saga),
+
         // The report-archive worker's two loops, and the Vault token renewal:
         // all three are `JoinHandle`s, and dropping one DETACHES it — so they are
         // held as abort-on-drop guards, which is what makes "dropping this list
@@ -1200,10 +1228,18 @@ pub async fn build_app() -> Result<BootedApp> {
         Box::new(vault_token_renewal),
     ];
 
+    // Every projector loop registers itself at spawn (the spawners return an
+    // `ActorRef`, so a return-value hand-off would have to change 18 signatures
+    // and their test call sites). Taking the registry once here is what turns
+    // "the list stops on drop" into "teardown stops AND joins".
+    supervisors.extend(infra::projectors::supervisor::take_supervisors());
+    supervisors.extend(audit_handles.into_supervisors());
+
     Ok(BootedApp {
         app,
         app_state,
         keepalive,
+        supervisors,
         ai: AiShutdown {
             shutdown_tx: ai_shutdown_tx,
             listener_shutdown_tx: ai_listener_shutdown_tx,

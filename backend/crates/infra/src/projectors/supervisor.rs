@@ -4,10 +4,106 @@
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use tokio::time::sleep;
+
+/// A supervised projector loop, owned by whoever spawned it.
+///
+/// Owning it keeps the loop alive; [`Supervisor::stop_and_join`] stops it and
+/// **waits** for the active epoch to end, so a caller that must know the
+/// projector has stopped can know it. `Drop` is the safety net: it requests the
+/// stop and aborts, which is deliberately not a join (a `Drop` cannot await).
+///
+/// This exists because the old shape returned a bare `JoinHandle` that the
+/// projector spawners dropped: dropping a `JoinHandle` detaches the task, so a
+/// projector outlived `BootedApp` and kept consuming events after teardown
+/// (CodeRabbit review, PR #1060 / issue #1066).
+#[must_use = "dropping a Supervisor aborts its projector loop instead of stopping it"]
+pub struct Supervisor {
+    handle: Option<tokio::task::JoinHandle<()>>,
+    stop: Arc<tokio::sync::Notify>,
+}
+
+impl Supervisor {
+    /// Request the stop and wait until the loop — including its active epoch —
+    /// has ended.
+    pub async fn stop_and_join(mut self) {
+        self.stop.notify_waiters();
+        if let Some(handle) = self.handle.take()
+            && let Err(err) = handle.await
+            && !err.is_cancelled()
+        {
+            tracing::warn!(error = %err, "projector supervisor ended abnormally");
+        }
+    }
+}
+
+impl Drop for Supervisor {
+    fn drop(&mut self) {
+        self.stop.notify_waiters();
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
+    }
+}
+
+/// Aborts the epoch task if the supervisor is cancelled or panics mid-`await`.
+///
+/// Without this, aborting the supervisor while it awaits its epoch drops the
+/// epoch `JoinHandle` — which detaches the epoch instead of killing it, leaving
+/// the projector's `ActorRef` clone (and the subscription) alive.
+struct EpochGuard<T>(Option<tokio::task::JoinHandle<T>>);
+
+impl<T> Drop for EpochGuard<T> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+/// Supervisors spawned by [`crate::projectors`] since the last [`take_supervisors`].
+///
+/// The projector spawners hand back an `ActorRef` (18 call sites, tests
+/// included) and would each have to thread a second value through their
+/// signature to carry the handle. Registering at spawn time keeps that API and
+/// still gives the composition root one place to stop **and join** every
+/// projector: it takes the registry once in `build_app` and stops it after the
+/// AI workers have been joined.
+static SUPERVISORS: std::sync::Mutex<Vec<Supervisor>> = std::sync::Mutex::new(Vec::new());
+
+/// Hand a freshly spawned supervisor to the registry (see [`take_supervisors`]).
+///
+/// # Errors
+/// Only when the registry mutex is poisoned, which would mean a previous
+/// registration panicked mid-push — surfaced rather than swallowed.
+pub fn register(supervisor: Supervisor) -> anyhow::Result<()> {
+    match SUPERVISORS.lock() {
+        Ok(mut guard) => {
+            guard.push(supervisor);
+            Ok(())
+        }
+        Err(poisoned) => {
+            let mut guard = poisoned.into_inner();
+            guard.push(supervisor);
+            anyhow::bail!("supervisor registry was poisoned; handle recorded anyway")
+        }
+    }
+}
+
+/// Take ownership of every registered supervisor. The registry is left empty.
+pub fn take_supervisors() -> Vec<Supervisor> {
+    match SUPERVISORS.lock() {
+        Ok(mut guard) => std::mem::take(&mut *guard),
+        Err(poisoned) => {
+            tracing::error!("supervisor registry poisoned; recovering the handles");
+            std::mem::take(&mut *poisoned.into_inner())
+        }
+    }
+}
 
 /// Base delay for exponential backoff (milliseconds).
 ///
@@ -112,13 +208,9 @@ pub fn compute_backoff(attempt: usize, max: Duration) -> Duration {
 /// projector's checkpoint after an exponential-backoff delay, up to
 /// [`MAX_ATTEMPTS`] consecutive failures.
 ///
-/// Returns a [`tokio::task::JoinHandle`] that completes when the supervisor
-/// loop exits — either because the budget was exhausted or because the
-/// handle is aborted.
-pub fn run_with_restart<F, Fut>(
-    category: &'static str,
-    make_epoch: F,
-) -> Result<tokio::task::JoinHandle<()>>
+/// Returns a [`Supervisor`] that owns the loop: holding it keeps the loop
+/// alive, and [`Supervisor::stop_and_join`] stops it and waits for the epoch.
+pub fn run_with_restart<F, Fut>(category: &'static str, make_epoch: F) -> Result<Supervisor>
 where
     F: Fn() -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
@@ -132,17 +224,30 @@ pub fn run_with_restart_with_config<F, Fut>(
     category: &'static str,
     make_epoch: F,
     config: BackoffConfig,
-) -> Result<tokio::task::JoinHandle<()>>
+) -> Result<Supervisor>
 where
     F: Fn() -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
-    let handle = tokio::spawn(supervisor_loop(category, make_epoch, config));
-    Ok(handle)
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let handle = tokio::spawn(supervisor_loop(
+        category,
+        make_epoch,
+        config,
+        Arc::clone(&stop),
+    ));
+    Ok(Supervisor {
+        handle: Some(handle),
+        stop,
+    })
 }
 
-async fn supervisor_loop<F, Fut>(category: &'static str, make_epoch: F, config: BackoffConfig)
-where
+async fn supervisor_loop<F, Fut>(
+    category: &'static str,
+    make_epoch: F,
+    config: BackoffConfig,
+    stop: Arc<tokio::sync::Notify>,
+) where
     F: Fn() -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
@@ -158,9 +263,43 @@ where
         let started_at = Instant::now();
         let epoch_fut = make_epoch();
 
-        let handle = tokio::spawn(epoch_fut);
+        let mut epoch = EpochGuard(Some(tokio::spawn(epoch_fut)));
+        let Some(epoch_handle) = epoch.0.as_mut() else {
+            return;
+        };
 
-        match handle.await {
+        let outcome = tokio::select! {
+            biased;
+            () = stop.notified() => None,
+            result = &mut *epoch_handle => Some(result),
+        };
+
+        let Some(result) = outcome else {
+            // Stop requested: cancel the epoch AND join it, so the projector's
+            // `ActorRef` clone and its subscription are gone by the time the
+            // caller returns (`EpochGuard::drop` covers the cancelled case).
+            if let Some(handle) = epoch.0.take() {
+                handle.abort();
+                // The epoch is being cancelled, so its `JoinError` is the
+                // expected outcome; anything else is worth knowing about.
+                if let Err(err) = handle.await
+                    && !err.is_cancelled()
+                {
+                    tracing::warn!(
+                        projector.category = category,
+                        error = %err,
+                        "projector epoch ended abnormally while stopping"
+                    );
+                }
+            }
+            tracing::info!(
+                projector.category = category,
+                "projector subscription stopped on shutdown"
+            );
+            return;
+        };
+
+        match result {
             Ok(Ok(())) => {
                 if started_at.elapsed() >= config.reset_window {
                     long_success_occurred = true;

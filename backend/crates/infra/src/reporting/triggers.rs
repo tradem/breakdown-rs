@@ -267,7 +267,7 @@ impl EventProcessor<(ShootingDayAggregate,), ReportArchivalOnWrapSaga>
 pub async fn spawn_wrap_archival_saga(
     queue: PgReportArchivalQueue,
     redis_client: Arc<RedisClient>,
-) -> Result<tokio::task::JoinHandle<()>> {
+) -> Result<supervisor::Supervisor> {
     let saga = ReportArchivalOnWrapSaga::new(queue);
     let redis_client_inner = Arc::clone(&redis_client);
     let handle = supervisor::run_with_restart("report_archival_on_wrap", move || {
