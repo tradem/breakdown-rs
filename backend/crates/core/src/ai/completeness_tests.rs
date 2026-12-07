@@ -432,3 +432,65 @@ fn an_empty_plan_is_complete_vacuously() {
     .expect("plan");
     assert_eq!(scene_completeness(&plan), Vec::new());
 }
+
+#[test]
+fn a_second_row_sharing_the_draft_ref_keeps_its_own_offers() {
+    // CodeRabbit review, PR #1058: a document may print one heading twice (a
+    // pick-up scene), so two preview rows can share `draft_ref` AND the figure
+    // identity. Matching the offered gap by reference alone handed the SECOND row
+    // the FIRST row's (empty) candidate list, which reported a resolvable gap as
+    // unresolvable — the report then hid an offer the reviewer could have taken.
+    //
+    // Layout: an undressed BEN row, then a dressed BEN row that gives him a prior
+    // look, then a second undressed row with the FIRST row's reference. Only the
+    // third row can offer `Continued`; the first cannot.
+    let repeated = || "2. INT. WOHNUNG".to_owned();
+
+    let mut first = complete_row(&repeated(), 2);
+    first.outfits = Vec::new();
+    let dressed = complete_row("3. INT. FLUR", 3);
+    let mut second = complete_row(&repeated(), 2);
+    second.outfits = Vec::new();
+
+    let preview = preview_of(vec![first, dressed, second]);
+    let decisions = create_decisions(&preview);
+    let plan = plan(
+        &preview,
+        &decisions,
+        &[ShootingDayPlan {
+            day_ref: "day:1".to_owned(),
+            accepted: true,
+        }],
+        &[],
+    );
+    assert_eq!(
+        plan.scenes.len(),
+        preview.scenes.len(),
+        "the plan holds one row per preview row, in preview order — the invariant \
+         the report's positional match relies on"
+    );
+
+    let gaps = scene_completeness(&plan);
+    let cast_looks: Vec<_> = gaps
+        .iter()
+        .filter(|gap| gap.field == CompletenessField::CastLook)
+        .collect();
+    assert_eq!(cast_looks.len(), 2, "two undressed rows: {cast_looks:?}");
+
+    // Row 0 has no earlier dressed row, so the script offers nothing for it.
+    assert_eq!(
+        cast_looks[0].offered_candidates,
+        Vec::new(),
+        "the first repeated row has no prior look to continue"
+    );
+    assert!(
+        cast_looks[0].offered_for_review,
+        "it was still offered for review — that is the extraction-gap signal"
+    );
+    // Row 2 shares the reference but has a prior look, so its offer must survive.
+    assert_eq!(
+        cast_looks[1].offered_candidates,
+        vec![OutfitContinuityCandidate::Continued],
+        "the second row's own offer must not be replaced by the first row's"
+    );
+}

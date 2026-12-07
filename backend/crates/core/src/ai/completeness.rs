@@ -104,7 +104,15 @@ pub struct CompletenessGap {
 #[must_use]
 pub fn scene_completeness(plan: &ScriptApplyPlan) -> Vec<CompletenessGap> {
     let mut gaps = Vec::new();
-    for row in &plan.scenes {
+    // Enumerated because the offered gaps are matched by POSITION: a document may
+    // repeat a heading, so two rows of the same figure can share both their
+    // `draft_ref` and the figure identity, and a reference-keyed lookup would
+    // hand the second row the first row's candidates (hiding an offer the
+    // reviewer could have taken). `ScriptApplyPlan::scenes` holds one row per
+    // preview row in preview order, and
+    // [`crate::ai::offered_gaps`](ScriptApplyPlan::offered_gaps) records that
+    // position (`OfferedContinuityGap::scene_index`).
+    for (row_index, row) in plan.scenes.iter().enumerate() {
         let details = scene_details(&row.scene);
         if !has_text(details.summary.as_deref()) {
             gaps.push(CompletenessGap {
@@ -138,7 +146,7 @@ pub fn scene_completeness(plan: &ScriptApplyPlan) -> Vec<CompletenessGap> {
                 continue;
             }
             let offered = plan.offered_gaps.iter().find(|gap| {
-                gap.draft_ref == row.draft_ref && gap.character_identity == character.identity
+                gap.scene_index == row_index && gap.character_identity == character.identity
             });
             gaps.push(CompletenessGap {
                 draft_ref: row.draft_ref.clone(),

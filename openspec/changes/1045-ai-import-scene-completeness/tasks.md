@@ -15,7 +15,7 @@
       offered), scene without a day, a fully complete plan yields none, ordering is stable.
 - [ ] Mutation-style tests: flipping each single input to its defective value fails exactly the
       matching assertion with the exact diagnostic (the "gate bites" proof the issue asks for).
-- [ ] `mod.rs` re-exports; `cargo test -p core`, `cargo clippy -p core`, `cargo fmt --check`.
+- [ ] `mod.rs` re-exports; `cargo test -p breakdown_core`, `cargo clippy -p breakdown_core`, `cargo fmt --check`.
 
 ## PR 2 — on the wire
 

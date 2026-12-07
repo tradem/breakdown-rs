@@ -3230,6 +3230,11 @@ pub struct SceneApplyPlan {
 /// The full apply plan of one reviewed preview.
 #[derive(Debug, Clone, Default)]
 pub struct ScriptApplyPlan {
+    /// One row per preview row, in preview order — the invariant the
+    /// completeness report relies on when it matches a row to its offered gaps by
+    /// position (`SceneApplyPlan` carries no index of its own). No row is skipped
+    /// or expanded: a row whose figures or outfits are all unplannable still
+    /// yields its scene command and its gaps.
     pub scenes: Vec<SceneApplyPlan>,
     /// Outfit rows the plan dropped because no figure of the same row carries
     /// them. Reported, never silent (design D5).
@@ -3251,6 +3256,15 @@ pub struct ScriptApplyPlan {
 /// (issue #1045).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfferedContinuityGap {
+    /// The preview row's position (0-based). This — not the `draft_ref` — is the
+    /// row's unique identity: `draft_row_ref` returns the model's own heading, and
+    /// a document may repeat one (`2. INT. WOHNUNG` twice, a pick-up scene).
+    /// Two rows of the same figure then share both the reference AND the figure
+    /// identity, so a report matching on those finds the FIRST row's gap for both
+    /// and can hide a candidate the other row was offered (CodeRabbit review).
+    /// [`ScriptApplyPlan::scenes`] holds one row per preview row in preview order,
+    /// so its index is this value.
+    pub scene_index: usize,
     /// The row's stable mapping reference ([`draft_row_ref`]).
     pub draft_ref: String,
     /// The document's own scene number, when the row carries one.
@@ -4211,6 +4225,7 @@ fn offered_continuity_gaps(
                 })
                 .collect();
         offered.push(OfferedContinuityGap {
+            scene_index: gap.scene_index,
             draft_ref: gap.draft_ref.clone(),
             scene_number: gap.scene_number,
             character_identity: gap.character_identity.clone(),
