@@ -185,6 +185,21 @@ jobs:
             -- handler_ai_import_pg_composition \
             --nocapture
 
+      # Issue #1045 (4b): the Gherkin acceptance suite —
+      # `upload -> review -> apply -> read back` through the public HTTP API, with
+      # a local model double and the real composition (containers above). It is a
+      # `harness = false` target, so a failed scenario fails this step through its
+      # exit code. Same gate as the composition case: `BREAKDOWN_FULL_STACK_TESTS`.
+      - name: API Gherkin round trip (script import, completeness gate)
+        timeout-minutes: 25
+        env:
+          BREAKDOWN_FULL_STACK_TESTS: "1"
+          RUST_LOG: warn
+        # No `-- --nocapture`: a `harness = false` target receives extra args
+        # itself, and cucumber's CLI parser rejects libtest flags. The runner
+        # prints its report unconditionally.
+        run: cargo test -p api --test ai_import_round_trip
+
       - name: AI GDrive fixture smoke test
         # CWE-522 / CWE-200: the step injects live GDrive credentials into code
         # that runs the PR's merge ref. Only run it for trusted contexts —

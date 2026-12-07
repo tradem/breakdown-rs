@@ -126,6 +126,10 @@ testcontainers-modules = { version = "0.15", features = [
     "postgres",
     "hashicorp_vault",
 ] }
+# Issue #1045 (4b): the Gherkin acceptance suite of the API round trip.
+# Version pinned to the 0.23 line, whose `Writer`/`run_and_exit` API this
+# runner is written against.
+cucumber = "0.23"
 # Issue #1045 (4a): the shared ephemeral container fixtures (Postgres, SierraDB,
 # Garage, Vault). Defined in `test_support` because `integration-tests` owns them
 # historically and this crate may not depend on it (AGENTS.md §4) — the
@@ -157,6 +161,18 @@ path = "tests/contract.rs"
 [[test]]
 name = "fault_injection"
 path = "tests/fault_injection.rs"
+
+# Issue #1045 (4b): the Gherkin acceptance suite. `harness = false` is REQUIRED
+# and is the reason this is a test target of its own (AGENTS.md §8 groups CASE
+# files into the harnesses above; this is a runner, not a case file): cucumber's
+# `run_and_exit` is what turns a failed scenario into a failing test binary, and
+# it needs its own `main`. It also must not share a binary with other cases —
+# `build_app` is configured through the PROCESS environment and spawns ~30
+# projectors, so one case per process is the only honest shape.
+[[test]]
+name = "ai_import_round_trip"
+path = "tests/ai_import_round_trip/main.rs"
+harness = false
 
 [lints]
 workspace = true
