@@ -971,15 +971,22 @@ async fn build_app_inner(
         BackupWorkerConfig::default(),
     ));
     let (backup_poll_loop, backup_reconcile_loop) = spawn_backup_worker(backup_worker);
+    // Adopted HERE, not at the end of the boot: every fallible step between this
+    // line and the teardown lists (extractor config, report storage, …) would
+    // otherwise drop these guards — abort without join (CodeRabbit, PR #1060).
+    early_tasks.push(backup_poll_loop);
+    early_tasks.push(backup_reconcile_loop);
     // Both report triggers keep their loop (and its pool) alive; guarding them at
     // creation means an early return cannot leave them polling after a failed boot
     // (CodeRabbit review, PR #1060).
-    let schedule_ticker = spawn_schedule_ticker(
-        pool.clone(),
-        report_archival_queue.clone(),
-        ScheduleConfig::from_env(),
-    )
-    .map(infra::tasks::AbortOnDrop::new);
+    early_tasks.extend(
+        spawn_schedule_ticker(
+            pool.clone(),
+            report_archival_queue.clone(),
+            ScheduleConfig::from_env(),
+        )
+        .map(infra::tasks::AbortOnDrop::new),
+    );
     let wrap_archival_saga =
         match spawn_wrap_archival_saga(report_archival_queue.clone(), Arc::clone(&redis_client))
             .await
@@ -1014,8 +1021,9 @@ async fn build_app_inner(
     let vault_health_client = Arc::new(credential_vault.clone());
     // Guarded where it is created: everything between here and `keepalive` (AI
     // extractor config, report storage, ...) can return `Err` (PR #1060).
-    let vault_token_renewal =
-        infra::tasks::AbortOnDrop::new(Arc::clone(&vault_health_client).spawn_token_renewal());
+    early_tasks.push(infra::tasks::AbortOnDrop::new(
+        Arc::clone(&vault_health_client).spawn_token_renewal(),
+    ));
     let mut health_checks: Vec<Arc<dyn crate::health::HealthCheck>> = vec![
         Arc::new(crate::health::PostgresHealthCheck::new(pool.clone())),
         Arc::new(crate::health::SierraDbHealthCheck::new(Arc::clone(
@@ -1335,11 +1343,7 @@ async fn build_app_inner(
     // Drain-free loops: aborted AND joined. Dropping a bare `JoinHandle`
     // DETACHES it, which is how the report worker kept claiming archive jobs and
     // the Vault renewal kept running after `shutdown()` had returned.
-    let mut tasks = [backup_poll_loop, backup_reconcile_loop, vault_token_renewal]
-        .into_iter()
-        .collect::<Vec<_>>();
-    tasks.extend(schedule_ticker);
-    tasks.append(early_tasks);
+    let tasks = std::mem::take(early_tasks);
 
     // Loops that hold a session-scoped advisory lock across awaits: they are
     // ASKED to stop and joined, never aborted, so their unlock always runs.
