@@ -4,7 +4,6 @@
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 use std::future::Future;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -24,14 +23,35 @@ use tokio::time::sleep;
 #[must_use = "dropping a Supervisor aborts its projector loop instead of stopping it"]
 pub struct Supervisor {
     handle: Option<tokio::task::JoinHandle<()>>,
-    stop: Arc<tokio::sync::Notify>,
+    /// A `watch` channel, not a `Notify`: `Notify::notify_waiters` stores no
+    /// permit, so a stop issued before the loop created its `notified()` future
+    /// — or while it is in a backoff sleep — is LOST and teardown then waits on
+    /// an epoch that will run forever. `watch` holds the state instead, so the
+    /// loop sees `true` whenever it looks (CodeRabbit review, PR #1060).
+    stop: tokio::sync::watch::Sender<bool>,
 }
 
 impl Supervisor {
     /// Request the stop and wait until the loop — including its active epoch —
     /// has ended.
     pub async fn stop_and_join(mut self) {
-        self.stop.notify_waiters();
+        // Ignore the result: a closed receiver means the loop already exited.
+        if self.stop.send(true).is_err() {
+            tracing::debug!("projector supervisor already stopped");
+        }
+        if let Some(handle) = self.handle.take()
+            && let Err(err) = handle.await
+            && !err.is_cancelled()
+        {
+            tracing::warn!(error = %err, "projector supervisor ended abnormally");
+        }
+    }
+}
+
+impl Supervisor {
+    /// Wait for the loop to end **on its own** (budget exhausted), without
+    /// requesting a stop. Supervision wants to observe that exit, not cause it.
+    pub async fn join(mut self) {
         if let Some(handle) = self.handle.take()
             && let Err(err) = handle.await
             && !err.is_cancelled()
@@ -43,7 +63,9 @@ impl Supervisor {
 
 impl Drop for Supervisor {
     fn drop(&mut self) {
-        self.stop.notify_waiters();
+        if self.stop.send(true).is_err() {
+            tracing::debug!("projector supervisor already stopped");
+        }
         if let Some(handle) = self.handle.take() {
             handle.abort();
         }
@@ -229,16 +251,11 @@ where
     F: Fn() -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
-    let stop = Arc::new(tokio::sync::Notify::new());
-    let handle = tokio::spawn(supervisor_loop(
-        category,
-        make_epoch,
-        config,
-        Arc::clone(&stop),
-    ));
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let handle = tokio::spawn(supervisor_loop(category, make_epoch, config, stop_rx));
     Ok(Supervisor {
         handle: Some(handle),
-        stop,
+        stop: stop_tx,
     })
 }
 
@@ -246,7 +263,7 @@ async fn supervisor_loop<F, Fut>(
     category: &'static str,
     make_epoch: F,
     config: BackoffConfig,
-    stop: Arc<tokio::sync::Notify>,
+    mut stop: tokio::sync::watch::Receiver<bool>,
 ) where
     F: Fn() -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
@@ -255,6 +272,16 @@ async fn supervisor_loop<F, Fut>(
     let mut long_success_occurred: bool = false;
 
     loop {
+        // Checked at the head, so a stop issued before the first epoch runs is
+        // observed even though no `changed()` future exists yet.
+        if *stop.borrow() || stop.has_changed().is_err() {
+            tracing::info!(
+                projector.category = category,
+                "projector subscription stopped before its next epoch"
+            );
+            return;
+        }
+
         tracing::info!(
             projector.category = category,
             "starting projector subscription stream"
@@ -268,9 +295,11 @@ async fn supervisor_loop<F, Fut>(
             return;
         };
 
-        let outcome = tokio::select! {
+        // `None` = a stop arrived (either a `true` from `stop_and_join`, or the
+        // sender is gone because the owning `Supervisor` was dropped).
+        let outcome: Option<Result<anyhow::Result<()>, tokio::task::JoinError>> = tokio::select! {
             biased;
-            () = stop.notified() => None,
+            _changed = stop.changed() => None,
             result = &mut *epoch_handle => Some(result),
         };
 
@@ -331,7 +360,13 @@ async fn supervisor_loop<F, Fut>(
                     error = %err,
                     "restarting projector subscription after error"
                 );
-                sleep(delay).await;
+                if wait_or_stop(delay, &mut stop).await {
+                    tracing::info!(
+                        projector.category = category,
+                        "projector subscription stopped during backoff"
+                    );
+                    return;
+                }
             }
 
             Err(join_err) => {
@@ -359,8 +394,26 @@ async fn supervisor_loop<F, Fut>(
                     error = %payload,
                     "restarting projector subscription after panic"
                 );
-                sleep(delay).await;
+                if wait_or_stop(delay, &mut stop).await {
+                    tracing::info!(
+                        projector.category = category,
+                        "projector subscription stopped during backoff"
+                    );
+                    return;
+                }
             }
         }
+    }
+}
+
+/// Sleep for `delay`, returning `true` as soon as a stop is requested.
+///
+/// A backoff sleep is up to 30 s, so a teardown that waited it out would be slow
+/// for no reason — and a `Notify`-style signal would be lost entirely.
+async fn wait_or_stop(delay: Duration, stop: &mut tokio::sync::watch::Receiver<bool>) -> bool {
+    tokio::select! {
+        biased;
+        _changed = stop.changed() => true,
+        () = sleep(delay) => false,
     }
 }
