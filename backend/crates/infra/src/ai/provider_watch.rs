@@ -247,7 +247,7 @@ pub fn spawn_provider_watch(
     pool: PgPool,
     health: std::sync::Arc<dyn ProviderHealth>,
     probe: std::sync::Arc<dyn ProviderProbe>,
-) -> Option<tokio::task::JoinHandle<()>> {
+) -> Option<crate::tasks::StoppableTask> {
     let config = ProviderWatchConfig::from_env();
     if !config.enabled {
         tracing::info!("AI provider watch is disabled — not spawning the sweeper");
@@ -259,9 +259,16 @@ pub fn spawn_provider_watch(
     }
     let queue = PgAiImportQueue::new(pool.clone());
     let interval = Duration::from_secs(config.interval_secs);
-    Some(tokio::spawn(async move {
+    // A `StoppableTask`, not an abort-only guard: each tick holds a
+    // session-scoped advisory lock across awaits, and aborting would skip the
+    // unlock (CodeRabbit review, PR #1060).
+    let (stop_tx, mut stop_rx) = crate::tasks::StoppableTask::channel();
+    let handle = tokio::spawn(async move {
         loop {
-            tokio::time::sleep(interval).await;
+            if crate::tasks::sleep_or_stop(interval, &mut stop_rx).await {
+                tracing::info!("AI provider watch stopped");
+                return;
+            }
             let summary = format!(
                 "the provider stayed unavailable; no retry was charged (issue #871, {}s hold window)",
                 config.max_provider_hold_secs
@@ -289,7 +296,8 @@ pub fn spawn_provider_watch(
                 }
             }
         }
-    }))
+    });
+    Some(crate::tasks::StoppableTask::new(stop_tx, handle))
 }
 
 fn read_bool(name: &str, default: bool) -> bool {
