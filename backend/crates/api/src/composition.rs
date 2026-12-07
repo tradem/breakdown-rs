@@ -386,7 +386,12 @@ pub async fn build_app() -> Result<BootedApp> {
     let mut owned: Vec<infra::projectors::supervisor::Supervisor> = Vec::new();
     let _scope = BootScope;
 
-    let result = build_app_inner(&mut owned).await;
+    // The task lists live HERE, not in the boot body: a returned error used to
+    // drop them (abort, not join) before this handler could see them.
+    let mut early_tasks: Vec<infra::tasks::AbortOnDrop> = Vec::new();
+    let mut early_graceful: Vec<infra::tasks::StoppableTask> = Vec::new();
+
+    let result = build_app_inner(&mut owned, &mut early_tasks, &mut early_graceful).await;
 
     owned.extend(infra::projectors::supervisor::take_supervisors());
     match result {
@@ -398,6 +403,14 @@ pub async fn build_app() -> Result<BootedApp> {
             let abandoned = owned.len();
             for supervisor in owned {
                 supervisor.stop_and_join().await;
+            }
+            // Started before the failure: ask the advisory-lock loops to stop
+            // (they must not be aborted) and join everything.
+            for task in early_graceful {
+                task.stop_and_join().await;
+            }
+            for task in early_tasks {
+                task.abort_and_join().await;
             }
             warn!(
                 abandoned,
@@ -431,6 +444,8 @@ static BOOT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn build_app_inner(
     owned: &mut Vec<infra::projectors::supervisor::Supervisor>,
+    early_tasks: &mut Vec<infra::tasks::AbortOnDrop>,
+    early_graceful: &mut Vec<infra::tasks::StoppableTask>,
 ) -> Result<BootedApp> {
     let database_url = env::var("DATABASE_URL").unwrap_or_else(|_| {
         warn!("DATABASE_URL not set; using local dev default");
@@ -740,8 +755,7 @@ async fn build_app_inner(
     // The early guards are adopted WHERE THEY ARE CREATED, so a `?` between here
     // and the teardown lists cannot drop them (a dropped guard aborts, and an
     // aborted advisory-locked sweep can skip its unlock).
-    let mut early_tasks: Vec<infra::tasks::AbortOnDrop> = Vec::new();
-    let mut early_graceful: Vec<infra::tasks::StoppableTask> = Vec::new();
+
     info!("projectors spawned");
 
     // Create repositories first (commands depend on them for project_id resolution)
@@ -1325,13 +1339,13 @@ async fn build_app_inner(
         .into_iter()
         .collect::<Vec<_>>();
     tasks.extend(schedule_ticker);
-    tasks.extend(early_tasks);
+    tasks.append(early_tasks);
 
     // Loops that hold a session-scoped advisory lock across awaits: they are
     // ASKED to stop and joined, never aborted, so their unlock always runs.
     let mut graceful = Vec::new();
     graceful.extend(provider_watch);
-    graceful.extend(early_graceful);
+    graceful.append(early_graceful);
 
     Ok(BootedApp {
         app,
