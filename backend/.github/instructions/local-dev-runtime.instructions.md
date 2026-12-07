@@ -50,7 +50,8 @@ Reservation-claim machinery (ADR-036) needs no extra env for local dev: the
 `reservation` projector and the reaper spawn with their defaults
 (`RESERVATION_REAPER_ENABLED=true`, TTL 600 s, interval 300 s).
 
-`main.rs` uses a **three-pool Postgres architecture**:
+The composition root (`crates/api/src/composition.rs`, issue #1045) uses a **three-pool
+Postgres architecture**:
 1. A short-lived migrator pool (`MIGRATOR_DATABASE_URL`, defaults to `DATABASE_URL`)
    runs `sqlx::migrate!("../infra/migrations")` at boot (DDL rights).
 2. After migration, it enforces the INSERT-only audit restriction
@@ -104,7 +105,7 @@ cargo run --bin api
 In dev mode (single role, `DATABASE_URL` only), both pools use the same
 connection — the audit REVOKE is skipped gracefully.
 
-`main.rs` then opens a RESP3 connection to SierraDB, builds a live
+The composition root then opens a RESP3 connection to SierraDB, builds a live
 `CommandService` (write path), and spawns the four `PostgresProcessor`
 projectors that subscribe to SierraDB and update the Postgres projections.
 
@@ -119,7 +120,7 @@ projectors that subscribe to SierraDB and update the Postgres projections.
 - `VAULT_APP_TOKEN_FILE` – path to a least-privilege Vault app token file (`breakdown-app` policy, 24 h). The dev overlay (`scripts/enable-dev-vault.sh` + `docker-compose.dev.vault.yml`, issue #468) writes it under `.vault-dev/app-token/app.token` (git-ignored).
 - `VAULT_TLS_ROOT_CERT` – optional PEM path of the pinned root CA for an `https://` `VAULT_ADDR` (the internal step-ca root in production).
 - `BIND_ADDR` – HTTP bind address (default: `0.0.0.0:3000`)
-- `REQUIRE_IN_TRANSIT_TLS` – startup gate (default off). When `true`/`1`, `main.rs` refuses a production config whose `DATABASE_URL`/`MIGRATOR_DATABASE_URL` lack `sslmode=verify-full` + `sslrootcert`, whose `SIERRADB_URL` is not `rediss://`, whose `S3_ENDPOINT`/`REPORT_BACKUP_*_ENDPOINT`/`AI_PAYLOAD_S3_ENDPOINT` are not `https://`, or whose `AI_PAYLOAD_S3_ENDPOINT` uses `https://` without `AI_PAYLOAD_S3_TLS_ROOT_CERT` set (ADR-024). Set by `docker-compose.prod.yml`; never inferred from `OIDC_ISS` because the local IdP overlay must keep working against plaintext dev URLs.
+- `REQUIRE_IN_TRANSIT_TLS` – startup gate (default off). When `true`/`1`, the composition root refuses a production config whose `DATABASE_URL`/`MIGRATOR_DATABASE_URL` lack `sslmode=verify-full` + `sslrootcert`, whose `SIERRADB_URL` is not `rediss://`, whose `S3_ENDPOINT`/`REPORT_BACKUP_*_ENDPOINT`/`AI_PAYLOAD_S3_ENDPOINT` are not `https://`, or whose `AI_PAYLOAD_S3_ENDPOINT` uses `https://` without `AI_PAYLOAD_S3_TLS_ROOT_CERT` set (ADR-024). Set by `docker-compose.prod.yml`; never inferred from `OIDC_ISS` because the local IdP overlay must keep working against plaintext dev URLs.
 - OpenAPI/Swagger UI is served at `http://localhost:3000/swagger-ui`
 
 #### OIDC / authorization (added by `add-oidc-auth-and-membership`)
