@@ -525,6 +525,14 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    /// NOTE (issue #1061): `created_days` is deliberately NOT asserted anywhere in
+    /// this harness. One applied day group can be reported as two (the
+    /// recovered-creation case, `resolve_day` + `recover_version`), and the count is
+    /// timing-dependent, so an assertion here would flake instead of catching a
+    /// regression. The completeness verdict, the read-back relations and the
+    /// idempotence fingerprint carry the contract; #1061 fixes the counter, and the
+    /// feature file then gains `created_days == 1` for the one-day document.
+    ///
     /// Every completeness gap the apply reported, flattened from
     /// `unresolved_completeness`.
     #[must_use]

@@ -10753,3 +10753,95 @@ async fn a_zero_usage_zoning_answer_still_reaches_the_ledger() {
         "a zero-usage answer is a recorded call, not an absent one"
     );
 }
+
+// ===========================================================================
+// `created_days` is per-row "created OR recovered", not "a new day exists"
+// (found while building the issue #1045 acceptance harness)
+// ===========================================================================
+
+/// The script apply runs its rows CONCURRENTLY in batches of
+/// [`super::workers::APPLY_ROW_CONCURRENCY`], and — unlike the schedule apply,
+/// which keeps one day cache for the whole run — it deliberately keeps the day
+/// cache **row-local** (concurrent rows are supposed to converge through
+/// `derive_id` + `ExpectedVersion::Empty` instead of serialising behind a lock).
+///
+/// That convergence is why `created_days` can exceed the number of days that
+/// exist: a row that reaches `create` *after* a sibling row already appended its
+/// `ShootingDayCreated` does not fail, it RECOVERS the current version — the
+/// documented "the race path is the crash path" behaviour — and reports
+/// `created: true`, because it did take the create branch.
+///
+/// Pinned here so nobody reads `created_days` as a row count of new aggregates
+/// (the acceptance harness observed `created_days: 2` for exactly one applied
+/// day), and so a future fix — an adapter that distinguishes "I appended" from
+/// "the stream already existed" — has a test that has to change with it.
+#[tokio::test]
+async fn a_recovered_day_creation_is_reported_as_created() {
+    let mappings = Arc::new(FakeMappings::default());
+    let days = Arc::new(FakeShootingDayCommands::default());
+    let worker = ScheduleApplyWorker {
+        scene_commands: Arc::new(FakeSceneCommands::default()),
+        shooting_day_commands: Arc::clone(&days),
+        scene_shoot_commands: Arc::new(FakeSceneShootCommands::default()),
+        mappings: Arc::clone(&mappings),
+    };
+    let preview_id = AiImportJobId::new();
+    let actor = UserId::from_sub("day-counter");
+    let episode_id = breakdown_core::shared::EpisodeId::new();
+    let draft = || super::schedule_apply::DayDraft {
+        preview_id,
+        draft_ref: "day:1".to_owned(),
+        episode_id,
+        label: Some("TAG 1".to_owned()),
+        date: None,
+        project_id: None,
+        confidence: None,
+    };
+
+    // The first row of the group creates the day and confirms its mapping.
+    let first = worker
+        .resolve_day(actor.clone(), draft())
+        .await
+        .expect("the first row creates its day");
+    assert!(first.created, "a fresh day reports created");
+
+    // A row that arrives after the confirm: the mapping answers, nothing is
+    // created, and the id is the same aggregate.
+    let confirmed = worker
+        .resolve_day(actor.clone(), draft())
+        .await
+        .expect("a confirmed mapping resolves without a command");
+    assert!(
+        !confirmed.created,
+        "a confirmed mapping is a hit, not a creation"
+    );
+    assert_eq!(confirmed.id, first.id);
+
+    // A row that RACED the first one: it read while the mapping was still a
+    // reservation (which `find` filters out — `!is_reserved()`), so it reaches
+    // `create` after the append. The adapter answers with the current version
+    // instead of a duplicate, and the call reports `created: true`.
+    //
+    // Dropping the row reproduces exactly that read: "the row was not confirmed
+    // yet". The reserved-but-unconfirmed state is the only difference between the
+    // real race and this simulation, and it produces the same branch.
+    mappings.remove(preview_id, "day:1");
+    let recovered = worker
+        .resolve_day(actor, draft())
+        .await
+        .expect("a recovered creation is not an error");
+    assert!(
+        recovered.created,
+        "the loser of the race took the create branch, so it reports created"
+    );
+    assert_eq!(
+        recovered.id, first.id,
+        "the derived id keeps the aggregate single"
+    );
+
+    assert_eq!(
+        days.created.lock().unwrap().len(),
+        1,
+        "one day group is one aggregate, however many rows reported `created`"
+    );
+}

@@ -285,6 +285,16 @@ async fn main() {
         );
         return;
     }
+    // `build_app` deliberately does NOT initialise tracing (a global subscriber
+    // may be set only once per process, and the binary owns that job), so the
+    // runner does it here: `RUST_LOG=infra=info` then shows the workers' own
+    // report — the only way to read a counter like `created_days` against what
+    // the apply actually did.
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_test_writer()
+        .try_init();
+
     // `run_and_exit` is what makes a failed scenario fail the build: cucumber-rs
     // exits with the number of failed scenarios.
     //
