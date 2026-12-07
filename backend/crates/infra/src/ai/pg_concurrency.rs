@@ -422,7 +422,10 @@ impl PermitReclaimer {
     /// `abort()` only *requests* cancellation; [`abort_and_join`](Self::abort_and_join)
     /// is the variant that also proves the task ended.
     pub fn abort(&mut self) {
-        if let Some(handle) = self.handle.take() {
+        // Borrowed, not taken: `abort()` followed by `abort_and_join()` has to
+        // WAIT for the cancellation, and a taken handle made the join return
+        // immediately (CodeRabbit review, PR #1060).
+        if let Some(handle) = self.handle.as_ref() {
             handle.abort();
         }
     }
