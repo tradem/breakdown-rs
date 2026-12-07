@@ -60,10 +60,11 @@ impl AbortOnDrop {
         let Some(handle) = self.handle.take() else {
             return;
         };
+        handle.abort();
+        let joined = handle.await;
         #[cfg(feature = "test-support")]
         live_tasks::finished();
-        handle.abort();
-        if let Err(err) = handle.await
+        if let Err(err) = joined
             && !err.is_cancelled()
         {
             tracing::warn!(error = %err, "background task ended abnormally during teardown");
@@ -85,9 +86,10 @@ impl AbortOnDrop {
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         if let Some(handle) = self.handle.take() {
+            // Aborted, not awaited: the counter stays high on purpose, so a
+            // teardown that only drops guards cannot pass a "nothing is running"
+            // assertion (CodeRabbit review, PR #1060).
             handle.abort();
-            #[cfg(feature = "test-support")]
-            live_tasks::finished();
         }
     }
 }
@@ -192,9 +194,13 @@ impl StoppableTask {
             tracing::debug!("task already stopped");
         }
         if let Some(handle) = self.handle.take() {
+            let joined = handle.await;
+            // Counted as finished only AFTER the join: a guard that is merely
+            // dropped has aborted its task, not awaited it (CodeRabbit review,
+            // PR #1060).
             #[cfg(feature = "test-support")]
             live_tasks::finished();
-            if let Err(err) = handle.await
+            if let Err(err) = joined
                 && !err.is_cancelled()
             {
                 tracing::warn!(error = %err, "background task ended abnormally during teardown");
@@ -211,9 +217,9 @@ impl Drop for StoppableTask {
             tracing::debug!("task already stopped");
         }
         if let Some(handle) = self.handle.take() {
+            // See `AbortOnDrop::drop`: aborting is not stopping, so the counter
+            // is deliberately not decremented here.
             handle.abort();
-            #[cfg(feature = "test-support")]
-            live_tasks::finished();
         }
     }
 }
