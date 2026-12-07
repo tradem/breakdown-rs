@@ -974,6 +974,46 @@ Rules that must not drift:
   a quota exhaustion would let three of them open the breaker, and the hold that
   follows would park a job that has nothing left to wait for.
 
+#### Scene completeness of an apply (issue #1045, ASD-ST100)
+
+An apply that ends in `done` with `unapplied_outfits: []` is **not** proof that the episode
+is complete. `unapplied_outfits` only records outfits the extraction *produced* and the apply
+could not bind; a figure the extraction never dressed leaves no entry at all. Measured on the
+confidential corpus, one applied episode had 9 of 40 scenes without a synopsis and **85 of
+126 cast links without a look**, and both completed applies carried zero
+`continuity_selections` while offering 42 and 29 selectable gaps — the client left each gap
+unselected, which by design means "no look", and the planner then had nothing to put in
+`unapplied_outfits`.
+
+`core::ai::completeness` is the single derivation. `scene_completeness(&ScriptApplyPlan)`
+returns one `CompletenessGap` per violated item, in plan order and in field order:
+
+| `CompletenessField` | Violated when |
+|---|---|
+| `Synopsis` | the scene applies without a non-blank synopsis (whitespace-only is blank — the extraction writes `" "` for a synopsis it could not ground) |
+| `Cast` | the scene applies with no cast member at all. A genuinely cast-free scene is a legitimate outcome — the acceptance manifest must then declare it, because a deliberate omission and a lost one look identical in the read model |
+| `CastLook` | a cast member of the scene has no planned outfit, so the apply writes no beat for that figure. `character`, `offered_candidates` and `offered_for_review` distinguish "the reviewer left an offer unselected" (actionable) from "the server had nothing script-grounded to offer" (an extraction defect) |
+| `ShootingDay` | the scene applies unscheduled |
+
+Rules that must not drift:
+
+- **`ScriptApplyPlan.offered_gaps` is the only authority on what was offered.** It is filled
+  by `plan_scene_apply` from `continuity_candidates` — the same derivation
+  `validate_continuity_selections` accepts a selection against — so the report can never
+  advertise a candidate the apply would refuse. Do not re-derive the offer list at another
+  seam.
+- **Report, never enforce.** The verdict rides the terminal result
+  (`ApplyImportSummary.unresolved_completeness` on `apply_result`), it is not a gate. A blank
+  synopsis or an unscheduled scene can be a legitimate reviewer decision, and rejecting the
+  whole apply for one incomplete row would discard the complete ones and re-charge a paid
+  import. `ensure_script_applyable` keeps the pre-review gate (unresolved *uncertainties*).
+- **Never infer completeness from `unapplied_outfits`.** Branch on
+  `ApplyImportSummary::is_complete()` (both lists empty), and let an acceptance test assert
+  `unresolved_completeness` is empty *and* that the public API reads agree.
+- **`Update` rows are checked like `Create` rows** — a re-applied row writes the same
+  `SceneDetails`, so skipping updates would pass exactly the rows a corpus harness re-reads.
+- **A schedule apply reports `[]`**: a merge writes no scenes of its own.
+
 #### Durable apply run (issue #899)
 
 The **apply** used to be request-scoped: `apply_ai_import` awaited

@@ -1469,8 +1469,26 @@ components:
             apply that created a piece but could not assemble the look reports the
             row here while `created_pieces` still counts the pieces — a partially
             applied row must never look like a fully applied one.
+
+            An **empty** list is not a completeness signal (issue #1045): it only
+            records looks the extraction produced and the apply could not bind, so a
+            figure the extraction never dressed leaves no entry. Read
+            [`Self::unresolved_completeness`] — and [`Self::is_complete`] — for the
+            verdict.
           items:
             $ref: '#/components/schemas/UnappliedOutfit'
+          type: array
+        unresolved_completeness:
+          description: |-
+            The completeness verdict of a script apply (issue #1045): every accepted
+            scene that applies without a synopsis, without cast, with a cast member
+            that has no look, or without a shooting-day assignment. `[]` is the only
+            value that means "complete"; a non-empty list on a `Succeeded` outcome is
+            the machine-readable "applied, but not complete" and must never be
+            rendered as a clean success. Empty for a schedule apply, which writes no
+            scenes of its own.
+          items:
+            $ref: '#/components/schemas/CompletenessGap'
           type: array
       required:
       - applied_count
@@ -2024,6 +2042,80 @@ components:
       - projection_id
       - partition_id
       - sequence
+      type: object
+    CompletenessCharacter:
+      description: The figure a [`CompletenessField::CastLook`] gap belongs to.
+      properties:
+        identity:
+          description: Preview-wide identity key ([`super::preview::character_identity`]).
+          type: string
+        name:
+          description: The figure's name as the document wrote it (display only).
+          type: string
+      required:
+      - identity
+      - name
+      type: object
+    CompletenessField:
+      description: |-
+        Which part of the completeness contract one gap violates.
+
+        Ordered by how a reviewer reads a scene: its synopsis, its cast, the looks of
+        that cast, then its schedule slot. The report emits the fields in that order
+        per scene, so a diff between two runs stays stable.
+      enum:
+      - synopsis
+      - cast
+      - cast_look
+      - shooting_day
+      type: string
+    CompletenessGap:
+      description: |-
+        One item of the completeness contract a fully accepted apply did not satisfy.
+
+        Every gap names the row it belongs to and the field it violates, so a failure
+        report can be acted on without SQL access or a projection dump — the
+        requirement the acceptance harness is built around (issue #1045).
+      properties:
+        character:
+          oneOf:
+          - $ref: '#/components/schemas/CompletenessCharacter'
+            description: |-
+              The figure the gap belongs to — `Some` exactly for
+              [`CompletenessField::CastLook`].
+          - type: 'null'
+        draft_ref:
+          description: The preview row's stable mapping reference ([`super::preview::draft_row_ref`]).
+          type: string
+        field:
+          $ref: '#/components/schemas/CompletenessField'
+        offered_candidates:
+          description: |-
+            For [`CompletenessField::CastLook`]: the candidate kinds the preview
+            offered for this gap, in offer order. Empty means the server had nothing
+            script-grounded to offer, so the reviewer could not have resolved it —
+            the distinction between "left unselected" and "unresolvable" is what makes
+            the gap actionable instead of an accusation.
+          items:
+            $ref: '#/components/schemas/OutfitContinuityCandidate'
+          type: array
+        offered_for_review:
+          description: |-
+            Whether the preview offered this gap for review at all (i.e. the scene
+            carries plausible action and the figure has no extracted look). `false`
+            with [`CompletenessField::CastLook`] means the extraction silently lost
+            the look instead of surfacing a gap — the failure mode of issue #1045.
+          type: boolean
+        scene_number:
+          description: The document's own scene number, when the row carries one.
+          format: int32
+          minimum: 0
+          type:
+          - integer
+          - 'null'
+      required:
+      - draft_ref
+      - field
       type: object
     ContactInfo:
       description: Payload for contact information updated as a God-Command.

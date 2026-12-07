@@ -1173,6 +1173,99 @@ async fn upload_ai_schedule_rejects_wrong_content_type_with_scoped_code() {
     assert!(!problem.detail.is_empty());
 }
 
+/// Issue #1045: a `done` apply whose scenes are incomplete says so on the wire.
+///
+/// The seeded preview rows carry no synopsis, no cast and no day marker, so the
+/// apply is "successful" in the old sense — every row applied and
+/// `unapplied_outfits` is empty — while nothing in the episode is complete. The
+/// verdict must reach `apply_result.succeeded.unresolved_completeness` on the job
+/// read, because that is the surface a client (and the acceptance harness)
+/// branches on instead of an empty `unapplied_outfits`.
+#[tokio::test]
+async fn apply_reports_unresolved_completeness_on_the_job_read() {
+    let ports = FakePorts::default();
+    let block_id = BlockId::from_uuid(Uuid::now_v7());
+    *ports.episode_repo.block_id_override.lock().await = Some(block_id);
+    seed_ai_block_access(&ports, block_id).await;
+    let job_id = seed_applyable_script_job(&ports, Some(block_id), 2).await;
+
+    let (status, Json(_)) = apply_ai_import::<FakePorts>(
+        State(state(ports.clone())),
+        user(),
+        Path(job_id),
+        Json(ApplyAiImportRequest {
+            continuity_selections: Vec::new(),
+            episode_id: EpisodeId::new(),
+            project_id: None,
+            uncertainty_acknowledgements: Vec::new(),
+            mappings: vec![
+                ApplyMapping {
+                    draft_ref: "scene-0".to_owned(),
+                    decision: ApplyMappingDecision::Create,
+                    outfit_decisions: Vec::new(),
+                },
+                ApplyMapping {
+                    draft_ref: "scene-1".to_owned(),
+                    decision: ApplyMappingDecision::Create,
+                    outfit_decisions: Vec::new(),
+                },
+            ],
+            accept_as_is: true,
+            edit_distance: 0,
+            episode_groups: Vec::new(),
+            shooting_days: Vec::new(),
+        }),
+    )
+    .await
+    .expect("the apply handler should answer");
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let summary = run_dispatched_apply(&ports).await;
+
+    // The old completeness signal is clean — which is exactly the false success
+    // the issue measured — and the new one is not.
+    assert_eq!(summary.applied_count, 2);
+    assert!(summary.unapplied_outfits.is_empty());
+    assert!(!summary.is_complete());
+    let fields: Vec<breakdown_core::ai::CompletenessField> = summary
+        .unresolved_completeness
+        .iter()
+        .map(|gap| gap.field)
+        .collect();
+    assert_eq!(
+        fields,
+        vec![
+            breakdown_core::ai::CompletenessField::Synopsis,
+            breakdown_core::ai::CompletenessField::Cast,
+            breakdown_core::ai::CompletenessField::ShootingDay,
+            breakdown_core::ai::CompletenessField::Synopsis,
+            breakdown_core::ai::CompletenessField::Cast,
+            breakdown_core::ai::CompletenessField::ShootingDay,
+        ],
+        "one synopsis + cast + day gap per seeded row, in plan order"
+    );
+
+    // The same verdict is what the public job read serves, so a client that
+    // re-attaches after the run sees it without a second POST.
+    let response = get_ai_import_job::<FakePorts>(State(state(ports)), user(), Path(job_id))
+        .await
+        .expect("owner should read their own job");
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .expect("the job body is readable");
+    let job: api::handlers::AiImportJobResponse =
+        serde_json::from_slice(&bytes).expect("the job read is an AiImportJobResponse");
+    let outcome = job
+        .job
+        .apply_result
+        .expect("the finished run left its outcome on the slot");
+    let served = outcome.summary().expect("the run succeeded");
+    assert_eq!(
+        served.unresolved_completeness, summary.unresolved_completeness,
+        "the wire verdict is the runner's verdict, not a re-derivation"
+    );
+    assert!(!served.is_complete());
+}
+
 #[tokio::test]
 async fn get_ai_import_job_reads_through_the_queue_port() {
     let ports = FakePorts::default();
