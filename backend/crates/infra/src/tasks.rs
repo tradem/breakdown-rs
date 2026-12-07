@@ -311,18 +311,34 @@ impl AdvisoryLockSession {
         pool: &sqlx::PgPool,
         lock_id: i64,
     ) -> Result<Option<Self>, sqlx::Error> {
-        let mut conn = pool.acquire().await?;
+        // The connection enters the guard BEFORE the lock statement is awaited:
+        // cancelling that `await` drops this frame, and a connection still
+        // outside the guard would go back to the pool with an unknown lock
+        // state (CodeRabbit review, PR #1060).
+        let mut guard = Self {
+            conn: Some(pool.acquire().await?),
+            lock_id,
+        };
+        let Some(conn) = guard.conn.as_mut() else {
+            return Ok(None);
+        };
         let locked: Option<bool> = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
             .bind(lock_id)
-            .fetch_one(&mut *conn)
+            .fetch_one(&mut **conn)
             .await?;
         if locked != Some(true) {
+            // Not held, so the session is clean: hand it back to the pool.
+            guard.release();
             return Ok(None);
         }
-        Ok(Some(Self {
-            conn: Some(conn),
-            lock_id,
-        }))
+        Ok(Some(guard))
+    }
+
+    /// Return an unlocked session to the pool (no detach).
+    fn release(&mut self) {
+        // Dropping a `PoolConnection` returns it to the pool; taking it out of
+        // the guard first means `Drop` sees nothing to detach.
+        drop(self.conn.take());
     }
 
     /// Release the lock and return the connection to the pool.
@@ -332,17 +348,20 @@ impl AdvisoryLockSession {
     /// detached instead of pooled — a connection that might still carry the
     /// lock must not be handed to the next caller.
     pub async fn unlock(mut self) -> Result<(), sqlx::Error> {
-        let Some(mut conn) = self.conn.take() else {
+        // The connection stays INSIDE the guard across the unlock `await`: if
+        // this future is cancelled, `Drop` detaches the session instead of
+        // pooling a connection that may still hold the lock.
+        let Some(conn) = self.conn.as_mut() else {
             return Ok(());
         };
         let unlocked: Result<Option<bool>, sqlx::Error> =
             sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
                 .bind(self.lock_id)
-                .fetch_one(&mut *conn)
+                .fetch_one(&mut **conn)
                 .await;
         match unlocked {
             Ok(Some(true)) => {
-                drop(conn);
+                self.release();
                 Ok(())
             }
             Ok(verdict) => {
@@ -351,7 +370,9 @@ impl AdvisoryLockSession {
                     verdict = ?verdict,
                     "advisory unlock did not confirm; closing the session instead of pooling it"
                 );
-                drop(conn.detach());
+                if let Some(conn) = self.conn.take() {
+                    drop(conn.detach());
+                }
                 Err(sqlx::Error::Protocol(
                     "advisory unlock did not confirm".into(),
                 ))
@@ -362,7 +383,9 @@ impl AdvisoryLockSession {
                     error = %err,
                     "advisory unlock failed; closing the session instead of pooling it"
                 );
-                drop(conn.detach());
+                if let Some(conn) = self.conn.take() {
+                    drop(conn.detach());
+                }
                 Err(err)
             }
         }
