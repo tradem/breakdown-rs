@@ -236,6 +236,36 @@ async fn build_app_composes_the_real_backend_and_serves_the_router() {
     drop(stack);
 }
 
+/// Waits until some backend holds `LOCK_ID`, read from `pg_locks`.
+async fn wait_until_the_lock_is_held(observer: &sqlx::PgPool, lock_id: i64) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        // A single-bigint advisory key is shown as two 32-bit halves
+        // (`classid` = high, `objid` = low) with `objsubid = 1`.
+        let high = i64::from((lock_id >> 32) as u32);
+        let low = i64::from((lock_id & 0xFFFF_FFFF) as u32);
+        let held: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM pg_locks \
+             WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+               AND classid = $1::oid AND objid = $2::oid \
+             LIMIT 1",
+        )
+        .bind(high)
+        .bind(low)
+        .fetch_optional(observer)
+        .await
+        .expect("pg_locks is readable");
+        if held.is_some() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the advisory lock never appeared in pg_locks"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 /// Waits until some backend is executing a statement containing `needle`.
 ///
 /// This is the "PostgreSQL has received the request" synchronisation: the test
@@ -341,26 +371,32 @@ async fn a_cancelled_advisory_lock_sweep_releases_its_session() {
         lock_is_free(&database_url, "after a cancel inside try_acquire").await;
     }
 
-    // (2) cancelled while the LOCK STATEMENT is executing in PostgreSQL.
+    // (2) cancelled while the sweep is IN FLIGHT **holding** the lock.
     //
-    // `AI_IMPORT_TEST_ADVISORY_SQL_DELAY_SECS` makes the statement long enough to
-    // observe, and `pg_stat_activity` is the synchronisation: the test waits until
-    // a backend is running our slow statement, so the cancel really lands while
-    // PostgreSQL is executing it.
+    // The delay is a second statement after the lock statement, so the lock is
+    // genuinely held when the test acts — `pg_locks` is the synchronisation, not
+    // a guessed delay — and the cancel then lands inside the sweep.
     {
         infra::tasks::lock_hooks::clear();
-        set_env("AI_IMPORT_TEST_ADVISORY_SQL_DELAY_SECS", "2");
         let pool = sqlx::PgPool::connect(&database_url)
             .await
             .expect("a pool connects");
+        let observer = sqlx::PgPool::connect(&database_url)
+            .await
+            .expect("the observer pool connects");
+        set_env("AI_IMPORT_TEST_ADVISORY_SQL_DELAY_SECS", "3");
         let acquire = tokio::spawn(async move {
             infra::tasks::AdvisoryLockSession::try_acquire(&pool, LOCK_ID).await
         });
-        wait_until_a_backend_runs("pg_try_advisory_lock", &database_url).await;
+        wait_until_the_lock_is_held(&observer, LOCK_ID).await;
         acquire.abort();
         let _ = acquire.await;
         set_env("AI_IMPORT_TEST_ADVISORY_SQL_DELAY_SECS", "0");
-        lock_is_free(&database_url, "after a cancel inside the lock statement").await;
+        lock_is_free(
+            &database_url,
+            "after a cancel while the lock is held in flight",
+        )
+        .await;
     }
 
     // (3) cancelled while the UNLOCK STATEMENT is executing in PostgreSQL.
@@ -428,10 +464,12 @@ async fn a_late_startup_failure_leaves_no_background_loop_running() {
     let baseline = infra::tasks::live_tasks::count();
 
     set_env("AI_IMPORT_TEST_FAIL_BOOT_AFTER_WORKERS", "1");
-    let failure = api::composition::build_app().await;
+    let Err(failure) = api::composition::build_app().await else {
+        panic!("the deliberate late failure must fail the boot");
+    };
     assert!(
-        failure.is_err(),
-        "the deliberate late failure must fail the boot"
+        format!("{failure}").contains("deliberate boot failure after the report workers started"),
+        "the boot must fail at the seam, not somewhere earlier: {failure}"
     );
 
     let leaked = infra::tasks::live_tasks::count().saturating_sub(baseline);
