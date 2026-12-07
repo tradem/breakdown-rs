@@ -277,6 +277,80 @@ mod stop_tests {
     }
 }
 
+/// Test-support pause points inside [`AdvisoryLockSession`].
+///
+/// A cancellation test has to cancel **while the statement is in flight**, and
+/// that window is microseconds wide against a local database — polling the
+/// future once does not prove it got past `pool.acquire()`. These hooks let a
+/// test hold the future at a known point, so "cancel during the lock statement"
+/// becomes a deterministic event instead of a race (CodeRabbit review,
+/// PR #1060). Release builds contain none of this: the module is gated.
+#[cfg(feature = "test-support")]
+pub mod lock_hooks {
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use tokio::sync::Notify;
+
+    /// Where a test can park the session guard.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Point {
+        /// After the connection is acquired, before the lock statement.
+        BeforeLock,
+        /// After the lock is held, before the unlock statement.
+        BeforeUnlock,
+    }
+
+    struct Hooks {
+        point: Point,
+        reached: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+
+    static HOOKS: Mutex<Option<Hooks>> = Mutex::new(None);
+
+    /// A pause point a test installed.
+    pub struct Pause {
+        /// Completes once the guard has reached the point.
+        pub reached: Arc<Notify>,
+        /// Notify to let the guard continue (instead of cancelling it).
+        pub release: Arc<Notify>,
+    }
+
+    /// Install a pause at `point`, replacing any previous one.
+    #[must_use]
+    pub fn pause_at(point: Point) -> Pause {
+        let reached = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let mut guard = HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(Hooks {
+            point,
+            reached: Arc::clone(&reached),
+            release: Arc::clone(&release),
+        });
+        Pause { reached, release }
+    }
+
+    /// Remove the pause, so later sessions run at full speed.
+    pub fn clear() {
+        let mut guard = HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = None;
+    }
+
+    pub(crate) async fn hit(point: Point) {
+        let hooks = {
+            let guard = HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+            guard
+                .as_ref()
+                .filter(|hooks| hooks.point == point)
+                .map(|hooks| (Arc::clone(&hooks.reached), Arc::clone(&hooks.release)))
+        };
+        if let Some((reached, release)) = hooks {
+            reached.notify_waiters();
+            release.notified().await;
+        }
+    }
+}
+
 /// A session that holds a **session-scoped** Postgres advisory lock.
 ///
 /// `pg_try_advisory_lock` dies with its session, not with a transaction, so the
@@ -319,6 +393,8 @@ impl AdvisoryLockSession {
             conn: Some(pool.acquire().await?),
             lock_id,
         };
+        #[cfg(feature = "test-support")]
+        lock_hooks::hit(lock_hooks::Point::BeforeLock).await;
         let Some(conn) = guard.conn.as_mut() else {
             return Ok(None);
         };
@@ -354,6 +430,8 @@ impl AdvisoryLockSession {
         let Some(conn) = self.conn.as_mut() else {
             return Ok(());
         };
+        #[cfg(feature = "test-support")]
+        lock_hooks::hit(lock_hooks::Point::BeforeUnlock).await;
         let unlocked: Result<Option<bool>, sqlx::Error> =
             sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
                 .bind(self.lock_id)
