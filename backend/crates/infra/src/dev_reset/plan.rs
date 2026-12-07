@@ -15,6 +15,7 @@
 use sqlx::PgPool;
 
 use super::classification::{AggregateCategory, AggregateClass};
+use std::fmt::Write as _;
 
 /// How much the reset removes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,62 +254,67 @@ impl ResetPlan {
     pub fn render(&self) -> String {
         let mut out = String::new();
         out.push_str("== reset-dev-data plan ==\n");
-        out.push_str(&format!(
-            "level: {}   phase: {}\n",
+        let _ = writeln!(
+            out,
+            "level: {}   phase: {}",
             self.level.as_str(),
             self.phase.as_str()
-        ));
-        out.push_str(&format!(
-            "postgres:    {} ({} keep rows, {} business rows)\n",
+        );
+        let _ = writeln!(
+            out,
+            "postgres:    {} ({} keep rows, {} business rows)",
             self.database_target,
             self.keep_rows(),
             self.reset_rows()
-        ));
-        out.push_str(&format!("event store: {}\n", self.event_store_target));
+        );
+        let _ = writeln!(out, "event store: {}", self.event_store_target);
 
         out.push_str("\nKEEP — configuration, exported and replayed (never reset)\n");
         for entry in &self.keep {
-            out.push_str(&format!(
-                "  {:<5} {:<17} {:>7} rows   {}\n",
+            let _ = writeln!(
+                out,
+                "  {:<5} {:<17} {:>7} rows   {}",
                 entry.category.class().as_str(),
                 entry.category.as_str(),
                 entry.rows,
                 entry.category.projection_table()
-            ));
+            );
         }
 
         out.push_str("\nRESET — business data\n");
         for entry in &self.reset {
-            out.push_str(&format!(
-                "  {:<5} {:<17} {:>7} rows   {}\n",
+            let _ = writeln!(
+                out,
+                "  {:<5} {:<17} {:>7} rows   {}",
                 entry.category.class().as_str(),
                 entry.category.as_str(),
                 entry.rows,
                 entry.category.projection_table()
-            ));
+            );
         }
 
         if let Some(scope) = &self.imports_scope {
             out.push_str("\nIMPORT SCOPE (provenance-derived — this level deletes only these)\n");
-            out.push_str(&format!(
+            let _ = write!(
+                out,
                 "  {:>7} provenance row(s)\n  {:>7} imported aggregate(s)\n  {:>7} episode candidate(s) (block + recency heuristic, #763)\n",
                 scope.provenance_rows, scope.imported_aggregates, scope.episode_candidates
-            ));
+            );
         }
 
         out.push_str("\nOPERATIONAL TABLES\n");
         for entry in &self.tables {
-            out.push_str(&format!("  {:<42} {:>7} rows\n", entry.table, entry.rows));
+            let _ = writeln!(out, "  {:<42} {:>7} rows", entry.table, entry.rows);
         }
 
         out.push_str("\nOBJECT STORAGE\n");
         for bucket in &self.buckets {
-            out.push_str(&format!("  {:<24} {}\n", bucket.name, bucket.detail));
+            let _ = writeln!(out, "  {:<24} {}", bucket.name, bucket.detail);
         }
 
         out.push_str("\nNOTES\n");
         for note in &self.notes {
-            out.push_str(&format!("  - {note}\n"));
+            let _ = writeln!(out, "  - {note}");
         }
         out
     }

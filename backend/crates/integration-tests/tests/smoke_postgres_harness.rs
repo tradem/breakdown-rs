@@ -136,7 +136,7 @@ async fn migrations_are_reversible() -> Result<()> {
 /// an empty database, so the `UPDATE` matches nothing there.
 #[tokio::test]
 async fn piece_outfit_rollback_folds_both_photo_bindings_back_to_costume() -> Result<()> {
-    const SPLIT_VERSION: i64 = 20261015000001;
+    const SPLIT_VERSION: i64 = 20_261_015_000_001;
 
     let (pool, _container) = spawn_postgres().await?;
     let migrator = sqlx::migrate!("../infra/migrations");
@@ -201,7 +201,8 @@ fn detect_non_reversible_migrations() -> Result<BTreeSet<i64>> {
             _ => continue,
         };
 
-        let content = std::fs::read_to_string(&path).with_context(|| format!("read {:?}", path))?;
+        let content =
+            std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
 
         if content.contains("-- no-undo") {
             // Extract version from filename:

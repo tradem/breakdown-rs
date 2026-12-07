@@ -114,6 +114,20 @@ Q4  Anything else — Arc<Vec<T>>, Arc<String>, Arc<Box<T>>, Rc<T>?
   `backend/rules/allow-panic-lint-justification.yml` (panic/`unsafe` family
   only); once the pair is `deny`, a bare outer `#[allow]` is a build error
   anywhere and that rule is the narrower second line of defence.
+- **`clippy::pedantic` is enabled** (`warn`; CI's `-D warnings` makes it an
+  error) with a curated allow-list in `backend/Cargo.toml` — see the block
+  "Curated `clippy::pedantic` baseline (issue #1004)". The policy is one of two,
+  never a third: **fix it** when the finding is a real idiom
+  (`map_unwrap_or`, `unnecessary_literal_bound`, `needless_pass_by_value`,
+  `manual_let_else`, `uninlined_format_args`,
+  `redundant_closure_for_method_calls`, `implicit_clone`,
+  `cloned_instead_of_copied`, …), or **add it to the allow-list with a one-line
+  reason** when it is a documentation-style preference (`doc_markdown`,
+  `must_use_candidate`), a wire-contract shape the OpenAPI artefact owns
+  (`option_option`, `struct_excessive_bools`), or a convention the backend
+  applies on purpose (uniform `r#"…"#` SQL literals, `HashMap<K, ()>` sets).
+  Per-item `#[expect]` farms for a lint that fires twice per file are the wrong
+  answer, and a DTO must never be reshaped for a style lint (ADR-006).
 - **No raw `std::thread::spawn`** in async backend code — `spawn_blocking` for
   blocking work (CPU-bound parsing, sync IO), `tokio::spawn` for tasks, a kameo
   actor for a supervised long-running worker.

@@ -500,8 +500,7 @@ pub async fn spawn_photo_thumbnail_saga(
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             Ok::<_, anyhow::Error>(())
         }
-    })
-    .await?;
+    })?;
     drop(_handle);
     Ok(())
 }

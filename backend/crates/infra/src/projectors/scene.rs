@@ -20,7 +20,7 @@ use crate::db_time::sql_ts;
 #[derive(Clone, Default, Debug)]
 pub struct SceneProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for SceneProjector {
+impl EventHandler<Transaction<'_, Postgres>> for SceneProjector {
     type Error = sqlx::Error;
 }
 
@@ -365,8 +365,8 @@ impl SceneProjector {
     /// same-or-newer version is already projected (at-least-once
     /// redelivery of a stale event): the mutation must be skipped so a
     /// replayed add cannot recreate a removed beat.
-    async fn guard_parent<'b>(
-        ctx: &mut Transaction<'b, Postgres>,
+    async fn guard_parent(
+        ctx: &mut Transaction<'_, Postgres>,
         id: Uuid,
         version: i64,
         updated_at: jiff::Timestamp,
@@ -386,8 +386,8 @@ impl SceneProjector {
         Ok(result.rows_affected() > 0)
     }
 
-    async fn touch_parent<'b>(
-        ctx: &mut Transaction<'b, Postgres>,
+    async fn touch_parent(
+        ctx: &mut Transaction<'_, Postgres>,
         id: Uuid,
         version: i64,
         updated_at: jiff::Timestamp,

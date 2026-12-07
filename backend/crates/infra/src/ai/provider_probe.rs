@@ -789,21 +789,22 @@ pub async fn run_probes(
                 continue;
             }
             if breaker.probe_started_at.is_none() {
-                match health
+                if let Some(job) = health
                     .begin_provider_trial(breaker.provider, &breaker.model)
                     .await?
                 {
-                    Some(job) => tracing::warn!(
+                    tracing::warn!(
                         provider = breaker.provider.as_str(),
                         model = breaker.model,
                         trial_job = %job.as_uuid(),
                         "#942 provider breaker: window elapsed — next single trial granted"
-                    ),
-                    None => tracing::debug!(
+                    );
+                } else {
+                    tracing::debug!(
                         provider = breaker.provider.as_str(),
                         model = breaker.model,
                         "#942 provider breaker: no holder and nobody waiting"
-                    ),
+                    );
                 }
                 continue;
             }
@@ -860,21 +861,22 @@ pub async fn run_probes(
                     // The grant is a `ProviderHealth` write (it stamps the
                     // breaker's token and makes the chosen job claimable again),
                     // so it goes through the port that owns that row.
-                    match health
+                    if let Some(job) = health
                         .begin_provider_trial(breaker.provider, &breaker.model)
                         .await?
                     {
-                        Some(job) => tracing::warn!(
+                        tracing::warn!(
                             provider = breaker.provider.as_str(),
                             model = breaker.model,
                             trial_job = %job.as_uuid(),
                             "#942 provider breaker: preflight passed — one trial call granted"
-                        ),
-                        None => tracing::debug!(
+                        );
+                    } else {
+                        tracing::debug!(
                             provider = breaker.provider.as_str(),
                             model = breaker.model,
                             "#942 provider breaker: preflight passed, nobody waiting for the trial"
-                        ),
+                        );
                     }
                 }
                 if decision.closed {

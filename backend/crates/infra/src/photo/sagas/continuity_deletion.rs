@@ -197,8 +197,7 @@ pub async fn spawn_continuity_deletion_saga(
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             Ok::<_, anyhow::Error>(())
         }
-    })
-    .await?;
+    })?;
     drop(_handle);
     Ok(())
 }

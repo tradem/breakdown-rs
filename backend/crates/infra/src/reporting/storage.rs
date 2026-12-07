@@ -625,13 +625,28 @@ impl ReportArchiveStorage for MemoryReportArchiveStorage {
 }
 
 /// Compute a hex SHA-256 digest of `bytes`.
+/// Lower-case hex of a byte slice.
+///
+/// `format!("{b:02x}")` per byte in a `collect()` would allocate a temporary
+/// `String` per byte (clippy::format_collect); writing straight into one
+/// pre-sized buffer does not.
+fn hex_lower(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        // Writing into a `String` cannot fail.
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
 pub fn sha256_hex(bytes: &[u8]) -> ContentDigest {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     let out = hasher.finalize();
     // Hex encode without pulling an extra crate.
-    let hex: String = out.iter().map(|b| format!("{b:02x}")).collect();
+    let hex = hex_lower(&out);
     #[expect(
         clippy::expect_used,
         reason = "sha256 hex output is always a valid `ContentDigest`"

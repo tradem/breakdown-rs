@@ -28,10 +28,7 @@ fn backoff_non_decreasing_and_capped() {
         let delay = compute_backoff(attempt, max);
         assert!(
             delay <= max,
-            "backoff at attempt {} ({:?}) exceeds cap {:?}",
-            attempt,
-            delay,
-            max
+            "backoff at attempt {attempt} ({delay:?}) exceeds cap {max:?}"
         );
     }
 }
@@ -84,7 +81,7 @@ fn compute_backoff_jitter_not_zero() {
         let mut saw_jitter = false;
         for _ in 0..TRIES {
             let delay = compute_backoff(attempt, max);
-            if delay.as_millis() != base as u128 {
+            if delay.as_millis() != u128::from(base) {
                 saw_jitter = true;
                 break;
             }
@@ -122,7 +119,9 @@ fn make_controlled(
             let data = Arc::clone(&data_in);
             count_in.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
-                let mut guard = data.lock().unwrap_or_else(|e| e.into_inner());
+                let mut guard = data
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(val) = guard.first().cloned() {
                     guard.remove(0);
                     match val {
@@ -146,9 +145,8 @@ async fn error_triggers_restart_then_success_resets_counter() {
     let (_data, count, closure) =
         make_controlled(vec![Outcome::Fail, Outcome::Fail, Outcome::Succeed]);
 
-    let handle = run_with_restart_with_config("err_test", closure, BackoffConfig::test_profile())
-        .await
-        .unwrap();
+    let handle =
+        run_with_restart_with_config("err_test", closure, BackoffConfig::test_profile()).unwrap();
 
     // With 1 ms base / 5 ms cap backoff, three epochs complete well within 1 s.
     tokio::time::timeout(Duration::from_secs(1), async {
@@ -177,7 +175,6 @@ async fn budget_exhaustion_stops_loop() {
 
     let handle =
         run_with_restart_with_config("budget_test", closure, BackoffConfig::test_profile())
-            .await
             .unwrap();
 
     tokio::time::timeout(Duration::from_secs(2), handle)
@@ -192,9 +189,8 @@ async fn budget_exhaustion_stops_loop() {
 async fn panic_is_caught_and_retried() {
     let (_data, count, closure) = make_controlled(vec![Outcome::Panic, Outcome::Succeed]);
 
-    let handle = run_with_restart_with_config("panic_test", closure, BackoffConfig::test_profile())
-        .await
-        .unwrap();
+    let handle =
+        run_with_restart_with_config("panic_test", closure, BackoffConfig::test_profile()).unwrap();
 
     tokio::time::timeout(Duration::from_secs(1), async {
         loop {

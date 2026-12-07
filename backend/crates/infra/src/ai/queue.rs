@@ -86,7 +86,7 @@ const ATTEMPT_HISTORY_LIMIT: i64 = 20;
 /// finite and equals the ladder's own literal `6 hours`, because "the provider says
 /// wait a day" is not a reason to freeze a user's import for a day — and the ladder
 /// already refuses to back off further than this on its own.
-const MAX_JOB_RETRY_HINT_SECS: Duration = Duration::from_secs(6 * 60 * 60);
+const MAX_JOB_RETRY_HINT_SECS: Duration = Duration::from_hours(6);
 
 #[derive(Clone, Debug)]
 pub struct PgAiImportQueue {
@@ -315,7 +315,7 @@ impl PgAiImportQueue {
             let Ok(job_id) = row.try_get::<Uuid, _>("job_id") else {
                 continue;
             };
-            match map_attempt_row(row) {
+            match map_attempt_row(&row) {
                 Ok(attempt) => history.entry(job_id).or_default().push(attempt),
                 Err(error) => tracing::warn!(
                     %error,
@@ -385,7 +385,7 @@ impl PgAiImportQueue {
         .bind(payload)
         .fetch_optional(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         if result.is_none() {
             // A displaced owner: the slot was taken over after this run went
             // silent. Its outcome must not land on the new owner's row.
@@ -412,8 +412,9 @@ fn lease_from_env() -> Duration {
 fn parse_lease(raw: Option<&str>) -> Duration {
     let secs = raw
         .and_then(|value| value.trim().parse::<u64>().ok())
-        .map(|value| value.clamp(MIN_LEASE_SECS, MAX_LEASE_SECS))
-        .unwrap_or(DEFAULT_LEASE_SECS);
+        .map_or(DEFAULT_LEASE_SECS, |value| {
+            value.clamp(MIN_LEASE_SECS, MAX_LEASE_SECS)
+        });
     Duration::from_secs(secs)
 }
 
@@ -477,9 +478,14 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(request.model.as_deref())
         .fetch_one(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
-        let id = AiImportJobId::from_uuid(row.try_get::<Uuid, _>("id").map_err(map_sqlx_error)?);
-        let inserted = row.try_get::<bool, _>("inserted").map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
+        let id = AiImportJobId::from_uuid(
+            row.try_get::<Uuid, _>("id")
+                .map_err(|error| map_sqlx_error(&error))?,
+        );
+        let inserted = row
+            .try_get::<bool, _>("inserted")
+            .map_err(|error| map_sqlx_error(&error))?;
         // A newly enqueued job may be claimed within milliseconds; an
         // existing (deduplicated) one may just have transitioned. Either way
         // a watcher benefits from a wake-up (issue #664).
@@ -576,8 +582,8 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(self.breaker_filter)
         .fetch_optional(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
-        let job = row.map(map_job_row).transpose()?;
+        .map_err(|error| map_sqlx_error(&error))?;
+        let job = row.map(|row| map_job_row(&row)).transpose()?;
         if let Some(job) = &job {
             self.hub.notify(job.id);
         }
@@ -660,8 +666,8 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(self.breaker_filter)
         .fetch_optional(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
-        let job = row.map(map_job_row).transpose()?;
+        .map_err(|error| map_sqlx_error(&error))?;
+        let job = row.map(|row| map_job_row(&row)).transpose()?;
         if let Some(job) = &job {
             self.hub.notify(job.id);
         }
@@ -763,7 +769,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(self.breaker_filter)
         .fetch_optional(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         let claimed = map_reconciling_claim(row, worker_id)?;
         if let Some((job, _)) = &claimed {
             self.hub.notify(job.id);
@@ -854,7 +860,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(self.breaker_filter)
         .fetch_optional(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         let claimed = map_reconciling_claim(row, worker_id)?;
         if let Some((job, _)) = &claimed {
             self.hub.notify(job.id);
@@ -886,7 +892,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(permit_id)
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         ensure_claim_owned(result.rows_affected(), id, worker_id, "attach a permit to")?;
         self.hub.notify(id);
         Ok(())
@@ -914,7 +920,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(worker_id)
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         ensure_claim_owned(
             result.rows_affected(),
             id,
@@ -936,8 +942,8 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(id.as_uuid())
         .fetch_optional(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
-        match row.map(map_job_row).transpose()? {
+        .map_err(|error| map_sqlx_error(&error))?;
+        match row.map(|row| map_job_row(&row)).transpose()? {
             Some(mut job) => {
                 job.attempts = self.list_attempts(id, ATTEMPT_HISTORY_LIMIT).await?;
                 job.applied_episodes = self
@@ -977,10 +983,10 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(offset)
         .fetch_all(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         let mut jobs: Vec<AiImportJob> = rows
             .into_iter()
-            .map(map_job_row)
+            .map(|row| map_job_row(&row))
             .collect::<Result<_, _>>()?;
         // One batch query for the whole page (issue #864): a per-job derivation
         // would turn the list into N+1 queries, and the summary is display
@@ -1021,7 +1027,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(self.lease_secs())
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         ensure_claim_owned(result.rows_affected(), id, worker_id, "renew the lease of")?;
         self.hub.notify(id);
         Ok(())
@@ -1070,7 +1076,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(preview_handle)
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         self.hub.notify(request.id);
         Ok(())
     }
@@ -1121,8 +1127,10 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(preview_handle)
         .fetch_one(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
-        let affected: i64 = row.try_get("affected").map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
+        let affected: i64 = row
+            .try_get("affected")
+            .map_err(|error| map_sqlx_error(&error))?;
         ensure_claim_owned(affected as u64, id, worker_id, "complete")?;
         self.hub.notify(id);
         Ok(())
@@ -1284,7 +1292,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(hint_secs)
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         ensure_claim_owned(result.rows_affected(), id, worker_id, "fail")?;
         self.hub.notify(id);
         Ok(())
@@ -1368,7 +1376,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(error_code)
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         ensure_claim_owned(result.rows_affected(), id, worker_id, "mark the payload of")?;
         self.hub.notify(id);
         Ok(())
@@ -1424,7 +1432,11 @@ impl AiImportQueue for PgAiImportQueue {
             code: Some(hold.reason_code.clone()),
         };
         let evidence = evidence.unwrap_or(&fallback);
-        let mut tx = self.pool.begin().await.map_err(map_sqlx_error)?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| map_sqlx_error(&error))?;
         // Issue #942 W2 follow-up: whether THIS write starts a hold series must be
         // read in its own statement. A `before` CTE inside the writing statement
         // cannot answer it: every query of one statement shares the transaction's
@@ -1447,7 +1459,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(worker_id)
         .fetch_optional(&mut *tx)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         // No owned running row: the UPDATE below reports it and `ensure_claim_owned`
         // turns it into the established conflict.
         let starts_series = starts_series.unwrap_or(false);
@@ -1525,9 +1537,9 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(starts_series)
         .execute(&mut *tx)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         ensure_claim_owned(result.rows_affected(), id, worker_id, "hold")?;
-        tx.commit().await.map_err(map_sqlx_error)?;
+        tx.commit().await.map_err(|error| map_sqlx_error(&error))?;
         self.hub.notify(id);
         Ok(())
     }
@@ -1595,11 +1607,13 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(i64::try_from(hold_window_secs).unwrap_or(i64::MAX))
         .fetch_all(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         let mut ids = Vec::with_capacity(rows.len());
         for row in rows {
-            let id =
-                AiImportJobId::from_uuid(row.try_get::<Uuid, _>("id").map_err(map_sqlx_error)?);
+            let id = AiImportJobId::from_uuid(
+                row.try_get::<Uuid, _>("id")
+                    .map_err(|error| map_sqlx_error(&error))?,
+            );
             self.hub.notify(id);
             ids.push(id);
         }
@@ -1657,11 +1671,13 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(sql_ts(until))
         .fetch_all(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         let mut ids = Vec::with_capacity(rows.len());
         for row in rows {
-            let id =
-                AiImportJobId::from_uuid(row.try_get::<Uuid, _>("id").map_err(map_sqlx_error)?);
+            let id = AiImportJobId::from_uuid(
+                row.try_get::<Uuid, _>("id")
+                    .map_err(|error| map_sqlx_error(&error))?,
+            );
             self.hub.notify(id);
             ids.push(id);
         }
@@ -1693,7 +1709,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(model)
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         // The row count is deliberately not inspected: zero rows is the NORMAL
         // case (the WHERE clause skips an unchanged pair, and an unchanged pair
         // is what most attempts see). A changed pair on a reclaimed job is
@@ -1731,7 +1747,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(model)
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         Ok(result.rows_affected())
     }
 
@@ -1765,11 +1781,13 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(model)
         .fetch_all(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         let mut ids = Vec::with_capacity(rows.len());
         for row in rows {
-            let id =
-                AiImportJobId::from_uuid(row.try_get::<Uuid, _>("id").map_err(map_sqlx_error)?);
+            let id = AiImportJobId::from_uuid(
+                row.try_get::<Uuid, _>("id")
+                    .map_err(|error| map_sqlx_error(&error))?,
+            );
             self.hub.notify(id);
             ids.push(id);
         }
@@ -1864,11 +1882,13 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(EXPIRE_BATCH)
         .fetch_all(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         let mut ids = Vec::with_capacity(rows.len());
         for row in rows {
-            let id =
-                AiImportJobId::from_uuid(row.try_get::<Uuid, _>("job_id").map_err(map_sqlx_error)?);
+            let id = AiImportJobId::from_uuid(
+                row.try_get::<Uuid, _>("job_id")
+                    .map_err(|error| map_sqlx_error(&error))?,
+            );
             self.hub.notify(id);
             ids.push(id);
         }
@@ -1932,11 +1952,13 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(model)
         .fetch_optional(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         let Some(row) = row else {
             return Ok(ProviderBreakerSnapshot::closed());
         };
-        let raw: String = row.try_get("state").map_err(map_sqlx_error)?;
+        let raw: String = row
+            .try_get("state")
+            .map_err(|error| map_sqlx_error(&error))?;
         let state = match raw.as_str() {
             "open" => ProviderBreakerState::Open,
             "half_open" => ProviderBreakerState::HalfOpen,
@@ -1946,18 +1968,20 @@ impl AiImportQueue for PgAiImportQueue {
             state,
             consecutive_failures: u32::try_from(
                 row.try_get::<i32, _>("consecutive_failures")
-                    .map_err(map_sqlx_error)?,
+                    .map_err(|error| map_sqlx_error(&error))?,
             )
             .unwrap_or(0),
             flap_count: u32::try_from(
                 row.try_get::<i32, _>("flap_count")
-                    .map_err(map_sqlx_error)?,
+                    .map_err(|error| map_sqlx_error(&error))?,
             )
             .unwrap_or(0),
-            retry_at: row.get_ts_opt("retry_at").map_err(map_sqlx_error)?,
+            retry_at: row
+                .get_ts_opt("retry_at")
+                .map_err(|error| map_sqlx_error(&error))?,
             trial_job: row
                 .try_get::<Option<Uuid>, _>("trial_job_id")
-                .map_err(map_sqlx_error)?,
+                .map_err(|error| map_sqlx_error(&error))?,
         })
     }
 
@@ -2058,7 +2082,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(sql_ts(stale_before))
         .fetch_optional(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         if result.is_some() {
             self.hub.notify(id);
         }
@@ -2096,14 +2120,19 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(id.as_uuid())
         .fetch_optional(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         let Some(row) = row else {
             return Ok(None);
         };
-        let owner: Option<Uuid> = row.try_get("apply_run_id").map_err(map_sqlx_error)?;
-        let result_run: Option<Uuid> =
-            row.try_get("apply_result_run_id").map_err(map_sqlx_error)?;
-        let seq: i64 = row.try_get("apply_run_seq").map_err(map_sqlx_error)?;
+        let owner: Option<Uuid> = row
+            .try_get("apply_run_id")
+            .map_err(|error| map_sqlx_error(&error))?;
+        let result_run: Option<Uuid> = row
+            .try_get("apply_result_run_id")
+            .map_err(|error| map_sqlx_error(&error))?;
+        let seq: i64 = row
+            .try_get("apply_run_seq")
+            .map_err(|error| map_sqlx_error(&error))?;
         Ok(Some(ApplyRunState {
             // Live ownership. The outcome's own identity travels separately
             // (issue #899 review): the terminal transition clears this one so the
@@ -2114,13 +2143,15 @@ impl AiImportQueue for PgAiImportQueue {
             progress: decode_apply_progress(&row),
             // NULL for a claim made before the column existed: no age, rather
             // than a stamp another run's write could have moved.
-            owner_claimed_at: row.get_ts_opt("apply_claim_at").map_err(map_sqlx_error)?,
+            owner_claimed_at: row
+                .get_ts_opt("apply_claim_at")
+                .map_err(|error| map_sqlx_error(&error))?,
             // The durable slot (issue #899). A row that predates the migration
             // (or carries an unreadable word) reads as `idle` — never as
             // `running`: the stream must not wait on a run nobody started.
             state: row
                 .try_get::<Option<String>, _>("apply_state")
-                .map_err(map_sqlx_error)?
+                .map_err(|error| map_sqlx_error(&error))?
                 .as_deref()
                 .map_or(breakdown_core::ai::ApplyState::Idle, |raw| {
                     breakdown_core::ai::ApplyState::from_stored(raw)
@@ -2174,7 +2205,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(payload)
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         self.hub.notify(id);
         Ok(())
     }
@@ -2241,7 +2272,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(payload)
         .fetch_optional(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         if result.is_some() {
             self.hub.notify(id);
         }
@@ -2310,11 +2341,13 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(sql_ts(stale_before))
         .fetch_optional(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         let Some(row) = row else {
             return Ok(None);
         };
-        let run: Option<Uuid> = row.try_get("apply_run_id").map_err(map_sqlx_error)?;
+        let run: Option<Uuid> = row
+            .try_get("apply_run_id")
+            .map_err(|error| map_sqlx_error(&error))?;
         // A claimed row without a run id or without a request is a row in a
         // state this build cannot execute. Reported as no-work rather than
         // guessed: executing an empty request would write nothing and then
@@ -2322,8 +2355,9 @@ impl AiImportQueue for PgAiImportQueue {
         let Some(run) = run else {
             return Ok(None);
         };
-        let request: Option<serde_json::Value> =
-            row.try_get("apply_request").map_err(map_sqlx_error)?;
+        let request: Option<serde_json::Value> = row
+            .try_get("apply_request")
+            .map_err(|error| map_sqlx_error(&error))?;
         let Some(request) = request else {
             tracing::warn!(
                 job_id = %id.as_uuid(),
@@ -2418,10 +2452,10 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(sql_ts(stale_before))
         .fetch_all(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         rows.into_iter()
             .map(|row| {
-                let id: Uuid = row.try_get("id").map_err(map_sqlx_error)?;
+                let id: Uuid = row.try_get("id").map_err(|error| map_sqlx_error(&error))?;
                 Ok(AiImportJobId::from_uuid(id))
             })
             .collect()
@@ -2449,7 +2483,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(payload)
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         ensure_claim_owned(
             result.rows_affected(),
             id,
@@ -2487,8 +2521,10 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(id.as_uuid())
         .fetch_one(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
-        let raw: serde_json::Value = row.try_get("billed_calls").map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
+        let raw: serde_json::Value = row
+            .try_get("billed_calls")
+            .map_err(|error| map_sqlx_error(&error))?;
         serde_json::from_value::<Vec<breakdown_core::ai::BilledCall>>(raw).map_err(|error| {
             DomainError::validation(format!("billed-call ledger is undecodable: {error}"))
         })
@@ -2547,7 +2583,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(appended)
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         ensure_claim_owned(
             result.rows_affected(),
             id,
@@ -2585,7 +2621,7 @@ impl AiImportQueue for PgAiImportQueue {
             )
             .execute(&self.pool)
             .await
-            .map_err(map_sqlx_error)?;
+            .map_err(|error| map_sqlx_error(&error))?;
         ensure_claim_owned(
             result.rows_affected(),
             id,
@@ -2621,7 +2657,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(values.edit_distance)
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         Ok(())
     }
 
@@ -2649,7 +2685,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(run_id.as_uuid())
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         Ok(result.rows_affected() > 0)
     }
 
@@ -2701,7 +2737,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(run_id.as_uuid())
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         Ok(result.rows_affected() > 0)
     }
 
@@ -2728,8 +2764,8 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(limit)
         .fetch_all(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
-        rows.into_iter().map(map_attempt_row).collect()
+        .map_err(|error| map_sqlx_error(&error))?;
+        rows.into_iter().map(|row| map_attempt_row(&row)).collect()
     }
 
     /// Delete a terminal job row (issue #671).
@@ -2750,7 +2786,11 @@ impl AiImportQueue for PgAiImportQueue {
     /// re-apply duplicate its aggregates. Attempt-history and
     /// payload-cleanup rows go via their `ON DELETE CASCADE` FKs.
     async fn delete_terminal(&self, id: AiImportJobId) -> Result<bool, DomainError> {
-        let mut tx = self.pool.begin().await.map_err(map_sqlx_error)?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| map_sqlx_error(&error))?;
         let result = sqlx::query(
             r#"
             DELETE FROM ai_import.ai_import_job
@@ -2761,7 +2801,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(id.as_uuid())
         .execute(&mut *tx)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         if result.rows_affected() == 1 {
             sqlx::query(
                 r#"
@@ -2772,9 +2812,9 @@ impl AiImportQueue for PgAiImportQueue {
             .bind(id.as_uuid())
             .execute(&mut *tx)
             .await
-            .map_err(map_sqlx_error)?;
+            .map_err(|error| map_sqlx_error(&error))?;
         }
-        tx.commit().await.map_err(map_sqlx_error)?;
+        tx.commit().await.map_err(|error| map_sqlx_error(&error))?;
         Ok(result.rows_affected() == 1)
     }
 
@@ -2817,7 +2857,7 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(block_number)
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         if attached.rows_affected() == 1 {
             // Same wake-up the other writes emit: a watching client must see the
             // attached target without reconnecting (issue #664).
@@ -2837,17 +2877,17 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(id.as_uuid())
         .fetch_optional(&self.pool)
         .await
-        .map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
         let Some(row) = row else {
             return Ok(TargetAttachOutcome::NotFound);
         };
         let applied = row
             .try_get::<Option<bool>, _>("accept_as_is")
-            .map_err(map_sqlx_error)?
+            .map_err(|error| map_sqlx_error(&error))?
             .is_some();
         let existing: Option<Uuid> = row
             .try_get::<Option<Uuid>, _>("block_id")
-            .map_err(map_sqlx_error)?;
+            .map_err(|error| map_sqlx_error(&error))?;
         // The SAME block is an idempotent success, checked BEFORE the applied
         // state (review of #829): a retry after the rows landed asks for nothing
         // that is not already true, and answering 409 there would report a
@@ -2861,7 +2901,7 @@ impl AiImportQueue for PgAiImportQueue {
 
         let has_target_season = row
             .try_get::<Option<Uuid>, _>("target_season_id")
-            .map_err(map_sqlx_error)?
+            .map_err(|error| map_sqlx_error(&error))?
             .is_some();
         if !has_target_season {
             return Ok(TargetAttachOutcome::NoTargetSeason);
@@ -2918,7 +2958,9 @@ struct TelemetryValues {
 impl TelemetryValues {
     fn try_from_telemetry(telemetry: Telemetry) -> Result<Self, DomainError> {
         Ok(Self {
-            provider: telemetry.provider.map(|provider| provider.as_str()),
+            provider: telemetry
+                .provider
+                .map(breakdown_core::ai::LlmProvider::as_str),
             model: telemetry.model,
             chunk_count: i32::try_from(telemetry.chunk_count).map_err(|error| {
                 DomainError::validation(format!("AI chunk count exceeds database range: {error}"))
@@ -2992,10 +3034,10 @@ impl TelemetryValues {
     /// type-compatible between the integer columns (the jsonb `cost` binding
     /// against `energy_millijoules` is the only mismatch Postgres rejects) —
     /// and, last, the #767 decision `jsonb`.
-    fn bind_all<'q>(
+    fn bind_all(
         self,
-        query: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
-    ) -> sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
+        query: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
+    ) -> sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments> {
         query
             .bind(self.provider)
             .bind(self.model)
@@ -3051,8 +3093,10 @@ fn map_reconciling_claim(
     worker_id: &str,
 ) -> Result<Option<(AiImportJob, Option<Uuid>)>, DomainError> {
     let Some(row) = row else { return Ok(None) };
-    let released: Option<Uuid> = row.try_get("released_permit_id").map_err(map_sqlx_error)?;
-    let job = map_job_row(row)?;
+    let released: Option<Uuid> = row
+        .try_get("released_permit_id")
+        .map_err(|error| map_sqlx_error(&error))?;
+    let job = map_job_row(&row)?;
     if let Some(orphan) = released {
         // Warn, not info: reaching this means a worker died holding capacity.
         // It is recovered, but the rate of it is an operational signal.
@@ -3103,68 +3147,97 @@ fn decode_run_identity(row: &sqlx::postgres::PgRow) -> Option<breakdown_core::ai
         .map(breakdown_core::ai::ApplyRunId::from_uuid)
 }
 
-fn map_job_row(row: sqlx::postgres::PgRow) -> Result<AiImportJob, DomainError> {
-    let kind = parse_document_kind(row.try_get("document_kind").map_err(map_sqlx_error)?)?;
-    let status = parse_status(row.try_get("status").map_err(map_sqlx_error)?)?;
-    let id: Uuid = row.try_get("id").map_err(map_sqlx_error)?;
+fn map_job_row(row: &sqlx::postgres::PgRow) -> Result<AiImportJob, DomainError> {
+    let kind = parse_document_kind(
+        row.try_get("document_kind")
+            .map_err(|error| map_sqlx_error(&error))?,
+    )?;
+    let status = parse_status(
+        row.try_get("status")
+            .map_err(|error| map_sqlx_error(&error))?,
+    )?;
+    let id: Uuid = row.try_get("id").map_err(|error| map_sqlx_error(&error))?;
     let user_id = row
         .try_get::<String, _>("user_id")
-        .map_err(map_sqlx_error)?;
-    let created_at: Timestamp = row.get_ts("created_at").map_err(map_sqlx_error)?;
-    let updated_at: Timestamp = row.get_ts("updated_at").map_err(map_sqlx_error)?;
+        .map_err(|error| map_sqlx_error(&error))?;
+    let created_at: Timestamp = row
+        .get_ts("created_at")
+        .map_err(|error| map_sqlx_error(&error))?;
+    let updated_at: Timestamp = row
+        .get_ts("updated_at")
+        .map_err(|error| map_sqlx_error(&error))?;
     Ok(AiImportJob {
         id: AiImportJobId::from_uuid(id),
         user_id: breakdown_core::shared::UserId::from_sub(user_id),
         document_kind: kind,
-        source_format: parse_source_format(row.try_get("source_format").map_err(map_sqlx_error)?)?,
+        source_format: parse_source_format(
+            row.try_get("source_format")
+                .map_err(|error| map_sqlx_error(&error))?,
+        )?,
         block_id: row
             .try_get::<Option<Uuid>, _>("block_id")
-            .map_err(map_sqlx_error)?
+            .map_err(|error| map_sqlx_error(&error))?
             .map(breakdown_core::shared::BlockId::from_uuid),
-        dedup_key: row.try_get("dedup_key").map_err(map_sqlx_error)?,
-        document_digest: row.try_get("document_digest").map_err(map_sqlx_error)?,
-        source_handle: row.try_get("source_handle").map_err(map_sqlx_error)?,
+        dedup_key: row
+            .try_get("dedup_key")
+            .map_err(|error| map_sqlx_error(&error))?,
+        document_digest: row
+            .try_get("document_digest")
+            .map_err(|error| map_sqlx_error(&error))?,
+        source_handle: row
+            .try_get("source_handle")
+            .map_err(|error| map_sqlx_error(&error))?,
         // Display metadata (issue #763). `NULL` for pre-#763 rows and for
         // uploads that carried no name — the wire field is `null`, and no
         // client invents a name from the opaque handle.
-        source_file_name: row.try_get("source_file_name").map_err(map_sqlx_error)?,
+        source_file_name: row
+            .try_get("source_file_name")
+            .map_err(|error| map_sqlx_error(&error))?,
         // The declared import target (issue #771). Resolved at the API edge,
         // stored purely for attribution: `block_id` stays the authoritative
         // write target. Absent for pre-#771 rows.
-        target: decode_import_target(&row),
+        target: decode_import_target(row),
         // The breaker key snapshot (issue #871, D-A2b). `NULL` for every
         // pre-#871 row and for an upload whose config could not be resolved:
         // such a job is never breaker-filtered, which is the honest
         // degradation.
-        provider: decode_job_provider(&row),
-        model: row.try_get("breaker_model").map_err(map_sqlx_error)?,
+        provider: decode_job_provider(row),
+        model: row
+            .try_get("breaker_model")
+            .map_err(|error| map_sqlx_error(&error))?,
         status,
-        preview_handle: row.try_get("preview_handle").map_err(map_sqlx_error)?,
-        last_error: row.try_get("last_error").map_err(map_sqlx_error)?,
+        preview_handle: row
+            .try_get("preview_handle")
+            .map_err(|error| map_sqlx_error(&error))?,
+        last_error: row
+            .try_get("last_error")
+            .map_err(|error| map_sqlx_error(&error))?,
         retries: row
             .try_get::<i32, _>("retries")
-            .map_err(map_sqlx_error)?
+            .map_err(|error| map_sqlx_error(&error))?
             .max(0) as u32,
         max_retries: row
             .try_get::<i32, _>("max_retries")
-            .map_err(map_sqlx_error)?
+            .map_err(|error| map_sqlx_error(&error))?
             .max(0) as u32,
-        next_attempt_at: row.get_ts_opt("next_attempt_at").map_err(map_sqlx_error)?,
+        next_attempt_at: row
+            .get_ts_opt("next_attempt_at")
+            .map_err(|error| map_sqlx_error(&error))?,
         // The provider hold (issue #871). Advisory visibility data like
         // `progress`: an undecodable payload degrades to `None` rather than
         // failing the whole job read.
-        provider_hold: decode_provider_hold(&row),
+        provider_hold: decode_provider_hold(row),
         // JSONB decoded through the core view type; `NULL`/undecodable
         // payloads degrade to `None` rather than failing the whole read —
         // progress is advisory visibility data, never correctness state.
-        progress: decode_progress(&row),
+        progress: decode_progress(row),
         created_at,
         updated_at,
         // Populated by `get` (single-job read); list/claim contexts leave it
         // empty so they do not pay N+1 history queries.
         attempts: Vec::new(),
-        telemetry: decode_job_telemetry(&row),
-        cost: decode_job_cost(&row),
+        telemetry: decode_job_telemetry(row),
+        cost: decode_job_cost(row),
         // Derived at the read edge (issue #864): `get`/`list_for_user` fill
         // this from the durable apply mappings. Claim contexts leave it empty
         // because no client reads a claimed job.
@@ -3172,28 +3245,28 @@ fn map_job_row(row: sqlx::postgres::PgRow) -> Result<AiImportJob, DomainError> {
         // Job-level Decision Model outcome (issue #767). Advisory: a NULL
         // column (pre-#767 row, or a job no worker completed) renders as the
         // honest "not recorded" rather than a guessed class.
-        decision_telemetry: decode_job_decision_telemetry(&row),
+        decision_telemetry: decode_job_decision_telemetry(row),
         // Apply-run progress (issue #762). Advisory like `progress`: a NULL
         // column (no apply in flight) or an undecodable payload degrades to
         // `None`, which the stream reads as "run finished".
-        apply_progress: decode_apply_progress(&row),
+        apply_progress: decode_apply_progress(row),
         // The durable run slot (issue #899). A column added mid-flight or an
         // undecodable state degrades to `idle` — the honest "nothing durable
         // recorded", never a guessed `running`.
         apply_state: row
             .try_get::<Option<String>, _>("apply_state")
-            .map_err(map_sqlx_error)?
+            .map_err(|error| map_sqlx_error(&error))?
             .as_deref()
             .map_or(breakdown_core::ai::ApplyState::Idle, |raw| {
                 breakdown_core::ai::ApplyState::from_stored(raw)
             }),
-        apply_result: decode_apply_result(&row),
+        apply_result: decode_apply_result(row),
         // The run a client attributes this job's outcome to (issue #899, and
         // its review): while a run is live that is the owner, once it finished
         // it is the run recorded next to `apply_result`. Both are NULL for a row
         // that never dispatched, and decoding an absent value as an invented id
         // is never an option.
-        apply_run_id: decode_run_identity(&row),
+        apply_run_id: decode_run_identity(row),
         // Whether an apply ever landed for this preview (issue #800). The
         // telemetry write records `Applied` (`accept_as_is` set) on the first
         // successful apply and never resets it, so this is the persisted
@@ -3201,7 +3274,7 @@ fn map_job_row(row: sqlx::postgres::PgRow) -> Result<AiImportJob, DomainError> {
         // empty for a schedule apply by design.
         applied: row
             .try_get::<Option<bool>, _>("accept_as_is")
-            .map_err(map_sqlx_error)?
+            .map_err(|error| map_sqlx_error(&error))?
             .is_some(),
     })
 }
@@ -3375,22 +3448,33 @@ fn parse_provider_key(value: &str) -> Option<LlmProvider> {
 }
 
 /// Decode one `ai_import.ai_import_job_attempt` row (issue #637).
-fn map_attempt_row(row: sqlx::postgres::PgRow) -> Result<AiImportAttempt, DomainError> {
+fn map_attempt_row(row: &sqlx::postgres::PgRow) -> Result<AiImportAttempt, DomainError> {
     Ok(AiImportAttempt {
         attempt_no: row
             .try_get::<i32, _>("attempt_no")
-            .map_err(map_sqlx_error)?
+            .map_err(|error| map_sqlx_error(&error))?
             .max(0) as u32,
-        status: parse_status(row.try_get("status").map_err(map_sqlx_error)?)?,
-        error_summary: row.try_get("error_summary").map_err(map_sqlx_error)?,
-        code: row.try_get("error_code").map_err(map_sqlx_error)?,
-        retryable: row.try_get("retryable").map_err(map_sqlx_error)?,
-        created_at: row.get_ts("created_at").map_err(map_sqlx_error)?,
+        status: parse_status(
+            row.try_get("status")
+                .map_err(|error| map_sqlx_error(&error))?,
+        )?,
+        error_summary: row
+            .try_get("error_summary")
+            .map_err(|error| map_sqlx_error(&error))?,
+        code: row
+            .try_get("error_code")
+            .map_err(|error| map_sqlx_error(&error))?,
+        retryable: row
+            .try_get("retryable")
+            .map_err(|error| map_sqlx_error(&error))?,
+        created_at: row
+            .get_ts("created_at")
+            .map_err(|error| map_sqlx_error(&error))?,
     })
 }
 
-fn parse_document_kind(value: String) -> Result<DocumentKind, DomainError> {
-    match value.as_str() {
+fn parse_document_kind(value: &str) -> Result<DocumentKind, DomainError> {
+    match value {
         "script" => Ok(DocumentKind::Script),
         "schedule" => Ok(DocumentKind::Schedule),
         other => Err(DomainError::validation(format!(
@@ -3399,8 +3483,8 @@ fn parse_document_kind(value: String) -> Result<DocumentKind, DomainError> {
     }
 }
 
-fn parse_source_format(value: String) -> Result<SourceFormat, DomainError> {
-    match value.as_str() {
+fn parse_source_format(value: &str) -> Result<SourceFormat, DomainError> {
+    match value {
         "csv" => Ok(SourceFormat::Csv),
         "pdf" => Ok(SourceFormat::Pdf),
         "plain_text" => Ok(SourceFormat::PlainText),
@@ -3410,8 +3494,8 @@ fn parse_source_format(value: String) -> Result<SourceFormat, DomainError> {
     }
 }
 
-fn parse_status(value: String) -> Result<JobStatus, DomainError> {
-    match value.as_str() {
+fn parse_status(value: &str) -> Result<JobStatus, DomainError> {
+    match value {
         "pending" => Ok(JobStatus::Pending),
         "running" => Ok(JobStatus::Running),
         "succeeded" => Ok(JobStatus::Succeeded),
@@ -3424,7 +3508,7 @@ fn parse_status(value: String) -> Result<JobStatus, DomainError> {
     }
 }
 
-fn map_sqlx_error(error: sqlx::Error) -> DomainError {
+fn map_sqlx_error(error: &sqlx::Error) -> DomainError {
     // Log the raw error (with bound values) internally; the HTTP-facing message
     // must not leak SQL details or bound values (CWE-209).
     tracing::error!(%error, "AI import database error");

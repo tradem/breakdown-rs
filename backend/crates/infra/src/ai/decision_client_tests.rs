@@ -721,8 +721,7 @@ fn strict_answers(body: &Value) -> Value {
                 "score" => {
                     let ladder: Vec<&str> = question["criteria"]
                         .as_array()
-                        .map(|labels| labels.iter().filter_map(Value::as_str).collect())
-                        .unwrap_or_default();
+                        .map_or_default(|labels| labels.iter().filter_map(Value::as_str).collect());
                     let top = ladder.len().saturating_sub(1);
                     let mut legend = serde_json::Map::new();
                     let mut probabilities = serde_json::Map::new();
@@ -1079,7 +1078,7 @@ async fn live_systemone_answers_every_question_kind() {
     let provider = match std::env::var("DECISION_LIVE_PROVIDER").as_deref() {
         Ok("neuralwatt") => LlmProvider::Neuralwatt,
         Ok("openrouter") => LlmProvider::OpenRouter,
-        Ok("") | Ok("eurouter") | Err(_) => LlmProvider::EURouter,
+        Ok("" | "eurouter") | Err(_) => LlmProvider::EURouter,
         Ok(other) => panic!(
             "DECISION_LIVE_PROVIDER `{other}` is not a curated decision provider — expected \
              eurouter, neuralwatt or openrouter"

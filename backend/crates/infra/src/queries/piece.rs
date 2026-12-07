@@ -51,7 +51,7 @@ impl PieceRepositoryImpl {
             id,
         })?;
 
-        self.enrich(map_piece_row(row)?).await
+        self.enrich(map_piece_row(&row)?).await
     }
 
     async fn enrich(&self, view: PieceView) -> Result<PieceView, DomainError> {
@@ -331,7 +331,7 @@ impl PieceRepository for PieceRepositoryImpl {
         // and the editor renders `details`.
         let views = rows
             .into_iter()
-            .map(map_piece_row)
+            .map(|row| map_piece_row(&row))
             .collect::<Result<Vec<_>, DomainError>>()?;
         self.enrich_many(views).await
     }
@@ -361,7 +361,7 @@ impl PieceRepository for PieceRepositoryImpl {
     }
 }
 
-fn map_piece_row(row: sqlx::postgres::PgRow) -> Result<PieceView, DomainError> {
+fn map_piece_row(row: &sqlx::postgres::PgRow) -> Result<PieceView, DomainError> {
     Ok(PieceView {
         id: row.try_get("id").map_err(map_err)?,
         name: row.try_get("name").map_err(map_err)?,
@@ -381,6 +381,10 @@ fn map_piece_row(row: sqlx::postgres::PgRow) -> Result<PieceView, DomainError> {
     })
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the sqlx error is consumed to build the `DomainError` message; a reference would push `|e| map_err(&e)` onto ~190 call sites"
+)]
 fn map_err(e: sqlx::Error) -> DomainError {
     DomainError::internal(e.to_string())
 }

@@ -126,7 +126,7 @@ impl OpenAiCompatibleModelCatalog {
             resolve_user_agent(provider),
         )
         .await
-        .map_err(map_redirect_violation)?;
+        .map_err(|error| map_redirect_violation(&error))?;
         Ok(Cow::Owned(client))
     }
 }
@@ -154,7 +154,7 @@ impl LlmModelCatalog for OpenAiCompatibleModelCatalog {
             .bearer_auth(key.as_str())
             .send()
             .await
-            .map_err(classify_transport_error)?;
+            .map_err(|error| classify_transport_error(&error))?;
         let status = response.status();
         if !status.is_success() {
             return Err(classify_http_status(status));
@@ -180,8 +180,7 @@ impl LlmModelCatalog for OpenAiCompatibleModelCatalog {
                 supported_reasoning_efforts: breakdown_core::ai::supported_reasoning_efforts(
                     provider, &model.id,
                 )
-                .map(<[breakdown_core::ai::ReasoningEffort]>::to_vec)
-                .unwrap_or_default(),
+                .map_or_default(<[breakdown_core::ai::ReasoningEffort]>::to_vec),
                 // Issue #1013: the vision capability is curated, never inferred
                 // from a live listing — a provider's `/models` response does not
                 // say which entries accept images.
@@ -217,7 +216,7 @@ struct ModelRecord {
 /// security-guard rejections (the DNS-rebinding guard) stay `validation` per
 /// the permanent-error classification (AGENTS.md §3). The `reason` string is
 /// log-only — it never reaches the wire.
-fn map_redirect_violation(violation: RedirectViolation) -> DomainError {
+fn map_redirect_violation(violation: &RedirectViolation) -> DomainError {
     match &violation {
         RedirectViolation::DnsLookupFailed { host } => DomainError::service_unavailable(format!(
             "could not resolve curated provider host {host}"

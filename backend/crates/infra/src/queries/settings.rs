@@ -87,19 +87,26 @@ fn map_settings_row(row: &sqlx::postgres::PgRow) -> Result<SettingsView, DomainE
         }
     };
     Ok(SettingsView {
-        id: row.try_get("id").map_err(map_error)?,
-        provider: row.try_get("provider").map_err(map_error)?,
-        vault_key_id: row.try_get("vault_key_id").map_err(map_error)?,
-        vault_version: row.try_get::<i64, _>("vault_version").map_err(map_error)? as u64,
+        id: row.try_get("id").map_err(|error| map_error(&error))?,
+        provider: row.try_get("provider").map_err(|error| map_error(&error))?,
+        vault_key_id: row
+            .try_get("vault_key_id")
+            .map_err(|error| map_error(&error))?,
+        vault_version: row
+            .try_get::<i64, _>("vault_version")
+            .map_err(|error| map_error(&error))? as u64,
         binding_state,
-        version: AggregateVersion(row.try_get::<i64, _>("version").map_err(map_error)? as u64),
+        version: AggregateVersion(
+            row.try_get::<i64, _>("version")
+                .map_err(|error| map_error(&error))? as u64,
+        ),
         owner: row
             .try_get::<Option<String>, _>("owner")
-            .map_err(map_error)?
+            .map_err(|error| map_error(&error))?
             .map(UserId::from_sub),
     })
 }
 
-fn map_error(err: sqlx::Error) -> DomainError {
+fn map_error(err: &sqlx::Error) -> DomainError {
     DomainError::conflict(err.to_string())
 }

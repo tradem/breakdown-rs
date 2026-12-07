@@ -166,6 +166,10 @@ fn parse_binding(val: &str) -> Result<PhotoBinding, String> {
     }
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the sqlx error is consumed to build the `DomainError` message; a reference would push `|e| map_err(&e)` onto ~190 call sites"
+)]
 fn map_err(e: sqlx::Error) -> DomainError {
     DomainError::conflict(e.to_string())
 }

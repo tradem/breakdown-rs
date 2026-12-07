@@ -115,7 +115,7 @@ pub fn compute_backoff(attempt: usize, max: Duration) -> Duration {
 /// Returns a [`tokio::task::JoinHandle`] that completes when the supervisor
 /// loop exits — either because the budget was exhausted or because the
 /// handle is aborted.
-pub async fn run_with_restart<F, Fut>(
+pub fn run_with_restart<F, Fut>(
     category: &'static str,
     make_epoch: F,
 ) -> Result<tokio::task::JoinHandle<()>>
@@ -123,12 +123,12 @@ where
     F: Fn() -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
-    run_with_restart_with_config(category, make_epoch, BackoffConfig::default()).await
+    run_with_restart_with_config(category, make_epoch, BackoffConfig::default())
 }
 
 /// Like [`run_with_restart`] but with an explicit [`BackoffConfig`], so tests
 /// can run with millisecond backoff instead of the production 30 s cap.
-pub async fn run_with_restart_with_config<F, Fut>(
+pub fn run_with_restart_with_config<F, Fut>(
     category: &'static str,
     make_epoch: F,
     config: BackoffConfig,
@@ -166,7 +166,6 @@ where
                     long_success_occurred = true;
                 }
                 consecutive_failures = 0;
-                continue;
             }
 
             Ok(Err(err)) => {

@@ -137,32 +137,29 @@ async fn try_run_sweep(
 
     for photo_id in orphans.iter().take(config.batch_size as usize) {
         // Check the age of the original variant's `stored_at` metadata.
-        match storage
+        if let Some(stored_at) = storage
             .fetch_stored_at(*photo_id, PhotoVariant::Original)
             .await?
         {
-            Some(stored_at) => {
-                let age = started_at - stored_at;
-                if age < max_age {
-                    // Too young — skip deletion.
-                    info!(
-                        photo_id = %photo_id.0,
-                        age_secs = ?age.as_secs(),
-                        max_age_secs = config.max_age_secs,
-                        "Orphan is too young for deletion"
-                    );
-                    continue;
-                }
-            }
-            None => {
-                // No stored_at metadata — treat as too young (pre-existing
-                // objects stored before this feature was added).
-                warn!(
+            let age = started_at - stored_at;
+            if age < max_age {
+                // Too young — skip deletion.
+                info!(
                     photo_id = %photo_id.0,
-                    "No stored_at metadata for orphan, treating as too young"
+                    age_secs = ?age.as_secs(),
+                    max_age_secs = config.max_age_secs,
+                    "Orphan is too young for deletion"
                 );
                 continue;
             }
+        } else {
+            // No stored_at metadata — treat as too young (pre-existing
+            // objects stored before this feature was added).
+            warn!(
+                photo_id = %photo_id.0,
+                "No stored_at metadata for orphan, treating as too young"
+            );
+            continue;
         }
 
         if !config.dry_run {

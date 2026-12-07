@@ -25,7 +25,7 @@ use zeroize::Zeroizing;
 /// the ack-after-success redelivery path. `pub` so the external tests in
 /// `tests/` can verify the classification deterministically (Issue #127 test
 /// layout).
-pub fn map_storage_error(key: &str, e: opendal::Error) -> DomainError {
+pub fn map_storage_error(key: &str, e: &opendal::Error) -> DomainError {
     if e.is_temporary() {
         DomainError::service_unavailable(format!("Temporary storage failure for {key}: {e}"))
     } else {
@@ -151,11 +151,7 @@ impl OpenDalPhotoStorage {
 
     /// Whether an SSE-C operator has been successfully constructed and cached.
     fn is_configured(&self) -> bool {
-        self.inner
-            .op
-            .try_lock()
-            .map(|guard| guard.is_some())
-            .unwrap_or(false)
+        self.inner.op.try_lock().is_ok_and(|guard| guard.is_some())
     }
 
     /// Return the cached SSE-C operator, or resolve the customer key and
@@ -268,7 +264,7 @@ impl OpenDalPhotoStorage {
                 if e.to_string().contains("Not Found") || e.to_string().contains("ObjectNotExist") {
                     Ok(None)
                 } else {
-                    Err(map_storage_error(&key, e))
+                    Err(map_storage_error(&key, &e))
                 }
             }
         }
@@ -296,7 +292,7 @@ impl PhotoStorage for OpenDalPhotoStorage {
             .content_type(&content_type)
             .user_metadata([("stored_at".to_string(), Timestamp::now().to_string())])
             .await
-            .map_err(|e| map_storage_error(&key, e))?;
+            .map_err(|e| map_storage_error(&key, &e))?;
         Ok(())
     }
 
@@ -307,7 +303,7 @@ impl PhotoStorage for OpenDalPhotoStorage {
             if e.to_string().contains("Not Found") || e.to_string().contains("ObjectNotExist") {
                 DomainError::not_found("photo")
             } else {
-                map_storage_error(&key, e)
+                map_storage_error(&key, &e)
             }
         })?;
         let buf = op.read(&key).await.map_err(|e| {
@@ -317,14 +313,14 @@ impl PhotoStorage for OpenDalPhotoStorage {
             if e.to_string().contains("Not Found") || e.to_string().contains("ObjectNotExist") {
                 DomainError::not_found("photo")
             } else {
-                map_storage_error(&key, e)
+                map_storage_error(&key, &e)
             }
         })?;
         let content_type = meta
             .content_type()
             .unwrap_or("application/octet-stream")
             .to_string();
-        let etag = meta.etag().map(|s| s.to_string());
+        let etag = meta.etag().map(std::string::ToString::to_string);
         Ok(PhotoBytes {
             bytes: buf.to_vec(),
             content_type,
@@ -349,7 +345,7 @@ impl PhotoStorage for OpenDalPhotoStorage {
             if let Err(e) = op.delete(&key).await {
                 let msg = e.to_string();
                 if !(msg.contains("Not Found") || msg.contains("ObjectNotExist")) {
-                    return Err(map_storage_error(&key, e));
+                    return Err(map_storage_error(&key, &e));
                 }
             }
         }
@@ -364,13 +360,13 @@ impl PhotoStorage for OpenDalPhotoStorage {
             .lister_with("")
             .limit(1000)
             .await
-            .map_err(|e| map_storage_error("photo listing", e))?;
+            .map_err(|e| map_storage_error("photo listing", &e))?;
 
         while let Some(entry) = lister.next().await {
             let entry = match entry {
                 Ok(e) => e,
                 Err(e) => {
-                    return Err(map_storage_error("photo listing", e));
+                    return Err(map_storage_error("photo listing", &e));
                 }
             };
             let path = entry.path();

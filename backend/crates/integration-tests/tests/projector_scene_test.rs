@@ -159,11 +159,11 @@ async fn scene_scores_persist_on_create_and_survive_details_update() -> Result<(
     // columns; compare against the same upcast.
     assert_eq!(
         row.try_get::<Option<f64>, _>("scene_score")?,
-        Some(0.82f32 as f64)
+        Some(f64::from(0.82f32))
     );
     assert_eq!(
         row.try_get::<Option<f64>, _>("synopsis_score")?,
-        Some(0.41f32 as f64)
+        Some(f64::from(0.41f32))
     );
 
     // A details update carries the scores in the payload (the command
@@ -213,11 +213,11 @@ async fn scene_scores_persist_on_create_and_survive_details_update() -> Result<(
     // Scores preserved, the edited fields applied.
     assert_eq!(
         row.try_get::<Option<f64>, _>("scene_score")?,
-        Some(0.82f32 as f64)
+        Some(f64::from(0.82f32))
     );
     assert_eq!(
         row.try_get::<Option<f64>, _>("synopsis_score")?,
-        Some(0.41f32 as f64)
+        Some(f64::from(0.41f32))
     );
     assert_eq!(row.try_get::<String, _>("location")?, "Set C");
     assert_eq!(row.try_get::<i32, _>("scene_number")?, 8);

@@ -92,7 +92,7 @@ fn stub_client(
                         .into(),
                 ),
                 ("GET", "/v1/transit/keys/photo-sse-c") => ("404 Not Found", "{}".into()),
-                ("POST", "/v1/transit/keys/photo-sse-c") => ("204 No Content", "".into()),
+                ("POST", "/v1/transit/keys/photo-sse-c") => ("204 No Content", String::new()),
                 ("POST", "/v1/transit/datakey/plaintext/photo-sse-c") => (
                     "200 OK",
                     format!(
@@ -118,7 +118,7 @@ fn stub_client(
                 .unwrap();
         }
     });
-    let client = VaultClient::for_test(format!("http://{address}"), Some(token_path.clone()));
+    let client = VaultClient::for_test(&format!("http://{address}"), Some(token_path.clone()));
     (client, handle, token_path, request_bodies)
 }
 
@@ -145,7 +145,7 @@ async fn photo_key_uses_winner_after_kv_cas_conflict() {
 
 #[tokio::test]
 async fn photo_key_without_vault_token_is_unavailable() {
-    let client = VaultClient::for_test("http://127.0.0.1:1".into(), None);
+    let client = VaultClient::for_test("http://127.0.0.1:1", None);
     let result = client.photo_sse_c_key().await;
     assert!(matches!(
         result,
@@ -257,8 +257,8 @@ fn photo_datakey_requires_exactly_32_bytes() {
 fn debug_does_not_leak_token() {
     let token_path = std::env::temp_dir().join(format!("vault-debug-{}", uuid::Uuid::now_v7()));
     std::fs::write(&token_path, "s3cr3t-t0k3n").unwrap();
-    let client = VaultClient::for_test("http://127.0.0.1:1".into(), Some(token_path.clone()));
-    let debug = format!("{:?}", client);
+    let client = VaultClient::for_test("http://127.0.0.1:1", Some(token_path.clone()));
+    let debug = format!("{client:?}");
     assert!(!debug.contains("s3cr3t-t0k3n"), "Debug must not leak token");
     assert!(
         debug.contains("VaultClient"),
@@ -271,7 +271,7 @@ fn debug_does_not_leak_token() {
 #[tokio::test]
 async fn current_token_missing_file_returns_none() {
     let client = VaultClient::for_test(
-        "http://127.0.0.1:1".into(),
+        "http://127.0.0.1:1",
         Some("/nonexistent/vault-token".into()),
     );
     // photo_sse_c_key will fail because there's no token, but the
@@ -288,7 +288,7 @@ async fn current_token_missing_file_returns_none() {
 async fn current_token_empty_file_returns_none() {
     let token_path = std::env::temp_dir().join(format!("vault-empty-{}", uuid::Uuid::now_v7()));
     std::fs::write(&token_path, "").unwrap();
-    let client = VaultClient::for_test("http://127.0.0.1:1".into(), Some(token_path.clone()));
+    let client = VaultClient::for_test("http://127.0.0.1:1", Some(token_path.clone()));
     let result = client.photo_sse_c_key().await;
     assert!(matches!(
         result,
@@ -402,7 +402,7 @@ async fn photo_wrapped_key_rejects_mismatched_vault_key_id() {
             .write_all(response("200 OK", body).as_bytes())
             .unwrap();
     });
-    let client = VaultClient::for_test(format!("http://{addr}"), Some(token_path.clone()));
+    let client = VaultClient::for_test(&format!("http://{addr}"), Some(token_path.clone()));
     // KV write fails with 400 → retries → reads existing key with WRONG binding → Err.
     // The `||` → `&&` mutant would NOT retry, causing the 400 to propagate as Err
     // even though recovery should succeed (but here recovery also fails → Err either way).
@@ -546,7 +546,7 @@ async fn photo_sse_c_kv_write_conflict_retries_with_existing_key() {
             .write_all(response("200 OK", &body).as_bytes())
             .unwrap();
     });
-    let client = VaultClient::for_test(format!("http://{addr}"), Some(token_path.clone()));
+    let client = VaultClient::for_test(&format!("http://{addr}"), Some(token_path.clone()));
     // KV write fails with 400 → retries → reads existing key with correct binding → Ok.
     // The `||` → `&&` mutant would NOT retry, causing the 400 to propagate as Err.
     let result = client.photo_sse_c_key().await;
@@ -588,7 +588,7 @@ async fn token_valid_classifies_forbidden_as_auth_failure() {
             .write_all(response("403 Forbidden", r#"{"errors":["permission denied"]}"#).as_bytes())
             .unwrap();
     });
-    let client = VaultClient::for_test(format!("http://{address}"), Some(token_path.clone()));
+    let client = VaultClient::for_test(&format!("http://{address}"), Some(token_path.clone()));
     let result = client.token_valid().await;
     assert!(
         matches!(result, Err(DomainError::DependencyAuthFailed { .. })),
@@ -625,7 +625,7 @@ async fn token_valid_keeps_server_error_retryable() {
             .write_all(response("500 Internal Server Error", "{}").as_bytes())
             .unwrap();
     });
-    let client = VaultClient::for_test(format!("http://{address}"), Some(token_path.clone()));
+    let client = VaultClient::for_test(&format!("http://{address}"), Some(token_path.clone()));
     let result = client.token_valid().await;
     assert!(
         matches!(result, Err(DomainError::ServiceUnavailable { .. })),

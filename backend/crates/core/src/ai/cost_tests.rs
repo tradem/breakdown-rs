@@ -354,7 +354,7 @@ fn decision_component_is_priced_with_its_own_rate_card() {
     let snapshot = cost_breakdown(
         &one_call(10_000, 2_000, 0, 0),
         Some(&extraction),
-        Some(component),
+        Some(&component),
     );
     let token = snapshot.token_cost.expect("extraction token cost");
     assert_eq!(token.tokens_in, 10_000);
@@ -386,7 +386,7 @@ fn decision_tokens_are_not_counted_in_the_extraction_component() {
     let snapshot = cost_breakdown(
         &one_call(1_000, 200, 0, 0),
         Some(&extraction),
-        Some(component),
+        Some(&component),
     );
     let token = snapshot.token_cost.expect("extraction token cost");
     assert_eq!(token.tokens_in, 1_000);
@@ -435,7 +435,7 @@ fn unknown_decision_pricing_makes_the_total_incomplete_not_a_wrong_sum() {
     let snapshot = cost_breakdown(
         &one_call(10_000, 2_000, 0, 0),
         Some(&extraction),
-        Some(component),
+        Some(&component),
     );
 
     // The extraction component is untouched and still priced.
@@ -464,7 +464,7 @@ fn components_in_different_currencies_are_never_summed() {
     let snapshot = cost_breakdown(
         &one_call(10_000, 2_000, 0, 0),
         Some(&extraction),
-        Some(component),
+        Some(&component),
     );
 
     assert_eq!(snapshot.total.status, CostTotalStatus::MixedCurrency);
@@ -519,7 +519,7 @@ fn decision_only_component_never_claims_a_known_total() {
         &one_call(3_000, 500, 0, 0),
         Some(&decision_pricing()),
     );
-    let snapshot = cost_breakdown(&one_call(1_000, 100, 0, 0), None, Some(component));
+    let snapshot = cost_breakdown(&one_call(1_000, 100, 0, 0), None, Some(&component));
     assert_eq!(snapshot.status, CostStatus::Unknown);
     assert_eq!(
         snapshot.decision.as_ref().map(|d| d.status),

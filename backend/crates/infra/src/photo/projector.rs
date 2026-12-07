@@ -18,7 +18,7 @@ use crate::db_time::sql_ts;
 #[derive(Clone, Default, Debug)]
 pub struct PhotoProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for PhotoProjector {
+impl EventHandler<Transaction<'_, Postgres>> for PhotoProjector {
     type Error = sqlx::Error;
 }
 
@@ -229,8 +229,8 @@ impl<'a> EntityEventHandler<PhotoAggregate, Transaction<'a, Postgres>> for Photo
 }
 
 impl PhotoProjector {
-    async fn touch_photo<'b>(
-        ctx: &mut Transaction<'b, Postgres>,
+    async fn touch_photo(
+        ctx: &mut Transaction<'_, Postgres>,
         id: PhotoId,
         version: i64,
         updated_at: jiff::Timestamp,

@@ -74,7 +74,7 @@ pub fn load_default_costume_categories() -> Vec<String> {
         Ok(cfg) => cfg.names,
         Err(_) => DEFAULT_SEED_FALLBACK
             .iter()
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
             .collect(),
     }
 }
@@ -222,7 +222,7 @@ pub async fn spawn_season_seeding_saga(
     cmd_service: CommandService,
 ) -> Result<()> {
     let seed = load_default_costume_categories();
-    let repo = CostumeCategoryRepositoryImpl::new(pool.clone());
+    let repo = CostumeCategoryRepositoryImpl::new(pool);
     let saga = SeasonSeedingSaga::new(cmd_service, repo, seed);
     let redis_client_inner = Arc::clone(&redis_client);
     let _handle = supervisor::run_with_restart("season_seeding_saga", move || {
@@ -238,8 +238,7 @@ pub async fn spawn_season_seeding_saga(
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             Ok::<_, anyhow::Error>(())
         }
-    })
-    .await?;
+    })?;
     drop(_handle);
     Ok(())
 }

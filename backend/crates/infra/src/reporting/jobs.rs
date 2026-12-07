@@ -121,11 +121,11 @@ impl PgReportArchivalQueue {
         .bind(sql_ts(now))
         .fetch_optional(&self.pool)
         .await
-        .map_err(map_sqlx_err)?;
+        .map_err(|error| map_sqlx_err(&error))?;
 
         if let Some(row) = inserted {
             let job_id = ReportJobId(row.get::<Uuid, _>("id"));
-            let status = parse_status(row.get::<String, _>("status"))?;
+            let status = parse_status(&row.get::<String, _>("status"))?;
             return Ok(EnqueueArchivalResult {
                 job_id,
                 already_enqueued: false,
@@ -144,12 +144,12 @@ impl PgReportArchivalQueue {
         .bind(&dedup)
         .fetch_one(&self.pool)
         .await
-        .map_err(map_sqlx_err)?;
+        .map_err(|error| map_sqlx_err(&error))?;
 
         Ok(EnqueueArchivalResult {
             job_id: ReportJobId(existing.get::<Uuid, _>("id")),
             already_enqueued: true,
-            status: parse_status(existing.get::<String, _>("status"))?,
+            status: parse_status(&existing.get::<String, _>("status"))?,
         })
     }
 
@@ -160,7 +160,11 @@ impl PgReportArchivalQueue {
         &self,
         worker_id: &str,
     ) -> Result<Option<ReportJobRow>, ReportArchivalError> {
-        let mut tx: Transaction<'_, Postgres> = self.pool.begin().await.map_err(map_sqlx_err)?;
+        let mut tx: Transaction<'_, Postgres> = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| map_sqlx_err(&error))?;
         let now = Timestamp::now();
 
         let row = sqlx::query(
@@ -177,10 +181,10 @@ impl PgReportArchivalQueue {
         .bind(sql_ts(now))
         .fetch_optional(&mut *tx)
         .await
-        .map_err(map_sqlx_err)?;
+        .map_err(|error| map_sqlx_err(&error))?;
 
         let Some(id_row) = row else {
-            tx.commit().await.map_err(map_sqlx_err)?;
+            tx.commit().await.map_err(|error| map_sqlx_err(&error))?;
             return Ok(None);
         };
         let id: Uuid = id_row.get("id");
@@ -201,10 +205,10 @@ impl PgReportArchivalQueue {
         .bind(worker_id)
         .execute(&mut *tx)
         .await
-        .map_err(map_sqlx_err)?;
+        .map_err(|error| map_sqlx_err(&error))?;
 
         let full = load_job_tx(&mut tx, id).await?;
-        tx.commit().await.map_err(map_sqlx_err)?;
+        tx.commit().await.map_err(|error| map_sqlx_err(&error))?;
         Ok(Some(full))
     }
 
@@ -234,7 +238,7 @@ impl PgReportArchivalQueue {
         .bind(sql_ts(now))
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_err)?;
+        .map_err(|error| map_sqlx_err(&error))?;
         Ok(())
     }
 
@@ -253,7 +257,7 @@ impl PgReportArchivalQueue {
         .bind(sql_ts(now))
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_err)?;
+        .map_err(|error| map_sqlx_err(&error))?;
         Ok(())
     }
 
@@ -286,7 +290,7 @@ impl PgReportArchivalQueue {
         .bind(sql_ts(now))
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_err)?;
+        .map_err(|error| map_sqlx_err(&error))?;
         Ok(())
     }
 
@@ -299,7 +303,11 @@ impl PgReportArchivalQueue {
     ) -> Result<ReportJobStatus, ReportArchivalError> {
         let now = Timestamp::now();
         // Read current retries under a short transaction.
-        let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| map_sqlx_err(&error))?;
         let row = sqlx::query(
             r#"
             SELECT retries, max_retries
@@ -311,7 +319,7 @@ impl PgReportArchivalQueue {
         .bind(id.0)
         .fetch_one(&mut *tx)
         .await
-        .map_err(map_sqlx_err)?;
+        .map_err(|error| map_sqlx_err(&error))?;
 
         let retries: i32 = row.get("retries");
         let max_retries: i32 = row.get("max_retries");
@@ -353,9 +361,9 @@ impl PgReportArchivalQueue {
         .bind(sql_ts(now))
         .execute(&mut *tx)
         .await
-        .map_err(map_sqlx_err)?;
+        .map_err(|error| map_sqlx_err(&error))?;
 
-        tx.commit().await.map_err(map_sqlx_err)?;
+        tx.commit().await.map_err(|error| map_sqlx_err(&error))?;
         Ok(status)
     }
 
@@ -384,7 +392,7 @@ impl PgReportArchivalQueue {
         .bind(sql_ts(now))
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_err)?;
+        .map_err(|error| map_sqlx_err(&error))?;
         Ok(())
     }
 
@@ -402,7 +410,7 @@ impl PgReportArchivalQueue {
         .bind(sql_ts(now))
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_err)?;
+        .map_err(|error| map_sqlx_err(&error))?;
         Ok(())
     }
 
@@ -423,9 +431,9 @@ impl PgReportArchivalQueue {
         .bind(id.0)
         .fetch_optional(&self.pool)
         .await
-        .map_err(map_sqlx_err)?;
+        .map_err(|error| map_sqlx_err(&error))?;
 
-        row.map(map_job_row).transpose()
+        row.map(|row| map_job_row(&row)).transpose()
     }
 
     /// Jobs stranded in `claimed` longer than `stale_after` (crash recovery).
@@ -455,9 +463,9 @@ impl PgReportArchivalQueue {
         .bind(sql_ts(cutoff))
         .fetch_all(&self.pool)
         .await
-        .map_err(map_sqlx_err)?;
+        .map_err(|error| map_sqlx_err(&error))?;
 
-        rows.into_iter().map(map_job_row).collect()
+        rows.into_iter().map(|row| map_job_row(&row)).collect()
     }
 
     /// Succeeded jobs that still hold a staged handle (retention candidates).
@@ -479,9 +487,9 @@ impl PgReportArchivalQueue {
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(map_sqlx_err)?;
+        .map_err(|error| map_sqlx_err(&error))?;
 
-        rows.into_iter().map(map_job_row).collect()
+        rows.into_iter().map(|row| map_job_row(&row)).collect()
     }
 
     /// Release a stale claim back to `pending`/`staged` so another worker can pick it up.
@@ -506,7 +514,7 @@ impl PgReportArchivalQueue {
         .bind(sql_ts(now))
         .execute(&self.pool)
         .await
-        .map_err(map_sqlx_err)?;
+        .map_err(|error| map_sqlx_err(&error))?;
         Ok(())
     }
 }
@@ -551,27 +559,27 @@ async fn load_job_tx(
     .bind(id)
     .fetch_one(&mut **tx)
     .await
-    .map_err(map_sqlx_err)?;
-    map_job_row(row)
+    .map_err(|error| map_sqlx_err(&error))?;
+    map_job_row(&row)
 }
 
 /// Row-decode failure for the temporal columns, which decode through the
 /// `jiff-sqlx` wrapper and are therefore fallible where the plain `.get()`
 /// columns are not (ADR-040).
-fn map_job_row_err(err: sqlx::Error) -> ReportArchivalError {
+fn map_job_row_err(err: &sqlx::Error) -> ReportArchivalError {
     ReportArchivalError::Internal {
         detail: err.to_string(),
     }
 }
 
-fn map_job_row(row: sqlx::postgres::PgRow) -> Result<ReportJobRow, ReportArchivalError> {
+fn map_job_row(row: &sqlx::postgres::PgRow) -> Result<ReportJobRow, ReportArchivalError> {
     let kind_str: String = row.get("kind");
     let kind = parse_kind(&kind_str)?;
     let locale_str: String = row.get("locale");
     let locale = ReportLocale::new(locale_str).map_err(|e| ReportArchivalError::Internal {
         detail: e.to_string(),
     })?;
-    let status = parse_status(row.get::<String, _>("status"))?;
+    let status = parse_status(&row.get::<String, _>("status"))?;
 
     Ok(ReportJobRow {
         id: ReportJobId(row.get("id")),
@@ -588,21 +596,29 @@ fn map_job_row(row: sqlx::postgres::PgRow) -> Result<ReportJobRow, ReportArchiva
         provider_etag: row.get("provider_etag"),
         provider_recorded_at: row
             .get_ts_opt("provider_recorded_at")
-            .map_err(map_job_row_err)?,
+            .map_err(|error| map_job_row_err(&error))?,
         retries: row.get("retries"),
         max_retries: row.get("max_retries"),
         status,
         last_error: row.get("last_error"),
-        claimed_at: row.get_ts_opt("claimed_at").map_err(map_job_row_err)?,
+        claimed_at: row
+            .get_ts_opt("claimed_at")
+            .map_err(|error| map_job_row_err(&error))?,
         claimed_by: row.get("claimed_by"),
-        next_attempt_at: row.get_ts_opt("next_attempt_at").map_err(map_job_row_err)?,
-        created_at: row.get_ts("created_at").map_err(map_job_row_err)?,
-        updated_at: row.get_ts("updated_at").map_err(map_job_row_err)?,
+        next_attempt_at: row
+            .get_ts_opt("next_attempt_at")
+            .map_err(|error| map_job_row_err(&error))?,
+        created_at: row
+            .get_ts("created_at")
+            .map_err(|error| map_job_row_err(&error))?,
+        updated_at: row
+            .get_ts("updated_at")
+            .map_err(|error| map_job_row_err(&error))?,
     })
 }
 
-fn parse_status(s: String) -> Result<ReportJobStatus, ReportArchivalError> {
-    ReportJobStatus::parse(&s).ok_or_else(|| ReportArchivalError::Internal {
+fn parse_status(s: &str) -> Result<ReportJobStatus, ReportArchivalError> {
+    ReportJobStatus::parse(s).ok_or_else(|| ReportArchivalError::Internal {
         detail: format!("unknown job status: {s}"),
     })
 }
@@ -618,7 +634,7 @@ fn parse_kind(s: &str) -> Result<ReportKind, ReportArchivalError> {
     }
 }
 
-fn map_sqlx_err(e: sqlx::Error) -> ReportArchivalError {
+fn map_sqlx_err(e: &sqlx::Error) -> ReportArchivalError {
     // Never include raw driver messages that might echo bound values.
     match &e {
         sqlx::Error::Database(db) if db.constraint() == Some("report_job_shooting_day_fk") => {

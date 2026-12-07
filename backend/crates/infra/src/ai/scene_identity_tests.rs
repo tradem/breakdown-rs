@@ -441,16 +441,13 @@ fn a_merged_look_passes_the_final_grounding_check_in_both_quote_orders() {
 
 /// The garment names of the row's first outfit.
 fn pieces_of(row: &DraftScene) -> Vec<&str> {
-    row.outfits
-        .first()
-        .map(|outfit| {
-            outfit
-                .pieces
-                .iter()
-                .map(|piece| piece.name.as_str())
-                .collect()
-        })
-        .unwrap_or_default()
+    row.outfits.first().map_or_default(|outfit| {
+        outfit
+            .pieces
+            .iter()
+            .map(|piece| piece.name.as_str())
+            .collect()
+    })
 }
 
 // Review round 6 — the fold must not let response ORDER or a degraded index decide

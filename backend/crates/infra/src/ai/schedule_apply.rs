@@ -87,12 +87,12 @@ where
         // not unique across the nested loops (scene 0 row 1 == scene 1 row 0).
         let mut fallback_order: u32 = max_supplied_order;
 
-        for merged in request.preview.scenes.iter() {
-            for row in merged.schedule_rows.iter() {
+        for merged in &request.preview.scenes {
+            for row in &merged.schedule_rows {
                 let day_key = format!(
                     "shooting-day:{}:{}:{}",
                     merged.scene.episode_id.0,
-                    row.date.map(|date| date.to_string()).unwrap_or_default(),
+                    row.date.map_or_default(|date| date.to_string()),
                     row.shooting_day_label.as_deref().unwrap_or_default()
                 );
                 let day = if let Some(day) = day_by_key.get(&day_key) {
@@ -158,19 +158,16 @@ where
                 // Compute the order BEFORE any command dispatch: the fallback
                 // can fail (u32::MAX supplied order leaves no unique fallback
                 // value) and must not leave the scene already scheduled.
-                let order = match row.order {
-                    Some(order) => order,
-                    None => {
-                        // checked_add: a supplied order of u32::MAX leaves no
-                        // unique fallback value above it — fail loudly instead
-                        // of saturating onto a duplicate order key.
-                        fallback_order = fallback_order.checked_add(1).ok_or_else(|| {
-                            DomainError::validation(
-                                "cannot allocate a unique fallback planned order",
-                            )
-                        })?;
-                        fallback_order
-                    }
+                let order = if let Some(order) = row.order {
+                    order
+                } else {
+                    // checked_add: a supplied order of u32::MAX leaves no
+                    // unique fallback value above it — fail loudly instead
+                    // of saturating onto a duplicate order key.
+                    fallback_order = fallback_order.checked_add(1).ok_or_else(|| {
+                        DomainError::validation("cannot allocate a unique fallback planned order")
+                    })?;
+                    fallback_order
                 };
                 let planned_order = LexicalSortKey::new(format!("{order:08}"))
                     .map_err(|error| DomainError::validation(error.to_string()))?;

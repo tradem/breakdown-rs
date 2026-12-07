@@ -159,12 +159,13 @@ impl HealthRegistry {
         let mut status = HealthStatus::Healthy;
         for check in &self.checks {
             let check_started = Instant::now();
-            let outcome = match tokio::time::timeout(HEALTH_CHECK_TIMEOUT, check.check()).await {
-                Ok(outcome) => outcome,
-                Err(_) => {
-                    tracing::warn!(check = check.name(), "health check timed out");
-                    HealthCheckOutcome::unhealthy("health check timed out")
-                }
+            let outcome = if let Ok(outcome) =
+                tokio::time::timeout(HEALTH_CHECK_TIMEOUT, check.check()).await
+            {
+                outcome
+            } else {
+                tracing::warn!(check = check.name(), "health check timed out");
+                HealthCheckOutcome::unhealthy("health check timed out")
             };
             status = status.worst(outcome.status);
             entries.insert(

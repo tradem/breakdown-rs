@@ -26,7 +26,7 @@ use crate::db_time::sql_ts;
 #[derive(Clone, Default, Debug)]
 pub struct OutfitProjector;
 
-impl<'a> EventHandler<Transaction<'a, Postgres>> for OutfitProjector {
+impl EventHandler<Transaction<'_, Postgres>> for OutfitProjector {
     type Error = sqlx::Error;
 }
 
@@ -247,8 +247,8 @@ impl OutfitProjector {
         clippy::too_many_arguments,
         reason = "projection writer takes every column source explicitly; a params struct would only rename the arity"
     )]
-    async fn upsert_outfit<'b>(
-        ctx: &mut Transaction<'b, Postgres>,
+    async fn upsert_outfit(
+        ctx: &mut Transaction<'_, Postgres>,
         id: Uuid,
         character_id: Uuid,
         variant_of: Option<Uuid>,
@@ -287,8 +287,8 @@ impl OutfitProjector {
         Ok(())
     }
 
-    async fn insert_piece<'b>(
-        ctx: &mut Transaction<'b, Postgres>,
+    async fn insert_piece(
+        ctx: &mut Transaction<'_, Postgres>,
         outfit_id: Uuid,
         piece_id: Uuid,
         position: i32,
@@ -308,8 +308,8 @@ impl OutfitProjector {
         Ok(())
     }
 
-    async fn touch_parent<'b>(
-        ctx: &mut Transaction<'b, Postgres>,
+    async fn touch_parent(
+        ctx: &mut Transaction<'_, Postgres>,
         id: Uuid,
         version: i64,
         updated_at: jiff::Timestamp,

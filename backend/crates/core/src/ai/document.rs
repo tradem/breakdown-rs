@@ -26,6 +26,7 @@
 //!   one page's bytes instead of a whole document's (ADR-041 `D1`).
 
 use std::fmt;
+use std::fmt::Write as _;
 
 use crate::character::category::CharacterCategory;
 
@@ -1815,12 +1816,12 @@ impl StructuralPlan {
     pub fn canonical_form(&self) -> String {
         let mut out = String::new();
         for page in &self.pages {
-            out.push_str(&format!("P{:02}|{}|", page.page_number, page.zone.as_str()));
+            let _ = write!(out, "P{:02}|{}|", page.page_number, page.zone.as_str());
             for (index, anchor) in page.anchors.iter().enumerate() {
                 if index > 0 {
                     out.push(',');
                 }
-                out.push_str(&format!("{anchor}"));
+                let _ = write!(out, "{anchor}");
             }
             out.push('\n');
         }

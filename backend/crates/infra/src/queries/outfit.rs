@@ -174,7 +174,7 @@ impl OutfitRepository for OutfitRepositoryImpl {
             id,
         })?;
 
-        self.enrich(map_outfit_row(row)?).await
+        self.enrich(map_outfit_row(&row)?).await
     }
 
     async fn list_by_character(&self, character_id: Uuid) -> Result<Vec<OutfitView>, DomainError> {
@@ -195,13 +195,13 @@ impl OutfitRepository for OutfitRepositoryImpl {
 
         let mut views = Vec::with_capacity(rows.len());
         for row in rows {
-            views.push(self.enrich(map_outfit_row(row)?).await?);
+            views.push(self.enrich(map_outfit_row(&row)?).await?);
         }
         Ok(views)
     }
 }
 
-fn map_outfit_row(row: sqlx::postgres::PgRow) -> Result<OutfitView, DomainError> {
+fn map_outfit_row(row: &sqlx::postgres::PgRow) -> Result<OutfitView, DomainError> {
     Ok(OutfitView {
         id: row.try_get("id").map_err(map_err)?,
         character_id: row.try_get("character_id").map_err(map_err)?,
@@ -219,6 +219,10 @@ fn map_outfit_row(row: sqlx::postgres::PgRow) -> Result<OutfitView, DomainError>
     })
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the sqlx error is consumed to build the `DomainError` message; a reference would push `|e| map_err(&e)` onto ~190 call sites"
+)]
 fn map_err(e: sqlx::Error) -> DomainError {
     DomainError::internal(e.to_string())
 }

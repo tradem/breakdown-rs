@@ -43,7 +43,7 @@ impl SeasonRepository for SeasonRepositoryImpl {
             id,
         })?;
 
-        map_season_row(row)
+        map_season_row(&row)
     }
 
     async fn list_all(
@@ -68,7 +68,7 @@ impl SeasonRepository for SeasonRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_season_row).collect()
+        rows.into_iter().map(|row| map_season_row(&row)).collect()
     }
 
     async fn list_by_project(
@@ -95,7 +95,7 @@ impl SeasonRepository for SeasonRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_season_row).collect()
+        rows.into_iter().map(|row| map_season_row(&row)).collect()
     }
 
     async fn find_by_project_and_number(
@@ -118,13 +118,13 @@ impl SeasonRepository for SeasonRepositoryImpl {
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
         match row {
-            Some(row) => Ok(Some(map_season_row(row)?)),
+            Some(row) => Ok(Some(map_season_row(&row)?)),
             None => Ok(None),
         }
     }
 }
 
-fn map_season_row(row: sqlx::postgres::PgRow) -> Result<SeasonView, DomainError> {
+fn map_season_row(row: &sqlx::postgres::PgRow) -> Result<SeasonView, DomainError> {
     Ok(SeasonView {
         id: row.try_get("id").map_err(map_err)?,
         project_id: ProjectId(row.try_get("project_id").map_err(map_err)?),
@@ -136,6 +136,10 @@ fn map_season_row(row: sqlx::postgres::PgRow) -> Result<SeasonView, DomainError>
     })
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the sqlx error is consumed to build the `DomainError` message; a reference would push `|e| map_err(&e)` onto ~190 call sites"
+)]
 fn map_err(e: sqlx::Error) -> DomainError {
     DomainError::conflict(e.to_string())
 }

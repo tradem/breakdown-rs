@@ -26,6 +26,7 @@ use sierradb_client::{
     AsyncTypedCommands, EMAppendEvent, ExpectedVersion, SierraError, stream_partition_key,
 };
 use sqlx::PgPool;
+use std::fmt::Write as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -435,7 +436,7 @@ pub async fn restore_pricing(
 fn to_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
-        out.push_str(&format!("{byte:02x}"));
+        let _ = write!(out, "{byte:02x}");
     }
     out
 }
@@ -501,7 +502,9 @@ mod tests {
 
     #[test]
     fn keep_categories_are_the_configuration_set() {
-        let categories: Vec<&str> = keep_categories().map(|c| c.as_str()).collect();
+        let categories: Vec<&str> = keep_categories()
+            .map(super::super::classification::AggregateCategory::as_str)
+            .collect();
         assert_eq!(
             categories,
             vec!["ai_config", "settings", "membership", "project_membership"]

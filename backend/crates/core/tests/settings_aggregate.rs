@@ -100,7 +100,7 @@ fn gdrive_bundle_round_trips_through_vault_encoding() {
     let encoded = bundle.into_secret_value().unwrap();
     assert!(encoded.as_str().contains("client-id"));
     assert!(encoded.as_str().contains("refresh-token"));
-    let decoded = GDriveCredentialBundle::from_secret_value(encoded).unwrap();
+    let decoded = GDriveCredentialBundle::from_secret_value(&encoded).unwrap();
     assert_eq!(decoded.client_id(), "client-id");
     assert_eq!(decoded.client_secret(), "client-secret");
     assert_eq!(decoded.refresh_token(), "refresh-token");
@@ -228,7 +228,7 @@ fn rotate_rejects_missing_revoked_and_invalid_bindings() {
     assert!(matches!(
         active.handle(
             RotateCredentialBinding {
-                provider: "".into(),
+                provider: String::new(),
                 ..command.clone()
             },
             make_ctx(),
@@ -238,7 +238,7 @@ fn rotate_rejects_missing_revoked_and_invalid_bindings() {
     assert!(matches!(
         active.handle(
             RotateCredentialBinding {
-                vault_key_id: "".into(),
+                vault_key_id: String::new(),
                 ..command.clone()
             },
             make_ctx(),
@@ -277,7 +277,7 @@ fn event_type_names_are_stable() {
 #[test]
 fn secret_value_debug_redacts_plaintext() {
     let secret = breakdown_core::settings::ports::SecretValue::new("super-secret".into());
-    let debug = format!("{:?}", secret);
+    let debug = format!("{secret:?}");
     assert!(
         !debug.contains("super-secret"),
         "Debug must not leak secret"

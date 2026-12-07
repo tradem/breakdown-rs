@@ -45,6 +45,7 @@ use super::{
 };
 use crate::photo::sagas::retry_transient_value_with_delay;
 use breakdown_core::ai::DocumentStructureExtractor as _;
+use std::collections::BTreeMap;
 
 #[test]
 fn transient_provider_statuses_are_service_unavailable() {
@@ -403,7 +404,7 @@ async fn merge_worker_success_records_telemetry() {
                 scene_number: Some(1),
                 ..Default::default()
             }],
-            cast_legend: Default::default(),
+            cast_legend: BTreeMap::default(),
         },
         scenes: vec![scene(1)],
         episode_numbers: std::collections::HashMap::new(),
@@ -671,7 +672,7 @@ impl AiImportQueue for FakeQueue {
                 "the usage read failed (test switch)",
             ));
         }
-        Ok(self.state.lock().unwrap().prior_calls.to_vec())
+        Ok(self.state.lock().unwrap().prior_calls.clone())
     }
 
     async fn append_billed_calls(
@@ -1105,7 +1106,7 @@ impl LlmClient for RecordingScheduleClient {
                     shot_suffix: None,
                     cast_refs: Vec::new(),
                 }],
-                cast_legend: Default::default(),
+                cast_legend: BTreeMap::default(),
             },
             LlmCallUsage::default(),
         ))
@@ -2419,7 +2420,7 @@ impl ScheduleApplyFixture {
                 shooting_day_label: Some("Day 1".to_owned()),
                 ..ShootingScheduleRow::default()
             }],
-            cast_legend: Default::default(),
+            cast_legend: BTreeMap::default(),
         };
         Self {
             scene_commands: Arc::new(FakeSceneCommands::default()),
@@ -4093,7 +4094,7 @@ fn row_with_outfit(draft_ref: &str, characters: &[&str], outfits: &[(&str, &str)
             .iter()
             .map(|name| breakdown_core::ai::DraftCharacter {
                 name: (*name).to_owned(),
-                category: Default::default(),
+                category: CharacterCategory::default(),
             })
             .collect(),
         outfits: outfits
@@ -5264,7 +5265,7 @@ impl LlmClient for OutfitClient {
                     scene_number: Some(1),
                     characters: vec![breakdown_core::ai::DraftCharacter {
                         name: "RENEE".to_owned(),
-                        category: Default::default(),
+                        category: CharacterCategory::default(),
                     }],
                     outfits: self.outfits.clone(),
                     ..Default::default()
@@ -6217,7 +6218,7 @@ impl LlmClient for TwoChunkScoringLlmClient {
         thread_local! {
             static CALL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         }
-        let call = CALL.with(|c| c.get());
+        let call = CALL.with(std::cell::Cell::get);
         CALL.with(|c| c.set(call + 1));
         let scene = if call == 0 {
             DraftScene {
@@ -6737,7 +6738,7 @@ impl LlmClient for UnlabelledScheduleClient {
                     shot_suffix: None,
                     cast_refs: Vec::new(),
                 }],
-                cast_legend: Default::default(),
+                cast_legend: BTreeMap::default(),
             },
             LlmCallUsage::default(),
         ))
@@ -8531,7 +8532,7 @@ impl CachedScheduleFixture {
         let schedule = ShootingSchedule {
             block_id: None,
             rows,
-            cast_legend: Default::default(),
+            cast_legend: BTreeMap::default(),
         };
         Self {
             scene_commands: Arc::new(FakeSceneCommands::default()),
@@ -9058,7 +9059,7 @@ impl LlmClient for RecordingVisionScheduleClient {
                     shot_suffix: None,
                     cast_refs: Vec::new(),
                 }],
-                cast_legend: Default::default(),
+                cast_legend: BTreeMap::default(),
             },
             LlmCallUsage::default(),
         ))

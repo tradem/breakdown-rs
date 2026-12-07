@@ -40,7 +40,7 @@ pub fn div_half_up_nonneg(num: i128, den: i128) -> i64 {
     let q = num / den;
     let r = num % den;
     let q = if r * 2 >= den { q + 1 } else { q };
-    q.clamp(0, i64::MAX as i128) as i64
+    q.clamp(0, i128::from(i64::MAX)) as i64
 }
 
 /// Cost of `tokens` at `rate_nano_per_million`, half-up rounded to nano.
@@ -129,7 +129,7 @@ pub fn token_cost_breakdown(
     // i128 sum cannot overflow for realistic token counts (each component is
     // i64-clamped); saturate defensively into i64.
     let total_nano = (i128::from(uncached_cost) + i128::from(cached_cost) + i128::from(output_cost))
-        .clamp(0, i64::MAX as i128) as i64;
+        .clamp(0, i128::from(i64::MAX)) as i64;
 
     TokenCostBreakdown {
         tokens_in,
@@ -201,8 +201,8 @@ fn capped_energy(
         effective_nano += i128::from(effective);
     }
     CappedEnergy {
-        raw_nano: raw_nano.clamp(0, i64::MAX as i128) as i64,
-        effective_nano: effective_nano.clamp(0, i64::MAX as i128) as i64,
+        raw_nano: raw_nano.clamp(0, i128::from(i64::MAX)) as i64,
+        effective_nano: effective_nano.clamp(0, i128::from(i64::MAX)) as i64,
         capped,
     }
 }
@@ -230,7 +230,7 @@ fn component_figure(
         + i128::from(image.map_or(0, |i| i.total_nano));
     ComponentFigure {
         currency,
-        total_nano: nano.clamp(0, i64::MAX as i128) as i64,
+        total_nano: nano.clamp(0, i128::from(i64::MAX)) as i64,
     }
 }
 
@@ -274,7 +274,7 @@ fn fold_total(
                 let nano = i128::from(token) + i128::from(energy.unwrap_or(0));
                 Some(ComponentFigure {
                     currency,
-                    total_nano: nano.clamp(0, i64::MAX as i128) as i64,
+                    total_nano: nano.clamp(0, i128::from(i64::MAX)) as i64,
                 })
             }
             _ => None,
@@ -318,7 +318,7 @@ fn fold_total(
             CostTotal {
                 status: CostTotalStatus::Known,
                 currency: Some(extraction.currency),
-                total_nano: Some(nano.clamp(0, i64::MAX as i128) as i64),
+                total_nano: Some(nano.clamp(0, i128::from(i64::MAX)) as i64),
             }
         }
         // Unreachable by construction (the two catch-alls above cover every
@@ -422,13 +422,11 @@ pub fn decision_cost_breakdown(
 /// what the user pays. A job with no decision component keeps the pre-#768
 /// meaning — nothing priced, [`CostTotalStatus::Unknown`].
 #[must_use]
-pub fn cost_breakdown_unpriced(decision: Option<DecisionCostBreakdown>) -> CostBreakdown {
-    let extraction = decision
-        .as_ref()
-        .map(|_| (CostStatus::Unknown, None::<ComponentFigure>));
+pub fn cost_breakdown_unpriced(decision: Option<&DecisionCostBreakdown>) -> CostBreakdown {
+    let extraction = decision.map(|_| (CostStatus::Unknown, None::<ComponentFigure>));
     CostBreakdown {
-        decision: decision.clone(),
-        total: fold_total(extraction, decision.as_ref()),
+        decision: decision.cloned(),
+        total: fold_total(extraction, decision),
         ..CostBreakdown::unknown()
     }
 }
@@ -450,7 +448,7 @@ pub fn cost_breakdown_unpriced(decision: Option<DecisionCostBreakdown>) -> CostB
 pub fn cost_breakdown(
     extraction: &[LlmCallUsage],
     pricing: Option<&ModelPricing>,
-    decision: Option<DecisionCostBreakdown>,
+    decision: Option<&DecisionCostBreakdown>,
 ) -> CostBreakdown {
     let Some(pricing) = pricing else {
         return cost_breakdown_unpriced(decision);
@@ -488,7 +486,7 @@ pub fn cost_breakdown(
                 None,
             )),
         )),
-        decision.as_ref(),
+        decision,
     );
 
     CostBreakdown {
@@ -499,7 +497,7 @@ pub fn cost_breakdown(
         token_cost: Some(token_cost),
         energy_cost,
         image_cost: None,
-        decision,
+        decision: decision.cloned(),
         total,
     }
 }
@@ -532,7 +530,7 @@ pub struct ExtractionGroup<'a> {
 #[must_use]
 pub fn cost_breakdown_grouped(
     groups: &[ExtractionGroup<'_>],
-    decision: Option<DecisionCostBreakdown>,
+    decision: Option<&DecisionCostBreakdown>,
 ) -> CostBreakdown {
     match groups {
         [] => cost_breakdown(&[], None, decision),
@@ -562,9 +560,9 @@ pub fn cost_breakdown_grouped(
             };
             let figure = ComponentFigure {
                 currency,
-                total_nano: total_nano.clamp(0, i64::MAX as i128) as i64,
+                total_nano: total_nano.clamp(0, i128::from(i64::MAX)) as i64,
             };
-            let total = fold_total(Some((CostStatus::Known, Some(figure))), decision.as_ref());
+            let total = fold_total(Some((CostStatus::Known, Some(figure))), decision);
             CostBreakdown {
                 status: CostStatus::Known,
                 currency: Some(currency),
@@ -575,7 +573,7 @@ pub fn cost_breakdown_grouped(
                 token_cost: None,
                 energy_cost: None,
                 image_cost: None,
-                decision,
+                decision: decision.cloned(),
                 total,
             }
         }

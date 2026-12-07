@@ -51,7 +51,6 @@ use breakdown_core::season::views::SeasonView;
 use breakdown_core::shared::{AggregateVersion, ProjectId};
 use infra::projectors::spawn_season_projector;
 use infra::queries::SeasonRepositoryImpl;
-use lazy_static::lazy_static;
 use tracing::field::{Field, Visit};
 use tracing_subscriber::prelude::*;
 use uuid::Uuid;
@@ -72,14 +71,12 @@ struct SkipWarn {
     season_id: Uuid,
 }
 
-lazy_static! {
-    /// Global warn store shared by every test in this binary. All tests
-    /// install the same subscriber chain (first `try_init` wins); counts are
-    /// always filtered by the poison event's `season_id`, so parallel tests
-    /// cannot cross-contaminate.
-    static ref SKIP_WARNS: std::sync::Mutex<Vec<SkipWarn>> =
-        std::sync::Mutex::new(Vec::new());
-}
+/// Global warn store shared by every test in this binary. All tests
+/// install the same subscriber chain (first `try_init` wins); counts are
+/// always filtered by the poison event's `season_id`, so parallel tests
+/// cannot cross-contaminate.
+static SKIP_WARNS: std::sync::LazyLock<std::sync::Mutex<Vec<SkipWarn>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
 
 /// `tracing` visitor extracting the `season_id` (Display) and `constraint`
 /// (&str) fields of the projector's skip warn.

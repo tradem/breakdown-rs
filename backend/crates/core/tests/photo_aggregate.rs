@@ -84,7 +84,7 @@ fn test_normalize_original_success() {
         .handle(
             NormalizeOriginal {
                 id: agg.id,
-                new_size: 900000,
+                new_size: 900_000,
                 project_id: Some(project_id()),
                 rotated: true,
                 version: agg.version,
@@ -94,7 +94,7 @@ fn test_normalize_original_success() {
         .unwrap();
     test_support::replay_events(&mut agg, events);
 
-    assert_eq!(agg.size_bytes, 900000);
+    assert_eq!(agg.size_bytes, 900_000);
     assert!(agg.exif_stripped_at.is_some());
     assert_eq!(
         agg.variants
@@ -235,7 +235,7 @@ fn test_normalize_original_idempotent_when_already_ready() {
         .handle(
             NormalizeOriginal {
                 id: agg.id,
-                new_size: 900000,
+                new_size: 900_000,
                 project_id: Some(project_id()),
                 rotated: true,
                 version: agg.version,
@@ -251,7 +251,7 @@ fn test_normalize_original_idempotent_when_already_ready() {
         .handle(
             NormalizeOriginal {
                 id: agg.id,
-                new_size: 900000,
+                new_size: 900_000,
                 project_id: Some(project_id()),
                 rotated: true,
                 version: AggregateVersion::INITIAL,

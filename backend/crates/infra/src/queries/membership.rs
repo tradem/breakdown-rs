@@ -50,7 +50,7 @@ impl MembershipRepository for MembershipRepositoryImpl {
         .map_err(|e| DomainError::internal(e.to_string()))?;
 
         match row {
-            Some(row) => Ok(Some(map_membership_row(row)?)),
+            Some(row) => Ok(Some(map_membership_row(&row)?)),
             None => Ok(None),
         }
     }
@@ -77,7 +77,9 @@ impl MembershipRepository for MembershipRepositoryImpl {
         .await
         .map_err(|e| DomainError::internal(e.to_string()))?;
 
-        rows.into_iter().map(map_membership_row).collect()
+        rows.into_iter()
+            .map(|row| map_membership_row(&row))
+            .collect()
     }
 
     async fn is_active_member(
@@ -301,7 +303,7 @@ impl MembershipRepository for MembershipRepositoryImpl {
     }
 }
 
-fn map_membership_row(row: sqlx::postgres::PgRow) -> Result<MembershipView, DomainError> {
+fn map_membership_row(row: &sqlx::postgres::PgRow) -> Result<MembershipView, DomainError> {
     let role_str: String = row
         .try_get("role")
         .map_err(|e| DomainError::internal(e.to_string()))?;

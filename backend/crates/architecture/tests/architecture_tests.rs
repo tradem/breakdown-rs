@@ -102,12 +102,9 @@ fn core_cargo_toml_must_not_list_forbidden_dependencies() {
 
     assert!(
         violations.is_empty(),
-        "Forbidden dependencies found in {}: {:?}\n\
-         breakdown_core must not depend on: {:?}\n\
+        "Forbidden dependencies found in {CORE_CARGO_TOML}: {violations:?}\n\
+         breakdown_core must not depend on: {FORBIDDEN_CORE_DEPS:?}\n\
          See ADR-017 for the architecture testing strategy.",
-        CORE_CARGO_TOML,
-        violations,
-        FORBIDDEN_CORE_DEPS,
     );
 }
 

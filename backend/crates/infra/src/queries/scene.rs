@@ -105,7 +105,7 @@ impl SceneRepository for SceneRepositoryImpl {
             id,
         })?;
 
-        map_scene_row(row)
+        map_scene_row(&row)
     }
 
     async fn list_by_episode(
@@ -170,7 +170,7 @@ impl SceneRepository for SceneRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_scene_row).collect()
+        rows.into_iter().map(|row| map_scene_row(&row)).collect()
     }
 
     async fn scenes_by_character(&self, character_id: Uuid) -> Result<Vec<SceneView>, DomainError> {
@@ -230,11 +230,11 @@ impl SceneRepository for SceneRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_scene_row).collect()
+        rows.into_iter().map(|row| map_scene_row(&row)).collect()
     }
 }
 
-fn map_scene_row(row: sqlx::postgres::PgRow) -> Result<SceneView, DomainError> {
+fn map_scene_row(row: &sqlx::postgres::PgRow) -> Result<SceneView, DomainError> {
     let outfit_beats_json: serde_json::Value = row.try_get("outfit_beats").map_err(map_err)?;
     let outfit_beats: Vec<SceneOutfitBeatView> =
         serde_json::from_value(outfit_beats_json.clone()).map_err(|e| {
@@ -276,6 +276,10 @@ fn map_scene_row(row: sqlx::postgres::PgRow) -> Result<SceneView, DomainError> {
     })
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the sqlx error is consumed to build the `DomainError` message; a reference would push `|e| map_err(&e)` onto ~190 call sites"
+)]
 fn map_err(e: sqlx::Error) -> DomainError {
     DomainError::conflict(e.to_string())
 }

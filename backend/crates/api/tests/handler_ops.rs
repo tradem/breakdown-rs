@@ -29,7 +29,7 @@ use axum::http::StatusCode;
 use breakdown_core::membership::Role;
 use breakdown_core::membership::views::MembershipStateKind;
 use breakdown_core::ops::{CheckpointProgress, DeadLetterEntry, ProjectorHealthSnapshot};
-use breakdown_core::shared::{BlockId, UserId};
+use breakdown_core::shared::{BlockId, ProjectId, SeasonId, UserId};
 use common::FakePorts;
 use jiff::Timestamp;
 use utoipa::OpenApi;
@@ -56,7 +56,7 @@ async fn seed_ops_member(ports: &FakePorts, block_id: BlockId, sub: &str) {
         .scopes
         .lock()
         .await
-        .insert(block_id, (Default::default(), Default::default()));
+        .insert(block_id, (SeasonId::default(), ProjectId::default()));
 }
 
 fn sample_snapshot() -> ProjectorHealthSnapshot {

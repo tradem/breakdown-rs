@@ -58,8 +58,8 @@ impl AiWorkerLifecycle {
                 return;
             }
             tokio::select! {
-                _ = &mut notified => {}
-                _ = &mut deadline => {
+                () = &mut notified => {}
+                () = &mut deadline => {
                     tracing::warn!(
                         in_flight = self.in_flight(),
                         "AI import drain timed out; proceeding with shutdown"

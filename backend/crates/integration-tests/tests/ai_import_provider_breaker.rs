@@ -233,7 +233,7 @@ async fn a_hintless_failure_keeps_the_deferred_probe() -> Result<()> {
             .state(PROVIDER, MODEL)
             .await?
             .retry_at
-            .map(|stored| stored.as_microsecond()),
+            .map(jiff::Timestamp::as_microsecond),
         Some(deferred.as_microsecond()),
         "the CAS must persist the retained deadline"
     );

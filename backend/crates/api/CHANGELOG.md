@@ -19,6 +19,13 @@ crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
 ## [0.76.3] - Unreleased
+### Changed (issue #1004) — dependency pins + pedantic cleanup
+
+- **Consumes `core` 0.86.0 / `infra` 0.97.1 (unreleased) with the borrowed-parameter change**
+  and is clean under the newly enabled `clippy::pedantic`. Only private items moved in this
+  crate (`report_render_problem` takes `&ReportRenderError`, the hex encoders write into a
+  pre-sized `String`), so **`openapi.yaml` is unchanged** and `openapi_drift` passes.
+
 ### Changed (issue #1003) — dependency pins only
 
 - Consumes `core` 0.86.0 / `infra` 0.97.1: `DomainError`'s billed-usage ledger is a

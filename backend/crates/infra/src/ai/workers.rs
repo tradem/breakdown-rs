@@ -455,13 +455,12 @@ where
         worker_id: &str,
         source: &dyn AiDocumentSource,
     ) -> Result<bool, DomainError> {
-        let job = match self
+        let Some(job) = self
             .queue
             .claim_next_kind(worker_id, DocumentKind::Script)
             .await?
-        {
-            Some(job) => job,
-            None => return Ok(false),
+        else {
+            return Ok(false);
         };
         let bytes = match source.load(&job.source_handle).await {
             Ok(bytes) => bytes,
@@ -1213,44 +1212,38 @@ where
             // merge body below, so a resumed attempt assembles an identical
             // preview.
             let resumed_chunk = stored.get(&index);
-            let call_result = match resumed_chunk {
-                // A stored chunk belongs to an EARLIER attempt: its usage is
-                // already an entry of the job row's billed-call ledger (the
-                // attempt appended it before storing), so this attempt records
-                // and appends nothing for it — replaying it here is exactly the
-                // double count of issue #970 round 13.
-                Some(stored_chunk) => Ok((stored_chunk.payload.clone(), Vec::new())),
-                None => {
-                    // Issue #871 (D-A5): the chunk boundary before a PAID call is
-                    // the mid-run abort point. The in-flight request is NOT
-                    // aborted (an aborted HTTP request is not refunded), so the
-                    // only honest saving is not starting the next one — the
-                    // overspend bound is exactly one chunk per worker. Stored
-                    // prefix chunks make no call, so they never consult the
-                    // breaker.
-                    if !gate.admits().await {
-                        // No paid call was started, so there is no provider
-                        // failure to narrate (issue #942 W2 synthesizes one).
-                        hold_job(
-                            self.queue.as_ref(),
-                            &self.bounds,
-                            job.id,
-                            worker_id,
-                            &gate,
-                            index,
-                            None,
-                        )
-                        .await?;
-                        return Ok(String::new());
-                    }
-                    retry_chat(
-                        self.client.as_ref(),
-                        request,
-                        self.bounds.max_attempt_retries as usize,
+            let call_result = if let Some(stored_chunk) = resumed_chunk {
+                Ok((stored_chunk.payload.clone(), Vec::new()))
+            } else {
+                // Issue #871 (D-A5): the chunk boundary before a PAID call is
+                // the mid-run abort point. The in-flight request is NOT
+                // aborted (an aborted HTTP request is not refunded), so the
+                // only honest saving is not starting the next one — the
+                // overspend bound is exactly one chunk per worker. Stored
+                // prefix chunks make no call, so they never consult the
+                // breaker.
+                if !gate.admits().await {
+                    // No paid call was started, so there is no provider
+                    // failure to narrate (issue #942 W2 synthesizes one).
+                    hold_job(
+                        self.queue.as_ref(),
+                        &self.bounds,
+                        job.id,
+                        worker_id,
                         &gate,
+                        index,
+                        None,
                     )
-                    .await
+                    .await?;
+                    return Ok(String::new());
                 }
+                retry_chat(
+                    self.client.as_ref(),
+                    request,
+                    self.bounds.max_attempt_retries as usize,
+                    &gate,
+                )
+                .await
             };
             match call_result {
                 Ok((partial, call_calls)) => {
@@ -1438,7 +1431,7 @@ where
                         // deterministic scan then fills the gap (same
                         // server-truth doctrine as `scene_number` above).
                         if scene.mood.is_none() && index_in_chunk == 0 {
-                            scene.mood = chunk.mood.clone();
+                            scene.mood.clone_from(&chunk.mood);
                         }
 
                         // Episode metadata: the deterministic `Ep.:` scan of the
@@ -1475,7 +1468,7 @@ where
                         // groups by its verbatim text; a blank one stays
                         // unscheduled — never invented.
                         if chunk.shooting_day.is_some() {
-                            scene.shooting_day = chunk.shooting_day.clone();
+                            scene.shooting_day.clone_from(&chunk.shooting_day);
                         } else if scene.shooting_day.is_none() {
                             scene.shooting_day =
                                 scene.script_day.as_deref().and_then(parse_script_day);
@@ -2118,7 +2111,7 @@ async fn compute_cost_snapshot(
         )
         .collect();
 
-    breakdown_core::ai::cost::cost_breakdown_grouped(&priced, decision_component)
+    breakdown_core::ai::cost::cost_breakdown_grouped(&priced, decision_component.as_ref())
 }
 
 /// Source bytes of one chunk exactly as the model receives them (issue #762).
@@ -2336,7 +2329,7 @@ fn merge_folded_row(
             existing.character_name == outfit.character_name && existing.name == outfit.name
         }) {
             Some(existing) => {
-                merge_folded_outfit(existing, outfit, chunk_text, &draft_ref, conflicts)
+                merge_folded_outfit(existing, outfit, chunk_text, &draft_ref, conflicts);
             }
             None => base.outfits.push(outfit),
         }
@@ -2693,13 +2686,12 @@ where
         worker_id: &str,
         source: &dyn AiDocumentSource,
     ) -> Result<bool, DomainError> {
-        let job = match self
+        let Some(job) = self
             .queue
             .claim_next_kind(worker_id, DocumentKind::Schedule)
             .await?
-        {
-            Some(job) => job,
-            None => return Ok(false),
+        else {
+            return Ok(false);
         };
         let bytes = match source.load(&job.source_handle).await {
             Ok(bytes) => bytes,
@@ -3707,7 +3699,7 @@ impl PiecePhases {
 
     /// Version reached after `UpdatePieceNotes` appended: the notes event is the
     /// third event when a category was set first, the second otherwise.
-    fn notes_version(&self) -> AggregateVersion {
+    fn notes_version(self) -> AggregateVersion {
         if self.has_category {
             AggregateVersion(3)
         } else {
@@ -3897,7 +3889,7 @@ fn record_applied_episode(
                 entry.name = name;
             } else if let Some(known) = known_episodes.iter().find(|known| known.id == episode_id) {
                 entry.number = Some(known.number);
-                entry.name = known.name.clone();
+                entry.name.clone_from(&known.name);
             }
         }
         return;
@@ -4670,9 +4662,10 @@ where
                         "apply cannot create an episode without a series context",
                     ));
                 };
-                let (episode_id, created_now) = match resolved_episodes.get(episode_ref) {
-                    Some(resolved) => *resolved,
-                    None => {
+                let (episode_id, created_now) =
+                    if let Some(resolved) = resolved_episodes.get(episode_ref) {
+                        *resolved
+                    } else {
                         let (episode_id, created) = self
                             .create_episode_reserved(
                                 actor.clone(),
@@ -4691,8 +4684,7 @@ where
                         }
                         resolved_episodes.insert(episode_ref.clone(), (episode_id, created));
                         (episode_id, created)
-                    }
-                };
+                    };
                 (episode_id, created_now)
             }
         };
@@ -5012,34 +5004,33 @@ where
             // day (and keeps the mapping draft_ref, which the id is
             // derived from, retry-stable).
             let day_key = format!("{}:{day_ref}", row_episode.0.0);
-            let day = match resolved_days.get(&day_key) {
-                Some(day) => *day,
-                None => {
-                    let day = self
-                        .day_linker()
-                        .resolve_day(
-                            actor.clone(),
-                            DayDraft {
-                                preview_id,
-                                draft_ref: day_key.clone(),
-                                episode_id: row_episode.0,
-                                label: label.clone(),
-                                date: None,
-                                project_id,
-                                // Issue #722: the accepted group's
-                                // hybrid day score becomes the created
-                                // day's `ShootingDaySource::AiExtracted
-                                // .confidence`; `None` stays honest.
-                                confidence: *score,
-                            },
-                        )
-                        .await?;
-                    if day.created {
-                        outcome.created_days += 1;
-                    }
-                    resolved_days.insert(day_key, day);
-                    day
+            let day = if let Some(day) = resolved_days.get(&day_key) {
+                *day
+            } else {
+                let day = self
+                    .day_linker()
+                    .resolve_day(
+                        actor.clone(),
+                        DayDraft {
+                            preview_id,
+                            draft_ref: day_key.clone(),
+                            episode_id: row_episode.0,
+                            label: label.clone(),
+                            date: None,
+                            project_id,
+                            // Issue #722: the accepted group's
+                            // hybrid day score becomes the created
+                            // day's `ShootingDaySource::AiExtracted
+                            // .confidence`; `None` stays honest.
+                            confidence: *score,
+                        },
+                    )
+                    .await?;
+                if day.created {
+                    outcome.created_days += 1;
                 }
+                resolved_days.insert(day_key, day);
+                day
             };
             // Pre-allocated in plan order by `run_script_apply`; a planned
             // row without one is a caller bug, surfaced instead of guessed.
@@ -5168,7 +5159,7 @@ where
         // success — mirroring the schedule apply path.
         let details = planned_details(&row.scene);
         let reserved_id = stored
-            .filter(|mapping| mapping.is_reserved())
+            .filter(breakdown_core::ai::AiImportMapping::is_reserved)
             .map(|mapping| mapping.aggregate_id);
         let mut appended = true;
         let (aggregate_id, version) = if let Some(candidate_id) = reserved_id {
@@ -6531,8 +6522,7 @@ async fn trial_pending<Q: AiImportQueue + ?Sized>(
     queue
         .provider_breaker(provider, model)
         .await
-        .map(|snapshot| snapshot.is_trial_for(job_id))
-        .unwrap_or(false)
+        .is_ok_and(|snapshot| snapshot.is_trial_for(job_id))
 }
 
 /// Whether an error is the **provider's** failure rather than a generic

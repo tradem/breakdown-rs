@@ -4376,7 +4376,7 @@ async fn apply_ai_import_prechecks_a_taken_episode_number_with_409() {
             .extensions
             .as_ref()
             .and_then(|ext| ext.get("number"))
-            .and_then(|value| value.as_i64()),
+            .and_then(serde_json::Value::as_i64),
         Some(7)
     );
     // Issue #705: the S1 `existing_block_id` extension carries the
@@ -4522,8 +4522,7 @@ async fn seed_block_in_season(ports: &FakePorts, season_id: SeasonId, number: i3
         .lock()
         .await
         .get(&season_id.0)
-        .map(|season| season.project_id)
-        .unwrap_or_else(ProjectId::new);
+        .map_or_else(ProjectId::new, |season| season.project_id);
     ports.block_repo.blocks.lock().await.insert(
         block_id.0,
         BlockView {
@@ -6257,13 +6256,13 @@ async fn apply_refuses_a_live_run_with_the_age_and_the_stale_window() {
     assert_eq!(
         extensions
             .get("stale_after_seconds")
-            .and_then(|value| value.as_u64()),
+            .and_then(serde_json::Value::as_u64),
         Some(600),
         "the window travels from ApplyProgress::STALE_AFTER, never a copy"
     );
     let age = extensions
         .get("apply_run_age_seconds")
-        .and_then(|value| value.as_u64())
+        .and_then(serde_json::Value::as_u64)
         .expect("the owning run published a payload, so its age travels");
     // `num_seconds` truncates, so allow one second of rounding at each end.
     let lower = (before - stamp).as_secs() - 1;
@@ -6316,13 +6315,13 @@ async fn apply_refusal_ages_a_claim_that_never_published_a_frame() {
     assert_eq!(
         extensions
             .get("stale_after_seconds")
-            .and_then(|value| value.as_u64()),
+            .and_then(serde_json::Value::as_u64),
         Some(600),
         "the window still comes from ApplyProgress::STALE_AFTER, never a copy"
     );
     let age = extensions
         .get("apply_run_age_seconds")
-        .and_then(|value| value.as_u64())
+        .and_then(serde_json::Value::as_u64)
         .expect("a claimed slot is aged by its own claim instant (issue #863)");
     // `num_seconds` truncates, so allow one second of rounding at each end.
     let lower = (before - claim_stamp).as_secs() - 1;
@@ -6731,17 +6730,14 @@ async fn update_ai_config_revalidates_a_pair_a_stale_projection_still_shows() {
         // response, so it can be ahead of the projection).
         let mut view = config_view(TEST_SUB);
         view.version = AggregateVersion(2);
-        match slot {
-            "vision" => {
-                view.vision_provider = Some(LlmProvider::Ovhcloud);
-                view.vision_model = Some("qwen3-vl-30b-a3b".to_owned());
-                view.vision_vault_key_id = Some("projected-vision-key".to_owned());
-            }
-            _ => {
-                view.decision_provider = Some(LlmProvider::EURouter);
-                view.decision_model = Some("clef-flash".to_owned());
-                view.decision_vault_key_id = Some("projected-decision-key".to_owned());
-            }
+        if slot == "vision" {
+            view.vision_provider = Some(LlmProvider::Ovhcloud);
+            view.vision_model = Some("qwen3-vl-30b-a3b".to_owned());
+            view.vision_vault_key_id = Some("projected-vision-key".to_owned());
+        } else {
+            view.decision_provider = Some(LlmProvider::EURouter);
+            view.decision_model = Some("clef-flash".to_owned());
+            view.decision_vault_key_id = Some("projected-decision-key".to_owned());
         }
         let id = view.id;
         repo.views.lock().await.insert(id, view);
@@ -6754,35 +6750,32 @@ async fn update_ai_config_revalidates_a_pair_a_stale_projection_still_shows() {
             "{label}: request version"
         );
 
-        match expected_code {
-            Some(code) => {
-                let problem =
-                    update_ai_config::<FakePorts>(State(state), user(), Path(id), Json(request))
-                        .await
-                        .expect_err(label)
-                        .into_problem();
-                assert_eq!(
-                    problem.status,
-                    StatusCode::FORBIDDEN.as_u16(),
-                    "{label}: status"
-                );
-                assert_eq!(problem.code, code, "{label}: code");
-                assert!(
-                    commands.updated.lock().await.is_empty(),
-                    "{label}: the command must not be dispatched"
-                );
-            }
-            None => {
-                let (status, _) =
-                    update_ai_config::<FakePorts>(State(state), user(), Path(id), Json(request))
-                        .await
-                        .expect(label);
-                assert_eq!(status, StatusCode::OK, "{label}: status");
-                assert!(
-                    !commands.updated.lock().await.is_empty(),
-                    "{label}: a genuinely unchanged prompt-only save must still dispatch"
-                );
-            }
+        if let Some(code) = expected_code {
+            let problem =
+                update_ai_config::<FakePorts>(State(state), user(), Path(id), Json(request))
+                    .await
+                    .expect_err(label)
+                    .into_problem();
+            assert_eq!(
+                problem.status,
+                StatusCode::FORBIDDEN.as_u16(),
+                "{label}: status"
+            );
+            assert_eq!(problem.code, code, "{label}: code");
+            assert!(
+                commands.updated.lock().await.is_empty(),
+                "{label}: the command must not be dispatched"
+            );
+        } else {
+            let (status, _) =
+                update_ai_config::<FakePorts>(State(state), user(), Path(id), Json(request))
+                    .await
+                    .expect(label);
+            assert_eq!(status, StatusCode::OK, "{label}: status");
+            assert!(
+                !commands.updated.lock().await.is_empty(),
+                "{label}: a genuinely unchanged prompt-only save must still dispatch"
+            );
         }
     }
 }
@@ -6854,35 +6847,32 @@ async fn update_ai_config_revalidates_a_shared_key_a_stale_projection_still_show
         let request: UpdateAiConfigRequest =
             serde_json::from_value(raw).expect("the request deserializes");
 
-        match expected_code {
-            Some(code) => {
-                let problem =
-                    update_ai_config::<FakePorts>(State(state), user(), Path(id), Json(request))
-                        .await
-                        .expect_err(label)
-                        .into_problem();
-                assert_eq!(
-                    problem.status,
-                    StatusCode::FORBIDDEN.as_u16(),
-                    "{label}: status"
-                );
-                assert_eq!(problem.code, code, "{label}: code");
-                assert!(
-                    commands.updated.lock().await.is_empty(),
-                    "{label}: the command must not be dispatched"
-                );
-            }
-            None => {
-                let (status, _) =
-                    update_ai_config::<FakePorts>(State(state), user(), Path(id), Json(request))
-                        .await
-                        .expect(label);
-                assert_eq!(status, StatusCode::OK, "{label}: status");
-                assert!(
-                    !commands.updated.lock().await.is_empty(),
-                    "{label}: an on-projection save keeps the no-lookup path"
-                );
-            }
+        if let Some(code) = expected_code {
+            let problem =
+                update_ai_config::<FakePorts>(State(state), user(), Path(id), Json(request))
+                    .await
+                    .expect_err(label)
+                    .into_problem();
+            assert_eq!(
+                problem.status,
+                StatusCode::FORBIDDEN.as_u16(),
+                "{label}: status"
+            );
+            assert_eq!(problem.code, code, "{label}: code");
+            assert!(
+                commands.updated.lock().await.is_empty(),
+                "{label}: the command must not be dispatched"
+            );
+        } else {
+            let (status, _) =
+                update_ai_config::<FakePorts>(State(state), user(), Path(id), Json(request))
+                    .await
+                    .expect(label);
+            assert_eq!(status, StatusCode::OK, "{label}: status");
+            assert!(
+                !commands.updated.lock().await.is_empty(),
+                "{label}: an on-projection save keeps the no-lookup path"
+            );
         }
     }
 }

@@ -20,7 +20,7 @@ use breakdown_core::{
     shared::AggregateVersion,
 };
 use fixtures::spawn_postgres;
-use kameo_es::{Apply, Command};
+use kameo_es::{Apply, Command, Metadata};
 use test_support::make_ctx;
 
 use breakdown_core::piece::aggregate::PieceAggregate;
@@ -54,7 +54,7 @@ async fn postgres_harness_supports_piece_round_trip_template() -> Result<()> {
 
     let mut replayed = PieceAggregate::default();
     for event in events {
-        replayed.apply(event, Default::default());
+        replayed.apply(event, Metadata::default());
     }
     // A piece is character-free: the character binding lives on the outfit.
     assert!(replayed.seasons.is_empty());

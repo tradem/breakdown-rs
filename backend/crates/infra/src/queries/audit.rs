@@ -47,7 +47,7 @@ impl AuditRepository for AuditRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_audit_row).collect()
+        rows.into_iter().map(|row| map_audit_row(&row)).collect()
     }
 
     async fn list_by_actor(
@@ -64,7 +64,7 @@ impl AuditRepository for AuditRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_audit_row).collect()
+        rows.into_iter().map(|row| map_audit_row(&row)).collect()
     }
 
     async fn list_by_time_range(
@@ -83,7 +83,7 @@ impl AuditRepository for AuditRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_audit_row).collect()
+        rows.into_iter().map(|row| map_audit_row(&row)).collect()
     }
 
     async fn list_by_entity(
@@ -102,7 +102,7 @@ impl AuditRepository for AuditRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_audit_row).collect()
+        rows.into_iter().map(|row| map_audit_row(&row)).collect()
     }
 
     async fn list_by_project(
@@ -119,11 +119,11 @@ impl AuditRepository for AuditRepositoryImpl {
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter().map(map_audit_row).collect()
+        rows.into_iter().map(|row| map_audit_row(&row)).collect()
     }
 }
 
-fn map_audit_row(row: sqlx::postgres::PgRow) -> Result<AuditEntry, DomainError> {
+fn map_audit_row(row: &sqlx::postgres::PgRow) -> Result<AuditEntry, DomainError> {
     let id: Uuid = row
         .try_get("id")
         .map_err(|e| DomainError::conflict(e.to_string()))?;

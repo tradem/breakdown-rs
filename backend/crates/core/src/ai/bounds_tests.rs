@@ -444,7 +444,7 @@ fn the_default_vision_attempt_window_counts_one_fallback_per_outer_attempt() {
         max_attempt_retries: 1,
         ..AiImportBounds::default()
     };
-    let per_outer = b1.request_timeout_secs * (HOSTED_INNER_RETRIES as u64 + 2);
+    let per_outer = b1.request_timeout_secs * (u64::from(HOSTED_INNER_RETRIES) + 2);
     assert_eq!(
         b1.vision_attempt_worst_case_secs(HOSTED_INNER_RETRIES),
         2 * per_outer + MAX_IN_ATTEMPT_HINT_SECS
@@ -465,12 +465,12 @@ fn the_hint_clamp_is_the_larger_backoff_term() {
     // (`ATTEMPT_BACKOFF_CEILING_SECS >= both`), so a retune cannot leave the
     // documented window describing a different number.
     let b = AiImportBounds::default();
-    let timeout_term = (b.max_attempt_retries as u64 + 1)
-        * (HOSTED_INNER_RETRIES as u64 + 1)
+    let timeout_term = (u64::from(b.max_attempt_retries) + 1)
+        * (u64::from(HOSTED_INNER_RETRIES) + 1)
         * b.request_timeout_secs;
     assert_eq!(
         b.attempt_worst_case_secs(HOSTED_INNER_RETRIES),
-        timeout_term + b.max_attempt_retries as u64 * MAX_IN_ATTEMPT_HINT_SECS
+        timeout_term + u64::from(b.max_attempt_retries) * MAX_IN_ATTEMPT_HINT_SECS
     );
 }
 
@@ -480,8 +480,8 @@ fn the_bound_multiplies_the_layers_rather_than_adding_them() {
     // chunk. The split knob plus this formula is what makes the window checkable.
     let b = AiImportBounds::default();
     let hosted = b.attempt_worst_case_secs(HOSTED_INNER_RETRIES);
-    let outer_only = (b.max_attempt_retries as u64 + 1) * b.request_timeout_secs
-        + b.max_attempt_retries as u64 * MAX_IN_ATTEMPT_HINT_SECS;
+    let outer_only = (u64::from(b.max_attempt_retries) + 1) * b.request_timeout_secs
+        + u64::from(b.max_attempt_retries) * MAX_IN_ATTEMPT_HINT_SECS;
     assert!(
         hosted > outer_only,
         "the client-internal retries must be part of the window: {hosted}s vs {outer_only}s"

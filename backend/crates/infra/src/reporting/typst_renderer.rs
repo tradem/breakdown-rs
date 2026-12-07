@@ -260,26 +260,25 @@ impl FontSet {
                 _ => None,
             };
 
-            let faces = match reused {
-                Some(entry) => entry.faces,
-                None => {
-                    // Read the file to derive its faces' metadata, then DROP the
-                    // bytes: only `FontInfo` is kept, and the face itself is
-                    // re-read on demand by `font`. Peak heap here is one font
-                    // file (~14 MB for the largest Nerd Font on the dev machine)
-                    // instead of the whole tree. A read-only mmap would avoid even
-                    // that, but `unsafe` is denied in this crate.
-                    let Ok(data) = std::fs::read(&file) else {
-                        continue;
-                    };
-                    let faces: Vec<typst::text::FontInfo> =
-                        typst::text::FontInfo::iter(&data).collect();
-                    if faces.is_empty() {
-                        continue;
-                    }
-                    parsed += 1;
-                    faces
+            let faces = if let Some(entry) = reused {
+                entry.faces
+            } else {
+                // Read the file to derive its faces' metadata, then DROP the
+                // bytes: only `FontInfo` is kept, and the face itself is
+                // re-read on demand by `font`. Peak heap here is one font
+                // file (~14 MB for the largest Nerd Font on the dev machine)
+                // instead of the whole tree. A read-only mmap would avoid even
+                // that, but `unsafe` is denied in this crate.
+                let Ok(data) = std::fs::read(&file) else {
+                    continue;
+                };
+                let faces: Vec<typst::text::FontInfo> =
+                    typst::text::FontInfo::iter(&data).collect();
+                if faces.is_empty() {
+                    continue;
                 }
+                parsed += 1;
+                faces
             };
 
             if let Some((len, mtime_s, mtime_ns)) = stamp {
@@ -425,7 +424,7 @@ impl RestrictedWorld {
         clippy::unwrap_used,
         reason = "`VirtualPath::new` from a const literal cannot fail"
     )]
-    fn report_json_id(&self) -> FileId {
+    fn report_json_id() -> FileId {
         FileId::new(typst::syntax::RootedPath::new(
             typst::syntax::VirtualRoot::Project,
             VirtualPath::new("report.json").unwrap(),
@@ -457,7 +456,7 @@ impl World for RestrictedWorld {
 
     fn file(&self, id: FileId) -> Result<Bytes, FileError> {
         // Only allow reading report.json
-        if id == self.report_json_id() {
+        if id == Self::report_json_id() {
             Ok(self.report_json.clone())
         } else {
             Err(FileError::NotFound(std::path::PathBuf::from("denied")))
@@ -999,8 +998,10 @@ fn candidate_font_dirs() -> Vec<std::path::PathBuf> {
     }
     let data_dirs = std::env::var_os("XDG_DATA_DIRS")
         .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("/usr/local/share:/usr/share"));
+        .map_or_else(
+            || std::path::PathBuf::from("/usr/local/share:/usr/share"),
+            std::path::PathBuf::from,
+        );
     for dir in std::env::split_paths(&data_dirs) {
         push(dir.join("fonts"));
     }

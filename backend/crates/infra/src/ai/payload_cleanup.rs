@@ -201,7 +201,7 @@ pub fn gc_config_from_env() -> AiPayloadGcConfig {
     let max_age_secs = std::env::var("AI_PAYLOAD_GC_MAX_AGE_SECS")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(604800);
+        .unwrap_or(604_800);
 
     let batch_size = std::env::var("AI_PAYLOAD_GC_BATCH_SIZE")
         .ok()
@@ -245,13 +245,13 @@ where
     let started_at = Timestamp::now();
 
     // Advisory lock ID: "AI_PAY_AD_GC" as i64
-    let lock_id: i64 = 4706751127065399628;
+    let lock_id: i64 = 4_706_751_127_065_399_628;
 
     // Acquire a dedicated connection for the advisory lock lifecycle.
     // pg_try_advisory_lock is session-scoped, so we must use the same
     // connection for both lock and unlock.
     let mut conn = pool.acquire().await.map_err(|e| {
-        DomainError::service_unavailable(format!("Failed to acquire connection for lock: {}", e))
+        DomainError::service_unavailable(format!("Failed to acquire connection for lock: {e}"))
     })?;
 
     let lock_acquired: Option<bool> = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
@@ -259,7 +259,7 @@ where
         .fetch_one(&mut *conn)
         .await
         .map_err(|e| {
-            DomainError::service_unavailable(format!("Failed to acquire advisory lock: {}", e))
+            DomainError::service_unavailable(format!("Failed to acquire advisory lock: {e}"))
         })?;
 
     if lock_acquired != Some(true) {
@@ -324,7 +324,7 @@ where
         .fetch_all(pool)
         .await
         .map_err(|e| {
-            DomainError::service_unavailable(format!("Failed to query terminal jobs: {}", e))
+            DomainError::service_unavailable(format!("Failed to query terminal jobs: {e}"))
         })?;
 
     let scanned = rows.len() as i64;
@@ -354,19 +354,19 @@ where
         // (issue #206).
         let decoded = (|| {
             let job_id: Uuid = row.try_get("id").map_err(|e| {
-                DomainError::service_unavailable(format!("Failed to get job id: {}", e))
+                DomainError::service_unavailable(format!("Failed to get job id: {e}"))
             })?;
             let source_handle: String = row.try_get("source_handle").map_err(|e| {
-                DomainError::service_unavailable(format!("Failed to get source_handle: {}", e))
+                DomainError::service_unavailable(format!("Failed to get source_handle: {e}"))
             })?;
             let preview_handle: Option<String> = row.try_get("preview_handle").map_err(|e| {
-                DomainError::service_unavailable(format!("Failed to get preview_handle: {}", e))
+                DomainError::service_unavailable(format!("Failed to get preview_handle: {e}"))
             })?;
             let source_pending: bool = row.try_get("source_pending").map_err(|e| {
-                DomainError::service_unavailable(format!("Failed to get source_pending: {}", e))
+                DomainError::service_unavailable(format!("Failed to get source_pending: {e}"))
             })?;
             let preview_pending: bool = row.try_get("preview_pending").map_err(|e| {
-                DomainError::service_unavailable(format!("Failed to get preview_pending: {}", e))
+                DomainError::service_unavailable(format!("Failed to get preview_pending: {e}"))
             })?;
             Ok::<(Uuid, String, Option<String>, bool, bool), DomainError>((
                 job_id,
@@ -487,7 +487,7 @@ where
     .execute(pool)
     .await
     .map_err(|e| {
-        DomainError::service_unavailable(format!("Failed to write GC history: {}", e))
+        DomainError::service_unavailable(format!("Failed to write GC history: {e}"))
     })?;
 
     info!(
@@ -660,7 +660,7 @@ mod tests {
         let config = gc_config_from_env();
         assert!(config.enabled);
         assert_eq!(config.interval_secs, 3600);
-        assert_eq!(config.max_age_secs, 604800);
+        assert_eq!(config.max_age_secs, 604_800);
         assert_eq!(config.batch_size, 1000);
         assert!(!config.dry_run);
     }

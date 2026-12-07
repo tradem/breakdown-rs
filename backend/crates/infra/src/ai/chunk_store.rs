@@ -380,7 +380,13 @@ pub fn prompt_hash(prompt: &str) -> String {
 
 /// Lower-case hex of a digest (sha2 0.11's output array has no `LowerHex`).
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        // Writing into a `String` cannot fail.
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
 
 /// The claim fence shared by both write paths.

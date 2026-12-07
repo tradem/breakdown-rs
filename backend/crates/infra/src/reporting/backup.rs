@@ -229,92 +229,91 @@ impl<L: ReportDataLoader + 'static> ReportBackupWorker<L> {
         );
 
         // --- 1. Ensure we have staged bytes (render only if not already staged) ---
-        let (staged_key, digest) = match (&job.staged_handle, &job.content_digest) {
-            (Some(handle), Some(digest_hex)) => {
-                // Reuse staged object — NO re-query, NO re-render.
-                let key = ReportArtifactKey::new(handle.clone()).map_err(|e| e.to_string())?;
-                let digest = ContentDigest::new(digest_hex.clone()).map_err(|e| e.to_string())?;
-                // Verify digest still matches.
-                let art = self.staging.fetch(&key).await.map_err(|e| e.to_string())?;
-                let actual = sha256_hex(&art.bytes);
-                if actual.as_str() != digest.as_str() {
-                    if let Err(e) = self
-                        .queue
-                        .mark_terminal_failure(job.id, "staged digest mismatch")
-                        .await
-                    {
-                        warn!(job_id = %job.id, error = %e, "failed to record terminal failure");
-                    }
-                    return Err("staged digest mismatch".into());
-                }
-                (key, digest)
-            }
-            _ => {
-                // Fresh render path.
-                let data = match self.loader.load(job.kind, job.shooting_day_id).await {
-                    Ok(d) => d,
-                    Err(e) => {
-                        if let Err(err) = self
-                            .queue
-                            .mark_terminal_failure(job.id, &format!("data load failed: {e}"))
-                            .await
-                        {
-                            warn!(job_id = %job.id, error = %err, "failed to record terminal failure");
-                        }
-                        return Err(format!("data load failed: {e}"));
-                    }
-                };
-
-                let req = ReportRenderRequest {
-                    kind: job.kind,
-                    context: RenderPresentationContext {
-                        locale: job.locale.clone(),
-                        timezone: self.config.default_timezone.clone(),
-                        template_version: job.template_version.clone(),
-                    },
-                    data,
-                };
-
-                let rendered = match self.renderer.render(req).await {
-                    Ok(r) => r,
-                    Err(e) => {
-                        // Render failures (bounds, timeout, compiler) are terminal —
-                        // do not stage partial bytes.
-                        let summary = render_error_summary(&e);
-                        if let Err(err) = self.queue.mark_terminal_failure(job.id, &summary).await {
-                            warn!(job_id = %job.id, error = %err, "failed to record terminal failure");
-                        }
-                        return Err(summary);
-                    }
-                };
-
-                let digest = sha256_hex(&rendered.pdf_bytes);
-                let key = staging_key(
-                    job.shooting_day_id.0,
-                    &job.kind.to_string(),
-                    job.locale.as_str(),
-                    &job.template_version,
-                    &digest,
-                )
-                .map_err(|e| e.to_string())?;
-
-                self.staging
-                    .put(&key, &rendered.pdf_bytes, rendered.content_type, &digest)
-                    .await
-                    .map_err(|e| {
-                        // Staging failure is retryable.
-                        e.to_string()
-                    })?;
-
+        let (staged_key, digest) = if let (Some(handle), Some(digest_hex)) =
+            (&job.staged_handle, &job.content_digest)
+        {
+            // Reuse staged object — NO re-query, NO re-render.
+            let key = ReportArtifactKey::new(handle.clone()).map_err(|e| e.to_string())?;
+            let digest = ContentDigest::new(digest_hex.clone()).map_err(|e| e.to_string())?;
+            // Verify digest still matches.
+            let art = self.staging.fetch(&key).await.map_err(|e| e.to_string())?;
+            let actual = sha256_hex(&art.bytes);
+            if actual.as_str() != digest.as_str() {
                 if let Err(e) = self
                     .queue
-                    .mark_staged(job.id, key.as_str(), digest.as_str())
+                    .mark_terminal_failure(job.id, "staged digest mismatch")
                     .await
                 {
-                    return Err(e.to_string());
+                    warn!(job_id = %job.id, error = %e, "failed to record terminal failure");
                 }
-                (key, digest)
+                return Err("staged digest mismatch".into());
             }
+            (key, digest)
+        } else {
+            // Fresh render path.
+            let data = match self.loader.load(job.kind, job.shooting_day_id).await {
+                Ok(d) => d,
+                Err(e) => {
+                    if let Err(err) = self
+                        .queue
+                        .mark_terminal_failure(job.id, &format!("data load failed: {e}"))
+                        .await
+                    {
+                        warn!(job_id = %job.id, error = %err, "failed to record terminal failure");
+                    }
+                    return Err(format!("data load failed: {e}"));
+                }
+            };
+
+            let req = ReportRenderRequest {
+                kind: job.kind,
+                context: RenderPresentationContext {
+                    locale: job.locale.clone(),
+                    timezone: self.config.default_timezone.clone(),
+                    template_version: job.template_version.clone(),
+                },
+                data,
+            };
+
+            let rendered = match self.renderer.render(req).await {
+                Ok(r) => r,
+                Err(e) => {
+                    // Render failures (bounds, timeout, compiler) are terminal —
+                    // do not stage partial bytes.
+                    let summary = render_error_summary(&e);
+                    if let Err(err) = self.queue.mark_terminal_failure(job.id, &summary).await {
+                        warn!(job_id = %job.id, error = %err, "failed to record terminal failure");
+                    }
+                    return Err(summary);
+                }
+            };
+
+            let digest = sha256_hex(&rendered.pdf_bytes);
+            let key = staging_key(
+                job.shooting_day_id.0,
+                &job.kind.to_string(),
+                job.locale.as_str(),
+                &job.template_version,
+                &digest,
+            )
+            .map_err(|e| e.to_string())?;
+
+            self.staging
+                .put(&key, &rendered.pdf_bytes, rendered.content_type, &digest)
+                .await
+                .map_err(|e| {
+                    // Staging failure is retryable.
+                    e.to_string()
+                })?;
+
+            if let Err(e) = self
+                .queue
+                .mark_staged(job.id, key.as_str(), digest.as_str())
+                .await
+            {
+                return Err(e.to_string());
+            }
+            (key, digest)
         };
 
         // --- 2. Upload exact staged object to external provider ---

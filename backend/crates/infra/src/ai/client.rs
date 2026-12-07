@@ -8,6 +8,7 @@
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 // Co-authored-by: gemini-4-argon (opencode-go)
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -103,8 +104,7 @@ impl OpenAiCompatibleChatClient {
             // predicate already fenced, so a `half_open` breaker must admit
             // the trial holder — `admits_claim` would end the trial without
             // ever testing provider recovery.
-            .map(|snapshot| snapshot.admits_paid_call())
-            .unwrap_or(true)
+            .map_or(true, |snapshot| snapshot.admits_paid_call())
     }
 
     /// Reject Ollama in this client: its curated base URL is plain HTTP and
@@ -294,7 +294,7 @@ impl OpenAiCompatibleChatClient {
                 // timeout AFTER billed responses keeps their usage on the
                 // error instead of dropping it at the boundary.
                 .map_err(|error| {
-                    with_attempt_usage(classify_transport_error(error), billed.clone())
+                    with_attempt_usage(classify_transport_error(&error), billed.clone())
                 })?;
             let status = response.status();
             // Issue #925: the hint must be read from the headers BEFORE the body
@@ -384,27 +384,26 @@ impl OpenAiCompatibleChatClient {
                         .with_finish_reason(finish_reason.map(str::to_owned)));
                 }
                 Err(error) => {
-                    match next_truncation_budget(finish_reason, budget, truncation_retries) {
-                        Some(grown) => {
-                            budget = grown;
-                            truncation_retries -= 1;
-                        }
-                        None => {
-                            let truncated = finish_reason == Some("length");
-                            let suffix = if truncated {
-                                " (response truncated at the output-token budget \
-                                 after bounded retries)"
-                            } else {
-                                " (after bounded retries with a grown output-token \
-                                 budget)"
-                            };
-                            return Err(with_attempt_usage(
-                                DomainError::validation(format!(
-                                    "LLM JSON did not match {schema_name}: {error}{suffix}"
-                                )),
-                                billed.clone(),
-                            ));
-                        }
+                    if let Some(grown) =
+                        next_truncation_budget(finish_reason, budget, truncation_retries)
+                    {
+                        budget = grown;
+                        truncation_retries -= 1;
+                    } else {
+                        let truncated = finish_reason == Some("length");
+                        let suffix = if truncated {
+                            " (response truncated at the output-token budget \
+                             after bounded retries)"
+                        } else {
+                            " (after bounded retries with a grown output-token \
+                             budget)"
+                        };
+                        return Err(with_attempt_usage(
+                            DomainError::validation(format!(
+                                "LLM JSON did not match {schema_name}: {error}{suffix}"
+                            )),
+                            billed.clone(),
+                        ));
                     }
                 }
             }
@@ -498,7 +497,7 @@ impl OpenAiCompatibleChatClient {
                 // timeout AFTER billed responses keeps their usage on the
                 // error instead of dropping it at the boundary.
                 .map_err(|error| {
-                    with_attempt_usage(classify_transport_error(error), billed.clone())
+                    with_attempt_usage(classify_transport_error(&error), billed.clone())
                 })?;
             let status = response.status();
             let hint = parse_retry_hint(response.headers(), status);
@@ -830,8 +829,7 @@ fn strict_compatible(mut schema: serde_json::Value) -> serde_json::Value {
                 let names: Vec<String> = map
                     .get("properties")
                     .and_then(serde_json::Value::as_object)
-                    .map(|properties| properties.keys().cloned().collect())
-                    .unwrap_or_default();
+                    .map_or_default(|properties| properties.keys().cloned().collect());
                 if names.is_empty() {
                     return;
                 }
@@ -1001,10 +999,9 @@ impl SchedulePageExtractionSchema {
                 character_name: entry.character_name,
                 modifier: entry
                     .modifier
-                    .map(|modifier| {
+                    .map_or(breakdown_core::ai::ScheduleRoleModifier::None, |modifier| {
                         breakdown_core::ai::ScheduleRoleModifier::parse_tag(&modifier.0)
-                    })
-                    .unwrap_or(breakdown_core::ai::ScheduleRoleModifier::None),
+                    }),
             })
             .collect();
         let rows = self
@@ -1037,7 +1034,7 @@ impl ShootingScheduleSchema {
     fn into_core(self) -> ShootingSchedule {
         ShootingSchedule {
             block_id: None,
-            cast_legend: Default::default(),
+            cast_legend: BTreeMap::default(),
             rows: self
                 .rows
                 .into_iter()
@@ -1875,7 +1872,7 @@ pub fn classify_http_status_rich(
     }
 }
 
-pub fn classify_transport_error(error: reqwest::Error) -> DomainError {
+pub fn classify_transport_error(error: &reqwest::Error) -> DomainError {
     if error.is_timeout() || error.is_connect() {
         // Issue #822: provider-attributed (see `classify_http_status_with_detail`).
         DomainError::llm_provider_unavailable(format!(

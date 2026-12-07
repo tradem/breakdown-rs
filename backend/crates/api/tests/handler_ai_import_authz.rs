@@ -36,7 +36,7 @@ use common::FakePorts;
 
 /// Build a handler state with AI import enabled and a membership repo whose
 /// credential-role gate is controlled by `credential_role_override`.
-async fn ai_import_state(ports: FakePorts) -> AppState<FakePorts> {
+fn ai_import_state(ports: FakePorts) -> AppState<FakePorts> {
     AppState::with_ai_import(
         ports,
         /*ai_import_enabled=*/ true,
@@ -63,7 +63,7 @@ async fn list_ai_providers_allows_credential_role_member() {
     let ports = FakePorts::default();
     // Seed-backed allow: an active designer, resolved from the seeded rows.
     seed_credential_member(&ports).await;
-    let state = ai_import_state(ports).await;
+    let state = ai_import_state(ports);
 
     let result = list_ai_providers::<FakePorts>(State(state), dummy_user()).await;
     let (status, Json(_)) = result.expect("granted caller should succeed");
@@ -78,7 +78,7 @@ async fn list_ai_providers_serves_the_decision_capability_flag() {
     // agreement with the predicate the decision-models route rejects on.
     let ports = FakePorts::default();
     seed_credential_member(&ports).await;
-    let state = ai_import_state(ports).await;
+    let state = ai_import_state(ports);
 
     let result = list_ai_providers::<FakePorts>(State(state), dummy_user()).await;
     let (status, Json(providers)) = result.expect("granted caller should succeed");
@@ -116,7 +116,7 @@ async fn list_ai_providers_serves_the_decision_capability_flag() {
 async fn list_ai_providers_denies_non_credential_role_member() {
     let ports = FakePorts::default();
     *ports.membership_repo.credential_role_override.lock().await = Some(Ok(false));
-    let state = ai_import_state(ports).await;
+    let state = ai_import_state(ports);
 
     let result = list_ai_providers::<FakePorts>(State(state), dummy_user()).await;
     let problem = result
@@ -136,7 +136,7 @@ async fn list_ai_providers_propagates_repo_failure_as_server_error() {
     *ports.membership_repo.credential_role_override.lock().await = Some(Err(
         DomainError::service_unavailable("membership repo down"),
     ));
-    let state = ai_import_state(ports).await;
+    let state = ai_import_state(ports);
 
     let result = list_ai_providers::<FakePorts>(State(state), dummy_user()).await;
     let problem = result
@@ -154,7 +154,7 @@ async fn list_ai_models_allows_credential_role_member() {
     let ports = FakePorts::default();
     // Seed-backed allow: an active designer, resolved from the seeded rows.
     seed_credential_member(&ports).await;
-    let state = ai_import_state(ports).await;
+    let state = ai_import_state(ports);
 
     let result = list_ai_models::<FakePorts>(
         State(state),
@@ -170,7 +170,7 @@ async fn list_ai_models_allows_credential_role_member() {
 async fn list_ai_models_denies_non_credential_role_member() {
     let ports = FakePorts::default();
     *ports.membership_repo.credential_role_override.lock().await = Some(Ok(false));
-    let state = ai_import_state(ports).await;
+    let state = ai_import_state(ports);
 
     let result = list_ai_models::<FakePorts>(
         State(state),
@@ -193,7 +193,7 @@ async fn list_ai_models_propagates_repo_failure_as_server_error() {
     *ports.membership_repo.credential_role_override.lock().await = Some(Err(
         DomainError::service_unavailable("membership repo down"),
     ));
-    let state = ai_import_state(ports).await;
+    let state = ai_import_state(ports);
 
     let result = list_ai_models::<FakePorts>(
         State(state),
@@ -217,7 +217,7 @@ async fn get_ai_import_defaults_allows_credential_role_member() {
     // catalog reads; a granted caller gets the prompt defaults.
     let ports = FakePorts::default();
     seed_credential_member(&ports).await;
-    let state = ai_import_state(ports).await;
+    let state = ai_import_state(ports);
 
     let result = get_ai_import_defaults::<FakePorts>(State(state), dummy_user()).await;
     let (status, Json(defaults)) = result.expect("granted caller should succeed");
@@ -235,7 +235,7 @@ async fn get_ai_import_defaults_allows_credential_role_member() {
 async fn get_ai_import_defaults_denies_non_credential_role_member() {
     let ports = FakePorts::default();
     *ports.membership_repo.credential_role_override.lock().await = Some(Ok(false));
-    let state = ai_import_state(ports).await;
+    let state = ai_import_state(ports);
 
     let result = get_ai_import_defaults::<FakePorts>(State(state), dummy_user()).await;
     let problem = result
@@ -252,7 +252,7 @@ async fn get_ai_import_defaults_propagates_repo_failure_as_server_error() {
     *ports.membership_repo.credential_role_override.lock().await = Some(Err(
         DomainError::service_unavailable("membership repo down"),
     ));
-    let state = ai_import_state(ports).await;
+    let state = ai_import_state(ports);
 
     let result = get_ai_import_defaults::<FakePorts>(State(state), dummy_user()).await;
     let problem = result

@@ -234,13 +234,13 @@ fn planner_plans_the_figures_a_row_names() {
                 ordinal: 0,
                 name: "BEN".into(),
                 identity: "ben".into(),
-                category: Default::default(),
+                category: CharacterCategory::default(),
             },
             CharacterApplyPlan {
                 ordinal: 1,
                 name: "Leyla".into(),
                 identity: "leyla".into(),
-                category: Default::default(),
+                category: CharacterCategory::default(),
             },
         ]
     );
@@ -3953,7 +3953,7 @@ fn zoning_page(number: u32, text: &str) -> StructuredPage {
 fn index_page(number: u32, scenes: u32) -> StructuredPage {
     let mut text = String::from("SCRIPT REPORT\n");
     for scene in 1..=scenes {
-        text.push_str(&format!("{scene} I/T - DREHORT {scene}\nTag 1\n"));
+        let _ = write!(text, "{scene} I/T - DREHORT {scene}\nTag 1\n");
     }
     zoning_page(number, &text)
 }
@@ -3962,9 +3962,10 @@ fn index_page(number: u32, scenes: u32) -> StructuredPage {
 fn body_page(number: u32, scenes: impl Iterator<Item = u32>) -> StructuredPage {
     let mut text = String::new();
     for scene in scenes {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "{scene} I/T - DREHORT {scene}\nLeyla geht langsam über den Hof und bleibt vor der Tür stehen.\n"
-        ));
+        );
     }
     zoning_page(number, &text)
 }
@@ -3992,12 +3993,13 @@ fn zoning_fixture(scene_count: u32, body_scene_count: u32) -> StructuredDocument
         let upper = (scene + 1).min(body_scene_count);
         let mut text = String::new();
         for number in scene..=upper {
-            text.push_str(&format!(
+            let _ = write!(
+                text,
                 "{number} I/T - DREHORT {number}\nLeyla geht langsam über den Hof und bleibt vor der Tür stehen.\n"
-            ));
+            );
         }
         // A page-turn banner must never reach the chunk text.
-        text.push_str(&format!("{upper} CONTINUED: (2)\n"));
+        let _ = writeln!(text, "{upper} CONTINUED: (2)");
         pages.push(zoning_page(next_page, &text));
         next_page += 1;
         scene = upper + 1;
@@ -5885,7 +5887,7 @@ fn two_block_index_page(number: u32, scenes: u32) -> StructuredPage {
     let mut text = String::new();
     for scene in 1..=scenes {
         let day = if scene <= scenes / 2 { 1 } else { 2 };
-        text.push_str(&format!("I/T - KLINIKUM / RAUM {scene}\nTag {day}\n"));
+        let _ = write!(text, "I/T - KLINIKUM / RAUM {scene}\nTag {day}\n");
     }
     page.push_block(
         BlockKind::Paragraph,
@@ -5900,9 +5902,10 @@ fn two_block_index_page(number: u32, scenes: u32) -> StructuredPage {
 fn unnumbered_body_page(number: u32, scenes: impl Iterator<Item = u32>) -> StructuredPage {
     let mut text = String::new();
     for scene in scenes {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "I/T - KLINIKUM / RAUM {scene}\nLeyla geht langsam über den Hof und bleibt vor der Tür stehen.\n"
-        ));
+        );
     }
     zoning_page(number, &text)
 }
@@ -5987,9 +5990,10 @@ fn siblings_merged_into_one_index_line_are_all_read() {
         "I/N - KLINIKUM / FLUR VOR CT",
         "A+I/T - ERFURT / STRASSE",
     ] {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "{heading}\nLeyla geht langsam über den Hof und bleibt vor der Tür stehen.\n"
-        ));
+        );
     }
     let document = StructuredDocument::new("poppler-spatial-v1", vec![page, zoning_page(2, &text)]);
     let segmented = extract_scenes_from_structured(&document);
@@ -6476,7 +6480,7 @@ fn an_alignment_past_the_cell_budget_assigns_nothing() {
     let index: Vec<SceneIndexEntry> = (1..=500)
         .map(|number| bare_entry(&number.to_string(), "I/T - KLINIKUM / OP"))
         .collect();
-    let oversized: Vec<SceneChunk> = (0..INDEX_ALIGNMENT_CELL_BUDGET / 500 + 1)
+    let oversized: Vec<SceneChunk> = (0..=(INDEX_ALIGNMENT_CELL_BUDGET / 500))
         .map(|_| bare_chunk("I/T - KLINIKUM / OP"))
         .collect();
     let oversized_keys = || {
@@ -6656,7 +6660,7 @@ fn a_duplicate_merge_keeps_the_day_an_occurrence_stated() {
     let mut body = bare_chunk("1 I/T - KLINIKUM / OP");
     body.scene_number = Some(1);
     body.shooting_day = Some(day(2));
-    let (merged, stated) = merge_duplicate_scene_numbers(vec![index_stub, body], vec![false, true]);
+    let (merged, stated) = merge_duplicate_scene_numbers(vec![index_stub, body], &[false, true]);
     assert_eq!(merged.len(), 1);
     assert_eq!(
         merged[0].shooting_day.as_ref().and_then(|day| day.number),
@@ -7011,7 +7015,7 @@ fn the_candidate_window_never_lands_inside_a_character() {
 fn inline_index_page(number: u32, scenes: impl Iterator<Item = u32>) -> StructuredPage {
     let mut text = String::from("SCRIPT REPORT\n");
     for scene in scenes {
-        text.push_str(&format!("{scene} I/T - KLINIKUM / RAUM {scene} Tag 1\n"));
+        let _ = writeln!(text, "{scene} I/T - KLINIKUM / RAUM {scene} Tag 1");
     }
     zoning_page(number, &text)
 }
@@ -7037,7 +7041,7 @@ fn two_block_page_listing(number: u32, scenes: impl Iterator<Item = u32>) -> Str
     }
     let mut text = String::new();
     for scene in &scenes {
-        text.push_str(&format!("I/T - KLINIKUM / RAUM {scene}\nTag 1\n"));
+        let _ = write!(text, "I/T - KLINIKUM / RAUM {scene}\nTag 1\n");
     }
     page.push_block(
         BlockKind::Paragraph,
@@ -7050,8 +7054,8 @@ fn two_block_page_listing(number: u32, scenes: impl Iterator<Item = u32>) -> Str
 /// The three facts the ticket's test table pins for every layout mix: the number
 /// of entries the index yields, the `scene_number` of every chunk, and that a
 /// readable index raised no doubt at all.
-fn assert_every_row_is_read(document: StructuredDocument, scenes: u32) {
-    let segmented = extract_scenes_from_structured(&document);
+fn assert_every_row_is_read(document: &StructuredDocument, scenes: u32) {
+    let segmented = extract_scenes_from_structured(document);
     assert_eq!(
         segmented.chunks.len(),
         scenes as usize,
@@ -7090,7 +7094,7 @@ fn an_inline_only_index_is_read_per_page() {
         "poppler-spatial-v1",
         vec![inline_index_page(1, 1..=3), unnumbered_body_page(2, 1..=3)],
     );
-    assert_every_row_is_read(document, 3);
+    assert_every_row_is_read(&document, 3);
 }
 
 #[test]
@@ -7102,7 +7106,7 @@ fn a_two_block_only_index_is_read_per_page() {
             unnumbered_body_page(2, 1..=3),
         ],
     );
-    assert_every_row_is_read(document, 3);
+    assert_every_row_is_read(&document, 3);
 }
 
 #[test]
@@ -7117,7 +7121,7 @@ fn an_inline_page_then_a_two_block_page_loses_no_row() {
             unnumbered_body_page(3, 1..=3),
         ],
     );
-    assert_every_row_is_read(document, 3);
+    assert_every_row_is_read(&document, 3);
 }
 
 #[test]
@@ -7132,7 +7136,7 @@ fn a_two_block_page_then_an_inline_page_loses_no_row() {
             unnumbered_body_page(3, 1..=3),
         ],
     );
-    assert_every_row_is_read(document, 3);
+    assert_every_row_is_read(&document, 3);
 }
 
 #[test]
@@ -7154,7 +7158,7 @@ fn a_stray_page_number_on_one_index_page_keeps_the_other_layout() {
             unnumbered_body_page(3, 1..=4),
         ],
     );
-    assert_every_row_is_read(document, 4);
+    assert_every_row_is_read(&document, 4);
 }
 
 // ===========================================================================

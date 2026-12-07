@@ -616,19 +616,21 @@ impl LexicalSortKey {
                 // Gap of >= 2: a single character strictly between the two.
                 let mut c = String::with_capacity(i + 1);
                 c.push_str(prefix);
-                c.push(char::from_u32((lo + 1) as u32).expect("alphabet byte is valid char"));
+                c.push(char::from_u32(u32::from(lo + 1)).expect("alphabet byte is valid char"));
                 return Self::new(c);
             }
             // Adjacent bytes: append the alphabet minimum to `a`.
             let mut c = a.0.clone();
-            c.push(char::from_u32(LEXICAL_MIN_BYTE as u32).expect("alphabet byte is valid char"));
+            c.push(
+                char::from_u32(u32::from(LEXICAL_MIN_BYTE)).expect("alphabet byte is valid char"),
+            );
             return Self::new(c);
         }
 
         // `a` is a strict prefix of `b`: extend `a` with the alphabet minimum.
         // The result is `a + min` < `b` (it is a strict prefix of `b`) and > `a`.
         let mut c = a.0.clone();
-        c.push(char::from_u32(LEXICAL_MIN_BYTE as u32).expect("alphabet byte is valid char"));
+        c.push(char::from_u32(u32::from(LEXICAL_MIN_BYTE)).expect("alphabet byte is valid char"));
         Self::new(c)
     }
 }

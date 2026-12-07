@@ -2693,18 +2693,17 @@ impl AiImportQueue for FakeAiImportQueue {
         if job.target.is_none() {
             return Ok(breakdown_core::ai::TargetAttachOutcome::NoTargetSeason);
         }
-        match job.block_id {
-            Some(existing) => Ok(breakdown_core::ai::TargetAttachOutcome::AlreadySet {
+        if let Some(existing) = job.block_id {
+            Ok(breakdown_core::ai::TargetAttachOutcome::AlreadySet {
                 existing_block_id: existing,
-            }),
-            None => {
-                job.block_id = Some(block_id);
-                if let Some(target) = job.target.as_mut() {
-                    target.block_number = Some(block_number);
-                }
-                job.updated_at = Timestamp::now();
-                Ok(breakdown_core::ai::TargetAttachOutcome::Attached)
+            })
+        } else {
+            job.block_id = Some(block_id);
+            if let Some(target) = job.target.as_mut() {
+                target.block_number = Some(block_number);
             }
+            job.updated_at = Timestamp::now();
+            Ok(breakdown_core::ai::TargetAttachOutcome::Attached)
         }
     }
 
@@ -3337,12 +3336,11 @@ impl AiImportMappingRepository for FakeAiImportMappingRepo {
         // Mirrors the production insert-if-absent: an existing row (reserved or
         // already confirmed) wins so retries converge on one aggregate id.
         let mut guard = self.mappings.lock().await;
-        match guard.iter().find(|m| same_mapping_key(m, &mapping)) {
-            Some(existing) => Ok(existing.clone()),
-            None => {
-                guard.push(mapping.clone());
-                Ok(mapping)
-            }
+        if let Some(existing) = guard.iter().find(|m| same_mapping_key(m, &mapping)) {
+            Ok(existing.clone())
+        } else {
+            guard.push(mapping.clone());
+            Ok(mapping)
         }
     }
 
@@ -3409,8 +3407,7 @@ impl breakdown_core::ops::ProjectorHealthRepository for FakeProjectorHealthRepo 
             .lock()
             .await
             .as_ref()
-            .map(|s| s.dead_letters.clone())
-            .unwrap_or_default())
+            .map_or_default(|s| s.dead_letters.clone()))
     }
 
     async fn dead_letter_count(&self) -> Result<i64, DomainError> {
@@ -3422,8 +3419,7 @@ impl breakdown_core::ops::ProjectorHealthRepository for FakeProjectorHealthRepo 
             .lock()
             .await
             .as_ref()
-            .map(|s| s.dead_letter_count)
-            .unwrap_or(0))
+            .map_or(0, |s| s.dead_letter_count))
     }
 
     async fn checkpoint_progress(
@@ -3437,8 +3433,7 @@ impl breakdown_core::ops::ProjectorHealthRepository for FakeProjectorHealthRepo 
             .lock()
             .await
             .as_ref()
-            .map(|s| s.checkpoints.clone())
-            .unwrap_or_default())
+            .map_or_default(|s| s.checkpoints.clone()))
     }
 }
 
@@ -3559,46 +3554,46 @@ pub struct FakePorts {
 impl Default for FakePorts {
     fn default() -> Self {
         Self {
-            scene_commands: Default::default(),
-            scene_repo: Default::default(),
-            character_commands: Default::default(),
-            character_repo: Default::default(),
-            piece_commands: Default::default(),
-            piece_repo: Default::default(),
-            outfit_repo: Default::default(),
-            costume_category_commands: Default::default(),
-            costume_category_repo: Default::default(),
-            season_commands: Default::default(),
-            season_repo: Default::default(),
-            block_commands: Default::default(),
-            block_repo: Default::default(),
-            episode_commands: Default::default(),
-            episode_repo: Default::default(),
-            membership_commands: Default::default(),
-            membership_repo: Default::default(),
-            settings_commands: Default::default(),
-            settings_repo: Default::default(),
-            credential_vault: Default::default(),
-            audit_repo: Default::default(),
-            shooting_day_commands: Default::default(),
-            shooting_day_repo: Default::default(),
-            photo_storage: Default::default(),
-            scene_shoot_commands: Default::default(),
-            scene_shoot_repo: Default::default(),
-            scene_shoot_report_repo: Default::default(),
-            photo_commands: Default::default(),
-            photo_repo: Default::default(),
-            report_archival_queue: Default::default(),
+            scene_commands: FakeSceneCommands::default(),
+            scene_repo: FakeSceneRepo::default(),
+            character_commands: FakeCharacterCommands,
+            character_repo: FakeCharacterRepo::default(),
+            piece_commands: FakePieceCommands::default(),
+            piece_repo: FakePieceRepo::default(),
+            outfit_repo: FakeOutfitRepo::default(),
+            costume_category_commands: FakeCostumeCategoryCommands,
+            costume_category_repo: FakeCostumeCategoryRepo::default(),
+            season_commands: FakeSeasonCommands,
+            season_repo: FakeSeasonRepo::default(),
+            block_commands: FakeBlockCommands,
+            block_repo: FakeBlockRepo::default(),
+            episode_commands: FakeEpisodeCommands::default(),
+            episode_repo: FakeEpisodeRepo::default(),
+            membership_commands: FakeMembershipCommands::default(),
+            membership_repo: FakeMembershipRepo::default(),
+            settings_commands: FakeSettingsCommands::default(),
+            settings_repo: FakeSettingsRepo::default(),
+            credential_vault: FakeCredentialVault::default(),
+            audit_repo: FakeAuditRepo::default(),
+            shooting_day_commands: FakeShootingDayCommands::default(),
+            shooting_day_repo: FakeShootingDayRepo::default(),
+            photo_storage: FakePhotoStorage::default(),
+            scene_shoot_commands: FakeSceneShootCommands,
+            scene_shoot_repo: FakeSceneShootRepo::default(),
+            scene_shoot_report_repo: FakeSceneShootReportRepo::default(),
+            photo_commands: FakePhotoCommands::default(),
+            photo_repo: FakePhotoRepo,
+            report_archival_queue: FakeReportArchivalQueue::default(),
             report_renderer: Arc::new(FakeReportRenderer),
-            ai_config_commands: Default::default(),
-            ai_config_repo: Default::default(),
-            ai_import_queue: Default::default(),
-            ai_import_mapping: Default::default(),
-            ai_model_pricing: Default::default(),
-            ai_payload_store: Default::default(),
-            projector_health_repo: Default::default(),
-            ai_provider_health: Default::default(),
-            ai_provider_account_probe: Default::default(),
+            ai_config_commands: FakeAiConfigCommands::default(),
+            ai_config_repo: FakeAiConfigRepo::default(),
+            ai_import_queue: FakeAiImportQueue::default(),
+            ai_import_mapping: FakeAiImportMappingRepo::default(),
+            ai_model_pricing: FakeAiModelPricingRepo::default(),
+            ai_payload_store: MemoryAiPreviewStore::default(),
+            projector_health_repo: FakeProjectorHealthRepo::default(),
+            ai_provider_health: FakeProviderHealth::default(),
+            ai_provider_account_probe: FakeAccountProbe::default(),
         }
     }
 }
@@ -3653,7 +3648,7 @@ impl breakdown_core::ai::ProviderHealth for FakeProviderHealth {
             .lock()
             .await
             .get(&(provider.as_str().to_owned(), model.to_owned()))
-            .cloned()
+            .copied()
             .unwrap_or_else(breakdown_core::ai::ProviderBreakerSnapshot::closed))
     }
 

@@ -140,7 +140,7 @@ impl EntityEventHandler<PieceAggregate, ()> for PhotoDeletionSaga {
         match event.data {
             PieceEvent::PiecePhotoLinked { photo_id, .. } => self.on_link(photo_id),
             PieceEvent::PiecePhotoUnlinked { photo_id, .. } => {
-                self.on_unlink(photo_id, project_id).await?
+                self.on_unlink(photo_id, project_id).await?;
             }
             _ => {}
         }
@@ -159,7 +159,7 @@ impl EntityEventHandler<OutfitAggregate, ()> for PhotoDeletionSaga {
         match event.data {
             OutfitEvent::OutfitPhotoLinked { photo_id, .. } => self.on_link(photo_id),
             OutfitEvent::OutfitPhotoUnlinked { photo_id, .. } => {
-                self.on_unlink(photo_id, project_id).await?
+                self.on_unlink(photo_id, project_id).await?;
             }
             _ => {}
         }
@@ -236,8 +236,7 @@ pub async fn spawn_photo_deletion_saga(
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             Ok::<_, anyhow::Error>(())
         }
-    })
-    .await?;
+    })?;
     drop(_handle);
     Ok(())
 }

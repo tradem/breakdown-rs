@@ -130,8 +130,8 @@ async fn unset_measurements_round_trip_the_wire_as_null() -> Result<()> {
             season_id,
             name: "Didi".into(),
             category: CharacterCategory::MainCast,
-            measurements: Default::default(),
-            contact_info: Default::default(),
+            measurements: CharacterMeasurements::default(),
+            contact_info: ContactInfo::default(),
             version: AggregateVersion::INITIAL,
         },
     )
@@ -190,8 +190,8 @@ async fn set_measurements_round_trip_the_wire_as_strings() -> Result<()> {
             season_id,
             name: "Hero".into(),
             category: CharacterCategory::MainCast,
-            measurements: Default::default(),
-            contact_info: Default::default(),
+            measurements: CharacterMeasurements::default(),
+            contact_info: ContactInfo::default(),
             version: AggregateVersion::INITIAL,
         },
     )
