@@ -31,6 +31,8 @@ impl AbortOnDrop {
     /// Own `handle`, aborting its task when the guard is dropped.
     #[must_use]
     pub fn new(handle: tokio::task::JoinHandle<()>) -> Self {
+        #[cfg(feature = "test-support")]
+        live_tasks::spawned();
         Self {
             handle: Some(handle),
         }
@@ -58,6 +60,8 @@ impl AbortOnDrop {
         let Some(handle) = self.handle.take() else {
             return;
         };
+        #[cfg(feature = "test-support")]
+        live_tasks::finished();
         handle.abort();
         if let Err(err) = handle.await
             && !err.is_cancelled()
@@ -82,6 +86,8 @@ impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         if let Some(handle) = self.handle.take() {
             handle.abort();
+            #[cfg(feature = "test-support")]
+            live_tasks::finished();
         }
     }
 }
@@ -159,6 +165,8 @@ impl StoppableTask {
         stop: tokio::sync::watch::Sender<bool>,
         handle: tokio::task::JoinHandle<()>,
     ) -> Self {
+        #[cfg(feature = "test-support")]
+        live_tasks::spawned();
         Self {
             stop,
             handle: Some(handle),
@@ -183,11 +191,14 @@ impl StoppableTask {
         if self.stop.send(true).is_err() {
             tracing::debug!("task already stopped");
         }
-        if let Some(handle) = self.handle.take()
-            && let Err(err) = handle.await
-            && !err.is_cancelled()
-        {
-            tracing::warn!(error = %err, "background task ended abnormally during teardown");
+        if let Some(handle) = self.handle.take() {
+            #[cfg(feature = "test-support")]
+            live_tasks::finished();
+            if let Err(err) = handle.await
+                && !err.is_cancelled()
+            {
+                tracing::warn!(error = %err, "background task ended abnormally during teardown");
+            }
         }
     }
 }
@@ -201,6 +212,8 @@ impl Drop for StoppableTask {
         }
         if let Some(handle) = self.handle.take() {
             handle.abort();
+            #[cfg(feature = "test-support")]
+            live_tasks::finished();
         }
     }
 }
@@ -345,9 +358,40 @@ pub mod lock_hooks {
                 .map(|hooks| (Arc::clone(&hooks.reached), Arc::clone(&hooks.release)))
         };
         if let Some((reached, release)) = hooks {
-            reached.notify_waiters();
+            // `notify_one`, not `notify_waiters`: `notify_waiters` stores no
+            // permit, so a guard that reaches the point before the test has
+            // created its waiter would signal into the void and the test would
+            // wait forever (CodeRabbit review, PR #1060).
+            reached.notify_one();
             release.notified().await;
         }
+    }
+}
+
+/// Counts the task guards that are alive, **test-support only**.
+///
+/// "The failed boot joined everything it started" is otherwise unobservable: a
+/// detached task leaves no handle and no error. This counter is the minimum
+/// observability that makes the claim testable — it is not the task registry
+/// #1066 tracks (that one owns and joins; this one only counts).
+#[cfg(feature = "test-support")]
+pub mod live_tasks {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+    pub(crate) fn spawned() {
+        LIVE.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn finished() {
+        LIVE.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// How many guards are alive right now.
+    #[must_use]
+    pub fn count() -> usize {
+        LIVE.load(Ordering::SeqCst)
     }
 }
 
@@ -398,6 +442,23 @@ impl AdvisoryLockSession {
         let Some(conn) = guard.conn.as_mut() else {
             return Ok(None);
         };
+        #[cfg(feature = "test-support")]
+        if let Some(delay) = test_sql_delay_secs() {
+            // Make the statement long enough to be caught in flight by
+            // `pg_stat_activity`, so a cancellation test can cancel while
+            // PostgreSQL is executing it rather than before it starts.
+            let locked: Option<bool> =
+                sqlx::query_scalar("SELECT pg_try_advisory_lock($1) FROM pg_sleep($2)")
+                    .bind(lock_id)
+                    .bind(delay)
+                    .fetch_one(&mut **conn)
+                    .await?;
+            if locked != Some(true) {
+                guard.release();
+                return Ok(None);
+            }
+            return Ok(Some(guard));
+        }
         let locked: Option<bool> = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
             .bind(lock_id)
             .fetch_one(&mut **conn)
@@ -432,11 +493,19 @@ impl AdvisoryLockSession {
         };
         #[cfg(feature = "test-support")]
         lock_hooks::hit(lock_hooks::Point::BeforeUnlock).await;
-        let unlocked: Result<Option<bool>, sqlx::Error> =
-            sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
-                .bind(self.lock_id)
-                .fetch_one(&mut **conn)
-                .await;
+        #[cfg(feature = "test-support")]
+        let unlocked: Result<Option<bool>, sqlx::Error> = match test_sql_delay_secs() {
+            Some(delay) => {
+                sqlx::query_scalar("SELECT pg_advisory_unlock($1) FROM pg_sleep($2)")
+                    .bind(self.lock_id)
+                    .bind(delay)
+                    .fetch_one(&mut **conn)
+                    .await
+            }
+            None => direct_unlock(conn, self.lock_id).await,
+        };
+        #[cfg(not(feature = "test-support"))]
+        let unlocked: Result<Option<bool>, sqlx::Error> = direct_unlock(conn, self.lock_id).await;
         match unlocked {
             Ok(Some(true)) => {
                 self.release();
@@ -468,6 +537,28 @@ impl AdvisoryLockSession {
             }
         }
     }
+}
+
+/// The plain unlock statement, shared by the production path and the
+/// test-support fallback above.
+async fn direct_unlock(
+    conn: &mut sqlx::pool::PoolConnection<sqlx::Postgres>,
+    lock_id: i64,
+) -> Result<Option<bool>, sqlx::Error> {
+    sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
+        .bind(lock_id)
+        .fetch_one(&mut **conn)
+        .await
+}
+
+/// Test-support only: how long the lock statements should take, from
+/// `AI_IMPORT_TEST_ADVISORY_SQL_DELAY_SECS`.
+#[cfg(feature = "test-support")]
+fn test_sql_delay_secs() -> Option<f64> {
+    std::env::var("AI_IMPORT_TEST_ADVISORY_SQL_DELAY_SECS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<f64>().ok())
+        .filter(|secs| *secs > 0.0)
 }
 
 impl Drop for AdvisoryLockSession {

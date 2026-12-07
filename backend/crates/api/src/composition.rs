@@ -1005,6 +1005,16 @@ async fn build_app_inner(
         info!("report archival worker + triggers spawned");
     }
 
+    // Test-support failure seam (issue #1045 review, PR #1060): every fallible
+    // step *after* the report workers and the Vault renewal has been hoisted
+    // above them (the auth state, on purpose), so a returned error at this depth
+    // cannot be produced from the environment alone. The seam sits exactly where
+    // the ordering matters, and release builds contain none of it.
+    #[cfg(feature = "test-support")]
+    if std::env::var("AI_IMPORT_TEST_FAIL_BOOT_AFTER_WORKERS").as_deref() == Ok("1") {
+        anyhow::bail!("test-support: deliberate boot failure after the report workers started");
+    }
+
     // Clones for the AI import worker loops (issue #214). The originals are
     // moved into `ProductionPorts` below; the workers get their own handles.
     let worker_ai_import_queue = Arc::new(ai_import_queue.clone());
