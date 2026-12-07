@@ -359,6 +359,22 @@ pub async fn build_app() -> Result<BootedApp> {
     // then dropped. Falls back to DATABASE_URL for dev convenience (single-role
     // mode). In production, MIGRATOR_DATABASE_URL connects as breakdown_migrator
     // (schema owner), and DATABASE_URL connects as breakdown_app (DML only).
+    // --- OIDC authentication + authorization wiring ---
+    // Issue #935: when OIDC and a leftover dev-auth override are configured at
+    // once, OIDC wins (both for token verification and for the AUTHZ_ENFORCE
+    // default) — say so loudly instead of silently narrowing authorization to
+    // log-only.
+    //
+    // `AuthState` reads the ENVIRONMENT only (no pool, no event store), so it is
+    // built and validated HERE, before the first `spawn_*`: a `?` after the
+    // projectors, sagas and AI workers had started would return an error with
+    // ~30 background tasks running whose handles die with this frame — which
+    // DETACHES them instead of stopping them (CodeRabbit review, PR #1060).
+    crate::auth::warn_on_mixed_dev_and_oidc_config();
+    let auth = Arc::new(
+        AuthState::from_env_or_dev().map_err(|e| anyhow::anyhow!("auth configuration: {e}"))?,
+    );
+
     let migrator_database_url = env::var("MIGRATOR_DATABASE_URL")
         .ok()
         .filter(|s| !s.is_empty())
@@ -1094,22 +1110,6 @@ pub async fn build_app() -> Result<BootedApp> {
         );
     }
 
-    // --- OIDC authentication + authorization wiring ---
-    // Issue #935: when OIDC and a leftover dev-auth override are configured at
-    // once, OIDC wins (both for token verification and for the AUTHZ_ENFORCE
-    // default) — say so loudly instead of silently narrowing authorization to
-    // log-only.
-    //
-    // `auth` is built from the ENVIRONMENT only (no pool, no event store), and it
-    // is fallible — so it is validated here, before the projectors, sagas and AI
-    // workers are spawned. A `?` further down would return an error with ~30
-    // background tasks already running, whose handles die with this frame and
-    // therefore DETACH instead of stopping (CodeRabbit review, PR #1060).
-    crate::auth::warn_on_mixed_dev_and_oidc_config();
-    let auth = Arc::new(
-        AuthState::from_env_or_dev().map_err(|e| anyhow::anyhow!("auth configuration: {e}"))?,
-    );
-
     // The middleware and the handler-internal AI gates share ONE
     // membership-backed policy instance, built at state construction from
     // the same read model (issue #175).
@@ -1149,10 +1149,11 @@ pub async fn build_app() -> Result<BootedApp> {
         Box::new(scene_shoot_projector),
         Box::new(reservation_projector),
         Box::new(photo_projector),
-        // The season-seeding reactor's supervisor handle (CodeRabbit review,
-        // PR #1060): the helper used to DROP it, which detaches the task, so the
-        // subscription kept dispatching `CreateCostumeCategory` after teardown.
-        Box::new(season_seeding_saga),
+        // The season-seeding reactor's supervisor (CodeRabbit review,
+        // PR #1060): held as an abort-on-drop guard, because holding a bare
+        // `JoinHandle` only DEFERS the detach — the subscription would keep
+        // dispatching `CreateCostumeCategory` after teardown.
+        Box::new(infra::tasks::AbortOnDrop::new(season_seeding_saga)),
         // The report-archive worker's two loops, and the Vault token renewal:
         // all three are `JoinHandle`s, and dropping one DETACHES it — so they are
         // held as abort-on-drop guards, which is what makes "dropping this list

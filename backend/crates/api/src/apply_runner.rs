@@ -48,7 +48,7 @@ use breakdown_core::ai::{
     ScriptContext,
 };
 use breakdown_core::error::DomainError;
-use infra::ai::worker_loop::{ShutdownSignal, idle_or_stop};
+use infra::ai::worker_loop::{ShutdownSignal, idle_or_stop, stop_requested};
 use infra::ai::{
     ApplyScriptRequest, ApplyWorker, CachedMappings, ScheduleApplyRequest, ScheduleApplyWorker,
 };
@@ -460,7 +460,10 @@ pub fn spawn_apply_run_worker(
     tokio::spawn(async move {
         let mut in_flight: Vec<tokio::task::JoinHandle<()>> = Vec::new();
         loop {
-            if *shutdown.borrow() {
+            // A set signal AND a closed channel stop the loop before the next
+            // claim: with `requested` rows available the loop would otherwise
+            // never reach the idle wait (CodeRabbit review, PR #1060).
+            if stop_requested(&shutdown) {
                 break;
             }
             // A full runner claims nothing: the rows stay `requested` and the

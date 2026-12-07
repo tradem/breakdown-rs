@@ -87,6 +87,18 @@ pub type ShutdownSignal = watch::Receiver<bool>;
 /// without `shutdown()`, or a boot that failed after the workers started. Without
 /// this, a closed channel cancelled the sleep arm and the loop went back to
 /// claiming and polling with no idle delay at all (CodeRabbit review, PR #1060).
+/// Whether the loop must stop **now**, without waiting.
+///
+/// A set signal and a closed channel both mean stop (see [`idle_or_stop`]). This
+/// is the check a loop owes itself before it claims more work: with a queue that
+/// always has jobs, a successful tick never reaches [`idle_or_stop`], so a
+/// `BootedApp` dropped mid-work used to keep the workers claiming until the queue
+/// emptied (CodeRabbit review, PR #1060).
+#[must_use]
+pub fn stop_requested(shutdown: &ShutdownSignal) -> bool {
+    *shutdown.borrow() || shutdown.has_changed().is_err()
+}
+
 pub async fn idle_or_stop(shutdown: &mut ShutdownSignal, delay: Duration) -> bool {
     tokio::select! {
         changed = shutdown.changed() => changed.is_err() || *shutdown.borrow(),
@@ -174,7 +186,7 @@ fn spawn_worker(
         let mut shutdown = shutdown;
         info!(worker_id, "{label} import worker started");
         loop {
-            if *shutdown.borrow() {
+            if stop_requested(&shutdown) {
                 info!(worker_id, "{label} import worker shutting down");
                 break;
             }
@@ -1526,7 +1538,7 @@ mod tests {
 
 #[cfg(test)]
 mod idle_or_stop_tests {
-    use super::{idle_or_stop, shutdown_signal};
+    use super::{idle_or_stop, shutdown_signal, stop_requested};
     use std::time::Duration;
 
     /// CodeRabbit review, PR #1060: a CLOSED channel (every sender gone — a
@@ -1549,6 +1561,19 @@ mod idle_or_stop_tests {
         let (tx, mut rx) = shutdown_signal();
         tx.send(true).expect("the receiver is alive");
         assert!(idle_or_stop(&mut rx, Duration::from_secs(30)).await);
+    }
+
+    /// The check that runs before every claim: with a NON-EMPTY queue a worker
+    /// never reaches `idle_or_stop`, so the stop has to be visible here.
+    #[tokio::test]
+    async fn a_closed_channel_is_seen_before_the_next_claim() {
+        let (tx, rx) = shutdown_signal();
+        assert!(!stop_requested(&rx), "an open, unset channel keeps working");
+        drop(tx);
+        assert!(
+            stop_requested(&rx),
+            "a closed channel must stop the loop even while work is available"
+        );
     }
 
     #[tokio::test]
