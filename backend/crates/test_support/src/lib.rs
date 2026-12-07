@@ -8,6 +8,12 @@
 //! aggregate unit tests and integration round-trips without exposing
 //! test-only code through the production API.
 
+// Issue #1045 (4a): the ephemeral container fixtures every test binary shares
+// (Postgres, SierraDB, Garage, Vault). Feature-gated — see the module docs and
+// `Cargo.toml` for why.
+#[cfg(feature = "containers")]
+pub mod containers;
+
 use breakdown_core::shared::EventMetadata;
 use kameo_es::{Apply, Context, Entity, Metadata, StreamId};
 use std::borrow::Cow;

@@ -692,14 +692,17 @@ impl ProviderAccountProbe for CachedAccountProbe {
 /// `{base}/key` for the providers whose capability is
 /// [`ProbeCapability::KeyEndpoint`].
 ///
-/// Built from the curated base URL only — never from user input (ADR-024 SSRF
-/// policy) — and exported so a test asserts on THIS function rather than on an
-/// independently constructed expectation.
+/// Built from the provider base URL only — never from user input (ADR-024 SSRF
+/// policy), and resolved through
+/// [`hosted_provider_base_url`](super::transport::hosted_provider_base_url) so
+/// the probe and the chat client cannot target different origins under the
+/// issue-#1045 test-support override — and exported so a test asserts on THIS
+/// function rather than on an independently constructed expectation.
 #[must_use]
 pub fn key_probe_url(provider: LlmProvider) -> String {
     format!(
         "{}/key",
-        <CuratedProviderUrls as breakdown_core::ai::CuratedLlmProvider>::base_url(provider)
+        super::transport::hosted_provider_base_url(provider)
     )
 }
 

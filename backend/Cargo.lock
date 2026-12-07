@@ -224,6 +224,7 @@ dependencies = [
  "serde_yaml",
  "sha2",
  "sqlx",
+ "test_support",
  "testcontainers",
  "testcontainers-modules",
  "thiserror",
@@ -7282,10 +7283,19 @@ dependencies = [
 name = "test_support"
 version = "0.3.2"
 dependencies = [
+ "anyhow",
  "breakdown_core",
+ "infra",
  "jiff 1.0.3",
  "kameo",
  "kameo_es",
+ "redis",
+ "sqlx",
+ "tempfile",
+ "testcontainers",
+ "testcontainers-modules",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

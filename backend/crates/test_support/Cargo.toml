@@ -12,11 +12,59 @@ license.workspace = true
 publish = false
 rust-version.workspace = true
 
+[features]
+# Issue #1045 (4a): the ephemeral container fixtures (`spawn_postgres`,
+# `spawn_sierradb`, `spawn_garage`, `spawn_vault`, `TestApp`, `TestScene`,
+# `VaultFixture`) used to live in `crates/integration-tests/tests/fixtures.rs`
+# and were therefore unreachable from `crates/api/tests/`. They moved here so
+# both test crates share one implementation, behind a feature because they pull
+# `testcontainers`, `sqlx`, `redis` and `infra` — the unit-test users of this
+# crate (e.g. `crates/core`) must not pay for that. `infra/test-support` is
+# implied: `VaultFixture::client` uses the gated `VaultClient::for_test`.
+containers = [
+    "dep:anyhow",
+    "dep:infra",
+    "dep:redis",
+    "dep:sqlx",
+    "dep:tempfile",
+    "dep:testcontainers",
+    "dep:testcontainers-modules",
+    "dep:tokio",
+    "dep:uuid",
+    # `VaultFixture::client` uses the gated `VaultClient::for_test`.
+    "infra/test-support",
+]
+
 [dependencies]
 kameo.workspace = true
 kameo_es.workspace = true
 jiff.workspace = true
 breakdown_core = { path = "../core", version = "0.86.0" }
+
+# Container fixtures (`containers` feature only).
+infra = { path = "../infra", version = "0.97.1", optional = true }
+anyhow = { workspace = true, optional = true }
+sqlx = { workspace = true, features = [
+    "postgres",
+    "runtime-tokio",
+    "tls-native-tls",
+    "uuid",
+    "json",
+    "migrate",
+], optional = true }
+redis = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tempfile = { version = "3", optional = true }
+# `uuid::Uuid` in the `TestScene::create_scene`/`find_by_id` signatures.
+uuid = { workspace = true, optional = true }
+# `ReuseDirective` (the `TESTCONTAINERS_REUSE` opt-in the fixtures honor).
+testcontainers = { version = "0.27", features = [
+    "reusable-containers",
+], optional = true }
+testcontainers-modules = { version = "0.15", features = [
+    "postgres",
+    "hashicorp_vault",
+], optional = true }
 
 [lints]
 workspace = true
