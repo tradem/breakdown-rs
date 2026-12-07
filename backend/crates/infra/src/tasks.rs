@@ -276,3 +276,108 @@ mod stop_tests {
             .expect("a stop must not wait out the interval");
     }
 }
+
+/// A session that holds a **session-scoped** Postgres advisory lock.
+///
+/// `pg_try_advisory_lock` dies with its session, not with a transaction, so the
+/// only two correct exits are "unlock, then return the connection to the pool"
+/// and "close the session". Everything else leaves a live connection carrying
+/// the lock, and every later sweep on that pool reads "held elsewhere" and does
+/// nothing.
+///
+/// That matters because a future can be **dropped mid-await** — a cancelled
+/// boot, an aborted task, a `select!` losing branch. Ordinary "unlock after the
+/// work" code never runs then. So the unlock is explicit
+/// ([`AdvisoryLockSession::unlock`]), and [`Drop`] closes the session instead:
+/// SQLx's `detach` removes the connection from the pool's accounting, so
+/// dropping it terminates the session and PostgreSQL releases the lock.
+///
+/// This is the cancellation-safe half of the fix; `StoppableTask` is the polite
+/// half (do not abort these loops at all in the normal path).
+#[derive(Debug)]
+pub struct AdvisoryLockSession {
+    conn: Option<sqlx::pool::PoolConnection<sqlx::Postgres>>,
+    lock_id: i64,
+}
+
+impl AdvisoryLockSession {
+    /// Try to take the advisory lock on a dedicated connection.
+    ///
+    /// `Ok(None)` means another replica holds it — nothing to do, not an error.
+    ///
+    /// # Errors
+    /// Only pool or query failures on the lock statement itself.
+    pub async fn try_acquire(
+        pool: &sqlx::PgPool,
+        lock_id: i64,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        let mut conn = pool.acquire().await?;
+        let locked: Option<bool> = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+            .bind(lock_id)
+            .fetch_one(&mut *conn)
+            .await?;
+        if locked != Some(true) {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            conn: Some(conn),
+            lock_id,
+        }))
+    }
+
+    /// Release the lock and return the connection to the pool.
+    ///
+    /// # Errors
+    /// Only a failing unlock statement. On **any** failure the session is
+    /// detached instead of pooled — a connection that might still carry the
+    /// lock must not be handed to the next caller.
+    pub async fn unlock(mut self) -> Result<(), sqlx::Error> {
+        let Some(mut conn) = self.conn.take() else {
+            return Ok(());
+        };
+        let unlocked: Result<Option<bool>, sqlx::Error> =
+            sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
+                .bind(self.lock_id)
+                .fetch_one(&mut *conn)
+                .await;
+        match unlocked {
+            Ok(Some(true)) => {
+                drop(conn);
+                Ok(())
+            }
+            Ok(verdict) => {
+                tracing::warn!(
+                    lock_id = self.lock_id,
+                    verdict = ?verdict,
+                    "advisory unlock did not confirm; closing the session instead of pooling it"
+                );
+                drop(conn.detach());
+                Err(sqlx::Error::Protocol(
+                    "advisory unlock did not confirm".into(),
+                ))
+            }
+            Err(err) => {
+                tracing::error!(
+                    lock_id = self.lock_id,
+                    error = %err,
+                    "advisory unlock failed; closing the session instead of pooling it"
+                );
+                drop(conn.detach());
+                Err(err)
+            }
+        }
+    }
+}
+
+impl Drop for AdvisoryLockSession {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            tracing::warn!(
+                lock_id = self.lock_id,
+                "advisory-locked session dropped before unlock; closing it so PostgreSQL \
+                 releases the lock"
+            );
+            drop(conn.detach());
+        }
+    }
+}

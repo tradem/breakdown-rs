@@ -93,32 +93,27 @@ pub async fn run_provider_watch_tick(
         return Ok(None);
     }
 
-    // A dedicated connection for the advisory-lock lifecycle:
-    // `pg_try_advisory_lock` is session-scoped, so the unlock must run on the
-    // same session (the payload-GC precedent).
-    let mut conn = pool
-        .acquire()
-        .await
-        .map_err(|error| DomainError::service_unavailable(format!("database error: {error}")))?;
-    let locked: Option<bool> = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-        .bind(PROVIDER_WATCH_LOCK_ID)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(|error| DomainError::service_unavailable(format!("database error: {error}")))?;
-    if locked != Some(true) {
+    // The lock lives on its own session (`pg_try_advisory_lock` is
+    // session-scoped), and `AdvisoryLockSession` guarantees a cancelled tick
+    // CLOSES that session instead of handing a locked connection back to the
+    // pool (CodeRabbit review, PR #1060).
+    let Some(session) =
+        crate::tasks::AdvisoryLockSession::try_acquire(pool, PROVIDER_WATCH_LOCK_ID)
+            .await
+            .map_err(|error| {
+                DomainError::service_unavailable(format!("database error: {error}"))
+            })?
+    else {
         tracing::debug!("#871 provider breaker: watch lock held elsewhere — skipping this tick");
         return Ok(None);
-    }
+    };
 
     let outcome = watch_locked(pool, health, queue, probe, config, error_summary).await;
 
-    if let Err(error) = sqlx::query_scalar::<_, bool>("SELECT pg_advisory_unlock($1)")
-        .bind(PROVIDER_WATCH_LOCK_ID)
-        .fetch_optional(&mut *conn)
-        .await
-    {
-        // Never mask the tick's own result with an unlock failure; the lock is
-        // released with the session anyway.
+    // Never mask the tick's own result with an unlock failure — but a failed
+    // unlock closes the session rather than pooling it, so the lock cannot
+    // outlive this tick on a live connection.
+    if let Err(error) = session.unlock().await {
         tracing::warn!(error = %error, "failed to release the provider-watch advisory lock");
     }
 
