@@ -389,23 +389,58 @@ impl PermitReclaimer {
     /// Callers that cannot guarantee the ordering (or cannot await) use
     /// [`abort`](Self::abort), which gives up the queued reclaims to their
     /// lease instead of hanging.
+    ///
+    /// Consuming form of [`shutdown_with`](Self::shutdown_with): the handle is
+    /// awaited and the value ends here.
     pub async fn shutdown(mut self) {
-        let Some(handle) = self.handle.take() else {
+        self.shutdown_with().await;
+    }
+
+    /// Drain, awaiting the handle **through a borrow**.
+    ///
+    /// The borrow is what lets a caller bound this call with a timeout and still
+    /// abort afterwards: taking the handle out first made an expiring timeout
+    /// drop it, which detaches the task and leaves [`Drop`] with nothing to
+    /// abort (CodeRabbit review, PR #1060).
+    pub async fn shutdown_with(&mut self) {
+        let Some(handle) = self.handle.as_mut() else {
             return;
         };
-        if let Err(error) = handle.await {
+        if let Err(error) = (&mut *handle).await {
             tracing::error!(
                 error = %error,
                 "AI concurrency reclaimer task failed during shutdown"
             );
         }
+        // Joined: nothing left to abort.
+        self.handle = None;
     }
 
     /// Stop immediately, discarding queued reclaims. Their capacity returns
     /// when the lease expires.
-    pub fn abort(mut self) {
+    ///
+    /// `abort()` only *requests* cancellation; [`abort_and_join`](Self::abort_and_join)
+    /// is the variant that also proves the task ended.
+    pub fn abort(&mut self) {
         if let Some(handle) = self.handle.take() {
             handle.abort();
+        }
+    }
+
+    /// Abort **and** await the cancellation, so a caller that timed out on
+    /// [`shutdown`](Self::shutdown) leaves no task behind on its runtime.
+    pub async fn abort_and_join(&mut self) {
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        handle.abort();
+        if let Err(error) = handle.await
+            && !error.is_cancelled()
+        {
+            tracing::error!(
+                error = %error,
+                "AI concurrency reclaimer task failed while being aborted"
+            );
         }
     }
 }

@@ -48,7 +48,7 @@ use breakdown_core::ai::{
     ScriptContext,
 };
 use breakdown_core::error::DomainError;
-use infra::ai::worker_loop::ShutdownSignal;
+use infra::ai::worker_loop::{ShutdownSignal, idle_or_stop};
 use infra::ai::{
     ApplyScriptRequest, ApplyWorker, CachedMappings, ScheduleApplyRequest, ScheduleApplyWorker,
 };
@@ -521,9 +521,13 @@ pub fn spawn_apply_run_worker(
                 }
             }
             in_flight.retain(|handle| !handle.is_finished());
-            tokio::select! {
-                _ = shutdown.changed() => {}
-                () = tokio::time::sleep(EMPTY_APPLY_SLEEP) => {}
+            // A set signal AND a closed channel both end the loop: a `BootedApp`
+            // dropped without `shutdown()` closes the channel, and ignoring that
+            // (the former `_ = shutdown.changed() => {}`) cancelled the sleep
+            // and turned this into a tight polling loop for the rest of the
+            // process's life (CodeRabbit review, PR #1060).
+            if idle_or_stop(&mut shutdown, EMPTY_APPLY_SLEEP).await {
+                break;
             }
         }
         // Cancel-and-join: a run interrupted by shutdown leaves a reclaimable
