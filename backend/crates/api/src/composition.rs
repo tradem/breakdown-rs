@@ -595,7 +595,7 @@ pub async fn build_app() -> Result<BootedApp> {
     )
     .await?;
     // Event-reactor saga: seeds default costume categories on SeasonCreated.
-    infra::sagas::spawn_season_seeding_saga(
+    let season_seeding_saga = infra::sagas::spawn_season_seeding_saga(
         projector_pool.clone(),
         Arc::clone(&redis_client),
         cmd_service.clone(),
@@ -1077,9 +1077,19 @@ pub async fn build_app() -> Result<BootedApp> {
             app_state.clone(),
             apply_shutdown_rx,
         ));
+        // Keep the shutdown budget honest: it sizes itself from
+        // `AI_WORKER_HANDLES_MAX`, so a worker that is spawned without raising
+        // that constant would silently under-budget the sequence.
+        anyhow::ensure!(
+            ai_worker_handles.len() <= AI_WORKER_HANDLES_MAX,
+            "AI shutdown budget is stale: {} AI worker handles registered, \
+             AI_WORKER_HANDLES_MAX is {AI_WORKER_HANDLES_MAX}",
+            ai_worker_handles.len()
+        );
         info!(
             max_global = bounds.max_concurrent_jobs_global,
             max_per_user = bounds.max_concurrent_jobs_per_user,
+            workers = ai_worker_handles.len(),
             "AI import concurrency limiter + workers + job event listener + apply runner spawned"
         );
     }
@@ -1089,6 +1099,12 @@ pub async fn build_app() -> Result<BootedApp> {
     // once, OIDC wins (both for token verification and for the AUTHZ_ENFORCE
     // default) — say so loudly instead of silently narrowing authorization to
     // log-only.
+    //
+    // `auth` is built from the ENVIRONMENT only (no pool, no event store), and it
+    // is fallible — so it is validated here, before the projectors, sagas and AI
+    // workers are spawned. A `?` further down would return an error with ~30
+    // background tasks already running, whose handles die with this frame and
+    // therefore DETACH instead of stopping (CodeRabbit review, PR #1060).
     crate::auth::warn_on_mixed_dev_and_oidc_config();
     let auth = Arc::new(
         AuthState::from_env_or_dev().map_err(|e| anyhow::anyhow!("auth configuration: {e}"))?,
@@ -1134,6 +1150,10 @@ pub async fn build_app() -> Result<BootedApp> {
         Box::new(reservation_projector),
         Box::new(photo_projector),
         Box::new(vault_token_renewal),
+        // The season-seeding reactor's supervisor handle (CodeRabbit review,
+        // PR #1060): the helper used to DROP it, which detaches the task, so the
+        // subscription kept dispatching `CreateCostumeCategory` after teardown.
+        Box::new(season_seeding_saga),
     ];
 
     Ok(BootedApp {
@@ -1242,15 +1262,22 @@ async fn shutdown_ai_import(
     drop(runtime);
     info!("AI import: shutting down permit reclaimer");
     // Bound the reclaimer drain so a residual sender (e.g. a permit that
-    // outlived its task) cannot block exit. On timeout the `PermitReclaimer`
-    // is dropped, which aborts the reclaim task — capacity then returns when
-    // the leases expire, strictly better than hanging until SIGKILL.
-    if let Ok(()) = tokio::time::timeout(RECLAIMER_SHUTDOWN_TIMEOUT, reclaimer.shutdown()).await {
+    // outlived its task) cannot block exit. `shutdown_with` awaits THROUGH a
+    // borrow of the reclaimer, so the timeout path still owns it and can abort
+    // AND join: dropping the value instead would detach a still-running task on
+    // this runtime (CodeRabbit review, PR #1060). Capacity then returns when the
+    // leases expire, strictly better than hanging until SIGKILL.
+    let mut reclaimer = reclaimer;
+    if tokio::time::timeout(RECLAIMER_SHUTDOWN_TIMEOUT, reclaimer.shutdown_with())
+        .await
+        .is_ok()
+    {
         info!("AI import: permit reclaimer stopped");
     } else {
         warn!(
-            "AI import: permit reclaimer did not drain within budget; dropping (capacity returns when leases expire)"
+            "AI import: permit reclaimer did not drain within budget; aborting and joining it (capacity returns when leases expire)"
         );
+        reclaimer.abort_and_join().await;
     }
     info!("AI import shutdown complete");
 }
@@ -1301,23 +1328,62 @@ async fn join_worker_with_budget(mut handle: tokio::task::JoinHandle<()>) {
 /// the reclaim task) and capacity returns when the leases expire.
 const RECLAIMER_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// Aggregate worst-case budget for the AI import shutdown sequence.
+/// How many AI worker tasks an AI-enabled boot can register:
+/// the script import loop, the schedule import loop, the pricing-refresh loop
+/// (only when enabled), the SSE job-event listener and the apply-run loop.
 ///
-/// The sequence runs, in order: the bounded permit drain (`DRAIN_TIMEOUT`),
-/// then per-worker joins (`WORKER_JOIN_TIMEOUT` each), then the reclaimer
-/// drain (`RECLAIMER_SHUTDOWN_TIMEOUT`). With two workers the worst case is
-/// `DRAIN_TIMEOUT` + 2*`WORKER_JOIN_TIMEOUT` + `RECLAIMER_SHUTDOWN_TIMEOUT`,
-/// plus the time to flush queued reclaims, which depends on how many permits
-/// were held. Align the deployment `terminationGracePeriodSeconds` with this
-/// budget so the orchestrator does not SIGKILL while reclaims are still being
-/// drained.
+/// `build_app` asserts the real count against this at boot, so adding a worker
+/// without updating it fails loudly instead of silently under-budgeting the
+/// shutdown sequence (CodeRabbit review, PR #1060).
+pub const AI_WORKER_HANDLES_MAX: usize = 5;
+
+/// Aggregate **estimate** of the AI import shutdown sequence's cost.
+///
+/// The sequence runs, in order: the bounded permit drain (`DRAIN_TIMEOUT`), then
+/// one join per registered worker (`WORKER_JOIN_TIMEOUT` each), then the
+/// reclaimer drain (`RECLAIMER_SHUTDOWN_TIMEOUT`) — plus the time to flush
+/// queued reclaims, which depends on how many permits were held.
+///
+/// Two honesty notes for whoever sizes a deployment's
+/// `terminationGracePeriodSeconds` from this number:
+///
+/// * the worker term is `AI_WORKER_HANDLES_MAX` joins, not the two loops an
+///   earlier revision of this comment assumed (four handles on a plain boot, five
+///   with pricing refresh) — the helper previously under-reported the sequence by
+///   two to three join budgets;
+/// * it is an **estimate, not a hard upper bound**: after aborting a worker that
+///   overran its budget, [`join_worker_with_budget`] awaits the cancellation
+///   without a timeout, because joining is what proves the permit was released
+///   (issue #214).
+#[must_use]
 pub fn ai_import_shutdown_max_budget() -> std::time::Duration {
-    DRAIN_TIMEOUT + 2 * WORKER_JOIN_TIMEOUT + RECLAIMER_SHUTDOWN_TIMEOUT
+    DRAIN_TIMEOUT + AI_WORKER_HANDLES_MAX as u32 * WORKER_JOIN_TIMEOUT + RECLAIMER_SHUTDOWN_TIMEOUT
 }
 
 #[cfg(test)]
 mod shutdown_tests {
-    use super::join_worker_with_budget;
+    use super::{
+        AI_WORKER_HANDLES_MAX, DRAIN_TIMEOUT, RECLAIMER_SHUTDOWN_TIMEOUT, WORKER_JOIN_TIMEOUT,
+        ai_import_shutdown_max_budget, join_worker_with_budget,
+    };
+
+    /// CodeRabbit review, PR #1060: the helper reported `DRAIN + 2 joins +
+    /// RECLAIMER` while an AI-enabled boot registers four (or five, with pricing
+    /// refresh) worker handles — so a deployment sized from it could SIGKILL
+    /// during reclaimer teardown. The estimate now counts every handle the
+    /// composition can register, and `build_app` asserts the real count against
+    /// `AI_WORKER_HANDLES_MAX` at boot.
+    #[test]
+    fn the_shutdown_budget_counts_every_worker_handle() {
+        let expected = DRAIN_TIMEOUT
+            + AI_WORKER_HANDLES_MAX as u32 * WORKER_JOIN_TIMEOUT
+            + RECLAIMER_SHUTDOWN_TIMEOUT;
+        assert_eq!(ai_import_shutdown_max_budget(), expected);
+        assert!(
+            ai_import_shutdown_max_budget() > DRAIN_TIMEOUT + 2 * WORKER_JOIN_TIMEOUT,
+            "two joins is the old, under-reported formula"
+        );
+    }
 
     /// Regression (issue #428): a worker that completes *while* being polled by
     /// the join-budget timeout used to be awaited a second time, panicking the

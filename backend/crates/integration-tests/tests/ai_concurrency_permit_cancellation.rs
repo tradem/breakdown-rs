@@ -302,7 +302,7 @@ async fn operation_error_propagates_and_still_releases() -> Result<()> {
 #[tokio::test]
 async fn cancelling_an_acquisition_leaves_no_orphan_permit() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;
-    let (limiter, reclaimer) = single_slot(&pool)?.spawn_reclaimer();
+    let (limiter, mut reclaimer) = single_slot(&pool)?.spawn_reclaimer();
     let limiter = Arc::new(limiter);
 
     // Cancel `try_acquire` itself, repeatedly, at ever-later points inside the
@@ -350,7 +350,8 @@ async fn a_locked_row_does_not_block_the_reclaim_loop() -> Result<()> {
     // Two slots: one permit can be pinned by the injected fault while another
     // is dropped, which is the only way to observe the loop's head-of-line
     // behaviour.
-    let (limiter, reclaimer) = PgAiConcurrencyLimiter::new(pool.clone(), 2, 2)?.spawn_reclaimer();
+    let (limiter, mut reclaimer) =
+        PgAiConcurrencyLimiter::new(pool.clone(), 2, 2)?.spawn_reclaimer();
     let observer = PgAiConcurrencyLimiter::new(pool.clone(), 2, 2)?;
 
     let pinned = limiter
