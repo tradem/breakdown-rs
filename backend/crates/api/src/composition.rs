@@ -737,6 +737,11 @@ async fn build_app_inner(
     // Guarded (not discarded) and joined at teardown: the provider watch can
     // hold and expire jobs, so it must not keep probing after shutdown.
     let mut provider_watch: Option<infra::tasks::StoppableTask> = None;
+    // The early guards are adopted WHERE THEY ARE CREATED, so a `?` between here
+    // and the teardown lists cannot drop them (a dropped guard aborts, and an
+    // aborted advisory-locked sweep can skip its unlock).
+    let mut early_tasks: Vec<infra::tasks::AbortOnDrop> = Vec::new();
+    let mut early_graceful: Vec<infra::tasks::StoppableTask> = Vec::new();
     info!("projectors spawned");
 
     // Create repositories first (commands depend on them for project_id resolution)
@@ -807,35 +812,37 @@ async fn build_app_inner(
     // fallible steps AFTER this point (payload storage, fonts, extractor config)
     // that return `Err` and drop this frame — a bare `JoinHandle` would DETACH
     // the loop and leave it polling its own pool forever (CodeRabbit, PR #1060).
-    let photo_gc_scheduler =
+    early_tasks.extend(
         spawn_gc_scheduler(pool.clone(), photo_storage.clone(), photo_repo.clone())
-            .map(infra::tasks::AbortOnDrop::new);
+            .map(infra::tasks::AbortOnDrop::new),
+    );
     info!("photo GC scheduler spawned");
 
     // Spawn AI payload GC scheduler if storage is configured
-    let ai_payload_gc_scheduler =
-        if let Some(ai_payload_storage) = infra::ai::OpenDalAiPayloadStorage::from_env() {
-            let scheduler =
-                infra::ai::payload_cleanup::spawn_gc_scheduler(pool.clone(), ai_payload_storage);
-            info!("AI payload GC scheduler spawned");
-            scheduler
-        } else {
-            info!("AI payload storage not configured — skipping AI payload GC scheduler");
-            None
-        };
+    if let Some(ai_payload_storage) = infra::ai::OpenDalAiPayloadStorage::from_env() {
+        early_graceful.extend(infra::ai::payload_cleanup::spawn_gc_scheduler(
+            pool.clone(),
+            ai_payload_storage,
+        ));
+        info!("AI payload GC scheduler spawned");
+    } else {
+        info!("AI payload storage not configured — skipping AI payload GC scheduler");
+    }
 
     // --- Spawn the reservation reaper (ADR-036 §3.2) ---
     // Required companion of the reservation streams: releases crash-orphan
     // claims after the claim TTL and consumes realized ones. Disabled only
     // via `RESERVATION_REAPER_ENABLED=false` (documented runbook risk: an
     // orphaned claim blocks its key until the reaper runs).
-    let reservation_reaper = infra::reservations::reaper::spawn_reaper(
-        pool.clone(),
-        infra::reservations::store::ReservationStore::new(kameo_es::ConnectionPool::from(
-            cmd_service.conn(),
-        )),
-    )
-    .map(infra::tasks::AbortOnDrop::new);
+    early_tasks.extend(
+        infra::reservations::reaper::spawn_reaper(
+            pool.clone(),
+            infra::reservations::store::ReservationStore::new(kameo_es::ConnectionPool::from(
+                cmd_service.conn(),
+            )),
+        )
+        .map(infra::tasks::AbortOnDrop::new),
+    );
     info!("reservation reaper spawned (ADR-036 §3.2)");
 
     // --- Report archival (staging + external + worker + triggers) ---
@@ -1318,14 +1325,13 @@ async fn build_app_inner(
         .into_iter()
         .collect::<Vec<_>>();
     tasks.extend(schedule_ticker);
-    tasks.extend(photo_gc_scheduler);
-    tasks.extend(reservation_reaper);
+    tasks.extend(early_tasks);
 
     // Loops that hold a session-scoped advisory lock across awaits: they are
     // ASKED to stop and joined, never aborted, so their unlock always runs.
     let mut graceful = Vec::new();
     graceful.extend(provider_watch);
-    graceful.extend(ai_payload_gc_scheduler);
+    graceful.extend(early_graceful);
 
     Ok(BootedApp {
         app,

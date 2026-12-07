@@ -907,14 +907,36 @@ pub async fn spawn_all_audit_projectors(
     ];
     let mut handles = AuditProjectorHandles::new();
     for category in categories {
-        spawn_single_audit_projector(
+        if let Err(error) = spawn_single_audit_projector(
             category,
             &mut handles,
             pool.clone(),
             Arc::clone(&redis_client),
             config,
         )
-        .await?;
+        .await
+        {
+            // The categories spawned before the failure are already running.
+            // Hand them to the boot registry so the `Err` path of `build_app`
+            // stops and JOINs them instead of `?`-dropping (aborting) this
+            // struct (CodeRabbit review, PR #1060).
+            let partial = handles.into_supervisors();
+            let abandoned = partial.len();
+            for supervisor in partial {
+                if let Err(register_error) = supervisor::register(supervisor) {
+                    tracing::error!(
+                        error = %register_error,
+                        "could not register a partially started audit projector"
+                    );
+                }
+            }
+            tracing::error!(
+                %error,
+                abandoned,
+                "audit projector spawn failed; the ones already running were handed to the boot scope"
+            );
+            return Err(error);
+        }
     }
     Ok(handles)
 }
