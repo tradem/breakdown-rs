@@ -3234,6 +3234,37 @@ pub struct ScriptApplyPlan {
     /// Outfit rows the plan dropped because no figure of the same row carries
     /// them. Reported, never silent (design D5).
     pub unapplied_outfits: Vec<UnappliedOutfit>,
+    /// The preview's continuity gaps, each with the candidate kinds it offered
+    /// and whether the request resolved it (issue #1045).
+    ///
+    /// Recorded on the plan because `plan_scene_apply` is the only place that
+    /// holds both the immutable preview and the request's selections: the
+    /// completeness report in [`super::completeness`] needs the pair to tell
+    /// "the reviewer left an offer unselected" (actionable) from "the server had
+    /// nothing script-grounded to offer" (an extraction defect). Deriving it
+    /// again later would duplicate the offer logic and could advertise a
+    /// candidate the apply refuses.
+    pub offered_gaps: Vec<OfferedContinuityGap>,
+}
+
+/// One continuity gap the preview offered for review, as the plan recorded it
+/// (issue #1045).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfferedContinuityGap {
+    /// The row's stable mapping reference ([`draft_row_ref`]).
+    pub draft_ref: String,
+    /// The document's own scene number, when the row carries one.
+    pub scene_number: Option<u32>,
+    /// The figure's preview-wide identity key ([`character_identity`]).
+    pub character_identity: String,
+    /// The figure's name as the document wrote it (display only).
+    pub character_name: String,
+    /// The candidate kinds the preview offered, in offer order. Empty means the
+    /// script supported no candidate for this figure — the reviewer could not
+    /// have resolved the gap, so the report must not blame them for it.
+    pub candidates: Vec<OutfitContinuityCandidate>,
+    /// Whether the reviewer's request selected one of the candidates.
+    pub resolved: bool,
 }
 
 /// Why an outfit row did not become an `Outfit`. Shown to the reviewer as
@@ -3708,6 +3739,11 @@ pub fn plan_scene_apply(
     // A continuity selection the preview does not offer refuses the whole plan
     // (client bug), so the validated list is what the row loop reads.
     let continuations = validate_continuity_selections(preview, continuity_selections)?;
+    // Issue #1045: record what was OFFERED, not just what was chosen. An
+    // unselected gap leaves no outfit and therefore no `UnappliedOutfit` row, so
+    // without this list a figure the extraction never dressed is indistinguish-
+    // able from a figure the reviewer deliberately left undressed.
+    let offered_gaps = offered_continuity_gaps(preview, &continuations);
     // Preview-derived beat positions (design D3, review finding): a beat's
     // mapping address is the figure's position in the IMMUTABLE preview — every
     // earlier outfit of that figure counts, whatever its review decision or
@@ -3728,7 +3764,10 @@ pub fn plan_scene_apply(
             }
         }
     }
-    let mut plan = ScriptApplyPlan::default();
+    let mut plan = ScriptApplyPlan {
+        offered_gaps,
+        ..ScriptApplyPlan::default()
+    };
 
     for (index, draft) in preview.scenes.iter().enumerate() {
         let draft_ref = draft_row_ref(draft, index);
@@ -4117,6 +4156,74 @@ pub fn plan_scene_apply(
     }
 
     Ok(plan)
+}
+
+/// Record the preview's continuity gaps for the plan's completeness report
+/// (issue #1045): the offered candidate kinds plus whether the request resolved
+/// the gap.
+///
+/// The candidate list comes from [`super::continuity::continuity_candidates`] —
+/// the same derivation `validate_continuity_selections` accepts a selection
+/// against — so the report can never advertise a candidate the apply would
+/// refuse. `resolved` is read off the validated selection map rather than the
+/// raw request, so a selection the gate rejected can never be reported as a
+/// resolution.
+fn offered_continuity_gaps(
+    preview: &ScriptContext,
+    resolved: &HashMap<usize, Vec<&OutfitContinuitySelection>>,
+) -> Vec<OfferedContinuityGap> {
+    let gaps = super::continuity::outfit_continuity_gaps(preview);
+    let mut offered = Vec::with_capacity(gaps.len());
+    // Sweep in scene order so each figure's most recent EARLIER dressed row is
+    // known in O(1) — the same prior `validate_continuity_selections` computes,
+    // kept as a sweep for the same reason (a per-gap scan is quadratic on the
+    // corpus' ~150 gaps).
+    let mut dressed: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut scene_cursor = 0usize;
+    for gap in &gaps {
+        while scene_cursor < gap.scene_index {
+            for (outfit_index, outfit) in preview.scenes[scene_cursor].outfits.iter().enumerate() {
+                dressed.insert(
+                    character_identity(&outfit.character_name),
+                    (scene_cursor, outfit_index),
+                );
+            }
+            scene_cursor += 1;
+        }
+        let prior = dressed
+            .get(&gap.character_identity)
+            .map(
+                |(scene_index, outfit_index)| super::continuity::PriorOutfit {
+                    scene_index: *scene_index,
+                    scene: &preview.scenes[*scene_index],
+                    outfit: &preview.scenes[*scene_index].outfits[*outfit_index],
+                },
+            );
+        let candidates =
+            super::continuity::continuity_candidates(gap, prior, &preview.scenes[gap.scene_index])
+                .into_iter()
+                .map(|candidate| {
+                    if candidate.origin.is_continuation() {
+                        OutfitContinuityCandidate::Continued
+                    } else {
+                        OutfitContinuityCandidate::Inferred
+                    }
+                })
+                .collect();
+        offered.push(OfferedContinuityGap {
+            draft_ref: gap.draft_ref.clone(),
+            scene_number: gap.scene_number,
+            character_identity: gap.character_identity.clone(),
+            character_name: gap.character_name.clone(),
+            candidates,
+            resolved: resolved.get(&gap.scene_index).is_some_and(|selections| {
+                selections
+                    .iter()
+                    .any(|selection| selection.character_identity == gap.character_identity)
+            }),
+        });
+    }
+    offered
 }
 
 /// One outfit beat slot of a figure's lane: the outfit in plan order plus
