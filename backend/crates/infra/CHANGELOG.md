@@ -18,6 +18,18 @@ crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
 ## [0.97.1] - Unreleased
+### Added (issue #1045)
+
+- **`ScriptApplyResult.unresolved_completeness`.** The script apply reports the plan's
+  completeness verdict — every accepted row that applies without a synopsis, without cast,
+  with a cast member that has no look, or without a shooting-day assignment — computed once
+  from the plan via `core::ai::scene_completeness` before the plan is consumed. It is a
+  separate field on purpose: `unapplied_outfits` only records looks the extraction
+  *produced* and the apply could not bind, so a figure the extraction never dressed (85 of
+  126 cast links in one measured corpus episode) left no trace at all. The verdict is
+  reported, never enforced — a blank synopsis or an unscheduled scene can be a legitimate
+  reviewer decision, and failing the whole apply for one incomplete row would discard the
+  complete ones and re-charge a paid model import.
 ### Changed (issue #1004)
 
 - **Borrowed error/row/parameter types in the adapter layer (deliberate breaking change).**

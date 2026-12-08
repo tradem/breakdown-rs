@@ -65,6 +65,9 @@ Serializers _$serializers = (Serializers().toBuilder()
       ..add(CharacterMeasurements.serializer)
       ..add(CharacterView.serializer)
       ..add(CheckpointProgress.serializer)
+      ..add(CompletenessCharacter.serializer)
+      ..add(CompletenessField.serializer)
+      ..add(CompletenessGap.serializer)
       ..add(ContactInfo.serializer)
       ..add(CostBreakdown.serializer)
       ..add(CostDisplayPreference.serializer)
@@ -255,6 +258,9 @@ Serializers _$serializers = (Serializers().toBuilder()
           const FullType(BuiltList, const [const FullType(UnappliedOutfit)]),
           () => ListBuilder<UnappliedOutfit>())
       ..addBuilderFactory(
+          const FullType(BuiltList, const [const FullType(CompletenessGap)]),
+          () => ListBuilder<CompletenessGap>())
+      ..addBuilderFactory(
           const FullType(BuiltList, const [const FullType(CheckpointProgress)]),
           () => ListBuilder<CheckpointProgress>())
       ..addBuilderFactory(
@@ -306,6 +312,10 @@ Serializers _$serializers = (Serializers().toBuilder()
       ..addBuilderFactory(
           const FullType(BuiltList, const [const FullType(MetaCreditsEntry)]),
           () => ListBuilder<MetaCreditsEntry>())
+      ..addBuilderFactory(
+          const FullType(
+              BuiltList, const [const FullType(OutfitContinuityCandidate)]),
+          () => ListBuilder<OutfitContinuityCandidate>())
       ..addBuilderFactory(
           const FullType(
               BuiltList, const [const FullType(OutfitContinuitySelection)]),

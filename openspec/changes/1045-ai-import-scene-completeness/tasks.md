@@ -6,25 +6,25 @@
 
 ## PR 1 — core contract (`feature/1045-1-scene-completeness-contract`)
 
-- [ ] `core/src/ai/completeness.rs`: `CompletenessField`, `CompletenessGap`, `CompletenessCharacter`,
+- [x] `core/src/ai/completeness.rs`: `CompletenessField`, `CompletenessGap`, `CompletenessCharacter`,
       `scene_completeness(&ScriptApplyPlan)`, `ScriptApplyPlan::unresolved_completeness()` helper.
-- [ ] `ScriptApplyPlan.offered_gaps: Vec<OfferedContinuityGap>` — the preview's continuity gaps for
+- [x] `ScriptApplyPlan.offered_gaps: Vec<OfferedContinuityGap>` — the preview's continuity gaps for
       this plan, with the candidates each offered and whether the reviewer resolved it.
       Populated in `plan_scene_apply` (the only place holding preview + decisions).
-- [ ] Unit tests: blank synopsis, cast member without a look (offered gap unresolved vs. never
+- [x] Unit tests: blank synopsis, cast member without a look (offered gap unresolved vs. never
       offered), scene without a day, a fully complete plan yields none, ordering is stable.
-- [ ] Mutation-style tests: flipping each single input to its defective value fails exactly the
+- [x] Mutation-style tests: flipping each single input to its defective value fails exactly the
       matching assertion with the exact diagnostic (the "gate bites" proof the issue asks for).
-- [ ] `mod.rs` re-exports; `cargo test -p breakdown_core`, `cargo clippy -p breakdown_core`, `cargo fmt --check`.
+- [x] `mod.rs` re-exports; `cargo test -p breakdown_core`, `cargo clippy -p breakdown_core`, `cargo fmt --check`.
 
 ## PR 2 — on the wire
 
-- [ ] `ScriptApplyResult.unresolved_completeness`, mapped in `api/src/apply_runner.rs::run_script`.
-- [ ] `ApplyImportSummary.unresolved_completeness` with `#[serde(default)]` (ADR-021 additive).
-- [ ] `UPDATE_OPENAPI=1 cargo test -p api --test contract openapi_drift`.
-- [ ] API/contract tests: the field is present on `GET /ai-import/jobs/{id}`, empty for a complete
+- [x] `ScriptApplyResult.unresolved_completeness`, mapped in `api/src/apply_runner.rs::run_script`.
+- [x] `ApplyImportSummary.unresolved_completeness` with `#[serde(default)]` (ADR-021 additive).
+- [x] `UPDATE_OPENAPI=1 cargo test -p api --test contract openapi_drift`.
+- [x] API/contract tests: the field is present on `GET /ai-import/jobs/{id}`, empty for a complete
       fixture apply, populated for a defective one.
-- [ ] Docs: `backend/.github/instructions/ai-import.instructions.md` + `backend/CHANGELOG.md`.
+- [x] Docs: `backend/.github/instructions/ai-import.instructions.md` + `backend/CHANGELOG.md`.
 
 ## PR 3 — API round-trip harness (deterministic)
 

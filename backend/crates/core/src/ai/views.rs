@@ -1015,12 +1015,64 @@ pub struct ApplyImportSummary {
     /// apply that created a piece but could not assemble the look reports the
     /// row here while `created_pieces` still counts the pieces — a partially
     /// applied row must never look like a fully applied one.
+    ///
+    /// An **empty** list is not a completeness signal (issue #1045): it only
+    /// records looks the extraction produced and the apply could not bind, so a
+    /// figure the extraction never dressed leaves no entry. Read
+    /// [`Self::unresolved_completeness`] — and [`Self::is_complete`] — for the
+    /// verdict.
     #[serde(default)]
     pub unapplied_outfits: Vec<super::preview::UnappliedOutfit>,
+    /// The completeness verdict of a script apply (issue #1045): every accepted
+    /// scene that applies without a synopsis, without cast, with a cast member
+    /// that has no look, or without a shooting-day assignment. `[]` is the only
+    /// value that means "complete"; a non-empty list on a `Succeeded` outcome is
+    /// the machine-readable "applied, but not complete" and must never be
+    /// rendered as a clean success. Empty for a schedule apply, which writes no
+    /// scenes of its own.
+    ///
+    /// An empty list is only evidence of completeness when
+    /// [`Self::completeness_recorded`] is `true` — see there.
+    #[serde(default)]
+    pub unresolved_completeness: Vec<super::completeness::CompletenessGap>,
+    /// Whether a completeness verdict was RECORDED for this run (issue #1045).
+    ///
+    /// The list above is additive (`serde(default)`), so a summary persisted by a
+    /// release before the verdict existed deserializes with an EMPTY list — the
+    /// same value a measured, complete run carries. Without this flag the two are
+    /// indistinguishable, and a historical row would claim a verdict nobody
+    /// computed (CodeRabbit review, PR #1059).
+    ///
+    /// `true` for every summary this code base writes (both apply paths set it
+    /// explicitly, and a test pins that); `false` only for a legacy row.
+    /// [`Self::is_complete`] requires it, so "not measured" never reads as
+    /// "complete".
+    #[serde(default)]
+    pub completeness_recorded: bool,
     /// The episodes THIS request dispatched rows into, each with its own row
     /// count (issue #763).
     #[serde(default)]
     pub applied_episodes: Vec<AppliedEpisode>,
+}
+
+impl ApplyImportSummary {
+    /// Whether this run left nothing unresolved — and was measured at all.
+    ///
+    /// The single predicate a client or an acceptance test should branch on
+    /// (issue #1045): a partially applied look (`unapplied_outfits`) and a scene
+    /// that applies incomplete (`unresolved_completeness`) are different
+    /// failures, but neither is a clean success.
+    ///
+    /// `false` when [`Self::completeness_recorded`] is `false`: a summary written
+    /// before the verdict existed carries an empty list because nothing was
+    /// measured, not because everything was complete. An unmeasured run is not
+    /// evidence of completeness, so it must not report `true`.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        self.completeness_recorded
+            && self.unapplied_outfits.is_empty()
+            && self.unresolved_completeness.is_empty()
+    }
 }
 
 /// What a finished apply run left on the job's run slot (issue #899, design D4).

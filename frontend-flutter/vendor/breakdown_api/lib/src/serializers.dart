@@ -70,6 +70,9 @@ import 'package:breakdown_api/src/model/character_category.dart';
 import 'package:breakdown_api/src/model/character_measurements.dart';
 import 'package:breakdown_api/src/model/character_view.dart';
 import 'package:breakdown_api/src/model/checkpoint_progress.dart';
+import 'package:breakdown_api/src/model/completeness_character.dart';
+import 'package:breakdown_api/src/model/completeness_field.dart';
+import 'package:breakdown_api/src/model/completeness_gap.dart';
 import 'package:breakdown_api/src/model/contact_info.dart';
 import 'package:breakdown_api/src/model/cost_breakdown.dart';
 import 'package:breakdown_api/src/model/cost_display_preference.dart';
@@ -285,6 +288,9 @@ part 'serializers.g.dart';
   CharacterMeasurements,
   CharacterView,
   CheckpointProgress,
+  CompletenessCharacter,
+  CompletenessField,
+  CompletenessGap,
   ContactInfo,
   CostBreakdown,
   CostDisplayPreference,
@@ -543,6 +549,10 @@ Serializers serializers = (_$serializers.toBuilder()
         () => ListBuilder<SceneShootView>(),
       )
       ..addBuilderFactory(
+        const FullType(BuiltList, [FullType(CompletenessGap)]),
+        () => ListBuilder<CompletenessGap>(),
+      )
+      ..addBuilderFactory(
         const FullType(BuiltList, [FullType(SceneOutfitBeatView)]),
         () => ListBuilder<SceneOutfitBeatView>(),
       )
@@ -653,6 +663,10 @@ Serializers serializers = (_$serializers.toBuilder()
       ..addBuilderFactory(
         const FullType(BuiltList, [FullType(OutfitView)]),
         () => ListBuilder<OutfitView>(),
+      )
+      ..addBuilderFactory(
+        const FullType(BuiltList, [FullType(OutfitContinuityCandidate)]),
+        () => ListBuilder<OutfitContinuityCandidate>(),
       )
       ..addBuilderFactory(
         const FullType(BuiltList, [FullType(Uncertainty)]),
