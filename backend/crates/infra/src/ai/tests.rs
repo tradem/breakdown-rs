@@ -10798,50 +10798,66 @@ async fn a_recovered_day_creation_is_reported_as_created() {
         confidence: None,
     };
 
-    // The first row of the group creates the day and confirms its mapping.
-    let first = worker
+    // The documented crash window, built the way the race builds it: the day
+    // command APPENDS and the confirming mapping write fails, so the row is left
+    // as a bare RESERVATION. (CodeRabbit review, PR #1067: the previous version
+    // instead REMOVED the row, which tests recovery from a missing mapping — a
+    // `resolve_day` that regressed to treating a reserved row as confirmed would
+    // still have passed it.)
+    mappings.fail_nth_insert(1);
+    let failed = worker
         .resolve_day(actor.clone(), draft())
         .await
-        .expect("the first row creates its day");
-    assert!(first.created, "a fresh day reports created");
+        .expect_err("the confirming mapping write fails");
+    assert!(
+        matches!(failed, DomainError::ServiceUnavailable { .. }),
+        "a failed confirm surfaces as the outage it is: {failed:?}"
+    );
+    assert_eq!(
+        days.created.lock().unwrap().len(),
+        1,
+        "the day command DID append before the mapping write failed"
+    );
+    let reserved = mappings.reservations();
+    let reservation = reserved
+        .last()
+        .cloned()
+        .expect("the reservation survives the failed confirm");
+    assert!(
+        reservation.is_reserved(),
+        "a failed confirm must leave the mapping RESERVED, got {reservation:?}"
+    );
 
-    // A row that arrives after the confirm: the mapping answers, nothing is
-    // created, and the id is the same aggregate.
-    let confirmed = worker
+    // The retry finds the reservation, cannot treat it as a finished day, and
+    // re-drives the command onto the same derived id: the adapter answers with
+    // the current version instead of appending a duplicate, and the call reports
+    // `created: true`.
+    let recovered = worker
         .resolve_day(actor.clone(), draft())
+        .await
+        .expect("a recovered creation is not an error");
+    assert!(
+        recovered.created,
+        "the retry of a reserved-but-unconfirmed day took the create branch, so it reports created"
+    );
+    assert_eq!(
+        recovered.id.0, reservation.aggregate_id,
+        "the derived id keeps the aggregate single"
+    );
+    assert_eq!(
+        days.created.lock().unwrap().len(),
+        1,
+        "one day group is one aggregate, however many rows reported `created`"
+    );
+
+    // The control: once the confirm succeeded, the same row is a HIT.
+    let confirmed = worker
+        .resolve_day(actor, draft())
         .await
         .expect("a confirmed mapping resolves without a command");
     assert!(
         !confirmed.created,
         "a confirmed mapping is a hit, not a creation"
     );
-    assert_eq!(confirmed.id, first.id);
-
-    // A row that RACED the first one: it read while the mapping was still a
-    // reservation (which `find` filters out — `!is_reserved()`), so it reaches
-    // `create` after the append. The adapter answers with the current version
-    // instead of a duplicate, and the call reports `created: true`.
-    //
-    // Dropping the row reproduces exactly that read: "the row was not confirmed
-    // yet". The reserved-but-unconfirmed state is the only difference between the
-    // real race and this simulation, and it produces the same branch.
-    mappings.remove(preview_id, "day:1");
-    let recovered = worker
-        .resolve_day(actor, draft())
-        .await
-        .expect("a recovered creation is not an error");
-    assert!(
-        recovered.created,
-        "the loser of the race took the create branch, so it reports created"
-    );
-    assert_eq!(
-        recovered.id, first.id,
-        "the derived id keeps the aggregate single"
-    );
-
-    assert_eq!(
-        days.created.lock().unwrap().len(),
-        1,
-        "one day group is one aggregate, however many rows reported `created`"
-    );
+    assert_eq!(confirmed.id, recovered.id);
 }

@@ -71,6 +71,26 @@ fn set_env(key: &str, value: &str) {
     unsafe { std::env::set_var(key, value) };
 }
 
+/// Remove an environment variable the composition root would otherwise read.
+///
+/// The mirror of [`set_env`]: `build_app` is configured through the process
+/// environment, so a variable the harness does not own has to be ABSENT, not
+/// merely unused.
+#[expect(
+    unsafe_code,
+    reason = "test-only env mutation: the composition root is configured through the environment, as in main"
+)]
+fn clear_env(key: &str) {
+    // SAFETY: see `set_env` — published before the composition spawns its first
+    // task, and no other test in this binary reads these variables.
+    unsafe { std::env::remove_var(key) };
+}
+
+/// An absolute deadline `seconds` from now, for one bounded wait.
+fn deadline_in(seconds: u64) -> std::time::Instant {
+    std::time::Instant::now() + std::time::Duration::from_secs(seconds)
+}
+
 // ---------------------------------------------------------------------------
 // The mock provider
 // ---------------------------------------------------------------------------
@@ -88,6 +108,62 @@ pub enum Mode {
     UndressedCastMember,
     /// No row carries a day, so the scene applies unscheduled.
     MissingDay,
+}
+
+/// The named figure each scene's `UndressedCastMember` answer drops the look of —
+/// the LAST speaker line of that scene, which is exactly what `scene_of_chunk`
+/// withholds. The gap report and the read-back are both compared against this, so
+/// a verdict that names the wrong figure fails here instead of being filtered
+/// away (CodeRabbit review, PR #1067).
+pub const UNDRESSED: &[(u32, &str)] = &[(1, "BEN"), (2, "ANNA"), (3, "BEN")];
+
+/// What one mode's apply is expected to WRITE — the settle condition of
+/// [`RoundTrip::read_back`].
+#[derive(Debug, Clone, Copy)]
+struct Expectation {
+    /// The shooting days the episode is expected to carry.
+    days: usize,
+    /// The characters the season is expected to carry.
+    characters: usize,
+    /// Whether every scene is expected to be SCHEDULED on one day.
+    scheduled: bool,
+    /// Whether every scene is expected to be dressed (one beat per cast member).
+    dressed: bool,
+}
+
+impl Mode {
+    /// What this mode's apply is expected to WRITE — the settle condition of
+    /// [`RoundTrip::read_back`].
+    ///
+    /// Waiting for a *complete* scene in a mode that deliberately applies an
+    /// incomplete one can never settle: `MissingDay` produces no day at all, so a
+    /// predicate that requires one burns the whole deadline in every scenario and
+    /// then returns whichever snapshot it happened to read (CodeRabbit review,
+    /// PR #1067).
+    fn expectation(self) -> Expectation {
+        match self {
+            Self::Complete | Self::BlankSynopsis => Expectation {
+                days: 1,
+                characters: 2,
+                scheduled: true,
+                dressed: true,
+            },
+            // One figure per scene loses its look; the day group is untouched.
+            Self::UndressedCastMember => Expectation {
+                days: 1,
+                characters: 2,
+                scheduled: true,
+                dressed: false,
+            },
+            // No row carries a day: nothing is scheduled and no day exists.
+            Self::MissingDay => Expectation {
+                days: 0,
+                characters: 2,
+                scheduled: false,
+                dressed: true,
+            },
+        }
+    }
 }
 
 /// A local OpenAI-compatible `/chat/completions` double.
@@ -310,6 +386,20 @@ fn is_speaker(line: &str) -> bool {
 // The document under test
 // ---------------------------------------------------------------------------
 
+/// The document `script_pdf` writes, in the terms the scenarios assert on: the
+/// scene number, a distinctive phrase of that scene's OWN action prose, and the
+/// figures it names.
+///
+/// It lives next to the PDF on purpose. A copy in the step file would drift
+/// silently, and the point of these assertions is that scene N's prose and cast
+/// reach scene N's row — a harness that only counts rows cannot tell (CodeRabbit
+/// review, PR #1067).
+pub const FIXTURE_SCENES: &[(u32, &str, &[&str])] = &[
+    (1, "Ich komme gleich. Wo warst du?", &["ANNA", "BEN"]),
+    (2, "Der Wagen ist weg.", &["ANNA"]),
+    (3, "Dann gehen wir zu Fuss.", &["BEN"]),
+];
+
 /// A three-scene script with two figures and two shooting days.
 ///
 /// Hand-written PDF rather than a corpus file: the corpus is confidential
@@ -444,6 +534,15 @@ impl Stack {
         );
         set_env("DEV_AUTH_SUB", "dev-user");
         set_env("DEV_AUTH_EMAIL", "dev@example.com");
+        // ADR-018: `OIDC_ISS` present means "OIDC wins" and `DEV_AUTH_*` is
+        // ignored — a developer shell that exports it would boot either a
+        // half-configured verifier (no audience/JWKS → startup failure) or a
+        // backend whose fixture requests carry no bearer token. The harness owns
+        // the auth mode, so it clears the whole trio instead of assuming a clean
+        // environment (CodeRabbit review, PR #1067).
+        for name in api::auth::OIDC_ENV_VARS {
+            clear_env(name);
+        }
         // AI import needs durable payload storage; Garage is the S3 the whole
         // repository uses for it (ADR-019).
         set_env("AI_IMPORT_ENABLED", "true");
@@ -511,6 +610,34 @@ async fn call_ok(
     value
 }
 
+/// [`call`], bounded by an ABSOLUTE deadline.
+///
+/// A polling loop's deadline has to cover the request itself: a router or a body
+/// read that stalls would otherwise outlive the loop's whole time budget, and a
+/// nested wait would start its own fresh timeout just before the enclosing
+/// deadline expired (CodeRabbit review, PR #1067). The URI is in the message so
+/// an expired deadline names what was being read.
+async fn call_until(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    block: Option<&str>,
+    body: Option<Value>,
+    deadline: std::time::Instant,
+) -> (StatusCode, Value) {
+    match tokio::time::timeout_at(
+        tokio::time::Instant::from_std(deadline),
+        call(app, method, uri, block, body),
+    )
+    .await
+    {
+        Ok(answer) => answer,
+        Err(elapsed) => {
+            panic!("{REPORT} {method} {uri} did not answer before its deadline: {elapsed}")
+        }
+    }
+}
+
 /// What one full round trip produced, in the terms the acceptance criteria are
 /// written in.
 #[derive(Debug)]
@@ -522,6 +649,13 @@ pub struct Outcome {
     /// One `SceneView` per applied scene, read back over `GET /scenes/{id}`.
     pub scenes: Vec<Value>,
     pub shooting_days: Vec<Value>,
+    /// The season's characters, so a scenario can resolve a gap's figure NAME to
+    /// the id the scene rows carry.
+    pub characters: Vec<Value>,
+    /// Whether the read-back reached a stable snapshot. A scenario that asserts
+    /// on the rows has to require it: a timed-out read must never be read as a
+    /// settled one (CodeRabbit review, PR #1067).
+    pub settled: bool,
 }
 
 impl Outcome {
@@ -587,32 +721,67 @@ impl Outcome {
     /// A read-back fingerprint: what one apply WROTE, in a form two runs can be
     /// compared with.
     ///
+    /// Identity-level on purpose. Counts alone let a replay that replaced one
+    /// outfit, one cast member or one day with another pass, because the numbers
+    /// stay put (CodeRabbit review, PR #1067): the ids, the labels, the prose and
+    /// the ordered beats are what the rows ARE.
+    ///
     /// Deliberately the read model only — never the summary's counters. A second
     /// apply of the same review legitimately reports `applied_count: 0` and
     /// `created_*: 0` because there is nothing left to create; what must not move
-    /// is the rows, their cast, their looks and their days.
+    /// is the rows, their cast, their looks and their days. `version`,
+    /// `updated_at` and the quality scores are excluded for the same reason —
+    /// they legitimately move.
     #[must_use]
     pub fn read_model_fingerprint(&self) -> Vec<String> {
         let mut lines: Vec<String> = Vec::new();
         for scene in &self.scenes {
+            let mut cast = ids_of(scene, "assigned_characters");
+            cast.sort_unstable();
+            let mut days = ids_of(scene, "shooting_day_ids");
+            days.sort_unstable();
+            let beats: Vec<String> = scene
+                .get("outfit_beats")
+                .and_then(Value::as_array)
+                .map_or_default(|beats| {
+                    beats
+                        .iter()
+                        .map(|beat| {
+                            format!(
+                                "{}@{}:{}",
+                                scalar(beat, "order"),
+                                scalar(beat, "character_id"),
+                                scalar(beat, "outfit_id")
+                            )
+                        })
+                        .collect()
+                });
             lines.push(format!(
-                "scene:{} cast:{} beats:{} days:{}",
-                scene.get("scene_number").cloned().unwrap_or(Value::Null),
-                scene
-                    .get("assigned_characters")
-                    .and_then(Value::as_array)
-                    .map_or(0, Vec::len),
-                scene
-                    .get("outfit_beats")
-                    .and_then(Value::as_array)
-                    .map_or(0, Vec::len),
-                scene
-                    .get("shooting_day_ids")
-                    .and_then(Value::as_array)
-                    .map_or(0, Vec::len),
+                "scene {} id {} summary {:?} cast [{}] beats [{}] days [{}]",
+                scalar(scene, "scene_number"),
+                scalar(scene, "id"),
+                scalar(scene, "summary"),
+                cast.join(","),
+                beats.join(" "),
+                days.join(","),
             ));
         }
-        lines.push(format!("days:{}", self.shooting_days.len()));
+        for day in &self.shooting_days {
+            lines.push(format!(
+                "day {} label {:?} order {} date {:?}",
+                scalar(day, "id"),
+                scalar(day, "label"),
+                scalar(day, "order_key"),
+                scalar(day, "date"),
+            ));
+        }
+        for character in &self.characters {
+            lines.push(format!(
+                "character {} {}",
+                scalar(character, "id"),
+                scalar(character, "name"),
+            ));
+        }
         lines
     }
 
@@ -765,7 +934,13 @@ impl Harness {
         // designer and creating a block makes the creator the block `owner`, so
         // neither is enough — this grant is the step a hand-written harness
         // forgets.
-        await_get_ok(app, &format!("/v1/blocks/{block_id}"), Some(&block_id)).await;
+        await_get_ok(
+            app,
+            &format!("/v1/blocks/{block_id}"),
+            Some(&block_id),
+            deadline_in(30),
+        )
+        .await;
         call_ok(
             app,
             "POST",
@@ -792,7 +967,13 @@ impl Harness {
         // The opaque Vault key id is read back from the public settings view
         // rather than guessed from the create response: the AI config validates
         // the binding against the read model (ownership, issue #555).
-        let settings = await_get_ok(app, &format!("/v1/settings/{credential_id}"), None).await;
+        let settings = await_get_ok(
+            app,
+            &format!("/v1/settings/{credential_id}"),
+            None,
+            deadline_in(30),
+        )
+        .await;
         let vault_key_id = settings
             .get("vault_key_id")
             .and_then(Value::as_str)
@@ -829,7 +1010,13 @@ impl Harness {
         // The worker resolves the ACTIVE configuration from the read model, so the
         // projector has to have caught up before the upload — otherwise the first
         // job dead-letters with "no active AI import configuration".
-        await_get_ok(app, &format!("/v1/ai-import/config/{config_id}"), None).await;
+        await_get_ok(
+            app,
+            &format!("/v1/ai-import/config/{config_id}"),
+            None,
+            deadline_in(30),
+        )
+        .await;
 
         // --- upload + bounded polling --------------------------------------
         let pdf = script_pdf(label);
@@ -880,8 +1067,12 @@ impl Harness {
         // Nothing is edited: every row is created, every outfit row is accepted
         // (absent ordinals default to accepted, so the client sends no entries),
         // every day group the preview carries is accepted, every blocking
-        // uncertainty is acknowledged exactly once, and every continuity gap is
-        // resolved with the FIRST script-grounded candidate the preview offered.
+        // uncertainty is acknowledged exactly once, and every CONTINUITY gap is
+        // deliberately left UNSELECTED (`continuity_selections: []`).
+        //
+        // Leaving them unselected is the point, not an omission: a selected
+        // candidate would resolve the gap and the defective scenarios could no
+        // longer assert the unresolved-gap verdict (CodeRabbit review, PR #1067).
         let mappings: Vec<Value> = rows
             .iter()
             .map(|row| {
@@ -913,10 +1104,12 @@ impl Harness {
         RoundTrip {
             harness: Arc::clone(self),
             block_id,
+            season_id,
             episode_id,
             job_id,
             rows,
             apply_body,
+            expectation: mode.expectation(),
         }
     }
 }
@@ -929,12 +1122,15 @@ impl Harness {
 pub struct RoundTrip {
     harness: Arc<Harness>,
     block_id: String,
+    season_id: String,
     episode_id: String,
     pub job_id: String,
     /// The preview rows the accept payload was derived from.
     pub rows: Vec<Value>,
     /// The client-identical accept payload built from the preview.
     pub apply_body: Value,
+    /// What this document's apply is expected to write — see [`Mode::expectation`].
+    expectation: Expectation,
 }
 
 /// Manual: the composition handle and the container guards have no `Debug`, and
@@ -971,7 +1167,17 @@ impl RoundTrip {
             "{REPORT} apply dispatched: {}",
             serde_json::to_string(&accepted).unwrap_or_default()
         );
-        let (summary, _job) = poll_apply(app, &self.job_id).await;
+        let result = poll_apply(app, &self.job_id).await;
+        // `ApplyRunOutcome` is an enum. A `failed` run carries no summary, and
+        // taking it as one would let the read-back compare the FIRST apply's
+        // unchanged rows and call the replay idempotent (CodeRabbit review,
+        // PR #1067) — so the failure code is what fails the case.
+        let Some(summary) = result.get("succeeded").cloned() else {
+            panic!(
+                "{REPORT} the apply run failed instead of applying: {}",
+                serde_json::to_string(&result).unwrap_or_default()
+            );
+        };
         println!(
             "{REPORT} apply result: {}",
             serde_json::to_string(&summary).unwrap_or_default()
@@ -982,17 +1188,30 @@ impl RoundTrip {
     /// Read the applied rows back over the public read routes.
     ///
     /// The scene ROW, its cast/outfit-beat relations and its day links are written
-    /// by different projectors, so reading them once still races the composition.
-    /// Poll until the applied relations are visible — bounded, and the assertions
-    /// then report whatever the last read said.
-    pub async fn read_back(&self) -> (Vec<Value>, Vec<Value>) {
+    /// by different projectors, so one read still races the composition. Poll
+    /// until the rows this fixture is expected to write are visible AND two
+    /// consecutive reads agree:
+    ///
+    /// - the settle condition comes from [`Mode::expectation`], so an
+    ///   intentionally incomplete document settles instead of burning the
+    ///   deadline on a predicate it can never satisfy;
+    /// - the stability requirement is what stops a replay comparison from
+    ///   accepting the first apply's snapshot: after the second apply a snapshot
+    ///   that is still the first apply's is only accepted once it has STOPPED
+    ///   changing.
+    ///
+    /// Returns whether the read settled. The caller asserts on the rows, so it has
+    /// to require it — the previous shape returned its last read unconditionally,
+    /// which made a timeout indistinguishable from a settled snapshot (CodeRabbit
+    /// review, PR #1067).
+    pub async fn read_back(&self) -> (Vec<Value>, Vec<Value>, Vec<Value>, bool) {
         let app = &self.harness.app;
+        let deadline = deadline_in(120);
         let list_uri = format!("/v1/scenes?episode_id={}&limit=50", self.episode_id);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
-        let mut listed: Vec<Value>;
-        loop {
-            let listed_response = call_ok(app, "GET", &list_uri, Some(&self.block_id), None).await;
-            listed = listed_response
+        let listed = loop {
+            let (_, listed_response) =
+                call_until(app, "GET", &list_uri, Some(&self.block_id), None, deadline).await;
+            let listed: Vec<Value> = listed_response
                 .as_array()
                 .cloned()
                 .or_else(|| {
@@ -1003,10 +1222,10 @@ impl RoundTrip {
                 })
                 .unwrap_or_default();
             if listed.len() >= self.rows.len() || std::time::Instant::now() >= deadline {
-                break;
+                break listed;
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        }
+        };
         assert_eq!(
             listed.len(),
             self.rows.len(),
@@ -1014,33 +1233,69 @@ impl RoundTrip {
             listed.len(),
             self.rows.len()
         );
-        let listed_ids: Vec<String> = listed.iter().map(|scene| id_of(scene, "scene")).collect();
+        // The public list is ordered by the document's own scene number. Every
+        // per-scene assertion below is a lookup by label, so a list that returned
+        // the rows in another order would pass all of them (CodeRabbit review,
+        // PR #1067).
+        let labels: Vec<Option<i64>> = listed
+            .iter()
+            .map(|scene| scene.get("scene_number").and_then(Value::as_i64))
+            .collect();
+        let expected: Vec<Option<i64>> = (1..=self.rows.len() as i64).map(Some).collect();
+        assert_eq!(
+            labels,
+            expected,
+            "{REPORT} GET {list_uri} must list scenes 1..={} in order",
+            self.rows.len()
+        );
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        let listed_ids: Vec<String> = listed.iter().map(|scene| id_of(scene, "scene")).collect();
         let days_uri = format!("/v1/episodes/{}/shooting-days", self.episode_id);
+        let characters_uri = format!("/v1/characters?season_id={}&limit=50", self.season_id);
+        let mut previous: Option<Vec<String>> = None;
         loop {
             let mut scenes = Vec::with_capacity(listed_ids.len());
             for id in &listed_ids {
                 scenes.push(
-                    await_get_ok(app, &format!("/v1/scenes/{id}"), Some(&self.block_id)).await,
+                    await_get_ok(
+                        app,
+                        &format!("/v1/scenes/{id}"),
+                        Some(&self.block_id),
+                        deadline,
+                    )
+                    .await,
                 );
             }
-            let days = call_ok(app, "GET", &days_uri, Some(&self.block_id), None).await;
+            let (_, days) =
+                call_until(app, "GET", &days_uri, Some(&self.block_id), None, deadline).await;
             let shooting_days = days.as_array().cloned().unwrap_or_default();
-            let count = |scene: &Value, field: &str| {
-                scene
-                    .get(field)
-                    .and_then(Value::as_array)
-                    .map_or(0, Vec::len)
-            };
-            let settled = !shooting_days.is_empty()
+            let (_, characters) = call_until(
+                app,
+                "GET",
+                &characters_uri,
+                Some(&self.block_id),
+                None,
+                deadline,
+            )
+            .await;
+            let characters = characters.as_array().cloned().unwrap_or_default();
+
+            let expected = self.expectation;
+            let expected_now = shooting_days.len() == expected.days
+                && characters.len() == expected.characters
                 && scenes.iter().all(|scene| {
-                    count(scene, "assigned_characters") > 0
-                        && count(scene, "outfit_beats") >= count(scene, "assigned_characters")
-                        && count(scene, "shooting_day_ids") == 1
+                    (!expected.scheduled || array_len(scene, "shooting_day_ids") == 1)
+                        && (!expected.dressed
+                            || array_len(scene, "outfit_beats")
+                                >= array_len(scene, "assigned_characters"))
                 });
-            if settled || std::time::Instant::now() >= deadline {
-                return (scenes, shooting_days);
+            let snapshot = snapshot_of(&scenes, &shooting_days, &characters);
+            if expected_now && previous.as_deref() == Some(snapshot.as_slice()) {
+                return (scenes, shooting_days, characters, true);
+            }
+            previous = Some(snapshot);
+            if std::time::Instant::now() >= deadline {
+                return (scenes, shooting_days, characters, false);
             }
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }
@@ -1049,13 +1304,15 @@ impl RoundTrip {
     /// The whole path: apply once and read back.
     pub async fn run(&self) -> Outcome {
         let summary = self.apply().await;
-        let (scenes, shooting_days) = self.read_back().await;
+        let (scenes, shooting_days, characters, settled) = self.read_back().await;
         Outcome {
             job_id: self.job_id.clone(),
             episode_id: self.episode_id.clone(),
             summary,
             scenes,
             shooting_days,
+            characters,
+            settled,
         }
     }
 }
@@ -1123,25 +1380,24 @@ fn distinct_acknowledgements(context: &Value) -> Vec<Value> {
 }
 
 /// Poll the job read until the apply run has recorded its result.
-async fn poll_apply(app: &Router, job_id: &str) -> (Value, Value) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+///
+/// Returns the RAW `ApplyRunOutcome` — `succeeded` or `failed` — because the
+/// caller has to reject a failed run instead of reading it as a summary.
+async fn poll_apply(app: &Router, job_id: &str) -> Value {
+    let deadline = deadline_in(180);
     loop {
-        let (_, job) = call(
+        let (_, job) = call_until(
             app,
             "GET",
             &format!("/v1/ai-import/jobs/{job_id}"),
             None,
             None,
+            deadline,
         )
         .await;
         let job = job.get("job").cloned().unwrap_or(job);
         if let Some(result) = job.get("apply_result").filter(|value| !value.is_null()) {
-            // `ApplyRunOutcome` is an enum: `succeeded` carries the summary.
-            let summary = result
-                .get("succeeded")
-                .cloned()
-                .unwrap_or_else(|| result.clone());
-            return (summary, job);
+            return result.clone();
         }
         let state = job
             .get("apply_state")
@@ -1167,9 +1423,9 @@ async fn poll_apply(app: &Router, job_id: &str) -> (Value, Value) {
 /// an event and the credential gate reads the projection.
 async fn await_role(app: &Router, block_id: &str, role: &str) {
     let uri = format!("/v1/blocks/{block_id}/members");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = deadline_in(30);
     loop {
-        let (status, value) = call(app, "GET", &uri, Some(block_id), None).await;
+        let (status, value) = call_until(app, "GET", &uri, Some(block_id), None, deadline).await;
         let granted = status.is_success()
             && value.as_array().is_some_and(|members| {
                 members
@@ -1187,17 +1443,25 @@ async fn await_role(app: &Router, block_id: &str, role: &str) {
     }
 }
 
-/// Wait until a public read route answers 2xx for `uri`.
+/// Wait until a public read route answers 2xx for `uri`, within `deadline`.
 ///
 /// Commands append to the event store; the read model catches up asynchronously
 /// through the projectors `build_app` spawned. A harness that asserted
 /// immediately would race its own composition — and the honest way to wait is a
 /// bounded poll of the SAME public read a user would perform, never a projection
 /// query (issue #1045 forbids those) and never a fixed sleep.
-async fn await_get_ok(app: &Router, uri: &str, block: Option<&str>) -> Value {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+///
+/// `deadline` is the ENCLOSING wait's deadline, not a fresh budget per attempt:
+/// a nested wait that started its own 30 s timer could outlive the poll that owns
+/// it (CodeRabbit review, PR #1067).
+async fn await_get_ok(
+    app: &Router,
+    uri: &str,
+    block: Option<&str>,
+    deadline: std::time::Instant,
+) -> Value {
     loop {
-        let (status, value) = call(app, "GET", uri, block, None).await;
+        let (status, value) = call_until(app, "GET", uri, block, None, deadline).await;
         if status.is_success() {
             return value;
         }
@@ -1206,6 +1470,79 @@ async fn await_get_ok(app: &Router, uri: &str, block: Option<&str>) -> Value {
             "{REPORT} GET {uri} never became readable; last answer {status}: {value}"
         );
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// A JSON field rendered as one comparable scalar (`null` when absent).
+fn scalar(value: &Value, field: &str) -> String {
+    match value.get(field) {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Null) | None => "null".to_owned(),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// A JSON array field as strings, in wire order (ids are strings; anything else
+/// is rendered as its JSON form rather than dropped).
+fn ids_of(value: &Value, field: &str) -> Vec<String> {
+    value
+        .get(field)
+        .and_then(Value::as_array)
+        .map_or_default(|items| {
+            items
+                .iter()
+                .map(|item| match item {
+                    Value::String(id) => id.clone(),
+                    other => other.to_string(),
+                })
+                .collect()
+        })
+}
+
+/// The length of a JSON array field (`0` when absent).
+fn array_len(value: &Value, field: &str) -> usize {
+    value
+        .get(field)
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len)
+}
+
+/// One comparable snapshot of the public rows, for the stability requirement of
+/// [`RoundTrip::read_back`].
+fn snapshot_of(scenes: &[Value], days: &[Value], characters: &[Value]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (what, rows) in [("character", characters), ("day", days), ("scene", scenes)] {
+        for row in rows {
+            lines.push(format!("{what}:{}", normalised(row)));
+        }
+    }
+    lines
+}
+
+/// A row with its legitimately moving fields removed: `version` and `updated_at`
+/// advance on every write, and the quality scores are filled in by a later,
+/// best-effort scoring pass. Everything else is the row itself.
+fn normalised(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let mut parts: Vec<String> = map
+                .iter()
+                .filter(|(key, _)| {
+                    !matches!(
+                        key.as_str(),
+                        "version" | "updated_at" | "scene_score" | "synopsis_score"
+                    )
+                })
+                .map(|(key, value)| format!("{key}={}", normalised(value)))
+                .collect();
+            parts.sort_unstable();
+            format!("{{{}}}", parts.join(","))
+        }
+        Value::Array(items) => format!(
+            "[{}]",
+            items.iter().map(normalised).collect::<Vec<_>>().join(",")
+        ),
+        other => other.to_string(),
     }
 }
 
@@ -1243,14 +1580,15 @@ async fn post_pdf(app: &Router, uri: &str, block_id: &str, pdf: &[u8]) -> Value 
 /// Poll the job read until the import worker finished, bounded in TIME (never a
 /// bare sleep loop): a stuck worker must fail the case, not hang CI.
 async fn poll_job(app: &Router, job_id: &str) -> Value {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(240);
+    let deadline = deadline_in(240);
     loop {
-        let (_, job) = call(
+        let (_, job) = call_until(
             app,
             "GET",
             &format!("/v1/ai-import/jobs/{job_id}"),
             None,
             None,
+            deadline,
         )
         .await;
         let job = job.get("job").cloned().unwrap_or(job);

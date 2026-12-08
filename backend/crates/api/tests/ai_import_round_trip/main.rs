@@ -44,7 +44,7 @@ use std::env;
 use cucumber::{World as _, given, then, when};
 use serde_json::Value;
 
-use harness::{Harness, Mode, Outcome, RoundTrip};
+use harness::{FIXTURE_SCENES, Harness, Mode, Outcome, RoundTrip, UNDRESSED};
 
 const REPORT: &str = "[round-trip]";
 
@@ -68,6 +68,74 @@ impl World {
             panic!("{REPORT} the scenario reached an assertion before the apply ran")
         })
     }
+}
+
+/// The read-back row of the scene the document numbered `number`.
+fn scene_of(outcome: &Outcome, number: u32) -> &Value {
+    outcome
+        .scenes
+        .iter()
+        .find(|scene| scene.get("scene_number").and_then(Value::as_u64) == Some(u64::from(number)))
+        .unwrap_or_else(|| {
+            panic!(
+                "{REPORT} the read-back carries no scene {number}: {:?}",
+                outcome.scenes
+            )
+        })
+}
+
+/// The id of the season's character `name`.
+///
+/// The public scene row carries cast IDS, while the verdict names a figure by its
+/// NAME — so a cross-check has to resolve one to the other through the season's
+/// public character list (CodeRabbit review, PR #1067).
+fn character_id(outcome: &Outcome, name: &str) -> String {
+    outcome
+        .characters
+        .iter()
+        .find(|character| character.get("name").and_then(Value::as_str) == Some(name))
+        .and_then(|character| character.get("id").and_then(Value::as_str))
+        .map_or_else(
+            || {
+                panic!(
+                    "{REPORT} the season has no character {name:?}: {:?}",
+                    outcome.characters
+                )
+            },
+            str::to_owned,
+        )
+}
+
+/// The ids in a JSON array field, sorted, for order-insensitive comparison.
+fn sorted_ids(value: &Value, field: &str) -> Vec<String> {
+    let mut ids: Vec<String> = value
+        .get(field)
+        .and_then(Value::as_array)
+        .map_or_default(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .map_or_else(|| item.to_string(), str::to_owned)
+                })
+                .collect()
+        });
+    ids.sort_unstable();
+    ids
+}
+
+/// The character ids the scene's outfit beats cover.
+fn beat_characters(scene: &Value) -> Vec<String> {
+    scene
+        .get("outfit_beats")
+        .and_then(Value::as_array)
+        .map_or_default(|beats| {
+            beats
+                .iter()
+                .filter_map(|beat| beat.get("character_id").and_then(Value::as_str))
+                .map(str::to_owned)
+                .collect()
+        })
 }
 
 #[given(regex = r#"^a composed backend with a "([a-z_]+)" model double$"#)]
@@ -95,6 +163,16 @@ async fn the_document_is_applied(world: &mut World) {
         .expect("the Given step composed the stack");
     let outcome = trip.run().await;
     outcome.report("scenario");
+    // A timed-out read-back is NOT a settled one: the assertions below compare
+    // rows, and a snapshot that never settled would compare whatever the last
+    // attempt happened to see (CodeRabbit review, PR #1067).
+    assert!(
+        outcome.settled,
+        "{REPORT} job {} never reached a stable read-back; the rows the assertions read are \
+         whatever the last poll produced: {}",
+        outcome.job_id,
+        serde_json::to_string(&outcome.scenes).unwrap_or_default()
+    );
     world.first = outcome.read_model_fingerprint();
     world.outcome = Some(outcome);
 }
@@ -128,16 +206,33 @@ async fn verdict_is_not_clean(world: &mut World) {
 
 #[then("every scene carries a non-blank synopsis")]
 async fn every_scene_has_a_synopsis(world: &mut World) {
-    for scene in &world.outcome().scenes {
+    let outcome = world.outcome();
+    for (number, marker, _) in FIXTURE_SCENES {
+        let scene = scene_of(outcome, *number);
         let summary = scene
             .get("summary")
             .and_then(Value::as_str)
             .unwrap_or_default();
         assert!(
             !summary.trim().is_empty(),
-            "{REPORT} scene {:?} applied with a blank synopsis: {scene}",
-            scene.get("scene_number")
+            "{REPORT} scene {number} applied with a blank synopsis: {scene}"
         );
+        // The scene's OWN prose. A row that received a sibling's non-blank
+        // synopsis would satisfy a blank check and the apply verdict — only the
+        // read side can see the substitution (CodeRabbit review, PR #1067).
+        assert!(
+            summary.contains(marker),
+            "{REPORT} scene {number} must carry its own prose ({marker:?}), got {summary:?}"
+        );
+        for (other, other_marker, _) in FIXTURE_SCENES {
+            if other == number {
+                continue;
+            }
+            assert!(
+                !summary.contains(other_marker),
+                "{REPORT} scene {number} carries scene {other}'s prose: {summary:?}"
+            );
+        }
         assert!(
             !summary.contains("<document-context>"),
             "{REPORT} the synopsis must be scene prose, not prompt metadata: {summary}"
@@ -147,24 +242,46 @@ async fn every_scene_has_a_synopsis(world: &mut World) {
 
 #[then("every scene carries its cast and one look per cast member")]
 async fn every_scene_is_dressed(world: &mut World) {
-    for scene in &world.outcome().scenes {
-        let count = |field: &str| {
-            scene
-                .get(field)
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len)
-        };
-        let cast = count("assigned_characters");
-        let beats = count("outfit_beats");
-        assert!(
-            cast > 0,
-            "{REPORT} scene {:?} applied cast-free: {scene}",
-            scene.get("scene_number")
+    let outcome = world.outcome();
+    for (number, _, cast) in FIXTURE_SCENES {
+        let scene = scene_of(outcome, *number);
+        let mut expected: Vec<String> = cast
+            .iter()
+            .map(|name| character_id(outcome, name))
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(
+            sorted_ids(scene, "assigned_characters"),
+            expected,
+            "{REPORT} scene {number} must carry the document's cast {cast:?}: {scene}"
         );
+        // Coverage is per CHARACTER, not a count: two beats for one figure and
+        // none for the other satisfies `beats >= cast` (CodeRabbit review,
+        // PR #1067).
+        let dressed = beat_characters(scene);
+        for (name, id) in cast
+            .iter()
+            .zip(cast.iter().map(|name| character_id(outcome, name)))
+        {
+            assert!(
+                dressed.contains(&id),
+                "{REPORT} scene {number}: {name} is cast but carries no look: {scene}"
+            );
+        }
+        for beat in &dressed {
+            assert!(
+                sorted_ids(scene, "assigned_characters").contains(beat),
+                "{REPORT} scene {number} dresses a figure it never cast: {scene}"
+            );
+        }
+        let beats = scene
+            .get("outfit_beats")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
         assert!(
-            beats >= cast,
-            "{REPORT} scene {:?} applied {cast} cast member(s) with {beats} look(s): {scene}",
-            scene.get("scene_number")
+            beats >= cast.len(),
+            "{REPORT} scene {number} applied {} cast member(s) with {beats} look(s): {scene}",
+            cast.len()
         );
     }
 }
@@ -172,24 +289,33 @@ async fn every_scene_is_dressed(world: &mut World) {
 #[then("every scene is scheduled on exactly one shooting day")]
 async fn every_scene_has_one_day(world: &mut World) {
     let outcome = world.outcome();
-    for scene in &outcome.scenes {
-        let days = scene
-            .get("shooting_day_ids")
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
-        assert_eq!(
-            days,
-            1,
-            "{REPORT} scene {:?} must be scheduled on exactly one day: {scene}",
-            scene.get("scene_number")
-        );
-    }
     assert_eq!(
         outcome.shooting_days.len(),
         1,
         "{REPORT} the document states one shooting day: {:?}",
         outcome.shooting_days
     );
+    let day_id = outcome.shooting_days[0]
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            panic!(
+                "{REPORT} the shooting day carries an id: {:?}",
+                outcome.shooting_days
+            )
+        })
+        .to_owned();
+    for scene in &outcome.scenes {
+        // The IDENTITY of the day, not its count: one link to the wrong day
+        // passes a length check, and the episode would list one day either way
+        // (CodeRabbit review, PR #1067).
+        assert_eq!(
+            sorted_ids(scene, "shooting_day_ids"),
+            vec![day_id.clone()],
+            "{REPORT} scene {:?} must be scheduled on the episode's day {day_id}: {scene}",
+            scene.get("scene_number")
+        );
+    }
 }
 
 #[then("applying the same review again changes nothing")]
@@ -200,6 +326,15 @@ async fn reapply_is_idempotent(world: &mut World) {
         .expect("the Given step composed the stack");
     let again = trip.run().await;
     again.report("re-apply");
+    // The replay comparison is only meaningful on a SETTLED read: the first
+    // apply's rows already satisfy any shape predicate, so an unsettled snapshot
+    // could be that first apply and the comparison would pass on stale state
+    // (CodeRabbit review, PR #1067).
+    assert!(
+        again.settled,
+        "{REPORT} the replay's read-back never settled; comparing it would compare whatever the \
+         last poll saw"
+    );
     assert_eq!(
         world.first,
         again.read_model_fingerprint(),
@@ -230,6 +365,53 @@ async fn verdict_names_field(world: &mut World, field: String) {
             "{REPORT} a `{field}` gap must name its scene: {gap}"
         );
     }
+    // And the PUBLIC rows must show the same defect: a report that says a scene
+    // has no day while the scene carries one is exactly as wrong as a silent gap
+    // (CodeRabbit review, PR #1067).
+    match field.as_str() {
+        "shooting_day" => {
+            assert!(
+                outcome.shooting_days.is_empty(),
+                "{REPORT} the verdict reports a `shooting_day` gap, but the episode carries \
+                 days: {:?}",
+                outcome.shooting_days
+            );
+            for scene in &outcome.scenes {
+                assert!(
+                    sorted_ids(scene, "shooting_day_ids").is_empty(),
+                    "{REPORT} the verdict reports a `shooting_day` gap, but scene {:?} is \
+                     scheduled: {scene}",
+                    scene.get("scene_number")
+                );
+            }
+        }
+        "synopsis" => {
+            for gap in outcome
+                .gaps()
+                .iter()
+                .filter(|gap| gap.get("field").and_then(Value::as_str) == Some("synopsis"))
+            {
+                let number = gap
+                    .get("scene_number")
+                    .and_then(Value::as_u64)
+                    .and_then(|number| u32::try_from(number).ok())
+                    .unwrap_or_else(|| {
+                        panic!("{REPORT} a `synopsis` gap must name the scene number: {gap}")
+                    });
+                let scene = scene_of(outcome, number);
+                let summary = scene
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                assert!(
+                    summary.trim().is_empty(),
+                    "{REPORT} the verdict reports a `synopsis` gap for scene {number}, but the \
+                     public scene carries: {summary:?}"
+                );
+            }
+        }
+        _ => {}
+    }
 }
 
 #[then(regex = r#"^the verdict does not name the field "([a-z_]+)"$"#)]
@@ -244,24 +426,49 @@ async fn verdict_does_not_name_field(world: &mut World, field: String) {
 #[then("the verdict names the figure the gap belongs to")]
 async fn verdict_names_the_figure(world: &mut World) {
     let outcome = world.outcome();
-    let named: Vec<Value> = outcome
+    // EVERY look gap, with its figure — a `filter_map` that skips a gap without a
+    // named character is what let a report lose the very information a reviewer
+    // needs (CodeRabbit review, PR #1067).
+    let reported: Vec<(Option<u32>, String)> = outcome
         .gaps()
         .iter()
         .filter(|gap| gap.get("field").and_then(Value::as_str) == Some("cast_look"))
-        .filter_map(|gap| gap.get("character").cloned())
-        .collect();
-    assert!(
-        !named.is_empty(),
-        "{REPORT} a `cast_look` gap must name the figure, got {:?}",
-        outcome.gaps()
-    );
-    for character in named {
-        assert!(
-            character
+        .map(|gap| {
+            let character = gap.get("character").unwrap_or_else(|| {
+                panic!("{REPORT} a `cast_look` gap must name its figure: {gap}")
+            });
+            let name = character
                 .get("name")
                 .and_then(Value::as_str)
-                .is_some_and(|name| !name.trim().is_empty()),
-            "{REPORT} the gap's figure must carry a name: {character}"
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| {
+                    panic!("{REPORT} the gap's figure must carry a name: {character}")
+                });
+            let number = gap
+                .get("scene_number")
+                .and_then(Value::as_u64)
+                .and_then(|number| u32::try_from(number).ok());
+            (number, name.to_owned())
+        })
+        .collect();
+    let expected: Vec<(Option<u32>, String)> = UNDRESSED
+        .iter()
+        .map(|(number, name)| (Some(*number), (*name).to_owned()))
+        .collect();
+    assert_eq!(
+        reported, expected,
+        "{REPORT} the verdict must name exactly the figures the double left undressed"
+    );
+    // The public rows must corroborate the absence: a gap for a figure whose
+    // scene DOES carry a beat is a false report, and the mirror image of the
+    // silent gap this issue is about (CodeRabbit review, PR #1067).
+    for (number, name) in &reported {
+        let scene = scene_of(outcome, number.unwrap_or_default());
+        let id = character_id(outcome, name);
+        assert!(
+            !beat_characters(scene).contains(&id),
+            "{REPORT} scene {number:?} reports a `cast_look` gap for {name}, but its beats carry \
+             that figure: {scene}"
         );
     }
 }
@@ -304,6 +511,11 @@ async fn main() {
     // one scenario at a time.
     World::cucumber()
         .max_concurrent_scenarios(1)
+        // cucumber 0.23 counts an UNDEFINED step as skipped, and `run_and_exit`
+        // does not fail on skipped steps by default. Without this a step whose
+        // text drifted from its binding would silently stop running — the replay
+        // assertion is the one that would disappear (CodeRabbit review, PR #1067).
+        .fail_on_skipped()
         .run_and_exit("tests/features")
         .await;
 }

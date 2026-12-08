@@ -190,8 +190,16 @@ jobs:
       # a local model double and the real composition (containers above). It is a
       # `harness = false` target, so a failed scenario fails this step through its
       # exit code. Same gate as the composition case: `BREAKDOWN_FULL_STACK_TESTS`.
+      #
+      # timeout-minutes: 12, not 25. The JOB cap is 30 minutes, and this step is
+      # not alone in it — the pre-pull and build steps take ~6.5 min, and the
+      # steps after it (Golden Corpus, Postgres-only, SierraDB round trip,
+      # archival contract) take ~10. A 25-minute step could never be reached: the
+      # job would be cancelled first, and every later step would silently not run.
+      # 6.5 + 12 + 10 = 28.5 leaves the later steps inside the cap, so a hang
+      # fails THIS step and the rest still report (CodeRabbit review, PR #1067).
       - name: API Gherkin round trip (script import, completeness gate)
-        timeout-minutes: 25
+        timeout-minutes: 12
         env:
           BREAKDOWN_FULL_STACK_TESTS: "1"
           RUST_LOG: warn
