@@ -21,13 +21,33 @@ use serde::Deserialize;
 use super::client::{classify_http_status, classify_transport_error};
 use super::transport::RedirectViolation;
 use super::transport::curated_provider_redirect_policy;
-use super::transport::{build_hosted_client_with_user_agent, hosted_provider_base_url};
+use super::transport::{
+    build_hosted_client_with_user_agent, hosted_base_url_override, hosted_provider_base_url,
+    hosted_provider_base_url_for,
+};
 use super::user_agent::resolve_user_agent;
+use super::{CuratedLlmProvider, CuratedProviderUrls};
 
 /// Deadline for curated model-catalog requests. The catalog has no
 /// caller-supplied timeout, so the bound is fixed here (the sibling chat
 /// clients take a caller-supplied `Duration` instead).
 const CATALOG_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The base URL a `/models` call targets.
+///
+/// Hosted providers follow [`hosted_provider_base_url_for`], i.e. the issue-#1045
+/// test-support override when one is active. **Ollama does not**, and that is the
+/// point: its catalogue call uses the *local* client
+/// ([`OpenAiCompatibleModelCatalog::client_for`] returns `self.http` for it), so an
+/// overridden URL would pair the local client with the double's address — the
+/// request would leave for the mock instead of the curated Ollama endpoint, and a
+/// test-support build would report a catalogue produced by the double.
+fn catalog_base_url_for(override_url: Option<&str>, provider: LlmProvider) -> String {
+    if provider == LlmProvider::Ollama {
+        return CuratedProviderUrls::base_url(provider).to_owned();
+    }
+    hosted_provider_base_url_for(override_url, provider)
+}
 
 /// Model catalog backed by a curated allowlist. The allowlist is an operator
 /// policy, not user input, and prevents arbitrary provider model selection.
@@ -146,7 +166,10 @@ impl LlmModelCatalog for OpenAiCompatibleModelCatalog {
             });
         }
         let key = SecretValue::new(vaulted_key.to_owned());
-        let endpoint = format!("{}/models", hosted_provider_base_url(provider));
+        let endpoint = format!(
+            "{}/models",
+            catalog_base_url_for(hosted_base_url_override().as_deref(), provider)
+        );
         let response = self
             .client_for(provider)
             .await?
@@ -329,4 +352,31 @@ fn default_allowlist() -> HashSet<String> {
     .into_iter()
     .map(str::to_owned)
     .collect()
+}
+
+#[cfg(test)]
+mod catalog_base_url_tests {
+    use super::*;
+
+    /// Issue #1045 review: the test-support override repoints hosted providers
+    /// only. Ollama's catalogue call runs on the **local** client (`client_for`
+    /// returns `self.http`), so pairing it with the double's URL would produce a
+    /// request to the mock while the curated endpoint stays untouched — a harness
+    /// would then report a catalogue the double answered.
+    #[test]
+    fn the_override_never_repoints_the_ollama_catalogue() {
+        let override_url = Some("http://127.0.0.1:8081");
+        assert_eq!(
+            catalog_base_url_for(override_url, LlmProvider::Ollama),
+            CuratedProviderUrls::base_url(LlmProvider::Ollama)
+        );
+        assert_eq!(
+            catalog_base_url_for(override_url, LlmProvider::OpenAI),
+            "http://127.0.0.1:8081"
+        );
+        assert_eq!(
+            catalog_base_url_for(None, LlmProvider::OpenAI),
+            CuratedProviderUrls::base_url(LlmProvider::OpenAI)
+        );
+    }
 }

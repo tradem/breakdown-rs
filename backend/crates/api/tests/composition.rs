@@ -35,10 +35,11 @@
 //! renderer fails fast without them, issue #642).
 //!
 //! It stays gated on `BREAKDOWN_FULL_STACK_TESTS=1` so `cargo test -p api` never
-//! starts a container:
+//! starts a container, and the late-failure case additionally needs the `api`
+//! crate's `test-support` feature (the injected boot failure lives there):
 //!
 //! ```text
-//! BREAKDOWN_FULL_STACK_TESTS=1 cargo test -p api --test handlers composition
+//! BREAKDOWN_FULL_STACK_TESTS=1 cargo test -p api --features test-support --test handlers composition
 //! ```
 
 // Test code: the workspace denies `clippy::expect_used`/`panic`; assertions use
@@ -375,22 +376,43 @@ async fn a_cancelled_advisory_lock_sweep_releases_its_session() {
     //
     // The delay is a second statement after the lock statement, so the lock is
     // genuinely held when the test acts — `pg_locks` is the synchronisation, not
-    // a guessed delay — and the cancel then lands inside the sweep.
+    // a guessed delay — and the cancel then lands inside the sweep. The delay is
+    // long enough that the acquire task cannot finish first; the join below fails
+    // loudly if it ever does, instead of accepting "a completed acquire was
+    // dropped" as evidence of cancellation.
     {
         infra::tasks::lock_hooks::clear();
         let pool = sqlx::PgPool::connect(&database_url)
             .await
             .expect("a pool connects");
+        // A second handle keeps the pool — and every connection a broken guard
+        // returned to it — alive past the abort. Dropping the last handle closes
+        // the connections, which would release the advisory lock and let this case
+        // pass for the wrong reason.
+        let _pool_keeper = pool.clone();
         let observer = sqlx::PgPool::connect(&database_url)
             .await
             .expect("the observer pool connects");
+        // 3 s, and deliberately not "as long as possible": the lock is held for
+        // the whole delay (that is what `pg_locks` below synchronises on), but a
+        // PostgreSQL backend sitting in `pg_sleep` does not notice the client's
+        // closed socket until the statement ends — the lock therefore falls once
+        // the delay elapses, which must stay well inside `lock_is_free`'s
+        // deadline. 3 s leaves ~300 poll intervals to cancel in flight and still
+        // releases comfortably within the 10 s the assertion allows.
         set_env("AI_IMPORT_TEST_ADVISORY_SQL_DELAY_SECS", "3");
         let acquire = tokio::spawn(async move {
             infra::tasks::AdvisoryLockSession::try_acquire(&pool, LOCK_ID).await
         });
         wait_until_the_lock_is_held(&observer, LOCK_ID).await;
         acquire.abort();
-        let _ = acquire.await;
+        let cancelled = acquire
+            .await
+            .expect_err("the abort must cancel the acquire task, not let it complete");
+        assert!(
+            cancelled.is_cancelled(),
+            "the task must be cancelled while the lock statement is in flight, got {cancelled}"
+        );
         set_env("AI_IMPORT_TEST_ADVISORY_SQL_DELAY_SECS", "0");
         lock_is_free(
             &database_url,
@@ -448,6 +470,7 @@ async fn a_cancelled_advisory_lock_sweep_releases_its_session() {
 /// `test-support` seam `AI_IMPORT_TEST_FAIL_BOOT_AFTER_WORKERS` — release builds
 /// contain none of it. `tasks::live_tasks::count()` is the measurement: a guard
 /// the failed boot dropped without joining keeps its task alive and stays counted.
+#[cfg(feature = "test-support")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_late_startup_failure_leaves_no_background_loop_running() {
     if !full_stack_enabled() {

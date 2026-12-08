@@ -372,6 +372,17 @@ pub fn hosted_base_url_override() -> Option<String> {
     parse_base_url_override(std::env::var(TEST_PROVIDER_BASE_URL_ENV).ok().as_deref())
 }
 
+/// The host of an active override URL, or `None` when there is no override or it
+/// does not parse — an unparseable override cannot match a caller host, so it
+/// selects nothing and leaves every request on the hardened path (fail closed).
+#[cfg(feature = "test-support")]
+fn override_host(override_url: Option<&str>) -> Option<String> {
+    reqwest::Url::parse(override_url?)
+        .ok()?
+        .host_str()
+        .map(str::to_owned)
+}
+
 /// The override's value contract, split out from the `env::var` read so a unit
 /// test can pin the trimming rules without mutating process-global state (which
 /// would race every other test in this binary that reads a base URL).
@@ -433,8 +444,9 @@ pub(crate) fn hosted_provider_base_url_for(
 /// `http://`). `no_proxy` is kept: a system proxy would resolve the CONNECT
 /// target outside this process and the double would never see the request.
 ///
-/// Reachable only through the [`build_hosted_client_with_user_agent`] override
-/// branch below, which exists only in `test-support` builds.
+/// Reachable only through the [`build_hosted_client_with_override`] branch below,
+/// which exists only in `test-support` builds and fires only for the override's
+/// **own** host.
 #[cfg(feature = "test-support")]
 fn build_test_double_client(
     timeout: Duration,
@@ -459,14 +471,46 @@ pub(crate) async fn build_hosted_client_with_user_agent(
     timeout: Duration,
     user_agent: HeaderValue,
 ) -> Result<reqwest::Client, RedirectViolation> {
+    build_hosted_client_with_override(
+        host,
+        timeout,
+        user_agent,
+        hosted_base_url_override().as_deref(),
+    )
+    .await
+}
+
+/// [`build_hosted_client_with_user_agent`] with the override passed in, so both
+/// branches are testable without mutating the process environment (which would
+/// race every other test in this binary that reads a base URL).
+///
+/// The double is selected **per host**: only a caller whose host is the
+/// override's own host reaches it. A `test-support` build that activates the
+/// override and then talks to a *real* endpoint — the Decision client
+/// (`decision_client::decision_endpoint`) and the pricing catalogue
+/// (`pricing_refresh`) do exactly that, because their URLs do not come from the
+/// curated registry — keeps the hardened path: public-address validation, DNS
+/// pinning and the hosted redirect policy stay in force for every request that
+/// still leaves for a real host.
+async fn build_hosted_client_with_override(
+    host: &str,
+    timeout: Duration,
+    user_agent: HeaderValue,
+    override_url: Option<&str>,
+) -> Result<reqwest::Client, RedirectViolation> {
     // Issue #1045 (4a): the test double branch. Compiled out of release builds,
     // documented at `TEST_PROVIDER_BASE_URL_ENV`. It must come first: the
     // address guard below rejects the loopback address a double listens on,
     // which is exactly the verdict that made a mock unreachable before.
     #[cfg(feature = "test-support")]
-    if hosted_base_url_override().is_some() {
+    if override_host(override_url).as_deref() == Some(host) {
         return build_test_double_client(timeout, user_agent);
     }
+    // Release builds never carry an override (`hosted_base_url_override` is a
+    // constant `None` there), so the parameter exists only for the shared
+    // signature of the two builds.
+    #[cfg(not(feature = "test-support"))]
+    let _ = override_url;
 
     let addrs = validate_public_resolution(host).await?;
     reqwest::Client::builder()
@@ -1161,15 +1205,14 @@ mod tests {
 /// keep asserting production behaviour unchanged.
 #[cfg(all(test, feature = "test-support"))]
 mod test_support_seam {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
     use std::time::Duration;
 
     use breakdown_core::ai::LlmProvider;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     use super::{
-        TEST_PROVIDER_BASE_URL_ENV, build_hosted_client, build_test_double_client,
-        hosted_provider_base_url_for, parse_base_url_override,
+        build_hosted_client_with_override, hosted_provider_base_url_for, parse_base_url_override,
     };
 
     /// The seam's job, without touching the process environment: with an
@@ -1213,34 +1256,73 @@ mod test_support_seam {
         );
     }
 
+    /// A one-shot HTTP double on its own loopback port.
+    ///
+    /// Every wait carries its **own** deadline (accept, request line, write), so
+    /// the task cannot outlive a client that fails before connecting: the client's
+    /// request timeout stops nothing here, and a task parked in `accept` would sit
+    /// there until the runtime shuts down.
+    ///
+    /// The request line is read through its terminator rather than out of the
+    /// first read — a valid request may arrive in several TCP segments.
+    async fn serve_one_probe_and_answer(
+        listener: TcpListener,
+        expected_request_line: &'static str,
+    ) -> std::io::Result<()> {
+        const DEADLINE: Duration = Duration::from_secs(10);
+        let (mut stream, _peer) = tokio::time::timeout(DEADLINE, listener.accept()).await??;
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n") && head.len() < 8192 {
+            let read = tokio::time::timeout(DEADLINE, stream.read(&mut byte)).await??;
+            if read == 0 {
+                break;
+            }
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8_lossy(&head);
+        assert!(
+            head.starts_with(expected_request_line),
+            "the double must see {expected_request_line}, got {head:?}"
+        );
+        tokio::time::timeout(
+            DEADLINE,
+            stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 8\r\n\r\n{\"ok\":1}"),
+        )
+        .await??;
+        tokio::time::timeout(DEADLINE, stream.flush()).await??;
+        Ok(())
+    }
+
     /// The whole point of the seam: a plain `http://127.0.0.1` double is
     /// reachable, which the production policy rejects on both counts (scheme and
     /// address).
+    ///
+    /// Driven through the **builder** with the override passed as a value, so the
+    /// branch that *selects* the double is exercised — not only
+    /// `build_test_double_client`, which the branch could stop calling without any
+    /// test noticing. No process environment is touched, so nothing races the
+    /// other base-URL tests in this binary.
     #[tokio::test]
-    async fn the_double_client_reaches_a_plain_http_loopback_server() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback test double");
+    async fn an_active_override_hands_the_test_double_client_to_its_own_host() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind a loopback test double");
         let addr = listener.local_addr().expect("read the bound address");
-        // `spawn_blocking`, not `std::thread::spawn`: the workspace forbids raw
-        // OS threads in async backend code (clippy::disallowed_methods), and this
-        // test has no reason to be an exception.
-        let server = tokio::task::spawn_blocking(move || {
-            let (mut stream, _peer) = listener.accept().expect("accept the probe request");
-            let mut request = [0u8; 1024];
-            let read = stream.read(&mut request).expect("read the probe request");
-            assert!(
-                String::from_utf8_lossy(&request[..read]).starts_with("GET /chat/completions"),
-                "the double sees the same path the provider would"
-            );
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 8\r\n\r\n{\"ok\":1}")
-                .expect("answer the probe request");
-        });
+        let server = tokio::spawn(serve_one_probe_and_answer(
+            listener,
+            "GET /chat/completions",
+        ));
+        let override_url = format!("http://127.0.0.1:{}", addr.port());
 
-        let client = build_test_double_client(
+        let client = build_hosted_client_with_override(
+            "127.0.0.1",
             Duration::from_secs(10),
             reqwest::header::HeaderValue::from_static("breakdown-test-double"),
+            Some(&override_url),
         )
-        .expect("the seam's client builds without any address policy");
+        .await
+        .expect("the override branch hands back a client that skips the address policy");
         let response = client
             .get(format!("http://{addr}/chat/completions"))
             .send()
@@ -1250,28 +1332,42 @@ mod test_support_seam {
             .await
             .expect("the double's body is readable");
         assert_eq!(response, "{\"ok\":1}");
-        server.await.expect("the double task finishes");
+        server
+            .await
+            .expect("the double task finishes")
+            .expect("the double served the probe request");
     }
 
-    /// The control that justifies the seam: the identical loopback host is
-    /// refused by the production builder, so it cannot be reached by accident.
-    /// The variable is asserted to be unset first — this test must never run with
-    /// an override active, or it would prove nothing (and the override branch
-    /// would short-circuit before the address guard).
+    /// The control that justifies the seam, and pins its **scope**: the identical
+    /// loopback host is refused when no override is active *and* when the override
+    /// points at a different host. The second case is the security property — a
+    /// `test-support` build that activates the override must not hand the unpinned
+    /// client to requests that still leave for a real host (the Decision client and
+    /// the pricing catalogue do exactly that, because their URLs do not come from
+    /// the curated registry).
+    ///
+    /// Both cases pass the override in as a value, so this control never depends on
+    /// the process environment — an explicitly empty or blank variable disables the
+    /// override in production, and a test that asserted "the variable is unset"
+    /// would fail for a difference that is not a difference.
     #[tokio::test]
-    async fn the_same_loopback_host_is_refused_without_the_override() {
-        assert!(
-            std::env::var(TEST_PROVIDER_BASE_URL_ENV).is_err(),
-            "{TEST_PROVIDER_BASE_URL_ENV} must be unset: with an override active this \
-             control would test the override branch instead of the address guard"
-        );
-        let refused = build_hosted_client("127.0.0.1", Duration::from_secs(5)).await;
-        assert!(
-            matches!(
-                refused,
-                Err(super::RedirectViolation::InternalDestination { .. })
-            ),
-            "the production builder must keep rejecting loopback destinations, got {refused:?}"
-        );
+    async fn the_address_guard_stays_in_force_for_hosts_the_override_does_not_redirect() {
+        for override_url in [None, Some("http://127.0.0.2:9")] {
+            let refused = build_hosted_client_with_override(
+                "127.0.0.1",
+                Duration::from_secs(5),
+                reqwest::header::HeaderValue::from_static("breakdown-test-double"),
+                override_url,
+            )
+            .await;
+            assert!(
+                matches!(
+                    refused,
+                    Err(super::RedirectViolation::InternalDestination { .. })
+                ),
+                "the hardened path must keep rejecting loopback destinations for {override_url:?}, \
+                 got {refused:?}"
+            );
+        }
     }
 }
