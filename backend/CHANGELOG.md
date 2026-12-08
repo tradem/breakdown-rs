@@ -79,6 +79,26 @@ generated notes are never used.
 
 ### Fixed
 
+- **AI import: a recovered day creation is no longer counted as a created day (issue #1061).**
+  An applied script with ONE shooting-day group reported `created_days: 2` (1, 2 or 3 depending
+  on timing) next to exactly one day in `GET /v1/episodes/{id}/shooting-days`. The script apply
+  runs its rows concurrently and keeps its day cache row-local, so the row that reaches `create`
+  after a sibling already appended its `ShootingDayCreated` does not fail — it RECOVERS the
+  current version ("the race path is the crash path") — and the counter incremented on "I took
+  the create branch", counting that recovery as a creation. The day path now takes the `appended`
+  half of the dispatch (`resolve_day` uses `created_now`, the signal figures, pieces, outfits,
+  outfit beats and episodes already used), so the script apply's counter equals the number of day
+  aggregates it created and is reproducible: one day group, one created day. The two apply paths
+  need two different answers and now get them from one place — `AppliedDay.creation:
+  DayCreation { Appended | Recovered | Existing }`: the schedule apply keeps counting a day group
+  its run RECOVERED (its run-level day cache resolves each group once, so nothing can double
+  count, and a retry that finds the day a crashed attempt appended must still report it), while
+  the script apply counts appends only. `planned_scene_shoots` keeps its meaning, the read model
+  was correct throughout — only the report lied. No aggregate, projection or wire change
+  (`ApplyImportSummary.created_days` keeps its name and type, `openapi.yaml` untouched); the
+  issue #1045 round-trip scenario now asserts the counter. `infra` 0.97.1 → 0.98.0 (MINOR: the
+  `pub` `AppliedDay` field `created: bool` became `creation: DayCreation`; no in-tree consumer).
+
 - **AI import: a label match no longer silences a contradictory heading (issue #1033).** A
   body that numbers every heading never reaches the ordered alignment, so the scene-index
   reconciliation compared LABELS only. The index row `1 INT. OP` and the body heading

@@ -39,9 +39,9 @@ use uuid::Uuid;
 use super::mapping::CachedMappings;
 use super::pdf_inspector::PdfInspectorExtractor;
 use super::{
-    AiImportFeature, AiPreviewStore, ApplyScriptRequest, ApplyWorker, MemoryAiPreviewStore,
-    ScheduleApplyRequest, ScheduleApplyWorker, ScheduleImportWorker, ScriptImportWorker,
-    classify_http_status, merge_loaded_schedule, validate_chunk_count,
+    AiImportFeature, AiPreviewStore, ApplyScriptRequest, ApplyWorker, DayCreation,
+    MemoryAiPreviewStore, ScheduleApplyRequest, ScheduleApplyWorker, ScheduleImportWorker,
+    ScriptImportWorker, classify_http_status, merge_loaded_schedule, validate_chunk_count,
 };
 use crate::photo::sagas::retry_transient_value_with_delay;
 use breakdown_core::ai::DocumentStructureExtractor as _;
@@ -2571,12 +2571,29 @@ async fn schedule_apply_retry_after_a_day_mapping_failure_creates_one_day() {
     assert!(reserved.is_reserved());
     assert_eq!(reserved.aggregate_id, created[0].0);
 
-    fixture.apply().await.expect("the retry must converge");
-
+    // CodeRabbit review, PR #1069 (issue #1061 acceptance criterion 4): the
+    // schedule apply keeps counting a day its run RECOVERED. Its `day_by_key`
+    // cache resolves each group exactly once per run, so the counter cannot be
+    // inflated by racing rows — and a retry that finds the day a crashed attempt
+    // already appended must still report it, or the import looks like it created
+    // nothing while the episode shows a day.
+    let retry = fixture.apply().await.expect("the retry must converge");
+    assert_eq!(
+        retry.created_days, 1,
+        "the retry recovered the day the crashed attempt appended; the schedule \
+         counter reports it exactly once"
+    );
     assert_eq!(
         fixture.shooting_days.created.lock().unwrap().len(),
         1,
         "the retry must not create a second shooting day"
+    );
+    // A third run finds the confirmed mapping: no command is dispatched, so no
+    // day is driven and nothing is counted.
+    let again = fixture.apply().await.expect("the third apply converges");
+    assert_eq!(
+        again.created_days, 0,
+        "a confirmed day is neither created nor recovered"
     );
     assert_eq!(fixture.scene_shoots.planned.lock().unwrap().len(), 1);
     let confirmed = fixture
@@ -6135,6 +6152,57 @@ async fn script_apply_shares_one_day_across_rows_of_the_same_group() {
     assert_eq!(result.planned_scene_shoots, 2);
     assert_eq!(fixture.shooting_days.created.lock().unwrap().len(), 1);
     assert_eq!(fixture.scenes.scheduled.lock().unwrap().len(), 2);
+}
+
+/// Issue #1061 acceptance criterion 1: the count is REPRODUCIBLE.
+///
+/// The rows of one day group are applied concurrently (`APPLY_ROW_CONCURRENCY`),
+/// so a counter incremented per "row that took the create branch" reported 1, 2 or
+/// 3 for the same document depending on scheduling. The counter is the number of
+/// day aggregates this apply appended, so repeating the run has to report the
+/// same number — one, for one group.
+#[tokio::test]
+async fn script_apply_reports_one_created_day_per_group_on_every_run() {
+    let rows = ["1. INT. OP", "2. INT. OP", "3. INT. OP"];
+    for run in 0..6 {
+        let fixture = ScriptApplyFixture::new();
+        let preview = ScriptContext {
+            block_number: None,
+            scenes: rows
+                .iter()
+                .map(|draft_ref| {
+                    row_with_day(
+                        draft_ref,
+                        DraftShootingDay {
+                            number: Some(1),
+                            label: Some("Tag 1".into()),
+                            score: None,
+                        },
+                    )
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let decisions: Vec<ApplyMapping> = rows.iter().map(|row| create_decision(row)).collect();
+        let result = fixture
+            .apply_with_day_plans(&preview, &decisions, Vec::new(), vec![accept_day("day:1")])
+            .await
+            .expect("apply");
+        assert_eq!(
+            result.created_days, 1,
+            "run {run}: three concurrent rows of one day group create exactly one day"
+        );
+        assert_eq!(
+            fixture.shooting_days.created.lock().unwrap().len(),
+            1,
+            "run {run}: the counter agrees with the aggregates that exist"
+        );
+        assert_eq!(
+            result.planned_scene_shoots,
+            rows.len() as u32,
+            "run {run}: every applied row is planned once"
+        );
+    }
 }
 
 #[tokio::test]
@@ -10755,8 +10823,8 @@ async fn a_zero_usage_zoning_answer_still_reaches_the_ledger() {
 }
 
 // ===========================================================================
-// `created_days` is per-row "created OR recovered", not "a new day exists"
-// (found while building the issue #1045 acceptance harness)
+// `created_days` counts appends, not "rows that took the create branch"
+// (issue #1061, found while building the issue #1045 acceptance harness)
 // ===========================================================================
 
 /// The script apply runs its rows CONCURRENTLY in batches of
@@ -10765,18 +10833,16 @@ async fn a_zero_usage_zoning_answer_still_reaches_the_ledger() {
 /// cache **row-local** (concurrent rows are supposed to converge through
 /// `derive_id` + `ExpectedVersion::Empty` instead of serialising behind a lock).
 ///
-/// That convergence is why `created_days` can exceed the number of days that
-/// exist: a row that reaches `create` *after* a sibling row already appended its
-/// `ShootingDayCreated` does not fail, it RECOVERS the current version — the
-/// documented "the race path is the crash path" behaviour — and reports
-/// `created: true`, because it did take the create branch.
-///
-/// Pinned here so nobody reads `created_days` as a row count of new aggregates
-/// (the acceptance harness observed `created_days: 2` for exactly one applied
-/// day), and so a future fix — an adapter that distinguishes "I appended" from
-/// "the stream already existed" — has a test that has to change with it.
+/// That convergence is why a recovered creation used to be reported as a
+/// creation: a row (or a retry) that reaches `create` *after* the
+/// `ShootingDayCreated` was appended does not fail, it RECOVERS the current
+/// version — the documented "the race path is the crash path" behaviour — and
+/// the counter incremented on "I took the create branch" (issue #1061: one
+/// applied day group reported as two). `AppliedDay.created` is now the
+/// `appended` half of the dispatch, so a recovery is not a creation, and the
+/// count is the number of day aggregates this apply actually created.
 #[tokio::test]
-async fn a_recovered_day_creation_is_reported_as_created() {
+async fn a_recovered_day_creation_is_not_reported_as_created() {
     let mappings = Arc::new(FakeMappings::default());
     let days = Arc::new(FakeShootingDayCommands::default());
     let worker = ScheduleApplyWorker {
@@ -10830,15 +10896,27 @@ async fn a_recovered_day_creation_is_reported_as_created() {
 
     // The retry finds the reservation, cannot treat it as a finished day, and
     // re-drives the command onto the same derived id: the adapter answers with
-    // the current version instead of appending a duplicate, and the call reports
-    // `created: true`.
+    // the current version instead of appending a duplicate. The day already
+    // existed, so this call RECOVERED it — it did not create it (issue #1061) —
+    // while the schedule apply still reports a day it drove into existence.
     let recovered = worker
         .resolve_day(actor.clone(), draft())
         .await
         .expect("a recovered creation is not an error");
+    assert_eq!(
+        recovered.creation,
+        DayCreation::Recovered,
+        "a recovering re-drive appended nothing"
+    );
     assert!(
-        recovered.created,
-        "the retry of a reserved-but-unconfirmed day took the create branch, so it reports created"
+        !recovered.creation.appended(),
+        "a recovered day creation appended nothing, so the script apply must not \
+         count it as a created day"
+    );
+    assert!(
+        recovered.creation.drove_the_day(),
+        "the schedule apply keeps counting a day its run recovered (issue #1061, \
+         acceptance criterion 4)"
     );
     assert_eq!(
         recovered.id.0, reservation.aggregate_id,
@@ -10847,7 +10925,7 @@ async fn a_recovered_day_creation_is_reported_as_created() {
     assert_eq!(
         days.created.lock().unwrap().len(),
         1,
-        "one day group is one aggregate, however many rows reported `created`"
+        "one day group is one aggregate, however many rows took the create branch"
     );
 
     // The control: once the confirm succeeded, the same row is a HIT.
@@ -10855,9 +10933,93 @@ async fn a_recovered_day_creation_is_reported_as_created() {
         .resolve_day(actor, draft())
         .await
         .expect("a confirmed mapping resolves without a command");
-    assert!(
-        !confirmed.created,
-        "a confirmed mapping is a hit, not a creation"
+    assert_eq!(
+        confirmed.creation,
+        DayCreation::Existing,
+        "a confirmed mapping is a hit: no command was dispatched, so nothing was \
+         created or recovered"
     );
+    assert!(!confirmed.creation.drove_the_day());
     assert_eq!(confirmed.id, recovered.id);
+}
+
+/// Issue #1061, the other half of the same truth: the day is counted by the call
+/// that APPENDS it, which is not necessarily the call that inserted the
+/// reservation.
+///
+/// `reserve` is insert-if-absent, so a row of the same day group can be handed a
+/// sibling's still-unconfirmed reservation. Every row then dispatches the same
+/// `create` and exactly one wins the `ExpectedVersion::Empty` check — and the
+/// winner can be a row that inserted nothing. Counting
+/// "I inserted the reservation AND I appended" would report 0 created days for a
+/// day that exists (nondeterministically, depending on scheduling); counting the
+/// append reports 1 in either direction.
+#[tokio::test]
+async fn a_day_appended_under_a_sibling_reservation_is_counted_once() {
+    let mappings = Arc::new(FakeMappings::default());
+    let days = Arc::new(FakeShootingDayCommands::default());
+    let worker = ScheduleApplyWorker {
+        scene_commands: Arc::new(FakeSceneCommands::default()),
+        shooting_day_commands: Arc::clone(&days),
+        scene_shoot_commands: Arc::new(FakeSceneShootCommands::default()),
+        mappings: Arc::clone(&mappings),
+    };
+    let preview_id = AiImportJobId::new();
+    let actor = UserId::from_sub("day-race");
+    let episode_id = breakdown_core::shared::EpisodeId::new();
+    let draft = || super::schedule_apply::DayDraft {
+        preview_id,
+        draft_ref: "day:1".to_owned(),
+        episode_id,
+        label: Some("TAG 1".to_owned()),
+        date: None,
+        project_id: None,
+        confidence: None,
+    };
+
+    // The sibling row got here first: its reservation is durable, its command has
+    // not appended yet.
+    let sibling_id = breakdown_core::shared::ShootingDayId::new();
+    mappings
+        .reserve(AiImportMapping::reservation(
+            preview_id,
+            "day:1".to_owned(),
+            mapping_kind::SHOOTING_DAY.to_owned(),
+            PRIMARY_ORDINAL,
+            sibling_id.0,
+        ))
+        .await
+        .expect("the sibling's reservation is durable");
+
+    // This call did not insert the reservation — and it is the one that appends.
+    let created = worker
+        .resolve_day(actor.clone(), draft())
+        .await
+        .expect("a day appended under a sibling reservation is not an error");
+    assert!(
+        created.creation.appended(),
+        "this call appended ShootingDayCreated, so it is the call that created the day"
+    );
+    assert_eq!(
+        created.id, sibling_id,
+        "the sibling's reserved id is the aggregate, not the id this call derived"
+    );
+
+    // The sibling's own (re-)drive now recovers what this call appended: one day
+    // group is one created day, whichever row won the race.
+    let sibling = worker
+        .resolve_day(actor, draft())
+        .await
+        .expect("the sibling converges on the confirmed mapping");
+    assert_eq!(
+        sibling.creation,
+        DayCreation::Existing,
+        "the sibling's confirmed mapping answers the lookup: this call created nothing"
+    );
+    assert_eq!(sibling.id, created.id);
+    assert_eq!(
+        days.created.lock().unwrap().len(),
+        1,
+        "one day group is one aggregate, however many rows drove the create"
+    );
 }

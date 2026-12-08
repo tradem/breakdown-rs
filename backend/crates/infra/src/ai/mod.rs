@@ -106,7 +106,7 @@ pub use provider_registry::{
 pub use queue::PgAiImportQueue;
 pub use runtime::AiWorkerRuntime;
 pub use schedule_apply::{
-    AppliedDay, ScheduleApplyRequest, ScheduleApplyResult, ScheduleApplyWorker,
+    AppliedDay, DayCreation, ScheduleApplyRequest, ScheduleApplyResult, ScheduleApplyWorker,
 };
 pub use shutdown::{AiJobGuard, AiWorkerLifecycle, DRAIN_TIMEOUT};
 pub use transport::{

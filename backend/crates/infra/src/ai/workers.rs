@@ -99,7 +99,7 @@ pub(super) fn resolved_reasoning_effort(
 }
 use super::runtime::run_with_renewal;
 use super::schedule_apply::{
-    AppliedDay, DayDraft, ScheduleApplyWorker, derive_id, recover_version,
+    AppliedDay, DayDraft, ScheduleApplyWorker, created_now, derive_id, recover_version,
 };
 use crate::photo::sagas::is_transient;
 use crate::retry::{effective_in_attempt_delay, retry_hint_of};
@@ -3728,40 +3728,6 @@ const OUTFIT_CREATED: AggregateVersion = AggregateVersion::INITIAL;
 /// Version reached on an outfit stream after `UpdateOutfitNotes` appended.
 const OUTFIT_NOTED: AggregateVersion = AggregateVersion(2);
 
-/// Outcome of a create-style dispatch against a reserved aggregate id.
-struct CreateOutcome {
-    version: AggregateVersion,
-    /// `false` when the stream already carried the event — a retry landing on its
-    /// own reservation (issue #179), which must not be counted as a second
-    /// creation in the apply report.
-    appended: bool,
-}
-
-/// [`recover_version`] plus whether the append happened now. Same reasoning: the id came from *this* apply's reservation, so a
-/// version conflict on that stream proves our own earlier append and not a
-/// foreign writer.
-fn created_now(
-    result: Result<(Uuid, AggregateVersion), DomainError>,
-) -> Result<CreateOutcome, DomainError> {
-    match result {
-        Ok((_, version)) => Ok(CreateOutcome {
-            version,
-            appended: true,
-        }),
-        Err(DomainError::VersionConflict { current, .. }) if current != AggregateVersion(0) => {
-            tracing::info!(
-                current = current.0,
-                "recovered an AI apply aggregate from its own reserved stream"
-            );
-            Ok(CreateOutcome {
-                version: current,
-                appended: false,
-            })
-        }
-        Err(error) => Err(error),
-    }
-}
-
 /// The scene details as the planner resolved them — the same payload whichever
 /// command the row was decided as.
 fn planned_details(command: &SceneApplyCommand) -> SceneDetails {
@@ -5044,7 +5010,11 @@ where
                         },
                     )
                     .await?;
-                if day.created {
+                // Rows of one day group run CONCURRENTLY with a row-local day
+                // cache, so this counter counts the append and nothing else: a
+                // sibling row that recovered the day (or this row recovering a
+                // crashed attempt's append) did not create it (issue #1061).
+                if day.creation.appended() {
                     outcome.created_days += 1;
                 }
                 resolved_days.insert(day_key, day);

@@ -122,7 +122,12 @@ where
                             },
                         )
                         .await?;
-                    if day.created {
+                    // The schedule apply's counter keeps its meaning: it counts the
+                    // day groups this run DROVE into a day, whether by appending it
+                    // or by recovering the append of a crashed attempt (its run-level
+                    // `day_by_key` cache resolves each group exactly once, so no row
+                    // can double-count — issue #1061).
+                    if day.creation.drove_the_day() {
                         created_days += 1;
                     }
                     day_by_key.insert(day_key.clone(), day);
@@ -304,6 +309,10 @@ where
     /// first sight (issue #179 reservation protocol). Shared with the script
     /// apply path (issue #706), which drives the same machinery per accepted
     /// day group.
+    ///
+    /// [`AppliedDay::creation`] distinguishes the call that appended the day from
+    /// one that only recovered it, so each caller can count what its own report
+    /// means (issue #1061).
     pub(crate) async fn resolve_day(
         &self,
         actor: UserId,
@@ -331,7 +340,7 @@ where
             return Ok(AppliedDay {
                 id: ShootingDayId::from_uuid(mapping.aggregate_id),
                 version: mapping.aggregate_version,
-                created: false,
+                creation: DayCreation::Existing,
             });
         }
         // Derive a STABLE id from (preview_id, draft_ref) *before* the
@@ -366,15 +375,19 @@ where
             return Ok(AppliedDay {
                 id: ShootingDayId::from_uuid(reservation.aggregate_id),
                 version: reservation.aggregate_version,
-                created: false,
+                creation: DayCreation::Existing,
             });
         }
         let id = ShootingDayId::from_uuid(reservation.aggregate_id);
 
         // Step 2 (command): on a retry the stream already exists, so the
         // ExpectedVersion::Empty adapter reports the current version instead of
-        // appending a duplicate ShootingDayCreated.
-        let version = recover_version(
+        // appending a duplicate ShootingDayCreated. `created_now` keeps the
+        // *appended* half of that answer: only the call that actually appended
+        // created the aggregate, so only that call may report `created` — a
+        // sibling row of the same day group that merely re-drove the command
+        // counts as a recovery, not as a second creation (issue #1061).
+        let outcome = created_now(
             self.shooting_day_commands
                 .create(
                     actor,
@@ -396,9 +409,9 @@ where
                         },
                     },
                 )
-                .await
-                .map(|(_, version)| version),
+                .await,
         )?;
+        let version = outcome.version;
 
         // Step 3 (confirm).
         self.mappings
@@ -414,7 +427,13 @@ where
         Ok(AppliedDay {
             id,
             version,
-            created: true,
+            // The append, not "we took the create branch": only the call that won
+            // the `ExpectedVersion::Empty` race created the day (issue #1061).
+            creation: if outcome.appended {
+                DayCreation::Appended
+            } else {
+                DayCreation::Recovered
+            },
         })
     }
 }
@@ -479,6 +498,10 @@ pub(crate) fn derive_id(
 /// `current == 0` means the stream is genuinely empty, i.e. the conflict did
 /// not come from a prior append; that is propagated as an error rather than
 /// confirming a mapping to a nonexistent aggregate.
+///
+/// A create path that has to REPORT whether it created the aggregate uses
+/// [`created_now`] instead: the version alone cannot tell an append from a
+/// recovery (issue #1061).
 pub(crate) fn recover_version(
     result: Result<AggregateVersion, DomainError>,
 ) -> Result<AggregateVersion, DomainError> {
@@ -490,6 +513,51 @@ pub(crate) fn recover_version(
                 "recovered AI schedule-apply aggregate version from a reserved stream"
             );
             Ok(current)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Outcome of a create-style dispatch against a reserved aggregate id.
+pub(crate) struct CreateOutcome {
+    pub(crate) version: AggregateVersion,
+    /// `false` when the stream already carried the event — a retry landing on its
+    /// own reservation (issue #179), or a concurrent sibling row that reached the
+    /// stream second — which must not be counted as a second creation in the
+    /// apply report (issue #1061).
+    pub(crate) appended: bool,
+}
+
+/// [`recover_version`] plus whether the append happened now.
+///
+/// Same reasoning: the id came from *this* apply's reservation, so a version
+/// conflict on that stream proves our own earlier append and not a foreign
+/// writer. The `appended` half is what the wire counters need — a recovered
+/// dispatch drove the aggregate but did not create it, so counting it inflates
+/// `created_days` (issue #1061).
+///
+/// Exactly one dispatch per stream can append: the `ExpectedVersion::Empty`
+/// precondition is checked before the command handler runs, so every competing
+/// row gets `VersionConflict`, never a silent success. The sum of `appended`
+/// over the rows of one day group is therefore exactly one, however the rows are
+/// scheduled — which is why the count is reproducible.
+pub(crate) fn created_now<Id>(
+    result: Result<(Id, AggregateVersion), DomainError>,
+) -> Result<CreateOutcome, DomainError> {
+    match result {
+        Ok((_, version)) => Ok(CreateOutcome {
+            version,
+            appended: true,
+        }),
+        Err(DomainError::VersionConflict { current, .. }) if current != AggregateVersion(0) => {
+            tracing::info!(
+                current = current.0,
+                "recovered an AI apply aggregate from its own reserved stream"
+            );
+            Ok(CreateOutcome {
+                version: current,
+                appended: false,
+            })
         }
         Err(error) => Err(error),
     }
@@ -512,7 +580,47 @@ pub(crate) struct DayDraft {
 pub struct AppliedDay {
     pub id: ShootingDayId,
     pub version: AggregateVersion,
-    pub created: bool,
+    /// What this call did to the day's stream — see [`DayCreation`].
+    pub creation: DayCreation,
+}
+
+/// What one [`ScheduleApplyWorker::resolve_day`] call did to a shooting day's
+/// stream (issue #1061).
+///
+/// A single `bool` cannot serve both apply paths, because they resolve a day
+/// group differently: the schedule apply keeps ONE `day_by_key` cache per run, so
+/// its `created_days` answers "how many day groups did this run resolve into a
+/// day" — a retry that recovers the day a crashed attempt already appended still
+/// reports it, and no row can count it twice. The script apply deliberately keeps
+/// the cache row-local and runs rows concurrently, so the same group is resolved
+/// once per row; its counter must count APPENDS only, or it reports one created
+/// day per racing row (the defect behind this issue).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DayCreation {
+    /// This call appended `ShootingDayCreated`.
+    Appended,
+    /// The stream already carried the event — a crashed attempt's append, or a
+    /// racing sibling row's. This call only recovered the current version.
+    Recovered,
+    /// A confirmed mapping answered the lookup, so no command was dispatched.
+    Existing,
+}
+
+impl DayCreation {
+    /// `true` only for the call that actually appended the day: the script apply
+    /// counts this, so one day group is one created day however the rows race.
+    #[must_use]
+    pub fn appended(self) -> bool {
+        matches!(self, Self::Appended)
+    }
+
+    /// `true` when this call drove the day into existence, by appending it or by
+    /// recovering a prior append: the schedule apply counts this (unchanged by
+    /// the issue #1061 fix).
+    #[must_use]
+    pub fn drove_the_day(self) -> bool {
+        !matches!(self, Self::Existing)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
