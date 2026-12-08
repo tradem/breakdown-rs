@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: glm-5.3 (neuralwatt)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Tier-4 round trip for the Decision-Model score persistence (issue #834).
 //!
@@ -94,26 +95,38 @@ struct Harness {
     >,
     episode_id: EpisodeId,
     pool: sqlx::PgPool,
+    /// The projectors this harness started. Owned, not dropped (issue #1066): a
+    /// projector lives only as long as its `Supervisor` is held, so the harness
+    /// has to carry them — the old process-global registry kept them alive after
+    /// this function returned.
+    _projectors: Vec<infra::projectors::supervisor::Supervisor>,
 }
 
 async fn harness() -> Result<Harness> {
     let (pool, pg_container) = spawn_postgres_with_connections(20).await?;
     let (redis_client, conn, sierra_container) = spawn_sierradb().await?;
 
+    let mut projectors: Vec<infra::projectors::supervisor::Supervisor> = Vec::new();
     let cmd_service = CommandService::new(conn);
     let finality_gate = WrapFinalityGate::new(pool.clone());
-    let _scene_proj = spawn_scene_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _ss_proj = spawn_scene_shoot_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    projectors.push(
+        spawn_scene_projector(
+            pool.clone(),
+            Arc::clone(&redis_client),
+            ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+    );
+    projectors.push(
+        spawn_scene_shoot_projector(
+            pool.clone(),
+            Arc::clone(&redis_client),
+            ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+    );
 
     let worker = ApplyWorker {
         scene_commands: Arc::new(SceneCommandsImpl::new(cmd_service.clone())),
@@ -141,6 +154,7 @@ async fn harness() -> Result<Harness> {
         worker,
         episode_id: EpisodeId::new(),
         pool,
+        _projectors: projectors,
     })
 }
 

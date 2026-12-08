@@ -1423,6 +1423,12 @@ mod mutation_tests {
     /// The assertion is on the epochs' own `Drop` guards, not on a counter: an
     /// aborted epoch future runs its drops, so "did owner B's loop die when owner
     /// A stopped?" is observed directly.
+    ///
+    /// The wait below is per owner, and that is load-bearing: a single shared
+    /// `started` flag was `true` as soon as *one* epoch ran, so the stop could land
+    /// while the other epoch task had never been polled — and an unpolled future
+    /// never builds the `AbortFlag` inside its body, so its flag never flipped.
+    /// Waiting for both guarantees each guard exists before either stop.
     #[tokio::test(flavor = "multi_thread")]
     async fn two_supervision_scopes_are_independent() {
         struct AbortFlag(Arc<AtomicBool>);
@@ -1432,14 +1438,15 @@ mod mutation_tests {
             }
         }
 
-        let started = Arc::new(AtomicBool::new(false));
         let dropped_one = Arc::new(AtomicBool::new(false));
         let dropped_two = Arc::new(AtomicBool::new(false));
+        let started_one = Arc::new(AtomicBool::new(false));
+        let started_two = Arc::new(AtomicBool::new(false));
         let never = Arc::new(tokio::sync::Notify::new());
 
-        let spawn_scope = |dropped: &Arc<AtomicBool>| {
+        let spawn_scope = |started: &Arc<AtomicBool>, dropped: &Arc<AtomicBool>| {
             let never = Arc::clone(&never);
-            let started = Arc::clone(&started);
+            let started = Arc::clone(started);
             let dropped = Arc::clone(dropped);
             supervisor::run_with_restart("test:scope", move || {
                 let never = Arc::clone(&never);
@@ -1454,13 +1461,13 @@ mod mutation_tests {
             })
             .expect("a supervisor spawns")
         };
-        let one = spawn_scope(&dropped_one);
-        let two = spawn_scope(&dropped_two);
+        let one = spawn_scope(&started_one, &dropped_one);
+        let two = spawn_scope(&started_two, &dropped_two);
 
         // Both epochs must actually be running before either is stopped,
         // otherwise "two was untouched" would be vacuously true.
         tokio::time::timeout(Duration::from_secs(5), async {
-            while !started.load(SeqCst) {
+            while !(started_one.load(SeqCst) && started_two.load(SeqCst)) {
                 tokio::task::yield_now().await;
             }
         })
