@@ -9,6 +9,11 @@
 //! here; each case file imports it via `use crate::common;`. Linking happens
 //! once for all of them instead of once per file (issue #631).
 
+#![allow(
+    unsafe_code,
+    reason = "the composition case removes two environment variables to break the LAST startup step; a test binary owns its environment"
+)]
+
 mod common;
 
 #[path = "composition.rs"]

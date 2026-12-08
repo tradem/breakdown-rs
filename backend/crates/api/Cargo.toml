@@ -121,8 +121,18 @@ fluent-syntax = "0.12"
 # case is env-gated (`AI_IMPORT_PG_TESTS=1`) and skips without that variable, so
 # `cargo test -p api` never starts a container; only the "Testcontainers
 # integration tests" CI job sets it. Versions mirror `crates/integration-tests`.
-testcontainers = "0.27"
-testcontainers-modules = { version = "0.15", features = ["postgres"] }
+testcontainers = { version = "0.27", features = ["reusable-containers"] }
+testcontainers-modules = { version = "0.15", features = [
+    "postgres",
+    "hashicorp_vault",
+] }
+# Issue #1045 (4a): the shared ephemeral container fixtures (Postgres, SierraDB,
+# Garage, Vault). Defined in `test_support` because `integration-tests` owns them
+# historically and this crate may not depend on it (AGENTS.md §4) — the
+# composition case and the AI-import acceptance harness both need the same four.
+test_support = { path = "../test_support", version = "0.3.0", features = [
+    "containers",
+] }
 
 # Issue #631: explicit integration-test harnesses. Each harness includes
 # its case files as `#[path]` modules, so the api+infra+core+typst+… graph

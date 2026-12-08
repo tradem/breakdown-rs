@@ -38,9 +38,37 @@
 - [x] Doc references to `main.rs` as the composition root updated (`AGENTS.md` §1,
       `local-dev-runtime`, `ai-import`, `idiomatic-rust`).
 
+## PR 3c — containers + the test-double transport seam (4a)
+
+- [x] The four ephemeral container fixtures (Postgres, SierraDB, Garage, Vault) moved from
+      `crates/integration-tests/tests/fixtures.rs` into `test_support::containers` behind a
+      `containers` feature — the harness must live in `crates/api/tests/`, and
+      `integration-tests` may not depend on `api` (AGENTS.md §4). `fixtures.rs` re-exports them, so
+      no existing integration test changed.
+- [x] URL-only spawners added (`spawn_postgres_url`, `spawn_sierradb_url`) plus
+      `VaultFixture::token_file_path`, for a consumer that composes its own pools and reads its
+      configuration from the environment.
+- [x] `crates/api/tests/composition.rs` boots against its own containers: no dev stack, no
+      `.env.local`, asserting `postgres`, `sierradb` and `vault` healthy and the teardown returning.
+- [x] `.github/workflows/integration-tests.yml`: the case now runs in the "Testcontainers
+      integration tests" job (`BREAKDOWN_FULL_STACK_TESTS=1`, all three images pre-pulled there),
+      so the seam is enforced in CI instead of only on a dev machine with a running stack.
+- [x] `#[cfg(feature = "test-support")]` transport seam in `infra::ai::transport`:
+      `AI_IMPORT_TEST_PROVIDER_BASE_URL` repoints every hosted provider base URL
+      (`hosted_provider_base_url`) and hands back an unpinned client, because the issue-#170
+      address guard and the HTTPS-only redirect policy reject any local double by design.
+      Compiled out of release builds; the curated registry stays a table of static literals.
+- [x] Unit tests: the override mapping per provider, the value contract (blank = off, trailing
+      slash trimmed), a loopback `http://` double reachable through the seam, and the control that
+      the same loopback host is still refused without the override.
+
 ## PR 3b — API round-trip harness (deterministic)
 
-- [ ] `cucumber` dev-dependency in `crates/integration-tests`; `features/ai_import_corpus_round_trip.feature`.
+- [ ] `cucumber` dev-dependency in `crates/api` (NOT `crates/integration-tests`: that crate may not
+      depend on `api`, AGENTS.md §4, so a real HTTP suite cannot live there — the 4a fixtures were
+      moved to `test_support` for exactly this); registered as a `#[path]` module in an existing
+      harness (no new top-level test target, AGENTS.md §8);
+      `tests/features/ai_import_corpus_round_trip.feature`.
 - [ ] Step definitions: hierarchy + membership through public endpoints, upload, bounded polling,
       accept/decision payload identical to the client, read back via `GET /v1/episodes`,
       `/v1/scenes?episode_id=…`, `/v1/scenes/{id}`, outfit relations, shooting days.

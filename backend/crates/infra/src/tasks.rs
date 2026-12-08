@@ -450,19 +450,27 @@ impl AdvisoryLockSession {
         };
         #[cfg(feature = "test-support")]
         if let Some(delay) = test_sql_delay_secs() {
-            // Make the statement long enough to be caught in flight by
-            // `pg_stat_activity`, so a cancellation test can cancel while
-            // PostgreSQL is executing it rather than before it starts.
-            let locked: Option<bool> =
-                sqlx::query_scalar("SELECT pg_try_advisory_lock($1) FROM pg_sleep($2)")
-                    .bind(lock_id)
-                    .bind(delay)
-                    .fetch_one(&mut **conn)
-                    .await?;
+            // Two statements, in this order: the lock first, then the delay. The
+            // single-statement form `SELECT pg_try_advisory_lock($1) FROM
+            // pg_sleep($2)` runs the sleep FIRST — the `FROM` function scan
+            // produces the row the target list is evaluated on — so the lock was
+            // taken after the delay, and a cancellation test could only ever
+            // observe an already-completed acquire (CodeRabbit review, PR #1062).
+            let locked: Option<bool> = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+                .bind(lock_id)
+                .fetch_one(&mut **conn)
+                .await?;
             if locked != Some(true) {
                 guard.release();
                 return Ok(None);
             }
+            // A second statement while this guard holds the session: cancelling
+            // here drops the guard, whose `Drop` detaches the session so
+            // PostgreSQL releases the lock.
+            sqlx::query("SELECT pg_sleep($1)")
+                .bind(delay)
+                .fetch_optional(&mut **conn)
+                .await?;
             return Ok(Some(guard));
         }
         let locked: Option<bool> = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
