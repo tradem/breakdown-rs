@@ -673,14 +673,37 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    /// NOTE (issue #1061): `created_days` is deliberately NOT asserted anywhere in
-    /// this harness. One applied day group can be reported as two (the
-    /// recovered-creation case, `resolve_day` + `recover_version`), and the count is
-    /// timing-dependent, so an assertion here would flake instead of catching a
-    /// regression. The completeness verdict, the read-back relations and the
-    /// idempotence fingerprint carry the contract; #1061 fixes the counter, and the
-    /// feature file then gains `created_days == 1` for the one-day document.
+    /// `created_days` of the apply summary — the counter issue #1061 fixed.
     ///
+    /// It is asserted now (it was deliberately ignored before the fix): one
+    /// applied day group used to be reported as two or three, timing-dependently,
+    /// so an assertion flaked instead of catching a regression. The fix counts
+    /// the dispatch that appended the day, which makes the counter equal to the
+    /// number of days that exist — a fact a scenario can hold the server to.
+    #[must_use]
+    pub fn created_days(&self) -> u64 {
+        let field = self
+            .summary
+            .get("created_days")
+            .or_else(|| {
+                self.summary
+                    .get("succeeded")
+                    .and_then(|ok| ok.get("created_days"))
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "{REPORT} the apply summary carries created_days: {}",
+                    self.summary
+                )
+            });
+        field.as_u64().unwrap_or_else(|| {
+            panic!(
+                "{REPORT} created_days is a number, got {field}: {}",
+                self.summary
+            )
+        })
+    }
+
     /// Every completeness gap the apply reported, flattened from
     /// `unresolved_completeness`.
     #[must_use]

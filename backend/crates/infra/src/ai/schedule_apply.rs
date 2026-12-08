@@ -304,6 +304,10 @@ where
     /// first sight (issue #179 reservation protocol). Shared with the script
     /// apply path (issue #706), which drives the same machinery per accepted
     /// day group.
+    ///
+    /// [`AppliedDay::created`] reports the APPEND, so the caller's
+    /// `created_days` counter stays truthful whichever row of a day group wins
+    /// the concurrent create race (issue #1061).
     pub(crate) async fn resolve_day(
         &self,
         actor: UserId,
@@ -373,8 +377,12 @@ where
 
         // Step 2 (command): on a retry the stream already exists, so the
         // ExpectedVersion::Empty adapter reports the current version instead of
-        // appending a duplicate ShootingDayCreated.
-        let version = recover_version(
+        // appending a duplicate ShootingDayCreated. `created_now` keeps the
+        // *appended* half of that answer: only the call that actually appended
+        // created the aggregate, so only that call may report `created` — a
+        // sibling row of the same day group that merely re-drove the command
+        // counts as a recovery, not as a second creation (issue #1061).
+        let outcome = created_now(
             self.shooting_day_commands
                 .create(
                     actor,
@@ -396,9 +404,9 @@ where
                         },
                     },
                 )
-                .await
-                .map(|(_, version)| version),
+                .await,
         )?;
+        let version = outcome.version;
 
         // Step 3 (confirm).
         self.mappings
@@ -414,7 +422,10 @@ where
         Ok(AppliedDay {
             id,
             version,
-            created: true,
+            // `appended`, not "we took the create branch": the row that won the
+            // `ExpectedVersion::Empty` race is the one that created the day
+            // (issue #1061).
+            created: outcome.appended,
         })
     }
 }
@@ -479,6 +490,10 @@ pub(crate) fn derive_id(
 /// `current == 0` means the stream is genuinely empty, i.e. the conflict did
 /// not come from a prior append; that is propagated as an error rather than
 /// confirming a mapping to a nonexistent aggregate.
+///
+/// A create path that has to REPORT whether it created the aggregate uses
+/// [`created_now`] instead: the version alone cannot tell an append from a
+/// recovery (issue #1061).
 pub(crate) fn recover_version(
     result: Result<AggregateVersion, DomainError>,
 ) -> Result<AggregateVersion, DomainError> {
@@ -490,6 +505,51 @@ pub(crate) fn recover_version(
                 "recovered AI schedule-apply aggregate version from a reserved stream"
             );
             Ok(current)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Outcome of a create-style dispatch against a reserved aggregate id.
+pub(crate) struct CreateOutcome {
+    pub(crate) version: AggregateVersion,
+    /// `false` when the stream already carried the event — a retry landing on its
+    /// own reservation (issue #179), or a concurrent sibling row that reached the
+    /// stream second — which must not be counted as a second creation in the
+    /// apply report (issue #1061).
+    pub(crate) appended: bool,
+}
+
+/// [`recover_version`] plus whether the append happened now.
+///
+/// Same reasoning: the id came from *this* apply's reservation, so a version
+/// conflict on that stream proves our own earlier append and not a foreign
+/// writer. The `appended` half is what the wire counters need — a recovered
+/// dispatch drove the aggregate but did not create it, so counting it inflates
+/// `created_days` (issue #1061).
+///
+/// Exactly one dispatch per stream can append: the `ExpectedVersion::Empty`
+/// precondition is checked before the command handler runs, so every competing
+/// row gets `VersionConflict`, never a silent success. The sum of `appended`
+/// over the rows of one day group is therefore exactly one, however the rows are
+/// scheduled — which is why the count is reproducible.
+pub(crate) fn created_now<Id>(
+    result: Result<(Id, AggregateVersion), DomainError>,
+) -> Result<CreateOutcome, DomainError> {
+    match result {
+        Ok((_, version)) => Ok(CreateOutcome {
+            version,
+            appended: true,
+        }),
+        Err(DomainError::VersionConflict { current, .. }) if current != AggregateVersion(0) => {
+            tracing::info!(
+                current = current.0,
+                "recovered an AI apply aggregate from its own reserved stream"
+            );
+            Ok(CreateOutcome {
+                version: current,
+                appended: false,
+            })
         }
         Err(error) => Err(error),
     }
@@ -512,6 +572,12 @@ pub(crate) struct DayDraft {
 pub struct AppliedDay {
     pub id: ShootingDayId,
     pub version: AggregateVersion,
+    /// `true` only when THIS call appended `ShootingDayCreated`.
+    ///
+    /// A day that already existed — confirmed by a concurrent run, or reserved
+    /// by a crashed attempt whose append this call recovered — reports `false`:
+    /// the counter answers "how many day aggregates did this apply create", not
+    /// "how many rows took the create branch" (issue #1061).
     pub created: bool,
 }
 

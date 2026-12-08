@@ -79,6 +79,23 @@ generated notes are never used.
 
 ### Fixed
 
+- **AI import: `created_days` counts created days, not rows that took the create branch
+  (issue #1061).** An applied script with ONE shooting-day group reported
+  `created_days: 2` (1, 2 or 3 depending on timing) next to exactly one day in
+  `GET /v1/episodes/{id}/shooting-days`. The script apply runs its rows concurrently and
+  keeps its day cache row-local, so the row that reaches `create` after a sibling already
+  appended its `ShootingDayCreated` does not fail — it RECOVERS the current version ("the
+  race path is the crash path") — and the counter incremented on "I took the create
+  branch", counting that recovery as a creation. `AppliedDay.created` now comes from the
+  dispatch that actually appended (`resolve_day` uses `created_now`, the signal figures,
+  pieces, outfits, outfit beats and episodes already used), so the counter equals the
+  number of day aggregates the run created and is reproducible: one day group, one created
+  day. The schedule apply's counters are unchanged (its run-level day cache already made
+  them accurate), `planned_scene_shoots` keeps its meaning, and the read model was correct
+  throughout — only the report lied. No aggregate, projection or wire change
+  (`ApplyImportSummary.created_days` keeps its name and type, `openapi.yaml` untouched);
+  the issue #1045 round-trip scenario now asserts the counter. `infra` 0.97.1 → 0.97.2.
+
 - **AI import: a label match no longer silences a contradictory heading (issue #1033).** A
   body that numbers every heading never reaches the ordered alignment, so the scene-index
   reconciliation compared LABELS only. The index row `1 INT. OP` and the body heading

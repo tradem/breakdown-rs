@@ -17,6 +17,23 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.97.2] - Unreleased
+### Fixed (issue #1061)
+
+- **A recovered day creation is no longer reported as a created day.** The script apply
+  runs its rows concurrently and keeps its day cache row-local, so the row that reaches
+  `create` after a sibling already appended `ShootingDayCreated` recovers the current
+  version instead of failing — and `resolve_day` reported that recovery as
+  `AppliedDay.created = true`, because it took the create branch. One applied day group was
+  therefore reported as two (or three, timing-dependent) created days. `resolve_day` now
+  takes the `appended` half of the dispatch from `created_now` (moved next to
+  `recover_version` in `ai::schedule_apply`, where the other create paths already use it),
+  so `AppliedDay.created` means "this call appended the aggregate" and
+  `ApplyImportSummary.created_days` equals the number of day aggregates the run created.
+  The schedule apply's counters, `planned_scene_shoots`, the aggregates and the read model
+  are untouched — no wire change. `created_now` is now generic over the id the command
+  returns, so the shooting-day path needs no `(_, version)` map.
+
 ## [0.97.1] - Unreleased
 ### Added (issue #1045)
 

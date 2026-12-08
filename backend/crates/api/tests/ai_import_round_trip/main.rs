@@ -329,6 +329,28 @@ async fn every_scene_has_one_day(world: &mut World) {
     }
 }
 
+#[then("the apply reports exactly one created day")]
+async fn apply_reports_one_created_day(world: &mut World) {
+    let outcome = world.outcome();
+    // Issue #1061: `created_days` is a fact about the run, so it must agree with
+    // the read model. The counter used to increment for every row that took the
+    // create branch, which reported `created_days: 2` (or 3, timing-dependent)
+    // next to exactly ONE day in `GET /episodes/{id}/shooting-days`.
+    assert_eq!(
+        outcome.shooting_days.len(),
+        1,
+        "{REPORT} the document states one shooting day: {:?}",
+        outcome.shooting_days
+    );
+    assert_eq!(
+        outcome.created_days(),
+        1,
+        "{REPORT} one applied day group is one created day, however many concurrent rows \
+         reached the create branch: {}",
+        outcome.summary
+    );
+}
+
 #[then("applying the same review again changes nothing")]
 async fn reapply_is_idempotent(world: &mut World) {
     let trip = world

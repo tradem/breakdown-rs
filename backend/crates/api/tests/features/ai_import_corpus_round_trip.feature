@@ -20,6 +20,7 @@ Feature: An imported script round-trips through the public API and its completen
     And every scene carries a non-blank synopsis
     And every scene carries its cast and one look per cast member
     And every scene is scheduled on exactly one shooting day
+    And the apply reports exactly one created day
     And applying the same review again changes nothing
 
   Scenario: A blank synopsis is reported as an incomplete scene
