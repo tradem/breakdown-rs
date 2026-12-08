@@ -70,6 +70,17 @@ impl World {
     }
 }
 
+/// The scene number a completeness gap names.
+///
+/// A gap without one cannot be checked against the read-back at all, so the
+/// fields this file cross-checks require it (CodeRabbit review, PR #1067).
+fn gap_scene(gap: &Value) -> u32 {
+    gap.get("scene_number")
+        .and_then(Value::as_u64)
+        .and_then(|number| u32::try_from(number).ok())
+        .unwrap_or_else(|| panic!("{REPORT} a completeness gap must name its scene number: {gap}"))
+}
+
 /// The read-back row of the scene the document numbered `number`.
 fn scene_of(outcome: &Outcome, number: u32) -> &Value {
     outcome
@@ -386,6 +397,22 @@ async fn verdict_names_field(world: &mut World, field: String) {
                  days: {:?}",
                 outcome.shooting_days
             );
+            // Resolve EACH gap to its own scene: a gap naming a scene that does
+            // not exist would otherwise pass a list-wide check (CodeRabbit
+            // review, PR #1067).
+            for gap in outcome
+                .gaps()
+                .iter()
+                .filter(|gap| gap.get("field").and_then(Value::as_str) == Some("shooting_day"))
+            {
+                let number = gap_scene(gap);
+                let scene = scene_of(outcome, number);
+                assert!(
+                    sorted_ids(scene, "shooting_day_ids").is_empty(),
+                    "{REPORT} the verdict reports a `shooting_day` gap for scene {number}, but \
+                     that scene is scheduled: {scene}"
+                );
+            }
             for scene in &outcome.scenes {
                 assert!(
                     sorted_ids(scene, "shooting_day_ids").is_empty(),
@@ -401,13 +428,7 @@ async fn verdict_names_field(world: &mut World, field: String) {
                 .iter()
                 .filter(|gap| gap.get("field").and_then(Value::as_str) == Some("synopsis"))
             {
-                let number = gap
-                    .get("scene_number")
-                    .and_then(Value::as_u64)
-                    .and_then(|number| u32::try_from(number).ok())
-                    .unwrap_or_else(|| {
-                        panic!("{REPORT} a `synopsis` gap must name the scene number: {gap}")
-                    });
+                let number = gap_scene(gap);
                 let scene = scene_of(outcome, number);
                 let summary = scene
                     .get("summary")
