@@ -191,13 +191,18 @@ jobs:
       # `harness = false` target, so a failed scenario fails this step through its
       # exit code. Same gate as the composition case: `BREAKDOWN_FULL_STACK_TESTS`.
       #
-      # timeout-minutes: 12, not 25. The JOB cap is 30 minutes, and this step is
-      # not alone in it — the pre-pull and build steps take ~6.5 min, and the
-      # steps after it (Golden Corpus, Postgres-only, SierraDB round trip,
-      # archival contract) take ~10. A 25-minute step could never be reached: the
-      # job would be cancelled first, and every later step would silently not run.
-      # 6.5 + 12 + 10 = 28.5 leaves the later steps inside the cap, so a hang
-      # fails THIS step and the rest still report (CodeRabbit review, PR #1067).
+      # timeout-minutes: 12, not 25. The JOB cap is 30 minutes and this step is
+      # not alone in it — the pre-pull and build steps take ~6.5 min — so a
+      # 25-minute step timeout can never fire: the job is cancelled at 30 and the
+      # failure is reported as "exceeded the maximum execution time" with no step
+      # attribution. 12 minutes makes THIS step the failure point (~18.5 min into
+      # the job, well inside the cap) and keeps the run legible.
+      #
+      # The steps after this one are skipped when it times out, either way: they
+      # carry the default `success()` condition, so a failed acceptance gate must
+      # not let them report. Running them after a timeout would need separate jobs
+      # or failure-aware `if:` conditions — a workflow-structure decision, not part
+      # of this change (CodeRabbit review, PR #1067).
       - name: API Gherkin round trip (script import, completeness gate)
         timeout-minutes: 12
         env:

@@ -326,14 +326,24 @@ async fn reapply_is_idempotent(world: &mut World) {
         .expect("the Given step composed the stack");
     let again = trip.run().await;
     again.report("re-apply");
-    // The replay comparison is only meaningful on a SETTLED read: the first
+    // The replay comparison is only meaningful on a settled read: the first
     // apply's rows already satisfy any shape predicate, so an unsettled snapshot
-    // could be that first apply and the comparison would pass on stale state
-    // (CodeRabbit review, PR #1067).
+    // could be that first apply (CodeRabbit review, PR #1067).
     assert!(
         again.settled,
         "{REPORT} the replay's read-back never settled; comparing it would compare whatever the \
          last poll saw"
+    );
+    // And the premise of "the rows must be unchanged" is a WRITE-side fact: a
+    // replay that appended no event cannot change the read model, so the
+    // comparison does not depend on any projector having caught up. Without this,
+    // a replay whose projections were still in flight would be compared against
+    // the first apply's rows and pass.
+    assert!(
+        again.wrote_nothing(),
+        "{REPORT} the replay appended something ({}); its projections may still be in flight, \
+         so the fingerprint comparison below cannot prove idempotence",
+        serde_json::to_string(&again.summary).unwrap_or_default()
     );
     assert_eq!(
         world.first,

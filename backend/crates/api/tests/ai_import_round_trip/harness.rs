@@ -127,8 +127,16 @@ struct Expectation {
     characters: usize,
     /// Whether every scene is expected to be SCHEDULED on one day.
     scheduled: bool,
-    /// Whether every scene is expected to be dressed (one beat per cast member).
-    dressed: bool,
+    /// The cast size each scene is expected to carry, in list order.
+    ///
+    /// Per scene, not "≥ 0": a scene whose relations have not projected yet
+    /// carries an empty cast and an empty beat list, so a predicate that only
+    /// checks `beats >= cast` (or skips the check for an incomplete mode) settles
+    /// on two reads of the same unmaterialised state (CodeRabbit review,
+    /// PR #1067).
+    cast: &'static [usize],
+    /// The outfit beats each scene is expected to carry, in list order.
+    beats: &'static [usize],
 }
 
 impl Mode {
@@ -142,25 +150,31 @@ impl Mode {
     /// PR #1067).
     fn expectation(self) -> Expectation {
         match self {
+            // The document's cast per scene is 2 / 1 / 1 and every figure keeps
+            // a look.
             Self::Complete | Self::BlankSynopsis => Expectation {
                 days: 1,
                 characters: 2,
                 scheduled: true,
-                dressed: true,
+                cast: &[2, 1, 1],
+                beats: &[2, 1, 1],
             },
-            // One figure per scene loses its look; the day group is untouched.
+            // The LAST speaker of each scene loses its look (scene 1 keeps ANNA,
+            // scenes 2 and 3 keep nobody); the day group is untouched.
             Self::UndressedCastMember => Expectation {
                 days: 1,
                 characters: 2,
                 scheduled: true,
-                dressed: false,
+                cast: &[2, 1, 1],
+                beats: &[1, 0, 0],
             },
             // No row carries a day: nothing is scheduled and no day exists.
             Self::MissingDay => Expectation {
                 days: 0,
                 characters: 2,
                 scheduled: false,
-                dressed: true,
+                cast: &[2, 1, 1],
+                beats: &[2, 1, 1],
             },
         }
     }
@@ -721,68 +735,50 @@ impl Outcome {
     /// A read-back fingerprint: what one apply WROTE, in a form two runs can be
     /// compared with.
     ///
-    /// Identity-level on purpose. Counts alone let a replay that replaced one
-    /// outfit, one cast member or one day with another pass, because the numbers
-    /// stay put (CodeRabbit review, PR #1067): the ids, the labels, the prose and
-    /// the ordered beats are what the rows ARE.
+    /// The WHOLE normalised public row, not a selection of fields: an earlier
+    /// version kept counts, then identities, and still let a replay that changed
+    /// only a scene's `location` or a beat's `note` pass (CodeRabbit review,
+    /// PR #1067). Every field a client can read is compared, and the only
+    /// exclusions are the ones that legitimately move — see [`normalised`].
     ///
-    /// Deliberately the read model only — never the summary's counters. A second
-    /// apply of the same review legitimately reports `applied_count: 0` and
-    /// `created_*: 0` because there is nothing left to create; what must not move
-    /// is the rows, their cast, their looks and their days. `version`,
-    /// `updated_at` and the quality scores are excluded for the same reason —
-    /// they legitimately move.
+    /// Deliberately the read model only, never the summary's counters: a second
+    /// apply of the same review legitimately reports `applied_count: 3` with every
+    /// create counter at 0 because there is nothing left to create.
     #[must_use]
     pub fn read_model_fingerprint(&self) -> Vec<String> {
-        let mut lines: Vec<String> = Vec::new();
-        for scene in &self.scenes {
-            let mut cast = ids_of(scene, "assigned_characters");
-            cast.sort_unstable();
-            let mut days = ids_of(scene, "shooting_day_ids");
-            days.sort_unstable();
-            let beats: Vec<String> = scene
-                .get("outfit_beats")
+        snapshot_of(&self.scenes, &self.shooting_days, &self.characters)
+    }
+
+    /// Whether this apply appended NOTHING: every create counter is zero, no
+    /// episode was created, and no scene shoot was planned.
+    ///
+    /// This is the write-side premise the replay comparison in the idempotence
+    /// step needs. "Two stable reads" cannot prove that a delayed projection of
+    /// the replay has landed; "this run appended no event" can — a read model
+    /// cannot change without an event, so the comparison stops depending on
+    /// projector timing at all (CodeRabbit review, PR #1067).
+    ///
+    /// The honest limit: a server that appends an event and reports zero here
+    /// would still be missed. That is a reporting bug in the apply worker, and
+    /// the stable-snapshot wait in [`Self::settled`] is the remaining backstop.
+    #[must_use]
+    pub fn wrote_nothing(&self) -> bool {
+        const APPENDS: [&str; 6] = [
+            "created_days",
+            "created_outfits",
+            "created_characters",
+            "created_pieces",
+            "created_episodes",
+            "planned_scene_shoots",
+        ];
+        APPENDS
+            .iter()
+            .all(|field| self.summary.get(*field).and_then(Value::as_u64) == Some(0))
+            && self
+                .summary
+                .get("applied_episodes")
                 .and_then(Value::as_array)
-                .map_or_default(|beats| {
-                    beats
-                        .iter()
-                        .map(|beat| {
-                            format!(
-                                "{}@{}:{}",
-                                scalar(beat, "order"),
-                                scalar(beat, "character_id"),
-                                scalar(beat, "outfit_id")
-                            )
-                        })
-                        .collect()
-                });
-            lines.push(format!(
-                "scene {} id {} summary {:?} cast [{}] beats [{}] days [{}]",
-                scalar(scene, "scene_number"),
-                scalar(scene, "id"),
-                scalar(scene, "summary"),
-                cast.join(","),
-                beats.join(" "),
-                days.join(","),
-            ));
-        }
-        for day in &self.shooting_days {
-            lines.push(format!(
-                "day {} label {:?} order {} date {:?}",
-                scalar(day, "id"),
-                scalar(day, "label"),
-                scalar(day, "order_key"),
-                scalar(day, "date"),
-            ));
-        }
-        for character in &self.characters {
-            lines.push(format!(
-                "character {} {}",
-                scalar(character, "id"),
-                scalar(character, "name"),
-            ));
-        }
-        lines
+                .is_some_and(Vec::is_empty)
     }
 
     /// The per-document report the issue asks for: job id, scene label, figure
@@ -1070,9 +1066,13 @@ impl Harness {
         // uncertainty is acknowledged exactly once, and every CONTINUITY gap is
         // deliberately left UNSELECTED (`continuity_selections: []`).
         //
-        // Leaving them unselected is the point, not an omission: a selected
-        // candidate would resolve the gap and the defective scenarios could no
-        // longer assert the unresolved-gap verdict (CodeRabbit review, PR #1067).
+        // Leaving them unselected is the point, not an omission — but it is
+        // scoped to WARDROBE gaps: continuity selections only address a figure
+        // whose look the extraction lost, so they matter to the `cast_look`
+        // scenario alone. Selecting a candidate there would resolve the gap and
+        // remove the assertion's subject; the `synopsis` and `shooting_day`
+        // scenarios never had a continuity gap to select (CodeRabbit review,
+        // PR #1067).
         let mappings: Vec<Value> = rows
             .iter()
             .map(|row| {
@@ -1283,11 +1283,11 @@ impl RoundTrip {
             let expected = self.expectation;
             let expected_now = shooting_days.len() == expected.days
                 && characters.len() == expected.characters
-                && scenes.iter().all(|scene| {
-                    (!expected.scheduled || array_len(scene, "shooting_day_ids") == 1)
-                        && (!expected.dressed
-                            || array_len(scene, "outfit_beats")
-                                >= array_len(scene, "assigned_characters"))
+                && scenes.len() == expected.cast.len()
+                && scenes.iter().enumerate().all(|(index, scene)| {
+                    array_len(scene, "assigned_characters") == expected.cast[index]
+                        && array_len(scene, "outfit_beats") == expected.beats[index]
+                        && (!expected.scheduled || array_len(scene, "shooting_day_ids") == 1)
                 });
             let snapshot = snapshot_of(&scenes, &shooting_days, &characters);
             if expected_now && previous.as_deref() == Some(snapshot.as_slice()) {
@@ -1473,30 +1473,21 @@ async fn await_get_ok(
     }
 }
 
-/// A JSON field rendered as one comparable scalar (`null` when absent).
-fn scalar(value: &Value, field: &str) -> String {
-    match value.get(field) {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Null) | None => "null".to_owned(),
-        Some(other) => other.to_string(),
+/// One field of a row.
+///
+/// The identity arrays are compared as SETS: they come from a projection join
+/// whose row order the harness cannot see, so treating them as ordered would make
+/// the snapshot flap without a single row having changed. The beat array keeps its
+/// order — `order` is part of its meaning.
+fn normalised_field(key: &str, value: &Value) -> String {
+    match (key, value) {
+        ("assigned_characters" | "shooting_day_ids", Value::Array(items)) => {
+            let mut rendered: Vec<String> = items.iter().map(normalised).collect();
+            rendered.sort_unstable();
+            format!("[{}]", rendered.join(","))
+        }
+        _ => normalised(value),
     }
-}
-
-/// A JSON array field as strings, in wire order (ids are strings; anything else
-/// is rendered as its JSON form rather than dropped).
-fn ids_of(value: &Value, field: &str) -> Vec<String> {
-    value
-        .get(field)
-        .and_then(Value::as_array)
-        .map_or_default(|items| {
-            items
-                .iter()
-                .map(|item| match item {
-                    Value::String(id) => id.clone(),
-                    other => other.to_string(),
-                })
-                .collect()
-        })
 }
 
 /// The length of a JSON array field (`0` when absent).
@@ -1533,7 +1524,7 @@ fn normalised(value: &Value) -> String {
                         "version" | "updated_at" | "scene_score" | "synopsis_score"
                     )
                 })
-                .map(|(key, value)| format!("{key}={}", normalised(value)))
+                .map(|(key, value)| format!("{key}={}", normalised_field(key, value)))
                 .collect();
             parts.sort_unstable();
             format!("{{{}}}", parts.join(","))
