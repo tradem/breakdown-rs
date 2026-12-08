@@ -185,6 +185,34 @@ jobs:
             -- handler_ai_import_pg_composition \
             --nocapture
 
+      # Issue #1045 (4b): the Gherkin acceptance suite —
+      # `upload -> review -> apply -> read back` through the public HTTP API, with
+      # a local model double and the real composition (containers above). It is a
+      # `harness = false` target, so a failed scenario fails this step through its
+      # exit code. Same gate as the composition case: `BREAKDOWN_FULL_STACK_TESTS`.
+      #
+      # timeout-minutes: 12, not 25. The JOB cap is 30 minutes and this step is
+      # not alone in it — the pre-pull and build steps take ~6.5 min — so a
+      # 25-minute step timeout can never fire: the job is cancelled at 30 and the
+      # failure is reported as "exceeded the maximum execution time" with no step
+      # attribution. 12 minutes makes THIS step the failure point (~18.5 min into
+      # the job, well inside the cap) and keeps the run legible.
+      #
+      # The steps after this one are skipped when it times out, either way: they
+      # carry the default `success()` condition, so a failed acceptance gate must
+      # not let them report. Running them after a timeout would need separate jobs
+      # or failure-aware `if:` conditions — a workflow-structure decision, not part
+      # of this change (CodeRabbit review, PR #1067).
+      - name: API Gherkin round trip (script import, completeness gate)
+        timeout-minutes: 12
+        env:
+          BREAKDOWN_FULL_STACK_TESTS: "1"
+          RUST_LOG: warn
+        # No `-- --nocapture`: a `harness = false` target receives extra args
+        # itself, and cucumber's CLI parser rejects libtest flags. The runner
+        # prints its report unconditionally.
+        run: cargo test -p api --test ai_import_round_trip
+
       - name: AI GDrive fixture smoke test
         # CWE-522 / CWE-200: the step injects live GDrive credentials into code
         # that runs the PR's merge ref. Only run it for trusted contexts —

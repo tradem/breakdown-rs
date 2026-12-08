@@ -154,6 +154,14 @@ yanked = "deny"
 # `pdf-inspector`/`lopdf` offers a `jiff`-only parser or drops `chrono-clock` from
 # its defaults — then this ignore goes away again, exactly like the first time.
 #
+# RUSTSEC-2026-0542 (`humantime` unmaintained, issue #1045 step 4b): a
+# NON-OPTIONAL dependency of the `cucumber` Gherkin runner, which is an `api`
+# DEV-dependency only — no production binary contains it, and cucumber 0.23
+# exposes no feature flag to subtract it (`cargo tree -i humantime` shows exactly
+# this one path). humantime wraps `chrono`, so it inherits chrono's unmaintained
+# status (see RUSTSEC-2026-0543 below); nothing in our code calls into it. Revisit
+# when cucumber migrates off humantime.
+#
 # The former `zip 8.6.0` ignores (yanked backstop plus RUSTSEC-2026-0367 /
 # -0368 / -0369) were dropped once `utoipa-swagger-ui 10.0.2` moved the build
 # dependency to `zip 9.1.3` — they no longer matched anything and only
@@ -170,4 +178,5 @@ ignore = [
     "RUSTSEC-2024-0449", # unsafe-libyaml via serde_yaml (typst/hayagriva + dev-only openapi test)
     "RUSTSEC-2026-0440", # astral-tokio-tar — unmaintained upstream, non-optional via (dev) testcontainers
     "RUSTSEC-2026-0543", # chrono — transitive via lopdf (pdf-inspector), not our API (issue #1024)
+    "RUSTSEC-2026-0542", # humantime — non-optional via the (dev-only) cucumber Gherkin runner
 ]

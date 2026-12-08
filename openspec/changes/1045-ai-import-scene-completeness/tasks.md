@@ -64,18 +64,28 @@
 
 ## PR 3b — API round-trip harness (deterministic)
 
-- [ ] `cucumber` dev-dependency in `crates/api` (NOT `crates/integration-tests`: that crate may not
+- [x] `cucumber` dev-dependency in `crates/api` (NOT `crates/integration-tests`: that crate may not
       depend on `api`, AGENTS.md §4, so a real HTTP suite cannot live there — the 4a fixtures were
-      moved to `test_support` for exactly this); registered as a `#[path]` module in an existing
-      harness (no new top-level test target, AGENTS.md §8);
-      `tests/features/ai_import_corpus_round_trip.feature`.
-- [ ] Step definitions: hierarchy + membership through public endpoints, upload, bounded polling,
-      accept/decision payload identical to the client, read back via `GET /v1/episodes`,
-      `/v1/scenes?episode_id=…`, `/v1/scenes/{id}`, outfit relations, shooting days.
-- [ ] Deterministic fixture provider (no live model) so the suite runs on every PR.
-- [ ] Corpus manifest as mandatory input: an absent file fails the scenario, never skips it.
-- [ ] Mutation fixtures: blank synopsis / one undressed cast member / one missing day each fail
-      with the exact diagnostic naming document, scene, character and field.
+      moved to `test_support` for exactly this). It is its own test target with
+      `harness = false` — cucumber's `run_and_exit` is what turns a failed scenario into a failing
+      build, and it needs its own `main`; it also must not share a binary with other cases, because
+      `build_app` is configured through the process environment. Feature file:
+      `crates/api/tests/features/ai_import_corpus_round_trip.feature`, runner
+      `crates/api/tests/ai_import_round_trip/main.rs`, harness `…/harness.rs`.
+- [x] Step definitions: hierarchy + membership through public endpoints, upload, bounded polling,
+      the client-identical accept payload, read back via `GET /v1/scenes?episode_id=…`,
+      `GET /v1/scenes/{id}` (cast, outfit beats, day links) and `GET /v1/episodes/{id}/shooting-days`.
+      Nothing reads SQL, a projection repository or the event store.
+- [x] Deterministic fixture provider (no live model) so the suite runs on every PR: a local
+      OpenAI-compatible `/chat/completions` double reached through the 4a transport override, which
+      answers per chunk from the chunk text the pipeline already cut.
+- [x] Mutation modes: blank synopsis / undressed cast member / missing day each produce their own
+      `unresolved_completeness` entry (`synopsis` / `cast_look` + figure / `shooting_day`), asserted
+      per scenario; the run prints a per-document report (job id, scene, field, figure) on failure.
+- [x] Idempotence: applying the same review twice leaves the read model unchanged.
+- [ ] Corpus manifest as mandatory input for the LIVE mode (nightly): the deterministic gate cannot
+      ship the confidential PDFs, so it imports a synthetic three-scene document with the same
+      shape; the manifest-driven live run is PR 4 below.
 
 ## PR 4 — live corpus nightly
 

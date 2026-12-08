@@ -10753,3 +10753,111 @@ async fn a_zero_usage_zoning_answer_still_reaches_the_ledger() {
         "a zero-usage answer is a recorded call, not an absent one"
     );
 }
+
+// ===========================================================================
+// `created_days` is per-row "created OR recovered", not "a new day exists"
+// (found while building the issue #1045 acceptance harness)
+// ===========================================================================
+
+/// The script apply runs its rows CONCURRENTLY in batches of
+/// [`super::workers::APPLY_ROW_CONCURRENCY`], and — unlike the schedule apply,
+/// which keeps one day cache for the whole run — it deliberately keeps the day
+/// cache **row-local** (concurrent rows are supposed to converge through
+/// `derive_id` + `ExpectedVersion::Empty` instead of serialising behind a lock).
+///
+/// That convergence is why `created_days` can exceed the number of days that
+/// exist: a row that reaches `create` *after* a sibling row already appended its
+/// `ShootingDayCreated` does not fail, it RECOVERS the current version — the
+/// documented "the race path is the crash path" behaviour — and reports
+/// `created: true`, because it did take the create branch.
+///
+/// Pinned here so nobody reads `created_days` as a row count of new aggregates
+/// (the acceptance harness observed `created_days: 2` for exactly one applied
+/// day), and so a future fix — an adapter that distinguishes "I appended" from
+/// "the stream already existed" — has a test that has to change with it.
+#[tokio::test]
+async fn a_recovered_day_creation_is_reported_as_created() {
+    let mappings = Arc::new(FakeMappings::default());
+    let days = Arc::new(FakeShootingDayCommands::default());
+    let worker = ScheduleApplyWorker {
+        scene_commands: Arc::new(FakeSceneCommands::default()),
+        shooting_day_commands: Arc::clone(&days),
+        scene_shoot_commands: Arc::new(FakeSceneShootCommands::default()),
+        mappings: Arc::clone(&mappings),
+    };
+    let preview_id = AiImportJobId::new();
+    let actor = UserId::from_sub("day-counter");
+    let episode_id = breakdown_core::shared::EpisodeId::new();
+    let draft = || super::schedule_apply::DayDraft {
+        preview_id,
+        draft_ref: "day:1".to_owned(),
+        episode_id,
+        label: Some("TAG 1".to_owned()),
+        date: None,
+        project_id: None,
+        confidence: None,
+    };
+
+    // The documented crash window, built the way the race builds it: the day
+    // command APPENDS and the confirming mapping write fails, so the row is left
+    // as a bare RESERVATION. (CodeRabbit review, PR #1067: the previous version
+    // instead REMOVED the row, which tests recovery from a missing mapping — a
+    // `resolve_day` that regressed to treating a reserved row as confirmed would
+    // still have passed it.)
+    mappings.fail_nth_insert(1);
+    let failed = worker
+        .resolve_day(actor.clone(), draft())
+        .await
+        .expect_err("the confirming mapping write fails");
+    assert!(
+        matches!(failed, DomainError::ServiceUnavailable { .. }),
+        "a failed confirm surfaces as the outage it is: {failed:?}"
+    );
+    assert_eq!(
+        days.created.lock().unwrap().len(),
+        1,
+        "the day command DID append before the mapping write failed"
+    );
+    let reserved = mappings.reservations();
+    let reservation = reserved
+        .last()
+        .cloned()
+        .expect("the reservation survives the failed confirm");
+    assert!(
+        reservation.is_reserved(),
+        "a failed confirm must leave the mapping RESERVED, got {reservation:?}"
+    );
+
+    // The retry finds the reservation, cannot treat it as a finished day, and
+    // re-drives the command onto the same derived id: the adapter answers with
+    // the current version instead of appending a duplicate, and the call reports
+    // `created: true`.
+    let recovered = worker
+        .resolve_day(actor.clone(), draft())
+        .await
+        .expect("a recovered creation is not an error");
+    assert!(
+        recovered.created,
+        "the retry of a reserved-but-unconfirmed day took the create branch, so it reports created"
+    );
+    assert_eq!(
+        recovered.id.0, reservation.aggregate_id,
+        "the derived id keeps the aggregate single"
+    );
+    assert_eq!(
+        days.created.lock().unwrap().len(),
+        1,
+        "one day group is one aggregate, however many rows reported `created`"
+    );
+
+    // The control: once the confirm succeeded, the same row is a HIT.
+    let confirmed = worker
+        .resolve_day(actor, draft())
+        .await
+        .expect("a confirmed mapping resolves without a command");
+    assert!(
+        !confirmed.created,
+        "a confirmed mapping is a hit, not a creation"
+    );
+    assert_eq!(confirmed.id, recovered.id);
+}
