@@ -19,6 +19,7 @@ pub mod aggregate;
 pub mod apply_run;
 pub mod bounds;
 pub mod commands;
+pub mod completeness;
 pub mod continuity;
 pub mod cost;
 pub mod decision;
@@ -43,6 +44,9 @@ pub use bounds::{
     OLLAMA_INNER_RETRIES,
 };
 pub use commands::{CreateAiConfig, RevokeAiConfig, UpdateAiConfig};
+pub use completeness::{
+    CompletenessCharacter, CompletenessField, CompletenessGap, scene_completeness,
+};
 pub use continuity::{
     CONTINUITY_MIN_CONFIDENCE, ContinuityOutcome, OutfitContinuityGap, PriorOutfit,
     PriorOutfitOwned, context_look_name, continuity_candidates, continuity_questions,
@@ -87,24 +91,25 @@ pub use preview::{
     CategoryVocabularyEntry, CharacterApplyPlan, ContinuationPlan, DraftCharacter, DraftEpisode,
     DraftOutfit, DraftOutfitCandidate, DraftOutfitOrigin, DraftOutfitProvenance, DraftPiece,
     DraftScene, DraftShootingDay, EpisodeGroupPlan, EpisodeTarget, ExistingSeasonCharacter,
-    MergeInput, MergedPreview, MergedScene, NeighborSceneBrief, OutfitApplyPlan, OutfitBeatSlot,
-    OutfitContinuityCandidate, OutfitContinuitySelection, OutfitDecision, PieceApplyPlan,
-    PlannedEpisode, PlannedShootingDay, RejectedOutfit, RejectedOutfitReason, ReviewerDecisions,
-    SceneApplyCommand, SceneApplyPlan, SceneBeatLane, SceneChunk, SceneNeighbors,
-    ScheduleCarryOver, ScheduleCastMember, ScheduleLegendEntry, SchedulePageExtraction,
-    SchedulePageRow, ScheduleRoleModifier, ScriptApplyPlan, ScriptContext, SegmentedScript,
-    ShootingDayPlan, ShootingSchedule, ShootingScheduleRow, UNCERTAINTY_FIELD_CHARACTERS,
-    UNCERTAINTY_FIELD_SCENE_NUMBER, UnappliedOutfit, UnappliedOutfitReason, Uncertainty,
-    UncertaintyAcknowledgement, UncertaintyKind, ZONE_DETECTION_FIELD, cast_directory_matches,
-    category_conflict_uncertainties, character_identity, character_mapping_ref, draft_row_ref,
-    ensure_merge_applyable, ensure_script_applyable, episode_group_refs, extract_block_number,
-    extract_scenes, extract_scenes_from_structured, extract_scenes_with_zones,
-    extract_schedule_from_structured, extract_schedule_page_from_structured, is_drehfrei_banner,
-    is_meta_summary, is_scene_heading, is_shooting_day_banner, merge_from_input,
-    merge_schedule_to_scenes, neighbor_brackets, neighbor_state, normalize_day_banner_label,
-    normalize_schedule_legend_entry, parse_date_from_day_banner, parse_mood_from_heading,
-    parse_schedule_date, parse_schedule_scene_ref, parse_script_day, plan_scene_apply,
-    render_document_context, render_schedule_carry_over_context, render_schedule_page_spatial_hint,
+    MergeInput, MergedPreview, MergedScene, NeighborSceneBrief, OfferedContinuityGap,
+    OutfitApplyPlan, OutfitBeatSlot, OutfitContinuityCandidate, OutfitContinuitySelection,
+    OutfitDecision, PieceApplyPlan, PlannedEpisode, PlannedShootingDay, RejectedOutfit,
+    RejectedOutfitReason, ReviewerDecisions, SceneApplyCommand, SceneApplyPlan, SceneBeatLane,
+    SceneChunk, SceneNeighbors, ScheduleCarryOver, ScheduleCastMember, ScheduleLegendEntry,
+    SchedulePageExtraction, SchedulePageRow, ScheduleRoleModifier, ScriptApplyPlan, ScriptContext,
+    SegmentedScript, ShootingDayPlan, ShootingSchedule, ShootingScheduleRow,
+    UNCERTAINTY_FIELD_CHARACTERS, UNCERTAINTY_FIELD_SCENE_NUMBER, UnappliedOutfit,
+    UnappliedOutfitReason, Uncertainty, UncertaintyAcknowledgement, UncertaintyKind,
+    ZONE_DETECTION_FIELD, cast_directory_matches, category_conflict_uncertainties,
+    character_identity, character_mapping_ref, draft_row_ref, ensure_merge_applyable,
+    ensure_script_applyable, episode_group_refs, extract_block_number, extract_scenes,
+    extract_scenes_from_structured, extract_scenes_with_zones, extract_schedule_from_structured,
+    extract_schedule_page_from_structured, is_drehfrei_banner, is_meta_summary, is_scene_heading,
+    is_shooting_day_banner, merge_from_input, merge_schedule_to_scenes, neighbor_brackets,
+    neighbor_state, normalize_day_banner_label, normalize_schedule_legend_entry,
+    parse_date_from_day_banner, parse_mood_from_heading, parse_schedule_date,
+    parse_schedule_scene_ref, parse_script_day, plan_scene_apply, render_document_context,
+    render_schedule_carry_over_context, render_schedule_page_spatial_hint,
     resolve_character_category, resolve_schedule_cast_refs, sanitize_meta_summary,
     scene_beat_lanes, scene_heading_key, shooting_day_group_refs, stable_draft_ref,
     verify_draft_outfits, verify_draft_outfits_with_normalized, zero_dialogue_generic_roles,

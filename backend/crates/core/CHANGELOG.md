@@ -19,6 +19,24 @@ crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
 ## [0.86.0] - Unreleased
+### Added (issue #1045)
+
+- **Scene completeness of a planned script apply.** New `ai::completeness` module:
+  `CompletenessField` (`Synopsis` / `Cast` / `CastLook` / `ShootingDay`), `CompletenessGap`
+  and `scene_completeness(&ScriptApplyPlan)`. The verdict compares what the plan is about to
+  write against the completeness contract — a non-blank source-grounded synopsis, the
+  source-derived cast, at least one look per cast member, exactly one shooting-day
+  assignment — because an apply that ends in `done` with `unapplied_outfits: []` was
+  measured leaving 85 of 126 cast links without a look: that list only records outfits the
+  extraction *produced* and the apply could not bind, so a figure the extraction never
+  dressed disappeared silently. `ScriptApplyPlan` gains `offered_gaps:
+  Vec<OfferedContinuityGap>`, the continuity gaps the preview offered for review with the
+  candidates each carried and whether the request resolved one, so the report can tell "the
+  reviewer left an offer unselected" from "the server had nothing script-grounded to offer"
+  (the extraction defect). The verdict is reported, never enforced: `ensure_script_applyable`
+  keeps the pre-review gate, and refusing a whole apply for one incomplete row would discard
+  the complete ones and re-charge a paid import. No wire contract changed in this step — the
+  apply summary carries the list in a follow-up.
 ### Changed (issue #1004)
 
 - **Borrowed parameters in the cost and schedule-legend helpers (deliberate breaking change).**
