@@ -26,7 +26,19 @@
       fixture apply, populated for a defective one.
 - [x] Docs: `backend/.github/instructions/ai-import.instructions.md` + `backend/CHANGELOG.md`.
 
-## PR 3 — API round-trip harness (deterministic)
+## PR 3a — composition root as a library seam (issue #1045)
+
+- [x] `api::composition::{build_app, BootedApp, AiShutdown}` — the `main` body moved
+      verbatim; the 18 supervisors are owned by `BootedApp` instead of `main`'s scope.
+- [x] `main` is tracing init → `build_app` → bind → `serve`.
+- [x] Full-stack case `crates/api/tests/composition.rs` (gated on
+      `BREAKDOWN_FULL_STACK_TESTS=1`): composes against the dev stack, asserts
+      `GET /v1/health` names postgres/sierradb/vault with postgres+sierradb `Healthy`, and
+      that the teardown returns. Verified green locally against the running dev stack.
+- [x] Doc references to `main.rs` as the composition root updated (`AGENTS.md` §1,
+      `local-dev-runtime`, `ai-import`, `idiomatic-rust`).
+
+## PR 3b — API round-trip harness (deterministic)
 
 - [ ] `cucumber` dev-dependency in `crates/integration-tests`; `features/ai_import_corpus_round_trip.feature`.
 - [ ] Step definitions: hierarchy + membership through public endpoints, upload, bounded polling,

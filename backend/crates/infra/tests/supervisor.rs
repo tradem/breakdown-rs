@@ -13,7 +13,7 @@
 )]
 use infra::projectors::supervisor::{
     BACKOFF_BASE_MS, BACKOFF_MAX_DELAY_MS, BackoffConfig, MAX_ATTEMPTS, RESET_WINDOW_SECS,
-    compute_backoff, run_with_restart_with_config,
+    compute_backoff, run_with_restart, run_with_restart_with_config,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -162,8 +162,7 @@ async fn error_triggers_restart_then_success_resets_counter() {
     .expect("restart counter never reached 3");
     assert!(count.load(Ordering::SeqCst) >= 3);
 
-    handle.abort();
-    let _ = handle.await;
+    handle.stop_and_join().await;
 }
 
 /// Feed more failures than `max_attempts`; the loop must stop on its own
@@ -177,10 +176,11 @@ async fn budget_exhaustion_stops_loop() {
         run_with_restart_with_config("budget_test", closure, BackoffConfig::test_profile())
             .unwrap();
 
-    tokio::time::timeout(Duration::from_secs(2), handle)
+    // The loop exits on its own when the budget is exhausted; `join` observes
+    // that exit, so the timeout guards a loop that never ends.
+    tokio::time::timeout(Duration::from_secs(2), handle.join())
         .await
-        .expect("budget exhaustion timed out")
-        .expect("supervisor task panicked");
+        .expect("budget exhaustion timed out");
     assert!(count.load(Ordering::SeqCst) >= MAX_ATTEMPTS);
 }
 
@@ -204,8 +204,7 @@ async fn panic_is_caught_and_retried() {
     .expect("panic retry counter never reached 2");
     assert!(count.load(Ordering::SeqCst) >= 2);
 
-    handle.abort();
-    let _ = handle.await;
+    handle.stop_and_join().await;
 }
 
 #[test]
@@ -239,4 +238,151 @@ fn test_profile_is_fast() {
         total < 200,
         "test_profile total backoff {total:?} ms too slow"
     );
+}
+
+/// `stop_and_join` must wait for the **epoch**, not only for the loop.
+///
+/// The epoch is a separate task: a supervisor that merely stops looping would
+/// return while the epoch — and the projector `ActorRef` clone it holds — is
+/// still alive. The flag below can only be set by dropping the epoch future, so
+/// a passing assertion means the epoch had been cancelled and joined by the
+/// time `stop_and_join` returned.
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_and_join_waits_for_the_active_epoch() {
+    struct DropFlag(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let epoch_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let never = Arc::new(tokio::sync::Notify::new());
+
+    let supervisor = run_with_restart("join_test", {
+        let started = Arc::clone(&started);
+        let epoch_dropped = Arc::clone(&epoch_dropped);
+        let never = Arc::clone(&never);
+        move || {
+            let started = Arc::clone(&started);
+            let epoch_dropped = Arc::clone(&epoch_dropped);
+            let never = Arc::clone(&never);
+            async move {
+                let _guard = DropFlag(epoch_dropped);
+                started.store(true, std::sync::atomic::Ordering::SeqCst);
+                never.notified().await;
+                Ok(())
+            }
+        }
+    })
+    .expect("a supervisor spawns");
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !started.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the epoch must start");
+
+    supervisor.stop_and_join().await;
+
+    assert!(
+        epoch_dropped.load(std::sync::atomic::Ordering::SeqCst),
+        "stop_and_join returned while the epoch task was still alive"
+    );
+}
+
+/// A stop issued **before the loop's first epoch** must not be lost.
+///
+/// `Notify::notify_waiters` stores no permit, so the previous implementation
+/// dropped exactly this signal and the first epoch then ran forever while the
+/// teardown waited. `watch` holds the state, so the loop sees it at the head of
+/// its first iteration.
+///
+/// The assertions are two-sided on purpose: either the epoch never started (a
+/// stop that beat it is not a loss), or it started and its `Drop` guard has run
+/// — which can only happen once the epoch future is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_before_the_first_epoch_is_not_lost() {
+    struct DropFlag(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let epoch_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let never = Arc::new(tokio::sync::Notify::new());
+
+    let supervisor = run_with_restart("prestart_test", {
+        let started = Arc::clone(&started);
+        let epoch_dropped = Arc::clone(&epoch_dropped);
+        let never = Arc::clone(&never);
+        move || {
+            let started = Arc::clone(&started);
+            let epoch_dropped = Arc::clone(&epoch_dropped);
+            let never = Arc::clone(&never);
+            async move {
+                let _guard = DropFlag(epoch_dropped);
+                started.store(true, std::sync::atomic::Ordering::SeqCst);
+                never.notified().await;
+                Ok(())
+            }
+        }
+    })
+    .expect("a supervisor spawns");
+
+    // Stop immediately — the loop has most likely not been polled yet.
+    supervisor.stop_and_join().await;
+
+    let started = started.load(std::sync::atomic::Ordering::SeqCst);
+    let dropped = epoch_dropped.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        !started || dropped,
+        "the epoch started but survived the stop: started={started} dropped={dropped}"
+    );
+}
+
+/// A stop issued **during a backoff sleep** must end the loop promptly, not
+/// after the (up to 30 s) delay.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_during_backoff_ends_the_loop() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let supervisor = run_with_restart_with_config(
+        "backoff_stop_test",
+        {
+            let attempts = Arc::clone(&attempts);
+            move || {
+                let attempts = Arc::clone(&attempts);
+                async move {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    Err(anyhow::anyhow!("epoch failed on purpose"))
+                }
+            }
+        },
+        BackoffConfig {
+            base_ms: 60_000,
+            max_delay: Duration::from_secs(60),
+            ..BackoffConfig::test_profile()
+        },
+    )
+    .expect("a supervisor spawns");
+
+    // Let the first epoch fail so the loop parks in a 60 s backoff.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while attempts.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the first epoch must run");
+
+    // Real time, and far below the 60 s sleep: a stop that ignored the backoff
+    // would blow this budget.
+    tokio::time::timeout(Duration::from_secs(5), supervisor.stop_and_join())
+        .await
+        .expect("a stop during backoff must not wait out the delay");
 }

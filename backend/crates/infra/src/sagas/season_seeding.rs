@@ -220,12 +220,12 @@ pub async fn spawn_season_seeding_saga(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     cmd_service: CommandService,
-) -> Result<()> {
+) -> Result<supervisor::Supervisor> {
     let seed = load_default_costume_categories();
     let repo = CostumeCategoryRepositoryImpl::new(pool);
     let saga = SeasonSeedingSaga::new(cmd_service, repo, seed);
     let redis_client_inner = Arc::clone(&redis_client);
-    let _handle = supervisor::run_with_restart("season_seeding_saga", move || {
+    let handle = supervisor::run_with_restart("season_seeding_saga", move || {
         let mut saga = saga.clone();
         let client = Arc::clone(&redis_client_inner);
         async move {
@@ -239,6 +239,9 @@ pub async fn spawn_season_seeding_saga(
             Ok::<_, anyhow::Error>(())
         }
     })?;
-    drop(_handle);
-    Ok(())
+    // The `Supervisor` is RETURNED, not dropped: dropping a bare `JoinHandle`
+    // detaches the task, so this reactor would keep dispatching
+    // `CreateCostumeCategory` after the composition that owns it is gone. The
+    // caller holds it and stops-and-joins it on teardown (PR #1060).
+    Ok(handle)
 }

@@ -19,6 +19,23 @@ crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
 ## [0.76.3] - Unreleased
+### Changed (issue #1045, stack step 3a)
+
+- **The composition root is a library seam.** `main` used to *be* the composition: the two
+  Postgres pools, the SierraDB link, ~30 projectors, the photo/report sagas, the AI worker
+  loops and the router were all constructed inline in one ~760-line function, so nothing
+  outside the binary could reach the real backend composition. The AI-import acceptance
+  harness of issue #1045 has to drive exactly that composition, and re-wiring it in a test
+  would be a second composition to keep in sync. `api::composition::build_app()` now performs
+  the identical construction and returns a `BootedApp` that owns the router, the state and —
+  the part that matters — every supervisor whose `Drop` stops a background task
+  (`Vec<Box<dyn Any + Send + Sync>>`, one line per `spawn_*`). `BootedApp::serve(listener)`
+  keeps the previous `serve` + graceful-shutdown order: HTTP drains, the AI workers are
+  joined in the order `PermitReclaimer::shutdown` requires, and only then are the supervisors
+  dropped. `main` is now tracing init → `build_app` → bind → `serve`.
+  **Behaviour neutral by construction:** the moved body is byte-identical apart from
+  `api::`→`crate::` and the handle bindings losing their underscore (diff-checked: 762 lines
+  against 762 lines). No env var, pool size, projector, saga or worker changed.
 ### Added (issue #1045)
 
 - **The apply result carries the scene-completeness verdict.** `ApplyImportSummary` (the

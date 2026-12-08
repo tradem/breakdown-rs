@@ -79,6 +79,33 @@ const EMPTY_QUEUE_SLEEP: Duration = Duration::from_secs(2);
 /// hot path — workers just read a `bool`.
 pub type ShutdownSignal = watch::Receiver<bool>;
 
+/// Idle wait for a worker loop: sleep `delay`, but wake early on a shutdown
+/// request. Returns `true` when the caller must STOP.
+///
+/// A **closed** channel stops the loop too ([`watch::Receiver::changed`] answers
+/// `Err`): closing happens when every sender is gone — a `BootedApp` dropped
+/// without `shutdown()`, or a boot that failed after the workers started. Without
+/// this, a closed channel cancelled the sleep arm and the loop went back to
+/// claiming and polling with no idle delay at all (CodeRabbit review, PR #1060).
+/// Whether the loop must stop **now**, without waiting.
+///
+/// A set signal and a closed channel both mean stop (see [`idle_or_stop`]). This
+/// is the check a loop owes itself before it claims more work: with a queue that
+/// always has jobs, a successful tick never reaches [`idle_or_stop`], so a
+/// `BootedApp` dropped mid-work used to keep the workers claiming until the queue
+/// emptied (CodeRabbit review, PR #1060).
+#[must_use]
+pub fn stop_requested(shutdown: &ShutdownSignal) -> bool {
+    *shutdown.borrow() || shutdown.has_changed().is_err()
+}
+
+pub async fn idle_or_stop(shutdown: &mut ShutdownSignal, delay: Duration) -> bool {
+    tokio::select! {
+        changed = shutdown.changed() => changed.is_err() || *shutdown.borrow(),
+        () = tokio::time::sleep(delay) => false,
+    }
+}
+
 /// Build and return the shutdown channel pair. The caller keeps the sender and
 /// sets it to `true` to request that every worker stop; each spawned worker
 /// receives a clone of the receiver.
@@ -159,7 +186,7 @@ fn spawn_worker(
         let mut shutdown = shutdown;
         info!(worker_id, "{label} import worker started");
         loop {
-            if *shutdown.borrow() {
+            if stop_requested(&shutdown) {
                 info!(worker_id, "{label} import worker shutting down");
                 break;
             }
@@ -171,13 +198,19 @@ fn spawn_worker(
                 }
             };
 
-            if let Err(error) = result {
-                warn!(worker_id, %error, "{label} worker tick failed");
-                // Don't tight-loop on a persistent error; back off and let the
-                // shutdown signal wake us.
-                tokio::select! {
-                    _ = shutdown.changed() => break,
-                    () = tokio::time::sleep(EMPTY_QUEUE_SLEEP) => {}
+            match result {
+                // A tick that found nothing to claim reports whether the loop
+                // should stop: a set signal AND a closed channel both mean the
+                // same thing (see `idle_or_stop`).
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(error) => {
+                    warn!(worker_id, %error, "{label} worker tick failed");
+                    // Don't tight-loop on a persistent error; back off and let the
+                    // shutdown signal wake us.
+                    if idle_or_stop(&mut shutdown, EMPTY_QUEUE_SLEEP).await {
+                        break;
+                    }
                 }
             }
         }
@@ -496,7 +529,7 @@ async fn script_worker_tick(
     deps: &WorkerDeps,
     worker_id: &str,
     shutdown: &mut ShutdownSignal,
-) -> Result<(), DomainError> {
+) -> Result<bool, DomainError> {
     // Claim first (reconciling releases an orphan permit), so we learn the
     // job's user_id before acquiring capacity — the permit is charged to the
     // user whose work it is, never to a synthetic per-worker id.
@@ -505,11 +538,8 @@ async fn script_worker_tick(
         .claim_next_kind_reconciling(worker_id, DocumentKind::Script)
         .await?
     else {
-        tokio::select! {
-            _ = shutdown.changed() => {}
-            () = tokio::time::sleep(EMPTY_QUEUE_SLEEP) => {}
-        }
-        return Ok(());
+        // `true` = the loop must stop (signal set, or the channel closed).
+        return Ok(idle_or_stop(shutdown, EMPTY_QUEUE_SLEEP).await);
     };
 
     if released.is_some() {
@@ -546,7 +576,7 @@ async fn script_worker_tick(
                 "failed to load script source; failing job"
             );
             super::workers::fail_payload_load(&*deps.queue, job.id, worker_id, &error).await?;
-            return Ok(());
+            return Ok(false);
         }
     };
 
@@ -582,7 +612,7 @@ async fn script_worker_tick(
                     error.retry_after(),
                 )
                 .await?;
-            return Ok(());
+            return Ok(false);
         }
     };
 
@@ -592,7 +622,7 @@ async fn script_worker_tick(
     // pair. An open verdict holds the job here — before the source load, the
     // chunking and the first paid call.
     if hold_if_breaker_open(deps, &job, worker_id, &config).await? {
-        return Ok(());
+        return Ok(false);
     }
 
     // Issue #961: the target season's existing cast is loaded ONCE here, at
@@ -653,7 +683,7 @@ async fn script_worker_tick(
                         error.retry_after(),
                     )
                     .await?;
-                return Ok(());
+                return Ok(false);
             }
         },
     };
@@ -698,7 +728,7 @@ async fn script_worker_tick(
                         None,
                     )
                     .await?;
-                return Ok(());
+                return Ok(false);
             }
         };
         // Issue #1013: the same vision pair the schedule path uses, for the
@@ -771,7 +801,7 @@ async fn script_worker_tick(
                         None,
                     )
                     .await?;
-                return Ok(());
+                return Ok(false);
             }
         };
         // Issue #1013: the same vision pair the schedule path uses, for the
@@ -814,7 +844,9 @@ async fn script_worker_tick(
             .await
     };
 
-    handle_job_result(deps, result, worker_id, job.id).await
+    handle_job_result(deps, result, worker_id, job.id).await?;
+    // A processed job is never a stop signal.
+    Ok(false)
 }
 
 /// One schedule-worker poll. See [`script_worker_tick`] for the rationale.
@@ -822,17 +854,14 @@ async fn schedule_worker_tick(
     deps: &WorkerDeps,
     worker_id: &str,
     shutdown: &mut ShutdownSignal,
-) -> Result<(), DomainError> {
+) -> Result<bool, DomainError> {
     let Some((job, released)) = deps
         .queue
         .claim_next_kind_reconciling(worker_id, DocumentKind::Schedule)
         .await?
     else {
-        tokio::select! {
-            _ = shutdown.changed() => {}
-            () = tokio::time::sleep(EMPTY_QUEUE_SLEEP) => {}
-        }
-        return Ok(());
+        // `true` = the loop must stop (signal set, or the channel closed).
+        return Ok(idle_or_stop(shutdown, EMPTY_QUEUE_SLEEP).await);
     };
 
     if released.is_some() {
@@ -866,7 +895,7 @@ async fn schedule_worker_tick(
                 "failed to load schedule source; failing job"
             );
             super::workers::fail_payload_load(&*deps.queue, job.id, worker_id, &error).await?;
-            return Ok(());
+            return Ok(false);
         }
     };
 
@@ -902,7 +931,7 @@ async fn schedule_worker_tick(
                     error.retry_after(),
                 )
                 .await?;
-            return Ok(());
+            return Ok(false);
         }
     };
 
@@ -912,7 +941,7 @@ async fn schedule_worker_tick(
     // pair. An open verdict holds the job here — before the source load, the
     // chunking and the first paid call.
     if hold_if_breaker_open(deps, &job, worker_id, &config).await? {
-        return Ok(());
+        return Ok(false);
     }
 
     // Fetch the API key only for OpenAI-compatible providers. Ollama needs no
@@ -939,7 +968,7 @@ async fn schedule_worker_tick(
                         error.retry_after(),
                     )
                     .await?;
-                return Ok(());
+                return Ok(false);
             }
         },
     };
@@ -979,7 +1008,7 @@ async fn schedule_worker_tick(
                         None,
                     )
                     .await?;
-                return Ok(());
+                return Ok(false);
             }
         };
         // Issue #1013: resolve the page-image pair before the worker is
@@ -1012,7 +1041,7 @@ async fn schedule_worker_tick(
                             error.retry_after(),
                         )
                         .await?;
-                    return Ok(());
+                    return Ok(false);
                 }
             }
         } else {
@@ -1076,7 +1105,7 @@ async fn schedule_worker_tick(
                         None,
                     )
                     .await?;
-                return Ok(());
+                return Ok(false);
             }
         };
         // Issue #1013: resolve the page-image pair before the worker is
@@ -1109,7 +1138,7 @@ async fn schedule_worker_tick(
                             error.retry_after(),
                         )
                         .await?;
-                    return Ok(());
+                    return Ok(false);
                 }
             }
         } else {
@@ -1146,7 +1175,9 @@ async fn schedule_worker_tick(
             .await
     };
 
-    handle_job_result(deps, result, worker_id, job.id).await
+    handle_job_result(deps, result, worker_id, job.id).await?;
+    // A processed job is never a stop signal.
+    Ok(false)
 }
 
 /// Handle the result of a job run under a concurrency permit.
@@ -1502,5 +1533,65 @@ mod tests {
         let state = queue.state.lock().unwrap();
         assert!(state.mark_failed_calls.is_empty());
         assert!(state.released.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod idle_or_stop_tests {
+    use super::{idle_or_stop, shutdown_signal, stop_requested};
+    use std::time::Duration;
+
+    /// CodeRabbit review, PR #1060: a CLOSED channel (every sender gone — a
+    /// `BootedApp` dropped without `shutdown()`, or a boot that failed after the
+    /// workers started) used to cancel the sleep arm, so the loop went straight
+    /// back to claiming and polling with no idle delay. It has to mean "stop"
+    /// like a set signal does.
+    #[tokio::test]
+    async fn a_closed_channel_stops_the_loop() {
+        let (tx, mut rx) = shutdown_signal();
+        drop(tx);
+        assert!(
+            idle_or_stop(&mut rx, Duration::from_secs(30)).await,
+            "a closed channel can never signal `true` again, so it must stop"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_set_signal_stops_the_loop() {
+        let (tx, mut rx) = shutdown_signal();
+        tx.send(true).expect("the receiver is alive");
+        assert!(idle_or_stop(&mut rx, Duration::from_secs(30)).await);
+    }
+
+    /// The check that runs before every claim: with a NON-EMPTY queue a worker
+    /// never reaches `idle_or_stop`, so the stop has to be visible here.
+    #[tokio::test]
+    async fn a_closed_channel_is_seen_before_the_next_claim() {
+        let (tx, rx) = shutdown_signal();
+        assert!(!stop_requested(&rx), "an open, unset channel keeps working");
+        drop(tx);
+        assert!(
+            stop_requested(&rx),
+            "a closed channel must stop the loop even while work is available"
+        );
+    }
+
+    /// Virtual time: the assertion is about the delay being *awaited*, not about
+    /// how long the machine takes. A busy spin returns with ~0 elapsed virtual
+    /// time, so the check still fails if the wait is dropped.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_wait_returns_after_the_delay_without_a_signal() {
+        let (_tx, mut rx) = shutdown_signal();
+        let started = tokio::time::Instant::now();
+        let idle = Duration::from_secs(3600);
+        assert!(
+            !idle_or_stop(&mut rx, idle).await,
+            "no signal means keep looping"
+        );
+        assert!(
+            started.elapsed() >= idle,
+            "the idle delay is awaited, not skipped: elapsed {:?}",
+            started.elapsed()
+        );
     }
 }

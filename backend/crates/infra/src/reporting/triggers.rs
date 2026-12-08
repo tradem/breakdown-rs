@@ -129,19 +129,28 @@ impl ScheduleConfig {
     reason = "the config is moved into the spawned ticker task, which outlives this call; \
 a reference cannot be captured by `tokio::spawn`"
 )]
-pub fn spawn_schedule_ticker(pool: PgPool, queue: PgReportArchivalQueue, config: ScheduleConfig) {
+/// Spawn the schedule ticker loop.
+///
+/// Returns its join handle: the loop polls forever with `pool`, and a discarded
+/// handle detaches it (CodeRabbit review, PR #1060).
+#[must_use]
+pub fn spawn_schedule_ticker(
+    pool: PgPool,
+    queue: PgReportArchivalQueue,
+    config: ScheduleConfig,
+) -> Option<tokio::task::JoinHandle<()>> {
     if !config.enabled {
         info!("report archival schedule ticker disabled");
-        return;
+        return None;
     }
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
         loop {
             if let Err(e) = run_schedule_once(&pool, &queue).await {
                 warn!(error = %e, "report archival schedule tick failed");
             }
             tokio::time::sleep(config.interval).await;
         }
-    });
+    }))
 }
 
 async fn run_schedule_once(pool: &PgPool, queue: &PgReportArchivalQueue) -> Result<()> {
@@ -258,10 +267,10 @@ impl EventProcessor<(ShootingDayAggregate,), ReportArchivalOnWrapSaga>
 pub async fn spawn_wrap_archival_saga(
     queue: PgReportArchivalQueue,
     redis_client: Arc<RedisClient>,
-) -> Result<()> {
+) -> Result<supervisor::Supervisor> {
     let saga = ReportArchivalOnWrapSaga::new(queue);
     let redis_client_inner = Arc::clone(&redis_client);
-    let _handle = supervisor::run_with_restart("report_archival_on_wrap", move || {
+    let handle = supervisor::run_with_restart("report_archival_on_wrap", move || {
         let mut saga = saga.clone();
         let client = Arc::clone(&redis_client_inner);
         async move {
@@ -271,6 +280,5 @@ pub async fn spawn_wrap_archival_saga(
             stream.run(&mut saga).await.map_err(anyhow::Error::from)
         }
     })?;
-    drop(_handle);
-    Ok(())
+    Ok(handle)
 }

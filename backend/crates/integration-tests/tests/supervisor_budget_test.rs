@@ -96,13 +96,16 @@ async fn budget_exhaustion_stops_loop_fast() -> Result<()> {
     let handle =
         run_with_restart_with_config("budget_test", closure, test_config(max_attempts)).unwrap();
 
-    let result = tokio::time::timeout(Duration::from_secs(2), handle).await;
+    // `join`, not `stop_and_join`: this test observes the loop stopping **on its
+    // own** when the budget is exhausted. `stop_and_join` would send the stop
+    // first, and the supervisor honours a stop before its first epoch — the
+    // counter would then be 0 and the assertion would be measuring nothing.
+    let result = tokio::time::timeout(Duration::from_secs(2), handle.join()).await;
 
     assert!(
         result.is_ok(),
         "supervisor loop did not stop after budget exhaustion within 2 s"
     );
-    let _ = result.unwrap();
 
     assert!(
         count.load(Ordering::SeqCst) >= max_attempts,

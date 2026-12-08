@@ -93,32 +93,27 @@ pub async fn run_provider_watch_tick(
         return Ok(None);
     }
 
-    // A dedicated connection for the advisory-lock lifecycle:
-    // `pg_try_advisory_lock` is session-scoped, so the unlock must run on the
-    // same session (the payload-GC precedent).
-    let mut conn = pool
-        .acquire()
-        .await
-        .map_err(|error| DomainError::service_unavailable(format!("database error: {error}")))?;
-    let locked: Option<bool> = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-        .bind(PROVIDER_WATCH_LOCK_ID)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(|error| DomainError::service_unavailable(format!("database error: {error}")))?;
-    if locked != Some(true) {
+    // The lock lives on its own session (`pg_try_advisory_lock` is
+    // session-scoped), and `AdvisoryLockSession` guarantees a cancelled tick
+    // CLOSES that session instead of handing a locked connection back to the
+    // pool (CodeRabbit review, PR #1060).
+    let Some(session) =
+        crate::tasks::AdvisoryLockSession::try_acquire(pool, PROVIDER_WATCH_LOCK_ID)
+            .await
+            .map_err(|error| {
+                DomainError::service_unavailable(format!("database error: {error}"))
+            })?
+    else {
         tracing::debug!("#871 provider breaker: watch lock held elsewhere — skipping this tick");
         return Ok(None);
-    }
+    };
 
     let outcome = watch_locked(pool, health, queue, probe, config, error_summary).await;
 
-    if let Err(error) = sqlx::query_scalar::<_, bool>("SELECT pg_advisory_unlock($1)")
-        .bind(PROVIDER_WATCH_LOCK_ID)
-        .fetch_optional(&mut *conn)
-        .await
-    {
-        // Never mask the tick's own result with an unlock failure; the lock is
-        // released with the session anyway.
+    // Never mask the tick's own result with an unlock failure — but a failed
+    // unlock closes the session rather than pooling it, so the lock cannot
+    // outlive this tick on a live connection.
+    if let Err(error) = session.unlock().await {
         tracing::warn!(error = %error, "failed to release the provider-watch advisory lock");
     }
 
@@ -242,25 +237,33 @@ pub fn hold_for(
 /// Exits immediately when disabled or when the interval is zero, so an operator
 /// can turn it off without a code change. Env changes mid-flight are ignored
 /// (the payload-GC precedent).
+#[must_use]
 pub fn spawn_provider_watch(
     pool: PgPool,
     health: std::sync::Arc<dyn ProviderHealth>,
     probe: std::sync::Arc<dyn ProviderProbe>,
-) {
+) -> Option<crate::tasks::StoppableTask> {
     let config = ProviderWatchConfig::from_env();
     if !config.enabled {
         tracing::info!("AI provider watch is disabled — not spawning the sweeper");
-        return;
+        return None;
     }
     if config.interval_secs == 0 {
         tracing::warn!("AI_IMPORT_PROVIDER_SWEEP_INTERVAL_SECS is 0 — not spawning the sweeper");
-        return;
+        return None;
     }
     let queue = PgAiImportQueue::new(pool.clone());
     let interval = Duration::from_secs(config.interval_secs);
-    tokio::spawn(async move {
+    // A `StoppableTask`, not an abort-only guard: each tick holds a
+    // session-scoped advisory lock across awaits, and aborting would skip the
+    // unlock (CodeRabbit review, PR #1060).
+    let (stop_tx, mut stop_rx) = crate::tasks::StoppableTask::channel();
+    let handle = tokio::spawn(async move {
         loop {
-            tokio::time::sleep(interval).await;
+            if crate::tasks::sleep_or_stop(interval, &mut stop_rx).await {
+                tracing::info!("AI provider watch stopped");
+                return;
+            }
             let summary = format!(
                 "the provider stayed unavailable; no retry was charged (issue #871, {}s hold window)",
                 config.max_provider_hold_secs
@@ -289,6 +292,7 @@ pub fn spawn_provider_watch(
             }
         }
     });
+    Some(crate::tasks::StoppableTask::new(stop_tx, handle))
 }
 
 fn read_bool(name: &str, default: bool) -> bool {

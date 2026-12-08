@@ -8,7 +8,7 @@ use jiff::SignedDuration;
 use jiff::Timestamp;
 use sqlx::{PgPool, Row};
 use std::time::Duration;
-use tracing::{error, info, trace, warn};
+use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use super::preview_store::{AiDocumentStore, AiPreviewStore};
@@ -247,47 +247,27 @@ where
     // Advisory lock ID: "AI_PAY_AD_GC" as i64
     let lock_id: i64 = 4_706_751_127_065_399_628;
 
-    // Acquire a dedicated connection for the advisory lock lifecycle.
-    // pg_try_advisory_lock is session-scoped, so we must use the same
-    // connection for both lock and unlock.
-    let mut conn = pool.acquire().await.map_err(|e| {
-        DomainError::service_unavailable(format!("Failed to acquire connection for lock: {e}"))
-    })?;
-
-    let lock_acquired: Option<bool> = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-        .bind(lock_id)
-        .fetch_one(&mut *conn)
+    // The lock lives on its own session (`pg_try_advisory_lock` is
+    // session-scoped), and `AdvisoryLockSession` guarantees that a cancelled or
+    // dropped sweep CLOSES that session instead of returning it to the pool with
+    // the lock still held (CodeRabbit review, PR #1060).
+    let Some(session) = crate::tasks::AdvisoryLockSession::try_acquire(pool, lock_id)
         .await
         .map_err(|e| {
             DomainError::service_unavailable(format!("Failed to acquire advisory lock: {e}"))
-        })?;
-
-    if lock_acquired != Some(true) {
+        })?
+    else {
         info!("AI payload GC advisory lock not acquired — another sweep in progress");
         return Ok(());
-    }
+    };
 
     let result = try_run_sweep(pool, storage, config, started_at).await;
 
-    // Best-effort unlock on the same connection.
-    let unlock_result: Result<Option<bool>, _> =
-        sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
-            .bind(lock_id)
-            .fetch_one(&mut *conn)
-            .await;
-    match unlock_result {
-        Ok(Some(true)) => {
-            trace!("Advisory lock released successfully");
-        }
-        Ok(Some(false)) => {
-            warn!("Advisory lock was not held by this session");
-        }
-        Ok(None) => {
-            warn!("Advisory unlock returned NULL");
-        }
-        Err(e) => {
-            warn!(error = %e, "Failed to release advisory lock");
-        }
+    // A failed unlock detaches the session rather than pooling it again, so
+    // "the sweep returned" implies "the lock is no longer held by a live
+    // connection we can still hand out".
+    if let Err(e) = session.unlock().await {
+        warn!(error = %e, "AI payload GC advisory lock was not released cleanly");
     }
 
     result
@@ -599,7 +579,8 @@ where
 /// Reads config from env at startup, loops on the configured interval,
 /// and runs a single sweep per tick. The task exits if the interval is 0
 /// or GC is disabled at startup (env changes mid-flight are ignored in v1).
-pub fn spawn_gc_scheduler<S>(pool: PgPool, storage: S)
+#[must_use]
+pub fn spawn_gc_scheduler<S>(pool: PgPool, storage: S) -> Option<crate::tasks::StoppableTask>
 where
     S: AiPreviewStore + AiDocumentStore + 'static,
 {
@@ -607,24 +588,32 @@ where
 
     if !config.enabled {
         info!("AI payload GC is disabled — not spawning scheduler");
-        return;
+        return None;
     }
 
     let interval = Duration::from_secs(config.interval_secs);
     if interval.is_zero() {
         warn!("AI_PAYLOAD_GC_INTERVAL_SECS is 0 — not spawning scheduler");
-        return;
+        return None;
     }
 
-    tokio::spawn(async move {
+    // A `StoppableTask`, not an abort-only guard: the sweep holds a
+    // session-scoped advisory lock across awaits, and aborting it would skip the
+    // unlock (the connection returns to the pool still holding it).
+    let (stop_tx, mut stop_rx) = crate::tasks::StoppableTask::channel();
+    let handle = tokio::spawn(async move {
         loop {
-            tokio::time::sleep(interval).await;
+            if crate::tasks::sleep_or_stop(interval, &mut stop_rx).await {
+                info!("AI payload GC scheduler stopped");
+                return;
+            }
 
             if let Err(e) = run_gc_sweep(&pool, &storage, &config).await {
                 error!(error = %e, "AI payload GC sweep failed");
             }
         }
     });
+    Some(crate::tasks::StoppableTask::new(stop_tx, handle))
 }
 
 #[cfg(test)]

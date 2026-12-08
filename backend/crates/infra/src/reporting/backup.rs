@@ -464,12 +464,20 @@ fn render_error_summary(err: &ReportRenderError) -> String {
 }
 
 /// Spawn the backup worker loop + reconciliation loop.
-pub fn spawn_backup_worker<L>(worker: Arc<ReportBackupWorker<L>>)
+/// Start the report-archive worker's poll loop and its reconcile loop.
+///
+/// Returns **abort-on-drop guards**, not bare handles: both loops poll forever
+/// and hold their own pool, so a dropped `JoinHandle` left them running (and
+/// claiming jobs) after the composition was torn down (CodeRabbit review,
+/// PR #1060). The caller owns the guards; dropping them stops the loops.
+pub fn spawn_backup_worker<L>(
+    worker: Arc<ReportBackupWorker<L>>,
+) -> (crate::tasks::AbortOnDrop, crate::tasks::AbortOnDrop)
 where
     L: ReportDataLoader + 'static,
 {
     let poll = Arc::clone(&worker);
-    tokio::spawn(async move {
+    let poll_loop = tokio::spawn(async move {
         loop {
             let worked = poll.tick().await;
             if !worked {
@@ -479,12 +487,16 @@ where
     });
 
     let recon = worker;
-    tokio::spawn(async move {
+    let reconcile_loop = tokio::spawn(async move {
         loop {
             tokio::time::sleep(recon.config.recon_interval).await;
             recon.reconcile().await;
         }
     });
+    (
+        crate::tasks::AbortOnDrop::new(poll_loop),
+        crate::tasks::AbortOnDrop::new(reconcile_loop),
+    )
 }
 
 /// Helper used by tests: process without needing a live claim.

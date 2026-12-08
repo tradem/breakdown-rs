@@ -58,5 +58,6 @@ pub mod reservations;
 // on purpose — this is transport plumbing, not a port; `core` stays untouched.
 pub(crate) mod retry;
 pub mod sagas;
+pub mod tasks;
 pub mod tls;
 pub mod vault;

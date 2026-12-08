@@ -279,7 +279,7 @@ async fn reclaimer_shutdown_drains_queue() -> Result<()> {
 #[tokio::test]
 async fn reclaimer_abort_stops_immediately() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;
-    let (limiter, reclaimer) = single_slot(&pool)?.spawn_reclaimer();
+    let (limiter, mut reclaimer) = single_slot(&pool)?.spawn_reclaimer();
 
     let permit = limiter.try_acquire("user-1").await?.expect("acquire");
     drop(permit);
