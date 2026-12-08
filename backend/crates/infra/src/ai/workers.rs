@@ -5010,7 +5010,11 @@ where
                         },
                     )
                     .await?;
-                if day.created {
+                // Rows of one day group run CONCURRENTLY with a row-local day
+                // cache, so this counter counts the append and nothing else: a
+                // sibling row that recovered the day (or this row recovering a
+                // crashed attempt's append) did not create it (issue #1061).
+                if day.creation.appended() {
                     outcome.created_days += 1;
                 }
                 resolved_days.insert(day_key, day);

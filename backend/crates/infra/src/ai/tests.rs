@@ -39,9 +39,9 @@ use uuid::Uuid;
 use super::mapping::CachedMappings;
 use super::pdf_inspector::PdfInspectorExtractor;
 use super::{
-    AiImportFeature, AiPreviewStore, ApplyScriptRequest, ApplyWorker, MemoryAiPreviewStore,
-    ScheduleApplyRequest, ScheduleApplyWorker, ScheduleImportWorker, ScriptImportWorker,
-    classify_http_status, merge_loaded_schedule, validate_chunk_count,
+    AiImportFeature, AiPreviewStore, ApplyScriptRequest, ApplyWorker, DayCreation,
+    MemoryAiPreviewStore, ScheduleApplyRequest, ScheduleApplyWorker, ScheduleImportWorker,
+    ScriptImportWorker, classify_http_status, merge_loaded_schedule, validate_chunk_count,
 };
 use crate::photo::sagas::retry_transient_value_with_delay;
 use breakdown_core::ai::DocumentStructureExtractor as _;
@@ -2571,12 +2571,29 @@ async fn schedule_apply_retry_after_a_day_mapping_failure_creates_one_day() {
     assert!(reserved.is_reserved());
     assert_eq!(reserved.aggregate_id, created[0].0);
 
-    fixture.apply().await.expect("the retry must converge");
-
+    // CodeRabbit review, PR #1069 (issue #1061 acceptance criterion 4): the
+    // schedule apply keeps counting a day its run RECOVERED. Its `day_by_key`
+    // cache resolves each group exactly once per run, so the counter cannot be
+    // inflated by racing rows — and a retry that finds the day a crashed attempt
+    // already appended must still report it, or the import looks like it created
+    // nothing while the episode shows a day.
+    let retry = fixture.apply().await.expect("the retry must converge");
+    assert_eq!(
+        retry.created_days, 1,
+        "the retry recovered the day the crashed attempt appended; the schedule \
+         counter reports it exactly once"
+    );
     assert_eq!(
         fixture.shooting_days.created.lock().unwrap().len(),
         1,
         "the retry must not create a second shooting day"
+    );
+    // A third run finds the confirmed mapping: no command is dispatched, so no
+    // day is driven and nothing is counted.
+    let again = fixture.apply().await.expect("the third apply converges");
+    assert_eq!(
+        again.created_days, 0,
+        "a confirmed day is neither created nor recovered"
     );
     assert_eq!(fixture.scene_shoots.planned.lock().unwrap().len(), 1);
     let confirmed = fixture
@@ -10879,16 +10896,27 @@ async fn a_recovered_day_creation_is_not_reported_as_created() {
 
     // The retry finds the reservation, cannot treat it as a finished day, and
     // re-drives the command onto the same derived id: the adapter answers with
-    // the current version instead of appending a duplicate, and the call reports
-    // `created: false` — the day already existed (issue #1061).
+    // the current version instead of appending a duplicate. The day already
+    // existed, so this call RECOVERED it — it did not create it (issue #1061) —
+    // while the schedule apply still reports a day it drove into existence.
     let recovered = worker
         .resolve_day(actor.clone(), draft())
         .await
         .expect("a recovered creation is not an error");
+    assert_eq!(
+        recovered.creation,
+        DayCreation::Recovered,
+        "a recovering re-drive appended nothing"
+    );
     assert!(
-        !recovered.created,
-        "a recovered day creation appended nothing, so it must not be counted as \
-         a created day"
+        !recovered.creation.appended(),
+        "a recovered day creation appended nothing, so the script apply must not \
+         count it as a created day"
+    );
+    assert!(
+        recovered.creation.drove_the_day(),
+        "the schedule apply keeps counting a day its run recovered (issue #1061, \
+         acceptance criterion 4)"
     );
     assert_eq!(
         recovered.id.0, reservation.aggregate_id,
@@ -10905,10 +10933,13 @@ async fn a_recovered_day_creation_is_not_reported_as_created() {
         .resolve_day(actor, draft())
         .await
         .expect("a confirmed mapping resolves without a command");
-    assert!(
-        !confirmed.created,
-        "a confirmed mapping is a hit, not a creation"
+    assert_eq!(
+        confirmed.creation,
+        DayCreation::Existing,
+        "a confirmed mapping is a hit: no command was dispatched, so nothing was \
+         created or recovered"
     );
+    assert!(!confirmed.creation.drove_the_day());
     assert_eq!(confirmed.id, recovered.id);
 }
 
@@ -10966,7 +10997,7 @@ async fn a_day_appended_under_a_sibling_reservation_is_counted_once() {
         .await
         .expect("a day appended under a sibling reservation is not an error");
     assert!(
-        created.created,
+        created.creation.appended(),
         "this call appended ShootingDayCreated, so it is the call that created the day"
     );
     assert_eq!(
@@ -10980,7 +11011,11 @@ async fn a_day_appended_under_a_sibling_reservation_is_counted_once() {
         .resolve_day(actor, draft())
         .await
         .expect("the sibling converges on the confirmed mapping");
-    assert!(!sibling.created, "a recovery is not a second creation");
+    assert_eq!(
+        sibling.creation,
+        DayCreation::Existing,
+        "the sibling's confirmed mapping answers the lookup: this call created nothing"
+    );
     assert_eq!(sibling.id, created.id);
     assert_eq!(
         days.created.lock().unwrap().len(),

@@ -122,7 +122,12 @@ where
                             },
                         )
                         .await?;
-                    if day.created {
+                    // The schedule apply's counter keeps its meaning: it counts the
+                    // day groups this run DROVE into a day, whether by appending it
+                    // or by recovering the append of a crashed attempt (its run-level
+                    // `day_by_key` cache resolves each group exactly once, so no row
+                    // can double-count — issue #1061).
+                    if day.creation.drove_the_day() {
                         created_days += 1;
                     }
                     day_by_key.insert(day_key.clone(), day);
@@ -305,9 +310,9 @@ where
     /// apply path (issue #706), which drives the same machinery per accepted
     /// day group.
     ///
-    /// [`AppliedDay::created`] reports the APPEND, so the caller's
-    /// `created_days` counter stays truthful whichever row of a day group wins
-    /// the concurrent create race (issue #1061).
+    /// [`AppliedDay::creation`] distinguishes the call that appended the day from
+    /// one that only recovered it, so each caller can count what its own report
+    /// means (issue #1061).
     pub(crate) async fn resolve_day(
         &self,
         actor: UserId,
@@ -335,7 +340,7 @@ where
             return Ok(AppliedDay {
                 id: ShootingDayId::from_uuid(mapping.aggregate_id),
                 version: mapping.aggregate_version,
-                created: false,
+                creation: DayCreation::Existing,
             });
         }
         // Derive a STABLE id from (preview_id, draft_ref) *before* the
@@ -370,7 +375,7 @@ where
             return Ok(AppliedDay {
                 id: ShootingDayId::from_uuid(reservation.aggregate_id),
                 version: reservation.aggregate_version,
-                created: false,
+                creation: DayCreation::Existing,
             });
         }
         let id = ShootingDayId::from_uuid(reservation.aggregate_id);
@@ -422,10 +427,13 @@ where
         Ok(AppliedDay {
             id,
             version,
-            // `appended`, not "we took the create branch": the row that won the
-            // `ExpectedVersion::Empty` race is the one that created the day
-            // (issue #1061).
-            created: outcome.appended,
+            // The append, not "we took the create branch": only the call that won
+            // the `ExpectedVersion::Empty` race created the day (issue #1061).
+            creation: if outcome.appended {
+                DayCreation::Appended
+            } else {
+                DayCreation::Recovered
+            },
         })
     }
 }
@@ -572,13 +580,47 @@ pub(crate) struct DayDraft {
 pub struct AppliedDay {
     pub id: ShootingDayId,
     pub version: AggregateVersion,
-    /// `true` only when THIS call appended `ShootingDayCreated`.
-    ///
-    /// A day that already existed — confirmed by a concurrent run, or reserved
-    /// by a crashed attempt whose append this call recovered — reports `false`:
-    /// the counter answers "how many day aggregates did this apply create", not
-    /// "how many rows took the create branch" (issue #1061).
-    pub created: bool,
+    /// What this call did to the day's stream — see [`DayCreation`].
+    pub creation: DayCreation,
+}
+
+/// What one [`ScheduleApplyWorker::resolve_day`] call did to a shooting day's
+/// stream (issue #1061).
+///
+/// A single `bool` cannot serve both apply paths, because they resolve a day
+/// group differently: the schedule apply keeps ONE `day_by_key` cache per run, so
+/// its `created_days` answers "how many day groups did this run resolve into a
+/// day" — a retry that recovers the day a crashed attempt already appended still
+/// reports it, and no row can count it twice. The script apply deliberately keeps
+/// the cache row-local and runs rows concurrently, so the same group is resolved
+/// once per row; its counter must count APPENDS only, or it reports one created
+/// day per racing row (the defect behind this issue).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DayCreation {
+    /// This call appended `ShootingDayCreated`.
+    Appended,
+    /// The stream already carried the event — a crashed attempt's append, or a
+    /// racing sibling row's. This call only recovered the current version.
+    Recovered,
+    /// A confirmed mapping answered the lookup, so no command was dispatched.
+    Existing,
+}
+
+impl DayCreation {
+    /// `true` only for the call that actually appended the day: the script apply
+    /// counts this, so one day group is one created day however the rows race.
+    #[must_use]
+    pub fn appended(self) -> bool {
+        matches!(self, Self::Appended)
+    }
+
+    /// `true` when this call drove the day into existence, by appending it or by
+    /// recovering a prior append: the schedule apply counts this (unchanged by
+    /// the issue #1061 fix).
+    #[must_use]
+    pub fn drove_the_day(self) -> bool {
+        !matches!(self, Self::Existing)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
