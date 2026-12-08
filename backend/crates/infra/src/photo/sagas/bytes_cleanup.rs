@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: qwen3.6-35b (neuralwatt)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -96,7 +97,7 @@ impl EventProcessor<(PhotoAggregate,), PhotoBytesCleanupSaga> for PhotoBytesClea
 pub async fn spawn_photo_bytes_cleanup_saga(
     storage: OpenDalPhotoStorage,
     redis_client: Arc<RedisClient>,
-) -> Result<()> {
+) -> Result<supervisor::Supervisor> {
     let saga = PhotoBytesCleanupSaga::new(storage);
     let handle = supervisor::run_with_restart("photo_bytes_cleanup_saga", move || {
         let mut saga = saga.clone();
@@ -112,9 +113,8 @@ pub async fn spawn_photo_bytes_cleanup_saga(
             Ok::<_, anyhow::Error>(())
         }
     })?;
-    // NOT dropped: dropping a `Supervisor` aborts its loop, which would stop the
-    // saga the moment it was started. Hand it to the boot registry so the
-    // composition root owns it and can stop-and-join it (PR #1060).
-    supervisor::register(handle)?;
-    Ok(())
+    // Returned, never dropped in place: dropping a `Supervisor` aborts its loop,
+    // which would stop the saga the moment it was started. The caller owns it and
+    // is the only place that can stop *and join* it (issue #1066).
+    Ok(handle)
 }

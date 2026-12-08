@@ -87,43 +87,60 @@ impl<T> Drop for EpochGuard<T> {
     }
 }
 
-/// Supervisors spawned by [`crate::projectors`] since the last [`take_supervisors`].
+/// How many supervisor loops are alive right now (test instrumentation).
 ///
-/// The projector spawners hand back an `ActorRef` (18 call sites, tests
-/// included) and would each have to thread a second value through their
-/// signature to carry the handle. Registering at spawn time keeps that API and
-/// still gives the composition root one place to stop **and join** every
-/// projector: it takes the registry once in `build_app` and stops it after the
-/// AI workers have been joined.
-static SUPERVISORS: std::sync::Mutex<Vec<Supervisor>> = std::sync::Mutex::new(Vec::new());
+/// Issue #1066's acceptance criterion is a test that boots the composed app,
+/// tears it down and asserts every supervised task is finished — and a finished
+/// `tokio` task leaves nothing to inspect. Counting at spawn and at completion
+/// (normal exit, [`Supervisor::stop_and_join`], or an abort) is the smallest
+/// hook that turns that claim into an assertion.
+///
+/// It is *observability only*: nothing joins through it, and release builds
+/// contain none of it. Supervision proper is ownership — every spawner hands
+/// its [`Supervisor`] back to the caller, so the composition root owns exactly
+/// the loops its own boot started (issue #1066, follow-up 4).
+#[cfg(feature = "test-support")]
+pub mod live_loops {
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Hand a freshly spawned supervisor to the registry (see [`take_supervisors`]).
-///
-/// # Errors
-/// Only when the registry mutex is poisoned, which would mean a previous
-/// registration panicked mid-push — surfaced rather than swallowed.
-pub fn register(supervisor: Supervisor) -> anyhow::Result<()> {
-    match SUPERVISORS.lock() {
-        Ok(mut guard) => {
-            guard.push(supervisor);
-            Ok(())
-        }
-        Err(poisoned) => {
-            let mut guard = poisoned.into_inner();
-            guard.push(supervisor);
-            anyhow::bail!("supervisor registry was poisoned; handle recorded anyway")
-        }
+    static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+    pub(crate) fn spawned() {
+        LIVE.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn finished() {
+        LIVE.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// How many supervised loops are alive right now.
+    #[must_use]
+    pub fn count() -> usize {
+        LIVE.load(Ordering::SeqCst)
     }
 }
 
-/// Take ownership of every registered supervisor. The registry is left empty.
-pub fn take_supervisors() -> Vec<Supervisor> {
-    match SUPERVISORS.lock() {
-        Ok(mut guard) => std::mem::take(&mut *guard),
-        Err(poisoned) => {
-            tracing::error!("supervisor registry poisoned; recovering the handles");
-            std::mem::take(&mut *poisoned.into_inner())
-        }
+/// Counts a supervisor loop for its whole life, including cancellation.
+///
+/// The guard is created at spawn and moved into the spawned future, so it drops
+/// on every exit — the loop returning, `stop_and_join` completing, or the task
+/// being aborted. A counter that only decremented in the loop body would report
+/// an aborted loop as still alive, which is the one state this hook exists to
+/// rule out.
+struct LiveLoopGuard;
+
+impl LiveLoopGuard {
+    fn new() -> Self {
+        #[cfg(feature = "test-support")]
+        live_loops::spawned();
+        Self
+    }
+}
+
+impl Drop for LiveLoopGuard {
+    fn drop(&mut self) {
+        #[cfg(feature = "test-support")]
+        live_loops::finished();
     }
 }
 
@@ -252,7 +269,13 @@ where
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-    let handle = tokio::spawn(supervisor_loop(category, make_epoch, config, stop_rx));
+    let live = LiveLoopGuard::new();
+    let handle = tokio::spawn(async move {
+        // Owned by the future, so `finished()` also covers an abort before the
+        // first poll of the loop below.
+        let _live = live;
+        supervisor_loop(category, make_epoch, config, stop_rx).await;
+    });
     Ok(Supervisor {
         handle: Some(handle),
         stop: stop_tx,

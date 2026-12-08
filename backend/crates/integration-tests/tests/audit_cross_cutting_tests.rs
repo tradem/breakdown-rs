@@ -233,10 +233,12 @@ fn init_containers() -> &'static SharedContainers {
                     .await
                     .expect("connect query pool failed");
 
-                let handles = spawn_all_audit_projectors(
+                let mut handles = AuditProjectorHandles::new();
+                spawn_all_audit_projectors(
                     pg_pool.clone(),
                     Arc::clone(&redis_client),
                     infra::projectors::ProjectorFlushConfig::test_profile(),
+                    &mut handles,
                 )
                 .await
                 .expect("spawn audit projectors failed");
@@ -873,12 +875,13 @@ async fn saga_dispatched_costume_category_shows_saga_provenance_body() -> Result
     // multiplexed Redis connection (no redis-rs default timeout) and a wedged
     // container must surface as an error instead of stalling the run.
     //
-    // Since the body runs on the shared runtime (issue #820), this projector
-    // keeps running for the rest of the process instead of being cancelled when
-    // a per-test runtime was dropped.  That is harmless: it owns no per-test
-    // state, its writes are upserts on `projection_costume_category`, and the
-    // later tests assert `projection_audit` rows only.
-    tokio::time::timeout(
+    // The returned handle owns the loop (issue #1066): a projector is alive only
+    // while its `Supervisor` is held, so it is bound for the whole body and
+    // aborted when the body returns — instead of leaking into a process-wide
+    // registry and outliving the case, which is what "since the body runs on the
+    // shared runtime (issue #820) it keeps running for the rest of the process"
+    // used to mean.
+    let _costume_category_projector = tokio::time::timeout(
         Duration::from_secs(30),
         infra::projectors::spawn_costume_category_projector(
             containers.pg_pool.clone(),

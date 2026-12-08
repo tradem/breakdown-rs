@@ -19,11 +19,14 @@
 //! | the report names `postgres`, `sierradb` and `vault` as healthy | the ports are wired to something else than the real adapters |
 //! | `shutdown()` returns | the AI teardown order broke (a stranded `PermitReclaimer` blocks the join budget) |
 //!
-//! The one thing it cannot catch by itself is a supervisor that `build_app`
-//! returns while still holding it locally: `BootedApp` owns them in a
-//! `Vec<Box<dyn Any + Send + Sync>>`, so the failure mode is a *missing* entry
-//! in that list, which no assertion can see. That is a review question, stated
-//! at the list itself.
+//! | `teardown_leaves_no_supervised_loop_running` returns with both counters at their baseline | a projector, saga or reactor loop outlived its boot (issue #1066) |
+//!
+//! Issue #1066 closed the last hole in that ownership: every spawner returns
+//! the `Supervisor` its loop runs on, the composition root adopts it at
+//! creation, and `teardown` stops **and joins** all of them. Because a finished
+//! `tokio` task leaves no handle to inspect, the claim is measured through two
+//! counters (`supervisor::live_loops`, `tasks::live_tasks`) that a `test-support`
+//! build increments at spawn and decrements on every exit, including abort.
 //!
 //! **Container gating (issue #1045, 4a).** Until 4a this case ran against the
 //! developer's `docker compose` stack and `.env.local` — neither fresh nor
@@ -234,6 +237,76 @@ async fn build_app_composes_the_real_backend_and_serves_the_router() {
 
     // The guards live until here: dropping the stack before `shutdown()` would
     // pull the database out from under the projectors that are still draining.
+    drop(stack);
+}
+
+/// Issue #1066's acceptance criterion: boot the composed app, tear it down, and
+/// assert **every** supervised task is finished.
+///
+/// The claim needs a hook, because a finished `tokio` task leaves nothing to
+/// inspect — a `JoinHandle` that was dropped is indistinguishable from one whose
+/// task still runs. Two counters, because supervisors and the drain-free guards
+/// are counted in different places and either can leak:
+///
+/// | Counter | What it covers |
+/// |---|---|
+/// | `infra::projectors::supervisor::live_loops::count()` | every supervised restart loop: the 16 category projectors, the 13 audit projectors, the season-seeding reactor, the wrap-archival saga, the 4 photo sagas |
+/// | `infra::tasks::live_tasks::count()` | the `AbortOnDrop`/`StoppableTask` guards: report workers, Vault renewal, GC schedulers, the schedule ticker |
+///
+/// The halfway assertion (both counters strictly above the baseline after boot)
+/// is what keeps the final one from passing vacuously — a build that never
+/// spawned anything would otherwise satisfy "nothing is running".
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread")]
+async fn teardown_leaves_no_supervised_loop_running() {
+    if !full_stack_enabled() {
+        println!(
+            "skipping teardown_leaves_no_supervised_loop_running: \
+             BREAKDOWN_FULL_STACK_TESTS is not 1 (needs Docker for PostgreSQL, SierraDB and Vault)"
+        );
+        return;
+    }
+
+    let _environment = own_environment().await;
+    let stack = Stack::start().await;
+    stack.publish_environment();
+
+    let loops_before = infra::projectors::supervisor::live_loops::count();
+    let guards_before = infra::tasks::live_tasks::count();
+
+    let booted = api::composition::build_app()
+        .await
+        .expect("the real composition must boot against the container stack");
+
+    let loops_running = infra::projectors::supervisor::live_loops::count();
+    assert!(
+        loops_running > loops_before,
+        "the boot must actually start supervised loops, otherwise the teardown \
+         assertion below is vacuous: {loops_running} alive after boot, {loops_before} before"
+    );
+    assert!(
+        infra::tasks::live_tasks::count() > guards_before,
+        "the boot must actually start background guards, otherwise the teardown \
+         assertion below is vacuous"
+    );
+
+    booted.shutdown().await;
+
+    assert_eq!(
+        infra::projectors::supervisor::live_loops::count(),
+        loops_before,
+        "every supervised loop must be joined by `shutdown()`; \
+         {} of the {loops_running} it started are still alive",
+        infra::projectors::supervisor::live_loops::count() - loops_before
+    );
+    assert_eq!(
+        infra::tasks::live_tasks::count(),
+        guards_before,
+        "every background guard must be joined by `shutdown()`"
+    );
+
+    // The stack outlives `shutdown()`: dropping it first would pull the
+    // database out from under the loops that are still draining.
     drop(stack);
 }
 
@@ -485,6 +558,7 @@ async fn a_late_startup_failure_leaves_no_background_loop_running() {
     let stack = Stack::start().await;
     stack.publish_environment();
     let baseline = infra::tasks::live_tasks::count();
+    let loops_baseline = infra::projectors::supervisor::live_loops::count();
 
     set_env("AI_IMPORT_TEST_FAIL_BOOT_AFTER_WORKERS", "1");
     let Err(failure) = api::composition::build_app().await else {
@@ -499,6 +573,15 @@ async fn a_late_startup_failure_leaves_no_background_loop_running() {
     assert_eq!(
         leaked, 0,
         "the failed boot left {leaked} background task guard(s) alive; its error path must join them"
+    );
+    // Issue #1066: the same rule for the *supervised* loops. This boot had
+    // already spawned projectors and sagas when it failed, and its error path is
+    // the only thing that can have stopped them — there is no process-wide
+    // registry left that could take (or abort) someone else's.
+    assert_eq!(
+        infra::projectors::supervisor::live_loops::count(),
+        loops_baseline,
+        "the failed boot left supervised loops running; its error path must stop and join them"
     );
 
     // And the composition still boots afterwards.
