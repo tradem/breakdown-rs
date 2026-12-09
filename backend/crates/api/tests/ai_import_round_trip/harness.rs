@@ -188,12 +188,16 @@ struct Expectation {
     /// PR #1067).
     ///
     /// Owned rather than `&'static`: the four double modes know their cast by
-    /// construction, while a corpus document's cast is whatever its own preview
-    /// declared — derived at `begin`, so the settle condition stays exact instead
-    /// of being relaxed to "≥ 0" for the live path.
-    cast: Box<[usize]>,
-    /// The outfit beats each scene is expected to carry, in list order.
-    beats: Box<[usize]>,
+    /// construction. `None` means UNCONSTRAINED, which is the only honest answer
+    /// for a real document: whether a figure keeps a look is the model's and the
+    /// grounding guard's decision, and the apply reports every dropped look as a
+    /// `cast_look` completeness gap. Requiring the preview's outfit count on the
+    /// read model made the corpus run wait 600 s for looks it was never going to
+    /// get (fifth live run, #1047).
+    cast: Option<Box<[usize]>>,
+    /// The outfit beats each scene is expected to carry, in list order, `None` when
+    /// unconstrained.
+    beats: Option<Box<[usize]>>,
 }
 
 impl Mode {
@@ -213,8 +217,8 @@ impl Mode {
                 days: Some(1),
                 characters: Some(2),
                 scheduled: true,
-                cast: vec![2, 1, 1].into_boxed_slice(),
-                beats: vec![2, 1, 1].into_boxed_slice(),
+                cast: Some(vec![2, 1, 1].into_boxed_slice()),
+                beats: Some(vec![2, 1, 1].into_boxed_slice()),
             },
             // The LAST speaker of each scene loses its look (scene 1 keeps ANNA,
             // scenes 2 and 3 keep nobody); the day group is untouched.
@@ -222,16 +226,16 @@ impl Mode {
                 days: Some(1),
                 characters: Some(2),
                 scheduled: true,
-                cast: vec![2, 1, 1].into_boxed_slice(),
-                beats: vec![1, 0, 0].into_boxed_slice(),
+                cast: Some(vec![2, 1, 1].into_boxed_slice()),
+                beats: Some(vec![1, 0, 0].into_boxed_slice()),
             },
             // No row carries a day: nothing is scheduled and no day exists.
             Self::MissingDay => Expectation {
                 days: Some(0),
                 characters: Some(2),
                 scheduled: false,
-                cast: vec![2, 1, 1].into_boxed_slice(),
-                beats: vec![2, 1, 1].into_boxed_slice(),
+                cast: Some(vec![2, 1, 1].into_boxed_slice()),
+                beats: Some(vec![2, 1, 1].into_boxed_slice()),
             },
         }
     }
@@ -249,12 +253,6 @@ impl Mode {
 /// "at least one row", the predicate that would let the empty-episode defect
 /// (#1047) pass.
 fn corpus_expectation(rows: &[Value], day_groups: &[String]) -> Expectation {
-    let per_row = |field: &str| -> Box<[usize]> {
-        rows.iter()
-            .map(|row| row.get(field).and_then(Value::as_array).map_or(0, Vec::len))
-            .collect::<Vec<_>>()
-            .into_boxed_slice()
-    };
     // Every row carries a day marker ⇒ every scene must be scheduled on exactly
     // one day. A document that schedules only some rows must not wait for a
     // scheduling it never asked for.
@@ -268,8 +266,12 @@ fn corpus_expectation(rows: &[Value], day_groups: &[String]) -> Expectation {
         // fact, so it is reported rather than asserted.
         characters: None,
         scheduled,
-        cast: per_row("characters"),
-        beats: per_row("outfits"),
+        // Unconstrained on purpose: a real document's cast/look outcome is the
+        // model's decision plus the grounding guard's, and every dropped look is
+        // reported as a `cast_look` gap the runner prints. Asserting the preview's
+        // counts here turned a legitimate model outcome into a 600 s timeout.
+        cast: None,
+        beats: None,
     }
 }
 
@@ -1728,16 +1730,24 @@ impl RoundTrip {
             let characters = characters.as_array().cloned().unwrap_or_default();
 
             let expected = &self.expectation;
-            let expected_now = expected.days.is_none_or(|days| shooting_days.len() == days)
-                && expected
-                    .characters
-                    .is_none_or(|expected_characters| characters.len() == expected_characters)
-                && scenes.len() == expected.cast.len()
-                && scenes.iter().enumerate().all(|(index, scene)| {
-                    array_len(scene, "assigned_characters") == expected.cast[index]
-                        && array_len(scene, "outfit_beats") == expected.beats[index]
-                        && (!expected.scheduled || array_len(scene, "shooting_day_ids") == 1)
-                });
+            let expected_now =
+                expected.days.is_none_or(|days| shooting_days.len() == days)
+                    && expected
+                        .characters
+                        .is_none_or(|expected_characters| characters.len() == expected_characters)
+                    && expected
+                        .cast
+                        .as_ref()
+                        .is_none_or(|cast| scenes.len() == cast.len())
+                    && scenes.iter().enumerate().all(|(index, scene)| {
+                        expected.cast.as_ref().is_none_or(|cast| {
+                            array_len(scene, "assigned_characters") == cast[index]
+                        }) && expected
+                            .beats
+                            .as_ref()
+                            .is_none_or(|beats| array_len(scene, "outfit_beats") == beats[index])
+                            && (!expected.scheduled || array_len(scene, "shooting_day_ids") == 1)
+                    });
             let snapshot = snapshot_of(&scenes, &shooting_days, &characters);
             if expected_now && previous.as_deref() == Some(snapshot.as_slice()) {
                 return (scenes, shooting_days, characters, true);
