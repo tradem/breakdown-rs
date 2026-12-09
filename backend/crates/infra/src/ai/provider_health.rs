@@ -190,22 +190,48 @@ impl PgProviderHealth {
     }
 
     /// Emit the operator log line for one committed transition (D-X2).
+    /// Log a breaker decision.
+    ///
+    /// The LEVEL follows the outcome, not the call site: a decision that changed
+    /// something (opened, closed, still open/half-open, or a failure counted) is a
+    /// warning, everything else is debug. Every paid call reports one decision, so
+    /// logging them all at `warn` put 40 lines of "paid-call-success, state=closed,
+    /// consecutive_failures=0" into a single 40-scene import — a successful call
+    /// reported as a problem (issue #1047). `RUST_LOG=debug` still shows the whole
+    /// sequence, and `trigger` keeps the reason in the message either way.
     fn log_transition(
         provider: LlmProvider,
         model: &str,
         decision: &BreakerDecision,
         trigger: &'static str,
     ) {
-        tracing::warn!(
-            provider = provider.as_str(),
-            model = model,
-            state = decision.state.as_str(),
-            consecutive_failures = decision.consecutive_failures,
-            retry_at = ?decision.retry_at,
-            flap_count = decision.flap_count,
-            trigger,
-            "#871 provider breaker"
-        );
+        let noteworthy = decision.opened
+            || decision.closed
+            || decision.state != ProviderBreakerState::Closed
+            || decision.consecutive_failures > 0;
+        if noteworthy {
+            tracing::warn!(
+                provider = provider.as_str(),
+                model = model,
+                state = decision.state.as_str(),
+                consecutive_failures = decision.consecutive_failures,
+                retry_at = ?decision.retry_at,
+                flap_count = decision.flap_count,
+                trigger,
+                "#871 provider breaker"
+            );
+        } else {
+            tracing::debug!(
+                provider = provider.as_str(),
+                model = model,
+                state = decision.state.as_str(),
+                consecutive_failures = decision.consecutive_failures,
+                retry_at = ?decision.retry_at,
+                flap_count = decision.flap_count,
+                trigger,
+                "#871 provider breaker"
+            );
+        }
     }
 }
 
