@@ -279,9 +279,28 @@ impl AuditProjectorHandles {
         }
     }
 
+    /// Put a spawned supervisor in its category slot.
+    ///
+    /// **A slot is written once.** Re-storing would drop the supervisor already
+    /// there, and a dropped supervisor *aborts* its loop instead of stopping and
+    /// joining it — so the replaced loop would keep running while the caller
+    /// lost the only handle that could stop it (CodeRabbit, PR #1070). Every
+    /// spawner therefore refuses an occupied slot up front
+    /// ([`spawn_single_audit_projector`]); this assignment is the second, silent
+    /// half of that rule and is only reachable through it.
     pub fn store(&mut self, idx: usize, handle: supervisor::Supervisor) {
         debug_assert!(idx < AUDIT_CATEGORY_COUNT);
+        debug_assert!(
+            self.handles[idx].is_none(),
+            "audit category {idx} already holds a supervisor; a slot is written once"
+        );
         self.handles[idx] = Some(handle);
+    }
+
+    /// Whether `category` has already been spawned into this collection.
+    #[must_use]
+    pub fn is_occupied(&self, category: AuditCategory) -> bool {
+        self.handles[category as usize].is_some()
     }
 }
 
@@ -930,6 +949,19 @@ pub async fn spawn_single_audit_projector(
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
 ) -> Result<()> {
+    // A slot is written once (CodeRabbit, PR #1070). Storing over an occupied
+    // slot would drop the supervisor already there, and `Supervisor::drop`
+    // *aborts* — the replaced loop would keep running with nobody left able to
+    // stop and join it. Checked before anything is created, so a rejected call
+    // spawns nothing.
+    if handlers.is_occupied(category) {
+        anyhow::bail!(
+            "audit projector for {category:?} was already spawned into this handle \
+             collection; a slot is written once, and re-spawning would abandon the \
+             running loop (its supervisor would be dropped, i.e. aborted, not joined)"
+        );
+    }
+
     // Exhaustive match on AuditCategory — adding a variant without
     // an arm causes a compile error.
     match category {
@@ -1527,6 +1559,45 @@ mod mutation_tests {
             result.is_err(),
             "spawn_single_audit_projector must propagate connection errors"
         );
+    }
+
+    /// CodeRabbit, PR #1070: a slot is written once.
+    ///
+    /// `AuditProjectorHandles::store` used to replace an occupied slot, which
+    /// **drops** the supervisor already there — and `Supervisor::drop` aborts
+    /// rather than stopping and joining, so the replaced loop would keep running
+    /// with nobody left holding the handle that could end it. The spawn now
+    /// refuses an occupied slot before it creates anything.
+    #[tokio::test]
+    async fn spawn_single_audit_projector_refuses_an_occupied_slot() {
+        let mut handles = AuditProjectorHandles::new();
+        handles.store(
+            AuditCategory::Season as usize,
+            supervisor::run_with_restart("test:audit-occupied", || async {
+                std::future::pending::<anyhow::Result<()>>().await
+            })
+            .expect("a supervisor spawns"),
+        );
+
+        let result = spawn_single_audit_projector(
+            AuditCategory::Season,
+            &mut handles,
+            dead_pool(),
+            dead_redis(),
+            ProjectorFlushConfig::test_profile(),
+        )
+        .await;
+
+        let err = result.expect_err("an occupied slot must be refused");
+        assert!(
+            err.to_string().contains("already spawned"),
+            "the refusal must say why, got: {err}"
+        );
+        assert!(
+            handles.is_occupied(AuditCategory::Season),
+            "the supervisor that was already there must survive the refused spawn"
+        );
+        handles.stop_and_join().await;
     }
 
     #[tokio::test]

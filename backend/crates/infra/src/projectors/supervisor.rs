@@ -87,13 +87,23 @@ impl<T> Drop for EpochGuard<T> {
     }
 }
 
-/// How many supervisor loops are alive right now (test instrumentation).
+/// How many supervised loops — and supervised epoch tasks — are alive right now
+/// (test instrumentation).
 ///
 /// Issue #1066's acceptance criterion is a test that boots the composed app,
 /// tears it down and asserts every supervised task is finished — and a finished
 /// `tokio` task leaves nothing to inspect. Counting at spawn and at completion
 /// (normal exit, [`Supervisor::stop_and_join`], or an abort) is the smallest
 /// hook that turns that claim into an assertion.
+///
+/// Two counters, because they answer different questions. A loop outlives its
+/// epochs by design (it spawns the next one after a backoff), so counting loops
+/// alone cannot tell a **joined** epoch from an **aborted-but-still-running**
+/// one: `EpochGuard::drop` requests an abort and returns, and the task runs on
+/// until the runtime schedules it to observe the cancellation, holding its
+/// projector `ActorRef` clone and its subscription in the meantime. The
+/// acceptance criterion is that no such task is left, so epoch tasks are counted
+/// in their own right.
 ///
 /// It is *observability only*: nothing joins through it, and release builds
 /// contain none of it. Supervision proper is ownership — every spawner hands
@@ -104,6 +114,7 @@ pub mod live_loops {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static LIVE: AtomicUsize = AtomicUsize::new(0);
+    static EPOCHS: AtomicUsize = AtomicUsize::new(0);
 
     pub(crate) fn spawned() {
         LIVE.fetch_add(1, Ordering::SeqCst);
@@ -113,10 +124,28 @@ pub mod live_loops {
         LIVE.fetch_sub(1, Ordering::SeqCst);
     }
 
+    pub(crate) fn epoch_spawned() {
+        EPOCHS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn epoch_finished() {
+        EPOCHS.fetch_sub(1, Ordering::SeqCst);
+    }
+
     /// How many supervised loops are alive right now.
     #[must_use]
     pub fn count() -> usize {
         LIVE.load(Ordering::SeqCst)
+    }
+
+    /// How many supervised **epoch tasks** are alive right now.
+    ///
+    /// Zero after a joined teardown. A dropped `Supervisor` aborting its loop
+    /// would leave this above zero for a while (see the module doc), which is
+    /// exactly the leak [`count`] cannot see.
+    #[must_use]
+    pub fn epochs() -> usize {
+        EPOCHS.load(Ordering::SeqCst)
     }
 }
 
@@ -141,6 +170,28 @@ impl Drop for LiveLoopGuard {
     fn drop(&mut self) {
         #[cfg(feature = "test-support")]
         live_loops::finished();
+    }
+}
+
+/// The same hook for one **epoch task**.
+///
+/// Created just before the task is spawned and moved into its future, so every
+/// exit path decrements: the epoch returning, the loop aborting it through
+/// [`EpochGuard`], and a task cancelled before its first poll.
+struct LiveEpochGuard;
+
+impl LiveEpochGuard {
+    fn new() -> Self {
+        #[cfg(feature = "test-support")]
+        live_loops::epoch_spawned();
+        Self
+    }
+}
+
+impl Drop for LiveEpochGuard {
+    fn drop(&mut self) {
+        #[cfg(feature = "test-support")]
+        live_loops::epoch_finished();
     }
 }
 
@@ -312,8 +363,15 @@ async fn supervisor_loop<F, Fut>(
 
         let started_at = Instant::now();
         let epoch_fut = make_epoch();
+        // Owned by the epoch task itself: the counter drops when the task's
+        // future drops, which is the only moment the epoch's `ActorRef` clone
+        // and its subscription are really gone.
+        let epoch_live = LiveEpochGuard::new();
 
-        let mut epoch = EpochGuard(Some(tokio::spawn(epoch_fut)));
+        let mut epoch = EpochGuard(Some(tokio::spawn(async move {
+            let _live = epoch_live;
+            epoch_fut.await
+        })));
         let Some(epoch_handle) = epoch.0.as_mut() else {
             return;
         };

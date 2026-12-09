@@ -220,11 +220,21 @@ async fn connect_pg_pool(
 /// | `supervisors` | aborts (safety net) | **stops and joins** every projector, saga and reactor loop |
 /// | `graceful` | aborts (safety net) | **asks to stop, then joins** (advisory-lock loops must unlock) |
 /// | `tasks` | aborts (safety net) | **aborts, then joins** (drain-free loops) |
-/// | `ai` | aborts (safety net) | ordered AI worker shutdown, joined |
+/// | `ai` | **detaches** the workers, **aborts** the permit reclaimer | ordered AI worker shutdown, joined |
 ///
 /// A spawner that returns a `Supervisor` and is not adopted here therefore
 /// aborts its loop the moment `build_app` returns — a loud, immediate failure
 /// rather than a silent detach.
+///
+/// The `ai` row is deliberately not a safety net, and dropping `BootedApp` is
+/// therefore the one path that does *not* join everything:
+/// [`AiShutdown`] holds bare `JoinHandle`s, whose `Drop` detaches, and the
+/// AI workers are stopped by closing their `watch` channels — so a worker in the
+/// middle of a job keeps running until it observes the shutdown it was never
+/// asked to await. The permit reclaimer is the opposite failure: `Drop` aborts
+/// it without draining, which is why its queued reclaims fall back to their
+/// lease. Only [`BootedApp::serve`] and [`BootedApp::shutdown`] give the AI
+/// workers their ordered, joined shutdown.
 pub struct BootedApp {
     app: Router,
     app_state: AppState<ProductionPorts>,

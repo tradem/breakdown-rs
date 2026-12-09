@@ -30,8 +30,13 @@ commits (ADR-020 D5).
   registry could not prevent because the spawners are `pub` and callable outside a boot.
   `spawn_all_audit_projectors` grew a `&mut AuditProjectorHandles` out-parameter for the same
   reason: a failure half-way now leaves the handles with the caller, which is the only place that
-  can stop and join them. `test_support`-gated `supervisor::live_loops::count()` makes "the
-  teardown joined everything" measurable (issue #1066's acceptance criterion).
+  can stop and join them. An audit slot is written **once**: both spawners refuse a collection that
+  already holds a supervisor for the category, because re-storing would drop that supervisor — which
+  *aborts* its loop instead of stopping and joining it, leaving a loop nobody can reach.
+  `test-support`-gated `supervisor::live_loops::count()` and `live_loops::epochs()` make "the
+  teardown joined everything" measurable (issue #1066's acceptance criterion): the loop counter
+  cannot see an epoch task that was asked to abort but has not been scheduled yet, and that task
+  keeps its projector `ActorRef` clone and its subscription alive.
   **Breaking (in-tree consumers only):** the return types above and the removed registry
   functions — no out-of-tree consumer can reach them, and the change lands inside the not yet
   released `0.98.0` MINOR, so no separate bump.

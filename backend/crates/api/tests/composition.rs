@@ -245,15 +245,24 @@ async fn build_app_composes_the_real_backend_and_serves_the_router() {
 ///
 /// The claim needs a hook, because a finished `tokio` task leaves nothing to
 /// inspect — a `JoinHandle` that was dropped is indistinguishable from one whose
-/// task still runs. Two counters, because supervisors and the drain-free guards
-/// are counted in different places and either can leak:
+/// task still runs. Three counters, because supervisors, their epoch tasks and
+/// the drain-free guards are counted in different places and each can leak:
 ///
 /// | Counter | What it covers |
 /// |---|---|
 /// | `infra::projectors::supervisor::live_loops::count()` | every supervised restart loop: the 16 category projectors, the 13 audit projectors, the season-seeding reactor, the wrap-archival saga, the 4 photo sagas |
+/// | `infra::projectors::supervisor::live_loops::epochs()` | the **epoch task** each of those loops is currently running — the one that holds the projector's `ActorRef` clone and its subscription |
 /// | `infra::tasks::live_tasks::count()` | the `AbortOnDrop`/`StoppableTask` guards: report workers, Vault renewal, GC schedulers, the schedule ticker |
 ///
-/// The halfway assertion (both counters strictly above the baseline after boot)
+/// The epoch counter is not redundant with the loop counter, and the difference
+/// is the whole point of issuing a stop and joining it: a supervisor that was
+/// *dropped* instead of stopped would abort its loop and return, and the epoch
+/// task would stay alive until the runtime scheduled it to observe the
+/// cancellation — so `count()` would reach the baseline while a task still held
+/// its `ActorRef` and its subscription. `epochs()` would not (CodeRabbit, PR
+/// #1070).
+///
+/// The halfway assertion (every counter strictly above the baseline after boot)
 /// is what keeps the final one from passing vacuously — a build that never
 /// spawned anything would otherwise satisfy "nothing is running".
 #[cfg(feature = "test-support")]
@@ -272,6 +281,7 @@ async fn teardown_leaves_no_supervised_loop_running() {
     stack.publish_environment();
 
     let loops_before = infra::projectors::supervisor::live_loops::count();
+    let epochs_before = infra::projectors::supervisor::live_loops::epochs();
     let guards_before = infra::tasks::live_tasks::count();
 
     let booted = api::composition::build_app()
@@ -283,6 +293,11 @@ async fn teardown_leaves_no_supervised_loop_running() {
         loops_running > loops_before,
         "the boot must actually start supervised loops, otherwise the teardown \
          assertion below is vacuous: {loops_running} alive after boot, {loops_before} before"
+    );
+    assert!(
+        infra::projectors::supervisor::live_loops::epochs() > epochs_before,
+        "the boot must actually run epoch tasks, otherwise the teardown \
+         assertion below is vacuous"
     );
     assert!(
         infra::tasks::live_tasks::count() > guards_before,
@@ -298,6 +313,13 @@ async fn teardown_leaves_no_supervised_loop_running() {
         "every supervised loop must be joined by `shutdown()`; \
          {} of the {loops_running} it started are still alive",
         infra::projectors::supervisor::live_loops::count() - loops_before
+    );
+    assert_eq!(
+        infra::projectors::supervisor::live_loops::epochs(),
+        epochs_before,
+        "every epoch task must have finished, not merely been asked to abort, \
+         by the time `shutdown()` returns; {} are still alive",
+        infra::projectors::supervisor::live_loops::epochs() - epochs_before
     );
     assert_eq!(
         infra::tasks::live_tasks::count(),

@@ -30,8 +30,11 @@ use super::supervisor::Supervisor;
 /// A spawned projector actor together with the supervisor of its loop.
 ///
 /// Dropping this aborts the loop (via [`Supervisor::drop`]) rather than
-/// stopping it, so a caller that must be able to say "the projector has ended"
-/// calls [`ProjectorHandle::stop_and_join`].
+/// stopping it, so a caller that must be able to say "the subscription loop and
+/// its active epoch have ended" calls [`ProjectorHandle::stop_and_join`]. That
+/// is as far as it goes: the **actor** is not joined and may still hold queued
+/// work, because the epoch closure keeps its own `ActorRef` clone and the actor
+/// outlives the loop.
 #[must_use = "dropping a ProjectorHandle aborts its loop; call stop_and_join to stop and join it"]
 pub struct ProjectorHandle<A>
 where
