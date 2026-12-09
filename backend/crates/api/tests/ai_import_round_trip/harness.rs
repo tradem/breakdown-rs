@@ -1787,14 +1787,19 @@ impl RoundTrip {
     /// of assuming otherwise — the 40 rows went to a freshly created episode 292
     /// while the read-back asked the empty one `begin` had made, and reported
     /// "0 of 40 applied scenes became readable" (#1047).
-    fn applied_episode(&self, summary: &Value) -> String {
+    /// `fallback` is the episode to read when the summary names none — `begin`'s own
+    /// episode for a first apply, and the ADOPTED one for a replay: a no-op replay
+    /// creates nothing, so its `applied_episodes` is empty by design and falling back
+    /// to `begin`'s (empty) episode reported "0 of 40 applied scenes" on the eighth
+    /// live corpus run.
+    fn applied_episode(summary: &Value, fallback: &str) -> String {
         summary
             .get("applied_episodes")
             .and_then(Value::as_array)
             .and_then(|episodes| episodes.first())
             .and_then(|episode| episode.get("id"))
             .and_then(Value::as_str)
-            .map_or_else(|| self.episode_id.clone(), str::to_owned)
+            .map_or_else(|| fallback.to_owned(), str::to_owned)
     }
 
     /// The review body a RETRY sends: every episode group that would CREATE an
@@ -1826,13 +1831,14 @@ impl RoundTrip {
 
     /// The whole path: apply once and read back.
     pub async fn run(&self) -> Outcome {
-        self.run_with(self.apply_body.clone()).await
+        let read_episode = self.episode_id.clone();
+        self.run_with(self.apply_body.clone(), &read_episode).await
     }
 
     /// Apply an explicit review body, then read it back.
-    pub async fn run_with(&self, body: Value) -> Outcome {
+    pub async fn run_with(&self, body: Value, read_episode: &str) -> Outcome {
         let summary = self.apply_with(body).await;
-        let applied_episode = self.applied_episode(&summary);
+        let applied_episode = Self::applied_episode(&summary, read_episode);
         let (scenes, shooting_days, characters, settled) = self.read_back(&applied_episode).await;
         Outcome {
             job_id: self.job_id.clone(),

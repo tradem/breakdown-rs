@@ -214,7 +214,9 @@ async fn every_script_is_applied_twice(world: &mut World) {
         // `create { number }` is refused by the #404 pre-check
         // (`409 episode.number-already-exists`), and adoption is client state the
         // server cannot guess.
-        let second = trip.run_with(trip.replay_body(&first.episode_id)).await;
+        let second = trip
+            .run_with(trip.replay_body(&first.episode_id), &first.episode_id)
+            .await;
         second.report(&document.file);
         assert!(
             second.settled,
