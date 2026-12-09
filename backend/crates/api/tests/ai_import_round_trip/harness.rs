@@ -1065,9 +1065,15 @@ impl Outcome {
         );
         for scene in &self.scenes {
             println!(
-                "{REPORT}   scene {:?} summary={:?} cast={} beats={} days={}",
+                "{REPORT}   scene {:?} summary={:?} synopsis_score={:?} cast={} beats={} days={}",
                 scene.get("scene_number"),
                 scene.get("summary"),
+                // Reported, not asserted here: `Some(0.0)` means the meta-summary
+                // guard NULLED a summary it found unsafe (the honest zero), while
+                // `None` means the Decision Model pass produced no score at all.
+                // Two different causes of a blank synopsis, indistinguishable
+                // without this field (issue #1047).
+                scene.get("synopsis_score"),
                 scene
                     .get("assigned_characters")
                     .and_then(Value::as_array)

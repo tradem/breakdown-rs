@@ -30,6 +30,11 @@
 #   (d) every figure a scene casts wears a look in that scene (`outfit_beats`)
 #   (e) every scene sits on exactly one shooting day          (`shooting_day_ids`)
 #
+# The five parameter steps REPORT their tallies; the single `Then every end
+# parameter of every document holds` is what fails, with ALL violations at once —
+# cucumber stops a scenario at the first failing step, and a gate that answers one
+# question per paid sweep is a gate nobody runs.
+#
 # (b) is why the live binding requires a Decision Model slot: without one every
 # score is honestly `None`, and the assertion would be about the configuration
 # instead of the document. (c) is the explicit cast check — the expected names and
@@ -54,6 +59,7 @@ Feature: The Golden Corpus round-trips through the public API
     And every expected cast member is present with its category
     And every figure in every scene wears at least one look
     And every scene is scheduled on exactly one shooting day
+    And every end parameter of every document holds
     And every completeness gap names a scene the read-back carries
     And no projection was dead-lettered and every planned shoot landed
     And re-applying a document's review changes nothing

@@ -167,6 +167,15 @@ struct World {
     reports: Vec<DocReport>,
     /// The dead-letter rows the sweep found, if any.
     dead_letters: Vec<Value>,
+    /// Every violated end parameter, accumulated by the five `Then` steps and
+    /// asserted by the LAST one.
+    ///
+    /// cucumber ABORTS a scenario at the first failing step, so a step that
+    /// asserted its own parameter would hide the four that follow — a red gate
+    /// would answer one question per paid run. The five steps therefore REPORT
+    /// their tallies and record their offenders, and one final step fails with
+    /// all of them.
+    end_parameter_failures: Vec<String>,
 }
 
 /// Is Docker available? The suite composes the real backend against containers.
@@ -472,11 +481,11 @@ async fn every_scene_has_a_synopsis(world: &mut World) {
             offenders.push(format!("{}: scenes {}", report.file, blank.join(", ")));
         }
     }
-    assert!(
-        offenders.is_empty(),
-        "{REPORT} scenes without a synopsis — the reviewer cannot approve what has no TL;DR:\n  {}",
-        offenders.join("\n  ")
-    );
+    world
+        .end_parameter_failures
+        .extend(offenders.into_iter().map(|line| {
+            format!("(a) synopsis: {line} — the reviewer cannot approve what has no TL;DR")
+        }));
 }
 
 /// (b) Every synopsis carries a Decision Model star rating.
@@ -538,19 +547,20 @@ async fn every_synopsis_carries_a_rating(world: &mut World) {
             out_of_range.push(format!("{}: {}", report.file, off_range.join(", ")));
         }
     }
-    assert!(
-        out_of_range.is_empty(),
-        "{REPORT} synopsis_score must be a 0.0..=1.0 probability, and the client turns it into \
-         stars:\n  {}",
-        out_of_range.join("\n  ")
+    world.end_parameter_failures.extend(
+        out_of_range
+            .into_iter()
+            .map(|line| format!("(b) stars: {line} — not a 0.0..=1.0 probability")),
     );
-    assert!(
-        absent.is_empty(),
-        "{REPORT} no star rating exists for these scenes. `synopsis_score` is produced by the \
-         Decision Model pass (issue #722) — absent means either the slot is unset (the harness \
-         now requires AI_LLM_DECISION_*) or the best-effort pass failed for that chunk:\n  {}",
-        absent.join("\n  ")
-    );
+    world
+        .end_parameter_failures
+        .extend(absent.into_iter().map(|line| {
+            format!(
+                "(b) stars: {line} — `synopsis_score` is produced by the Decision Model pass \
+             (issue #722), so absent means the slot is unset or that chunk's best-effort pass \
+             failed"
+            )
+        }));
 }
 
 /// (c) Every figure the DOCUMENT declares is present with the category it declares.
@@ -587,12 +597,14 @@ async fn every_expected_cast_member_is_present(world: &mut World) {
             offenders.push(format!("{}: {}", report.file, missing.join("; ")));
         }
     }
-    assert!(
-        offenders.is_empty(),
-        "{REPORT} the read model disagrees with the document about its cast (manifest \
-         `config/ai_eval_corpus.tsv`, `cast=` column):\n  {}",
-        offenders.join("\n  ")
-    );
+    world
+        .end_parameter_failures
+        .extend(offenders.into_iter().map(|line| {
+            format!(
+                "(c) cast: {line} — the read model disagrees with the manifest \
+             `config/ai_eval_corpus.tsv` (`cast=` column)"
+            )
+        }));
 }
 
 /// (d) Every figure a scene casts wears at least one look IN THAT SCENE.
@@ -619,10 +631,10 @@ async fn every_figure_wears_a_look(world: &mut World) {
             offenders.push(format!("{}: {}", report.file, undressed.join(" · ")));
         }
     }
-    assert!(
-        offenders.is_empty(),
-        "{REPORT} cast but undressed figures (scene → figures):\n  {}",
-        offenders.join("\n  ")
+    world.end_parameter_failures.extend(
+        offenders
+            .into_iter()
+            .map(|line| format!("(d) looks: {line} — cast but undressed (scene → figures)")),
     );
 }
 
@@ -649,11 +661,37 @@ async fn every_scene_has_one_shooting_day(world: &mut World) {
             offenders.push(format!("{}: {}", report.file, wrong.join(", ")));
         }
     }
+    world
+        .end_parameter_failures
+        .extend(offenders.into_iter().map(|line| {
+            format!(
+                "(e) shooting day: {line} — a scene on no day is invisible, on two it is shot twice"
+            )
+        }));
+}
+
+/// Every end parameter holds — the one step that FAILS, with all five verdicts.
+///
+/// Separate from the five reporting steps on purpose: cucumber stops a scenario at
+/// the first failing step, so asserting inside each one would cost one paid sweep
+/// per violated parameter.
+#[then("every end parameter of every document holds")]
+async fn every_end_parameter_holds(world: &mut World) {
+    let failures = std::mem::take(&mut world.end_parameter_failures);
     assert!(
-        offenders.is_empty(),
-        "{REPORT} scenes are not scheduled on exactly one shooting day:\n  {}",
-        offenders.join("\n  ")
+        failures.is_empty(),
+        "{REPORT} {} end-parameter violation(s) across {} document(s):\n  {}",
+        failures.len(),
+        world.reports.len(),
+        failures.join("\n  ")
     );
+    for report in &world.reports {
+        println!(
+            "{REPORT} {}: all five end parameters hold over {} scene(s)",
+            report.file,
+            report.scenes.len()
+        );
+    }
 }
 
 /// The verdict gaps whose scene number the read-back does not carry.
