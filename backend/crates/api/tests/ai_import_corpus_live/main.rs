@@ -92,6 +92,12 @@ struct DocReport {
     gap_fields: Vec<String>,
     /// The shooting days the apply created.
     created_days: u64,
+    /// The planned costume shoots the READ MODEL carries for the applied episode,
+    /// and the count the apply summary CLAIMED (`planned_scene_shoots`). The pair is
+    /// the point: a plan row dropped by a dead-letter would leave the certificate in
+    /// the summary and nothing in the table.
+    planned_shoots_in_read_model: i64,
+    planned_shoots_reported: u64,
     /// Whether replaying the same review changed anything it must not.
     replay_changed: bool,
 }
@@ -102,6 +108,8 @@ struct World {
     documents: Vec<CorpusDocument>,
     /// What each document's sweep proved.
     reports: Vec<DocReport>,
+    /// The dead-letter rows the sweep found, if any.
+    dead_letters: Vec<Value>,
 }
 
 /// Is Docker available? The suite composes the real backend against containers.
@@ -207,6 +215,12 @@ async fn every_script_is_applied_twice(world: &mut World) {
         let verdict_clean = first.is_complete();
         let gap_fields = first.gap_fields();
         let created_days = first.created_days();
+        let planned_shoots_in_read_model = harness::planned_scene_shoots(&first.episode_id).await;
+        let planned_shoots_reported = first
+            .summary
+            .get("planned_scene_shoots")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
 
         // The second apply replays the same review — with the ONE edit a real client
         // makes between the two: it ADOPTS the episode the first apply created
@@ -238,9 +252,12 @@ async fn every_script_is_applied_twice(world: &mut World) {
             verdict_clean,
             gap_fields,
             created_days,
+            planned_shoots_in_read_model,
+            planned_shoots_reported,
             replay_changed,
         });
     }
+    world.dead_letters = harness::dead_letters().await;
 }
 
 /// The verdict gaps whose scene number the read-back does not carry.
@@ -348,6 +365,52 @@ async fn every_gap_names_a_written_scene(world: &mut World) {
             report.gaps,
             report.gap_fields,
             report.created_days
+        );
+    }
+}
+
+/// Nothing the projectors could not write, and every reported plan actually stored.
+///
+/// This is the answer to the ERROR lines the sweep prints: `projection_scene_shoot`
+/// and `projection_scene_shooting_day` FK-reference rows that OTHER projectors write,
+/// so their handlers retry on 23503 while the parent projector catches up. Retrying
+/// is fine; what must never happen is the processor's escape hatch — past its budget
+/// the violation is classified permanent and the event is DEAD-LETTERED, i.e. the row
+/// is dropped with only an error line as evidence. A corpus sweep therefore asserts
+/// the dead-letter table is empty and that the read model holds exactly the plan the
+/// apply reported (issue #1047).
+#[then("no projection was dead-lettered and every planned shoot landed")]
+async fn nothing_was_dead_lettered(world: &mut World) {
+    assert!(
+        world.dead_letters.is_empty(),
+        "{REPORT} the sweep dead-lettered {} projector event(s) — those rows were DROPPED, not \
+         projected: {:#?}",
+        world.dead_letters.len(),
+        world.dead_letters
+    );
+    let mismatched: Vec<String> = world
+        .reports
+        .iter()
+        .filter(|report| {
+            report.planned_shoots_in_read_model
+                != i64::try_from(report.planned_shoots_reported).unwrap_or(i64::MIN)
+        })
+        .map(|report| {
+            format!(
+                "{}: the apply reported {} planned shoot(s), the read model holds {}",
+                report.file, report.planned_shoots_reported, report.planned_shoots_in_read_model
+            )
+        })
+        .collect();
+    assert!(
+        mismatched.is_empty(),
+        "{REPORT} the read model disagrees with the apply about the planned costume shoots:\n  {}",
+        mismatched.join("\n  ")
+    );
+    for report in &world.reports {
+        println!(
+            "{REPORT} {}: {} of {} planned shoot(s) in the read model, 0 dead letter(s)",
+            report.file, report.planned_shoots_in_read_model, report.planned_shoots_reported
         );
     }
 }

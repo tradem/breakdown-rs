@@ -231,6 +231,25 @@ async fn the_review_acknowledged_the_blocking_ambiguity(world: &mut World) {
     );
 }
 
+/// Nothing was dead-lettered (issue #1047).
+///
+/// The child projections (`projection_scene_shoot`,
+/// `projection_scene_shooting_day`) FK-reference rows that OTHER projectors write, so
+/// their handlers legitimately retry on 23503 while the parent catches up. Past the
+/// processor's retry budget that violation is classified PERMANENT and the event is
+/// dead-lettered — silently dropped, with only an error line as evidence. The fixture
+/// suite is small enough that it should never get there, so it asserts the table is
+/// empty; the corpus sweep repeats the check at broadcast scale.
+#[then("no projection was dead-lettered")]
+async fn no_projection_was_dead_lettered(_world: &mut World) {
+    let dead_letters = harness::dead_letters().await;
+    assert!(
+        dead_letters.is_empty(),
+        "{REPORT} the suite dead-lettered projector event(s) — those rows were DROPPED, not \
+         projected: {dead_letters:#?}"
+    );
+}
+
 #[then("the completeness verdict is clean")]
 async fn verdict_is_clean(world: &mut World) {
     let outcome = world.outcome();

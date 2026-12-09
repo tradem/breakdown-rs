@@ -33,4 +33,5 @@ Feature: The Golden Corpus round-trips through the public API
     When every corpus script is imported, reviewed and applied twice
     Then every document persists exactly its declared scenes
     And every completeness gap names a scene the read-back carries
+    And no projection was dead-lettered and every planned shoot landed
     And re-applying a document's review changes nothing

@@ -716,6 +716,82 @@ impl Stack {
     }
 }
 
+/// The projector dead-letter table as JSON rows (issue #37).
+///
+/// A 23503 FK violation between two INDEPENDENTLY projected tables (a child row
+/// whose parent another projector has not written yet) is retried by the processor
+/// and, past its budget, classified *permanent* → dead-lettered → the child row is
+/// silently dropped. The read routes cannot show that, so the sweep asks the table
+/// directly: a green corpus run must not have dropped anything (issue #1047).
+///
+/// # Panics
+/// The compose stack always publishes `DATABASE_URL`; a pool that cannot be opened
+/// or a query that fails is a harness failure, never a skip.
+pub async fn dead_letters() -> Vec<Value> {
+    let pool = database_pool().await;
+    let rows = sqlx::query(
+        r#"
+        SELECT projection_id, stream_id, event_name, sqlstate, constraint_name, error_message
+        FROM projection_dead_letter
+        ORDER BY last_seen_at DESC
+        "#,
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("projection_dead_letter is readable");
+    pool.close().await;
+    rows.iter()
+        .map(|row| {
+            use sqlx::Row as _;
+            json!({
+                "projection_id": row.get::<String, _>("projection_id"),
+                "stream_id": row.get::<String, _>("stream_id"),
+                "event_name": row.get::<String, _>("event_name"),
+                "sqlstate": row.get::<Option<String>, _>("sqlstate"),
+                "constraint": row.get::<Option<String>, _>("constraint_name"),
+                "error_message": row.get::<String, _>("error_message"),
+            })
+        })
+        .collect()
+}
+
+/// The planned costume shoots the read model carries for one episode.
+///
+/// `projection_scene_shoot` is written by the scene_shoot projector, whose rows
+/// FK-reference rows two OTHER projectors write — the exact shape that produced 42
+/// retried 23503s in the first green corpus run. The apply summary's
+/// `planned_scene_shoots` counter says what the worker PLANNED; this says what
+/// actually landed, so a silently dropped plan row fails the sweep instead of
+/// hiding behind a green summary.
+pub async fn planned_scene_shoots(episode_id: &str) -> i64 {
+    let pool = database_pool().await;
+    let count: i64 = sqlx::query_scalar(
+        r#"
+        SELECT count(*)
+        FROM projection_scene_shoot AS shoot
+        JOIN projection_scene AS scene ON scene.id = shoot.scene_id
+        WHERE scene.episode_id = $1
+        "#,
+    )
+    .bind(uuid::Uuid::parse_str(episode_id).expect("the episode id is a UUID"))
+    .fetch_one(&pool)
+    .await
+    .expect("projection_scene_shoot is readable");
+    pool.close().await;
+    count
+}
+
+/// A pool on the composed stack's database.
+async fn database_pool() -> sqlx::PgPool {
+    let url = std::env::var("DATABASE_URL")
+        .expect("the compose stack publishes DATABASE_URL before the composition boots");
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .expect("the composed database accepts a pool")
+}
+
 /// A JSON call against the composed router.
 async fn call(
     app: &Router,
