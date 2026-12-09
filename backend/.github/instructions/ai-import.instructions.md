@@ -307,6 +307,23 @@ into column cells before merging continuations (see the adapter list below).
   `crates/infra/src/ai/pdf_inspector_tests.rs`; the out-of-tree corpus harness runs
   only with `AI_EVAL_CORPUS_DIR` set and reads its expectations from
   `config/ai_eval_corpus.tsv`.
+- **Two corpus harnesses, two questions (issue #1047).** The INFRA sweep
+  (`crates/infra/tests/ai_document_eval_corpus.rs`, job "Golden Corpus" in
+  `integration-tests.yml`) asks whether the *parser* segments a document as the
+  manifest declares — scene-chunk count, label sequence, cast classification. The
+  ROUND TRIP (`crates/api/tests/ai_import_corpus_live`, workflow
+  `ai-import-corpus-round-trip.yml`) asks whether what the parser produced
+  *reaches the read model*: upload → review → apply → read back → replay through
+  the public HTTP API, against the operator's real provider
+  (`AI_LLM_PROVIDER` / `AI_LLM_MODEL` / `AI_LLM_API_KEY`). Both read the SAME
+  manifest, so the two contracts cannot drift; the PR-gate suite
+  (`crates/api/tests/ai_import_round_trip`) stays on a hand-written PDF plus a
+  local double and never leaves the machine. A real model may legitimately leave a
+  completeness gap, so the round trip ASSERTS the declared scene count, the
+  declared labels, "every gap names a scene that was written" and an idempotent
+  replay — and only REPORTS the gap count. `AI_EVAL_CORPUS_LIMIT` caps the sweep
+  for a cheap local run; a redirect set in `AI_IMPORT_TEST_PROVIDER_BASE_URL` is
+  honoured (so the path is provable without paying) and announced loudly.
 
 #### Zone-aware segmentation (ADR-041 `D3`/`D4`/`D7`, issue #959)
 

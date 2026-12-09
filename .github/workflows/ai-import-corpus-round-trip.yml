@@ -1,0 +1,155 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# Golden Corpus round trip — the LIVE half of the AI-import acceptance suite
+# (issue #1045 stack step 4b, issue #1047 criterion 10).
+#
+# The PR gate (`api/tests/ai_import_round_trip`) drives the round trip with a
+# hand-written PDF and a local model double, so it can prove the pipeline but
+# never that a REAL broadcast script reaches the read model. That distinction is
+# the whole defect #1047 is about: three scripts were uploaded, three episodes
+# were created, and zero scenes were persisted — with every gate green, because
+# nothing asserted a real document end to end.
+#
+# This workflow runs `api/tests/ai_import_corpus_live`, which drives the SAME
+# harness against the documents `backend/config/ai_eval_corpus.tsv` lists, through
+# the operator's own provider:
+#
+#   upload -> review -> apply -> read back -> replay
+#
+# and asserts what a real document can be held to:
+#   * the manifest's declared scene count reaches the review
+#   * every approved row reaches the read model, and not zero  (the #1047 symptom)
+#   * the read model carries the manifest's label sequence     (the #1023 off-by-one)
+#   * every completeness gap names a scene that was written
+#   * replaying the same review changes nothing                (adopt, never duplicate)
+#
+# A real model may legitimately leave a blank synopsis or an undressed figure, so
+# the completeness verdict is REPORTED per document rather than asserted: a gate
+# that went red for the provider's honesty would be ignored within a week.
+#
+# Cost: one extraction pass per document — the provider is called once per scene
+# chunk (~40-43 per script), and the replay is free because it re-executes the
+# request the durable run slot already holds. Set `AI_EVAL_CORPUS_LIMIT` in a
+# manual dispatch to sweep a subset.
+#
+# Deliberately its OWN workflow rather than a step of `ai-import-nightly.yml`: that
+# job has a 75-minute budget it already spends on the ingestion smoke, and mixing
+# an hour of paid extraction into it would make one timeout hide two unrelated
+# failures.
+
+name: AI Import Corpus Round Trip
+
+on:
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-import-corpus-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SIERRADB_IMAGE: tqwewe/sierradb:0.3.1
+  POSTGRES_IMAGE: docker.io/postgres:16-alpine
+  VAULT_IMAGE: hashicorp/vault:1.17
+  GARAGE_IMAGE: dxflrs/garage:v1.0.1
+
+jobs:
+  corpus-round-trip:
+    name: Golden Corpus through the public API
+    runs-on: ubuntu-latest
+    # 5 documents × up to ~43 paid chunk calls each. The provider's own latency
+    # dominates (measured in the nightly reasoning probe: ~40 calls take 4 min at
+    # `low` effort and up to ~17 min at the default), so the budget is generous and
+    # the per-document report says where the time went.
+    timeout-minutes: 150
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Read-only job: no authenticated git commands run after the checkout.
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+
+      - name: Verify Docker is available
+        run: docker info
+
+      - name: Pre-pull Docker images (with retries)
+        run: |
+          pull_with_retry() {
+            local image=$1
+            local max_attempts=3
+            local attempt=1
+            while [ $attempt -le $max_attempts ]; do
+              if docker pull "$image"; then
+                echo "Pulled $image"
+                return 0
+              fi
+              sleep 5
+              attempt=$((attempt + 1))
+            done
+            echo "ERROR: failed to pull $image" >&2
+            return 1
+          }
+          # The composed backend needs all four: the event store, the read model,
+          # the payload store (ADR-019) and the Vault that holds the credential.
+          pull_with_retry "$SIERRADB_IMAGE"
+          pull_with_retry "$POSTGRES_IMAGE"
+          pull_with_retry "$VAULT_IMAGE"
+          pull_with_retry "$GARAGE_IMAGE"
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          workspaces: "backend"
+
+      # The deterministic page scan of the production script path shells out to
+      # `pdftotext`; ubuntu-latest does not ship poppler-utils.
+      - name: Install poppler-utils (pdftotext for the AI script path)
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils
+
+      - name: Golden Corpus round trip (nightly, paid)
+        timeout-minutes: 140
+        env:
+          AI_LLM_API_KEY: ${{ secrets.AI_LLM_API_KEY }}
+          AI_LLM_PROVIDER: ${{ vars.AI_LLM_PROVIDER }}
+          AI_LLM_MODEL: ${{ vars.AI_LLM_MODEL }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          GDRIVE_ROOT: ${{ secrets.GDRIVE_ROOT }}
+          AI_EVAL_CORPUS_DIR: ${{ runner.temp }}/ai-eval-corpus
+          # The composed backend spawns ~30 projectors and reads the process
+          # environment; this variable is what lets the runner start it at all.
+          BREAKDOWN_FULL_STACK_TESTS: "1"
+        run: |
+          set -euo pipefail
+          # Both gates read the environment, never an expression: no secret may
+          # appear in `run:` (comments included). A missing credential SKIPS with a
+          # named reason — the runner prints which input it lacks and exits 0, so a
+          # red line here always means the corpus failed to round-trip.
+          if [ -z "${GDRIVE_CLIENT_ID}" ]; then
+            echo "skipped: GDRIVE_CLIENT_ID is not configured (the corpus is confidential IP)"
+            exit 0
+          fi
+          if [ -z "${AI_LLM_API_KEY}" ]; then
+            echo "skipped: AI_LLM_API_KEY is not configured (the round trip needs the real provider)"
+            exit 0
+          fi
+          echo "corpus round trip: provider=${AI_LLM_PROVIDER:-<unset>} model=${AI_LLM_MODEL:-<unset>}"
+          # Materialise the confidential PDFs first: the runner asserts that every
+          # document the manifest lists is present, so a partial download fails
+          # there with the missing file names.
+          cargo test -p integration-tests --test ai_gdrive_corpus_materialize -- --nocapture
+          cargo test -p api --test ai_import_corpus_live -- --nocapture

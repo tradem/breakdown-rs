@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: AGPL-3.0
+// Copyright (C) 2024-2026 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+//! Unit tests for the corpus manifest reader (`ai_import_corpus_live/corpus.rs`).
+//!
+//! The reader lives in a cucumber runner directory because that is where its
+//! consumers are, and a `harness = false` target has no libtest. The parsing is
+//! pure, so it is tested here — in the fast `contract` harness, with no container
+//! and no provider — while the runner only wires it to the real documents.
+//!
+//! Why it needs a test at all: the manifest is the contract that decides how many
+//! scenes a corpus document must reach the read model with. A parser that silently
+//! dropped a row (or turned a declared 40 into a declared 0) would make the
+//! round-trip gate assert the wrong thing, which is worse than asserting nothing.
+
+// Test code: the workspace denies `clippy::expect_used`/`panic`; a contract test
+// asserts by panicking, and the message is what names the violated rule.
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "test module: expect/panic ARE the assertion mechanism, AGENTS.md §3"
+)]
+
+use std::path::{Path, PathBuf};
+
+#[path = "ai_import_corpus_live/corpus.rs"]
+mod corpus;
+
+use corpus::{CorpusDocument, declared_labels, parse_limit, read_manifest, resolve};
+
+/// A manifest shaped like the committed one: a comment block, a script with a
+/// label RUN, a script with an explicit label LIST including a suffixed scene,
+/// and a schedule the round trip must skip.
+const MANIFEST: &str = "\
+# SPDX-License-Identifier: AGPL-3.0
+# file\tkind\tscenes\tnote\tcast\tsched\tlabels
+292.pdf\tscript\t40\tBlock 098 / Ep. 292\tcast=A:main_cast\t-\tlabels=1..40
+293.pdf\tscript\t3\tShort script\t-\t-\tlabels=1|2|5A
+Drehplan_1.pdf\tschedule\t0\tShooting schedule\t-\tsched=rows>=120\t-
+";
+
+/// A scratch directory unique to one CALL.
+///
+/// Two cases share the label `parse` and libtest runs them in parallel, so a
+/// pid-only suffix would have one case delete the directory the other is reading
+/// (observed: "No such file or directory" on a manifest written microseconds
+/// earlier). The counter makes every call its own directory.
+fn scratch(label: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let directory = std::env::temp_dir().join(format!(
+        "ai-import-corpus-{label}-{}-{sequence}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("the scratch directory is creatable");
+    directory
+}
+
+/// Write `contents` into `directory/name` and hand back the path.
+fn write(directory: &Path, name: &str, contents: &str) -> PathBuf {
+    let path = directory.join(name);
+    std::fs::write(&path, contents).expect("the scratch file is writable");
+    path
+}
+
+fn documents() -> Vec<CorpusDocument> {
+    let directory = scratch("parse");
+    let manifest = write(&directory, "manifest.tsv", MANIFEST);
+    let documents = read_manifest(&manifest).expect("the committed shape parses");
+    std::fs::remove_dir_all(&directory).expect("the scratch directory is removable");
+    documents
+}
+
+#[test]
+fn the_committed_manifest_is_where_the_runner_looks_for_it_and_it_parses() {
+    let path = corpus::manifest_path();
+    assert!(
+        path.ends_with("config/ai_eval_corpus.tsv"),
+        "the runner resolves the manifest from the api crate; got {}",
+        path.display()
+    );
+    let documents = read_manifest(&path).expect("the COMMITTED manifest parses");
+    assert!(
+        !documents.is_empty(),
+        "{} lists no script, so the live gate would sweep nothing",
+        path.display()
+    );
+    for document in &documents {
+        assert!(document.scenes > 0, "{} declares no scene", document.file);
+    }
+}
+
+#[test]
+fn only_scripts_become_round_trip_documents() {
+    let documents = documents();
+    assert_eq!(
+        documents
+            .iter()
+            .map(|document| document.file.as_str())
+            .collect::<Vec<_>>(),
+        vec!["292.pdf", "293.pdf"],
+        "a schedule is read by the schedule worker, not by the script round trip"
+    );
+    assert_eq!(documents[0].scenes, 40);
+    assert_eq!(documents[1].scenes, 3);
+    assert_eq!(documents[0].note, "Block 098 / Ep. 292");
+}
+
+#[test]
+fn a_label_run_and_an_explicit_list_both_parse() {
+    let documents = documents();
+    let run = documents[0].labels.as_ref().expect("a run yields labels");
+    assert_eq!(run.len(), 40, "the declared scene count and its run agree");
+    assert_eq!((run[0], run[39]), (1, 40));
+    let list = documents[1].labels.as_ref().expect("a list yields labels");
+    assert_eq!(
+        list,
+        &[1, 2, 5],
+        "a suffixed scene such as `5A` contributes its NUMBER"
+    );
+}
+
+#[test]
+fn a_dash_or_a_blank_means_no_label_assertion() {
+    assert_eq!(declared_labels("-"), Ok(None));
+    assert_eq!(declared_labels("   "), Ok(None));
+    assert_eq!(declared_labels(""), Ok(None));
+}
+
+#[test]
+fn a_malformed_label_column_is_an_error_not_a_silent_skip() {
+    assert!(
+        declared_labels("1..40").is_err(),
+        "the column must be prefixed `labels=`"
+    );
+    assert!(
+        declared_labels("labels=40..1").is_err(),
+        "a descending range states nothing"
+    );
+    assert!(
+        declared_labels("labels=").is_err(),
+        "an empty list names no scene"
+    );
+    assert!(
+        declared_labels("labels=one|two").is_err(),
+        "a non-numeric label is a contract violation"
+    );
+}
+
+#[test]
+fn a_row_with_the_wrong_column_count_is_an_error() {
+    let directory = scratch("short");
+    let manifest = write(&directory, "manifest.tsv", "292.pdf\tscript\t40\n");
+    let error = read_manifest(&manifest).expect_err("three columns are not the contract");
+    std::fs::remove_dir_all(&directory).expect("the scratch directory is removable");
+    assert!(
+        error.contains("expected 7 tab-separated columns"),
+        "the error names the shape it wanted: {error}"
+    );
+}
+
+#[test]
+fn a_zero_scene_count_or_an_unknown_kind_is_an_error() {
+    let directory = scratch("bad");
+    let zero = write(
+        &directory,
+        "zero.tsv",
+        "292.pdf\tscript\t0\tnote\t-\t-\t-\n",
+    );
+    let zero = read_manifest(&zero).expect_err("a script without scenes is not a document");
+    assert!(
+        zero.contains("at least one scene"),
+        "names the defect: {zero}"
+    );
+
+    let unknown = write(
+        &directory,
+        "unknown.tsv",
+        "292.pdf\tstoryboard\t1\tnote\t-\t-\t-\n",
+    );
+    let unknown = read_manifest(&unknown).expect_err("an unknown kind is a contract violation");
+    assert!(
+        unknown.contains("unknown kind"),
+        "names the defect: {unknown}"
+    );
+    std::fs::remove_dir_all(&directory).expect("the scratch directory is removable");
+}
+
+#[test]
+fn resolve_requires_every_listed_document_to_be_present() {
+    let directory = scratch("resolve");
+    let manifest = write(&directory, "manifest.tsv", MANIFEST);
+    // 293.pdf is absent on purpose: a partial corpus is a FAILURE, never a sweep
+    // over the files that happen to be there.
+    std::fs::write(directory.join("292.pdf"), b"%PDF-1.4\n").expect("the stub is writable");
+    let error = resolve(&directory, &manifest, None).expect_err("a partial corpus fails");
+    assert!(
+        error.contains("293.pdf") && error.contains("the corpus is incomplete"),
+        "the error names the missing document: {error}"
+    );
+
+    std::fs::write(directory.join("293.pdf"), b"%PDF-1.4\n").expect("the stub is writable");
+    let documents = resolve(&directory, &manifest, None).expect("a complete corpus resolves");
+    assert_eq!(documents.len(), 2, "both scripts, and no schedule");
+    assert_eq!(
+        documents[0].path(&directory),
+        directory.join("292.pdf"),
+        "the document resolves inside the corpus directory"
+    );
+
+    let capped = resolve(&directory, &manifest, Some(1)).expect("a capped run resolves");
+    assert_eq!(capped.len(), 1, "the cap limits the sweep");
+    assert_eq!(
+        capped[0].file, "292.pdf",
+        "the cap keeps the manifest order"
+    );
+    std::fs::remove_dir_all(&directory).expect("the scratch directory is removable");
+}
+
+#[test]
+fn resolve_rejects_a_directory_that_is_not_a_directory() {
+    let directory = scratch("missing");
+    let manifest = write(&directory, "manifest.tsv", MANIFEST);
+    let absent = directory.join("no-such-corpus");
+    let error = resolve(&absent, &manifest, None).expect_err("a wrong path is a failure");
+    std::fs::remove_dir_all(&directory).expect("the scratch directory is removable");
+    assert!(
+        error.contains("is not a directory"),
+        "a typo'd corpus path must not look like an empty corpus: {error}"
+    );
+}
+
+#[test]
+fn the_limit_is_optional_but_never_silently_wrong() {
+    assert_eq!(
+        parse_limit(None),
+        Ok(None),
+        "unset means the whole manifest"
+    );
+    assert_eq!(parse_limit(Some("")), Ok(None), "blank means unset");
+    assert_eq!(parse_limit(Some(" 2 ")), Ok(Some(2)));
+    assert!(
+        parse_limit(Some("0")).is_err(),
+        "a zero cap would sweep nothing and look green"
+    );
+    assert!(
+        parse_limit(Some("two")).is_err(),
+        "a typo must not turn the capped run into a full paid sweep"
+    );
+}

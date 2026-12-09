@@ -44,7 +44,7 @@ use std::env;
 use cucumber::{World as _, given, then, when};
 use serde_json::Value;
 
-use harness::{FIXTURE_SCENES, Harness, Mode, Outcome, RoundTrip, UNDRESSED};
+use harness::{Binding, FIXTURE_SCENES, Harness, Mode, Outcome, RoundTrip, UNDRESSED};
 
 const REPORT: &str = "[round-trip]";
 
@@ -162,8 +162,8 @@ async fn a_composed_backend(world: &mut World, mode: String) {
     // derived from, and a scenario is one document. The composition itself is
     // process-wide (one `build_app` per process), so this only opens a fresh
     // project → season → block → episode for this scenario's document.
-    let harness = Harness::shared().await;
-    world.trip = Some(harness.begin(mode, &mode_label(mode)).await);
+    let harness = Harness::shared(Binding::Double).await;
+    world.trip = Some(harness.begin(Some(mode), &mode_label(mode)).await);
 }
 
 #[when("the document is imported, reviewed and applied")]

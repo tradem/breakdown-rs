@@ -34,6 +34,17 @@
 // `.expect()`/`panic!` with explicit messages so a failure names itself. `stdout`
 // is the per-document report the issue asks for.
 
+// The fixture suite and the live corpus sweep are TWO runner binaries sharing this
+// ONE module (issue #1047): each compiles the entry points it does not call, and a
+// cucumber binary is not a library, so those are dead code to rustc rather than a
+// defect. Naming the reason once here beats four per-item suppressions that would
+// have to flip with whichever target builds — and beats duplicating a 1500-line
+// harness whose two halves would then be free to drift apart.
+#![allow(
+    dead_code,
+    reason = "one module, two runner binaries: each target compiles the entry points it does not call"
+)]
+
 use std::sync::Arc;
 
 use axum::Router;
@@ -52,7 +63,19 @@ use test_support::containers::{
 
 /// Per-document report prefix, so one failing run is actionable from the log
 /// alone (issue #1045 acceptance criterion 10).
+/// The corpus manifest reader lives with its consumer (the live runner) and is
+/// compiled here so both runners and the manifest contract test read ONE parser.
+#[path = "../ai_import_corpus_live/corpus.rs"]
+pub mod corpus;
+
 const REPORT: &str = "[round-trip]";
+
+/// The scene count the hand-written fixture PDF states.
+const FIXTURE_SCENE_COUNT: usize = 3;
+
+/// The model id the local double answers under. A named constant because it is
+/// now only ever a double id: the live corpus run sends the real one.
+const DOUBLE_MODEL: &str = "round-trip-double";
 
 /// Set an environment variable for the composition root.
 ///
@@ -110,6 +133,19 @@ pub enum Mode {
     MissingDay,
 }
 
+/// One imported document, as [`Harness::begin`] resolved it.
+struct DocumentSpec {
+    /// The bytes uploaded to `/v1/ai-import/scripts`.
+    pdf: Vec<u8>,
+    /// The scene count the review MUST carry: the fixture's own three, or the
+    /// corpus manifest's declared count for a real script.
+    scenes: usize,
+    /// The scene numbers the read-back must carry, when the source states them.
+    labels: Option<Vec<u32>>,
+    /// The double's answer mode, `None` for the live provider.
+    mode: Option<Mode>,
+}
+
 /// The named figure each scene's `UndressedCastMember` answer drops the look of —
 /// the LAST speaker line of that scene, which is exactly what `scene_of_chunk`
 /// withholds. The gap report and the read-back are both compared against this, so
@@ -119,12 +155,14 @@ pub const UNDRESSED: &[(u32, &str)] = &[(1, "BEN"), (2, "ANNA"), (3, "BEN")];
 
 /// What one mode's apply is expected to WRITE — the settle condition of
 /// [`RoundTrip::read_back`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Expectation {
-    /// The shooting days the episode is expected to carry.
-    days: usize,
-    /// The characters the season is expected to carry.
-    characters: usize,
+    /// The shooting days the episode is expected to carry, or `None` when the
+    /// document does not state it (a corpus document's day count is derived from
+    /// its own preview, so there is nothing static to compare against).
+    days: Option<usize>,
+    /// The characters the season is expected to carry, `None` when unconstrained.
+    characters: Option<usize>,
     /// Whether every scene is expected to be SCHEDULED on one day.
     scheduled: bool,
     /// The cast size each scene is expected to carry, in list order.
@@ -134,9 +172,14 @@ struct Expectation {
     /// checks `beats >= cast` (or skips the check for an incomplete mode) settles
     /// on two reads of the same unmaterialised state (CodeRabbit review,
     /// PR #1067).
-    cast: &'static [usize],
+    ///
+    /// Owned rather than `&'static`: the four double modes know their cast by
+    /// construction, while a corpus document's cast is whatever its own preview
+    /// declared — derived at `begin`, so the settle condition stays exact instead
+    /// of being relaxed to "≥ 0" for the live path.
+    cast: Box<[usize]>,
     /// The outfit beats each scene is expected to carry, in list order.
-    beats: &'static [usize],
+    beats: Box<[usize]>,
 }
 
 impl Mode {
@@ -153,30 +196,66 @@ impl Mode {
             // The document's cast per scene is 2 / 1 / 1 and every figure keeps
             // a look.
             Self::Complete | Self::BlankSynopsis => Expectation {
-                days: 1,
-                characters: 2,
+                days: Some(1),
+                characters: Some(2),
                 scheduled: true,
-                cast: &[2, 1, 1],
-                beats: &[2, 1, 1],
+                cast: vec![2, 1, 1].into_boxed_slice(),
+                beats: vec![2, 1, 1].into_boxed_slice(),
             },
             // The LAST speaker of each scene loses its look (scene 1 keeps ANNA,
             // scenes 2 and 3 keep nobody); the day group is untouched.
             Self::UndressedCastMember => Expectation {
-                days: 1,
-                characters: 2,
+                days: Some(1),
+                characters: Some(2),
                 scheduled: true,
-                cast: &[2, 1, 1],
-                beats: &[1, 0, 0],
+                cast: vec![2, 1, 1].into_boxed_slice(),
+                beats: vec![1, 0, 0].into_boxed_slice(),
             },
             // No row carries a day: nothing is scheduled and no day exists.
             Self::MissingDay => Expectation {
-                days: 0,
-                characters: 2,
+                days: Some(0),
+                characters: Some(2),
                 scheduled: false,
-                cast: &[2, 1, 1],
-                beats: &[2, 1, 1],
+                cast: vec![2, 1, 1].into_boxed_slice(),
+                beats: vec![2, 1, 1].into_boxed_slice(),
             },
         }
+    }
+}
+
+/// What a live corpus document's apply is expected to write, derived from its OWN
+/// preview.
+///
+/// A real script states nothing to this harness beyond its scene count, so the
+/// settle condition cannot be the fixture's static cast table. It does not have to
+/// be: the preview the reviewer is looking at already declares, per row, how many
+/// figures and how many outfits it carries, and the accept payload takes all of
+/// them (`accept_as_is`, every row `Create`, every outfit accepted by default). So
+/// the exact expectation is readable — which is strictly better than settling on
+/// "at least one row", the predicate that would let the empty-episode defect
+/// (#1047) pass.
+fn corpus_expectation(rows: &[Value], day_groups: &[String]) -> Expectation {
+    let per_row = |field: &str| -> Box<[usize]> {
+        rows.iter()
+            .map(|row| row.get(field).and_then(Value::as_array).map_or(0, Vec::len))
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+    };
+    // Every row carries a day marker ⇒ every scene must be scheduled on exactly
+    // one day. A document that schedules only some rows must not wait for a
+    // scheduling it never asked for.
+    let scheduled = !day_groups.is_empty()
+        && rows
+            .iter()
+            .all(|row| row.get("shooting_day").is_some_and(|day| !day.is_null()));
+    Expectation {
+        days: Some(day_groups.len()),
+        // The season's character list is the model's extraction, not a manifest
+        // fact, so it is reported rather than asserted.
+        characters: None,
+        scheduled,
+        cast: per_row("characters"),
+        beats: per_row("outfits"),
     }
 }
 
@@ -418,8 +497,14 @@ pub const FIXTURE_SCENES: &[(u32, &str, &[&str])] = &[
 ///
 /// Hand-written PDF rather than a corpus file: the corpus is confidential
 /// third-party IP and must never enter Git, and this case must run on every PR.
-/// The live/nightly mode reads the manifest instead — same assertions, real
-/// documents.
+///
+/// The REAL documents are the other runner's job: `tests/ai_import_corpus_live`
+/// drives this same harness with `mode = None`, which uploads a document from
+/// `AI_EVAL_CORPUS_DIR` and takes its scene count and label sequence from
+/// `config/ai_eval_corpus.tsv` (issue #1047 criterion 10). What is asserted there
+/// is what a real document can be held to — the declared scenes reaching the read
+/// model, the declared labels in order, a verdict that names only written scenes,
+/// and an idempotent replay — not the fixture's cast table.
 fn script_pdf(label: &str) -> Vec<u8> {
     // `label` makes each scenario's document BYTE-DIFFERENT on purpose: the
     // upload's dedup key is `(user, kind, format, digest)`, so two scenarios
@@ -537,7 +622,13 @@ impl Stack {
     }
 
     /// Publish this stack to the environment `build_app` reads.
-    fn publish_environment(&self, provider_base_url: &str) {
+    ///
+    /// `double_base_url` is `Some` for the fixture runs and `None` for the live
+    /// corpus run: the override is what redirects every hosted provider call to
+    /// the local double, so leaving it SET in the live run would quietly answer
+    /// the corpus documents from the double — a green sweep that never contacted
+    /// a provider.
+    fn publish_environment(&self, double_base_url: Option<&str>) {
         set_env("DATABASE_URL", &self.database_url);
         set_env("MIGRATOR_DATABASE_URL", &self.database_url);
         set_env("SIERRADB_URL", &self.sierradb_url);
@@ -566,7 +657,14 @@ impl Stack {
         set_env("AI_PAYLOAD_S3_BUCKET", &self.garage.bucket);
         // Issue #1045 (4a): every hosted provider call goes to the double.
         // Compiled out of release builds; the curated registry is untouched.
-        set_env("AI_IMPORT_TEST_PROVIDER_BASE_URL", provider_base_url);
+        // `None` (the live corpus run) leaves the operator's environment ALONE.
+        // Clearing it would make the one affordable way to exercise this path —
+        // pointing the live binding at a local OpenAI-compatible stub — impossible,
+        // and inheriting it silently would be worse than either: so the live engine
+        // ANNOUNCES an inherited override instead (see `Harness::shared`).
+        if let Some(url) = double_base_url {
+            set_env(infra::ai::transport::TEST_PROVIDER_BASE_URL_ENV, url);
+        }
     }
 }
 
@@ -855,9 +953,68 @@ impl Outcome {
 /// a fresh project → season → block → episode for its own document.
 pub struct Harness {
     app: Router,
-    mock: MockProvider,
+    engine: Engine,
     _stack: Stack,
     _booted: api::composition::BootedApp,
+}
+
+/// How the composed backend reaches a model.
+///
+/// The choice is the CALLER's, never inferred from the environment: a developer
+/// shell with `AI_LLM_API_KEY` exported must not turn the deterministic fixture
+/// suite into a paid sweep, and the corpus runner must not fall back to the
+/// double when the key is missing (that would be a green sweep that never
+/// contacted a provider).
+#[derive(Clone, Copy)]
+pub enum Binding {
+    /// The local OpenAI-compatible double, redirected through
+    /// `AI_IMPORT_TEST_PROVIDER_BASE_URL` (the PR gate, issue #1045).
+    Double,
+    /// The operator's real provider: `AI_LLM_PROVIDER`, `AI_LLM_MODEL` and
+    /// `AI_LLM_API_KEY` — the same three variables the nightly LLM smoke uses, so
+    /// one operator action configures both (issue #1047).
+    Live,
+}
+
+/// How the composed backend reaches a model, once booted.
+enum Engine {
+    /// The local double, with the mode a scenario last selected.
+    Double(MockProvider),
+    /// The real provider the environment named.
+    Live(LiveProvider),
+}
+
+/// The live provider binding.
+struct LiveProvider {
+    /// The curated provider KEY (`infra::ai::resolve_provider` maps it).
+    key: String,
+    /// The model id sent as `assistant_model`.
+    model: String,
+    /// The secret stored in the Vault-backed credential and sent as the bearer.
+    api_key: String,
+}
+
+impl LiveProvider {
+    /// Resolve `AI_LLM_*`, or `None` when any of the three is missing/blank.
+    ///
+    /// All three are REQUIRED and none is defaulted: a silent default model would
+    /// spend money on a model the operator did not choose, and a silent default
+    /// provider would send a confidential script to a host they did not name.
+    fn from_env() -> Option<Self> {
+        Some(Self {
+            key: env_non_empty("AI_LLM_PROVIDER")?,
+            model: env_non_empty("AI_LLM_MODEL")?,
+            api_key: env_non_empty("AI_LLM_API_KEY")?,
+        })
+    }
+}
+
+/// A non-blank environment value, or `None`.
+fn env_non_empty(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
 }
 
 /// The process-wide composition. `tokio::sync::OnceCell` because booting is
@@ -866,20 +1023,55 @@ static SHARED: tokio::sync::OnceCell<Arc<Harness>> = tokio::sync::OnceCell::cons
 
 impl Harness {
     /// Boot the stack + the composition, or hand back the one already booted.
-    pub async fn shared() -> Arc<Self> {
+    ///
+    /// One composition per process is the only honest shape (`build_app` reads
+    /// the PROCESS environment and spawns ~30 projectors), which is why the
+    /// fixture suite and the live corpus sweep are separate test targets rather
+    /// than one binary that switches at runtime.
+    pub async fn shared(binding: Binding) -> Arc<Self> {
         let shared = SHARED
-            .get_or_init(|| async {
-                let mock = MockProvider::start(Mode::Complete).await;
-                println!("{REPORT} double at {}", mock.base_url);
+            .get_or_init(|| async move {
                 let stack = Stack::start().await;
-                stack.publish_environment(&mock.base_url);
+                let engine = match binding {
+                    Binding::Double => {
+                        let mock = MockProvider::start(Mode::Complete).await;
+                        println!("{REPORT} double at {}", mock.base_url);
+                        stack.publish_environment(Some(&mock.base_url));
+                        Engine::Double(mock)
+                    }
+                    Binding::Live => {
+                        let Some(live) = LiveProvider::from_env() else {
+                            panic!(
+                                "{REPORT} the Live binding needs AI_LLM_PROVIDER, \
+                                 AI_LLM_MODEL and AI_LLM_API_KEY (the nightly LLM \
+                                 smoke's variables) — none is defaulted"
+                            );
+                        };
+                        println!("{REPORT} live provider {} model {}", live.key, live.model);
+                        stack.publish_environment(None);
+                        // A redirect the OPERATOR set deliberately (a local
+                        // OpenAI-compatible stub) is the one way to exercise this
+                        // path without spending money, so it is honoured — and
+                        // announced, because the alternative is a sweep that
+                        // silently asserted a stub instead of the provider.
+                        if let Some(url) = infra::ai::transport::hosted_base_url_override() {
+                            println!(
+                                "{REPORT} WARNING: provider calls go to {url} ({}), NOT to the \
+                                 real provider — this sweep does not prove the corpus reaches \
+                                 the operator's model",
+                                infra::ai::transport::TEST_PROVIDER_BASE_URL_ENV
+                            );
+                        }
+                        Engine::Live(live)
+                    }
+                };
                 let booted = api::composition::build_app()
                     .await
                     .expect("the real composition boots against the container stack");
                 let app = booted.router();
                 Arc::new(Self {
                     app,
-                    mock,
+                    engine,
                     _stack: stack,
                     _booted: booted,
                 })
@@ -888,13 +1080,108 @@ impl Harness {
         Arc::clone(shared)
     }
 
-    /// Start one document's import with `mode` as the model's answer.
+    /// The document this round trip drives, resolved from `mode`.
+    ///
+    /// Kept separate from [`Self::begin`] so the report can state what is about to
+    /// be imported BEFORE the hierarchy is written: a corpus document that is
+    /// missing, or a binding that cannot read it, must fail before a single
+    /// season exists.
+    fn document(&self, mode: Option<Mode>, label: &str) -> DocumentSpec {
+        match (mode, &self.engine) {
+            (Some(mode), Engine::Double(mock)) => {
+                mock.set_mode(mode);
+                DocumentSpec {
+                    pdf: script_pdf(label),
+                    scenes: FIXTURE_SCENE_COUNT,
+                    labels: Some((1..=u32::try_from(FIXTURE_SCENE_COUNT).unwrap_or(1)).collect()),
+                    mode: Some(mode),
+                }
+            }
+            (None, Engine::Live(_)) => {
+                let Some(directory) =
+                    std::env::var_os(corpus::CORPUS_ENV).map(std::path::PathBuf::from)
+                else {
+                    panic!(
+                        "{REPORT} [{label}] {} must name the corpus directory",
+                        corpus::CORPUS_ENV
+                    );
+                };
+                let resolved = corpus::resolve(&directory, &corpus::manifest_path(), None)
+                    .unwrap_or_else(|error| panic!("{REPORT} [{label}] {error}"));
+                let Some(document) = resolved.into_iter().find(|document| document.file == label)
+                else {
+                    panic!("{REPORT} [{label}] the manifest lists no such script document");
+                };
+                let pdf = std::fs::read(document.path(&directory)).unwrap_or_else(|error| {
+                    panic!(
+                        "{REPORT} [{label}] could not read {}: {error}",
+                        document.path(&directory).display()
+                    )
+                });
+                DocumentSpec {
+                    pdf,
+                    scenes: document.scenes,
+                    labels: document.labels,
+                    mode: None,
+                }
+            }
+            (Some(_), Engine::Live(_)) => {
+                panic!("{REPORT} [{label}] a fixture document cannot run through the Live binding")
+            }
+            (None, Engine::Double(_)) => panic!(
+                "{REPORT} [{label}] a corpus document cannot run through the Double binding \
+                 — the double answers the fixture PDF, not a real script"
+            ),
+        }
+    }
+
+    /// Start one document's import.
+    ///
+    /// `mode = Some(..)` is the fixture suite: the hand-written PDF, answered by
+    /// the local double. `mode = None` is the live corpus sweep: `label` is the
+    /// document's file name inside `AI_EVAL_CORPUS_DIR`, and its declared scene
+    /// count and label sequence come from `config/ai_eval_corpus.tsv` — the same
+    /// manifest the extraction sweep reads, so the two cannot drift (issue #1047
+    /// criterion 10).
     ///
     /// Everything from the hierarchy down to the derived accept payload happens
     /// here; `apply`/`read_back` are the steps after the reviewer's click.
-    pub async fn begin(self: &Arc<Self>, mode: Mode, label: &str) -> RoundTrip {
-        println!("{REPORT} [{label}] model double mode {mode:?}");
-        self.mock.set_mode(mode);
+    pub async fn begin(self: &Arc<Self>, mode: Option<Mode>, label: &str) -> RoundTrip {
+        let document = self.document(mode, label);
+        println!(
+            "{REPORT} [{label}] {} — {} scene(s) declared, labels {}",
+            match &self.engine {
+                Engine::Double(_) => format!("model double mode {mode:?}"),
+                Engine::Live(live) => format!("live provider {} model {}", live.key, live.model),
+            },
+            document.scenes,
+            document
+                .labels
+                .as_ref()
+                .map_or_else(|| "not asserted".to_owned(), |labels| format!("{labels:?}")),
+        );
+        // A double answer and a real document are mutually exclusive: answering a
+        // corpus document from the double would make the sweep assert the double,
+        // and uploading the fixture to a real provider would bill for it.
+        let (config_provider, assistant_model, credential_provider, credential_secret) =
+            match (&self.engine, &document) {
+                (Engine::Double(_), DocumentSpec { mode: Some(_), .. }) => (
+                    "openai".to_owned(),
+                    DOUBLE_MODEL.to_owned(),
+                    DOUBLE_MODEL.to_owned(),
+                    "test-double-secret".to_owned(),
+                ),
+                (Engine::Live(live), DocumentSpec { mode: None, .. }) => (
+                    live.key.clone(),
+                    live.model.clone(),
+                    live.key.clone(),
+                    live.api_key.clone(),
+                ),
+                _ => panic!(
+                    "{REPORT} [{label}] the document source and the model binding disagree — \
+                     a fixture document needs the Double binding, a corpus document the Live one"
+                ),
+            };
         let app = &self.app;
 
         // --- hierarchy -----------------------------------------------------
@@ -977,8 +1264,8 @@ impl Harness {
             "/v1/settings/credentials",
             Some(&block_id),
             Some(json!({
-                "provider": "round-trip-double",
-                "secret": "test-double-secret",
+                "provider": credential_provider,
+                "secret": credential_secret,
             })),
         )
         .await;
@@ -1016,8 +1303,8 @@ impl Harness {
             "/v1/ai-import/config",
             Some(&block_id),
             Some(json!({
-                "provider": "openai",
-                "assistant_model": "round-trip-double",
+                "provider": config_provider,
+                "assistant_model": assistant_model,
                 "image_model": Value::Null,
                 "prompts": prompts,
                 "vault_key_id": vault_key_id,
@@ -1038,7 +1325,7 @@ impl Harness {
         .await;
 
         // --- upload + bounded polling --------------------------------------
-        let pdf = script_pdf(label);
+        let pdf = document.pdf;
         let upload = post_pdf(app, "/v1/ai-import/scripts", &block_id, &pdf).await;
         let job_id = upload.as_str().map_or_else(
             || panic!("{REPORT} the upload returns a job id: {upload}"),
@@ -1077,8 +1364,10 @@ impl Harness {
             .unwrap_or_default();
         assert_eq!(
             rows.len(),
-            3,
-            "{REPORT} [{label}] the document states three scenes: {}",
+            document.scenes,
+            "{REPORT} [{label}] the document declares {} scene(s), the preview carries {}: {}",
+            document.scenes,
+            rows.len(),
             serde_json::to_string(context).unwrap_or_default()
         );
 
@@ -1124,6 +1413,10 @@ impl Harness {
             "continuity_selections": [],
         });
 
+        let expectation = match document.mode {
+            Some(mode) => mode.expectation(),
+            None => corpus_expectation(&rows, &day_groups),
+        };
         RoundTrip {
             harness: Arc::clone(self),
             block_id,
@@ -1132,7 +1425,13 @@ impl Harness {
             job_id,
             rows,
             apply_body,
-            expectation: mode.expectation(),
+            expectation,
+            expected_labels: document.labels.map(|labels| {
+                labels
+                    .into_iter()
+                    .map(|label| Some(i64::from(label)))
+                    .collect()
+            }),
         }
     }
 }
@@ -1152,8 +1451,12 @@ pub struct RoundTrip {
     pub rows: Vec<Value>,
     /// The client-identical accept payload built from the preview.
     pub apply_body: Value,
-    /// What this document's apply is expected to write — see [`Mode::expectation`].
+    /// What this document's apply is expected to write — see
+    /// [`Mode::expectation`] (fixture) and [`corpus_expectation`] (corpus).
     expectation: Expectation,
+    /// The exact scene numbers the read-back must carry, `None` when the source
+    /// states none.
+    expected_labels: Option<Vec<Option<i64>>>,
 }
 
 /// Manual: the composition handle and the container guards have no `Debug`, and
@@ -1260,17 +1563,27 @@ impl RoundTrip {
         // per-scene assertion below is a lookup by label, so a list that returned
         // the rows in another order would pass all of them (CodeRabbit review,
         // PR #1067).
-        let labels: Vec<Option<i64>> = listed
+        //
+        // A corpus document states its own label sequence in the manifest, so the
+        // expectation is that sequence rather than `1..=n` — an off-by-one that
+        // shifts the whole document is exactly what #1023 found behind a green
+        // count assertion.
+        let listed_labels: Vec<Option<i64>> = listed
             .iter()
             .map(|scene| scene.get("scene_number").and_then(Value::as_i64))
             .collect();
-        let expected: Vec<Option<i64>> = (1..=self.rows.len() as i64).map(Some).collect();
-        assert_eq!(
-            labels,
-            expected,
-            "{REPORT} GET {list_uri} must list scenes 1..={} in order",
-            self.rows.len()
-        );
+        match &self.expected_labels {
+            Some(expected) => assert_eq!(
+                listed_labels, *expected,
+                "{REPORT} GET {list_uri} must list the document's declared scene numbers in order"
+            ),
+            None => assert_eq!(
+                listed_labels,
+                (1..=self.rows.len() as i64).map(Some).collect::<Vec<_>>(),
+                "{REPORT} GET {list_uri} must list scenes 1..={} in order",
+                self.rows.len()
+            ),
+        }
 
         let listed_ids: Vec<String> = listed.iter().map(|scene| id_of(scene, "scene")).collect();
         let days_uri = format!("/v1/episodes/{}/shooting-days", self.episode_id);
@@ -1303,9 +1616,11 @@ impl RoundTrip {
             .await;
             let characters = characters.as_array().cloned().unwrap_or_default();
 
-            let expected = self.expectation;
-            let expected_now = shooting_days.len() == expected.days
-                && characters.len() == expected.characters
+            let expected = &self.expectation;
+            let expected_now = expected.days.is_none_or(|days| shooting_days.len() == days)
+                && expected
+                    .characters
+                    .is_none_or(|expected_characters| characters.len() == expected_characters)
                 && scenes.len() == expected.cast.len()
                 && scenes.iter().enumerate().all(|(index, scene)| {
                     array_len(scene, "assigned_characters") == expected.cast[index]

@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: AGPL-3.0
+// Copyright (C) 2024-2026 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+//! The out-of-tree Golden Corpus as a round-trip document source.
+//!
+//! `config/ai_eval_corpus.tsv` is the ONE place that states what "the corpus"
+//! means (ADR-041 `D8`, issue #959), and `crates/infra/tests/ai_document_eval_corpus.rs`
+//! already reads it for the extraction sweep. The HTTP round trip needs the same
+//! statement for a different question — not "does the parser segment this
+//! document" but "does the document's own scene count reach the read model" — so
+//! it reads the same manifest instead of inventing a second list that could drift
+//! from it (issue #1047 criterion 10).
+//!
+//! The PDFs are confidential third-party IP and never enter Git: the directory
+//! comes from `AI_EVAL_CORPUS_DIR` (materialised by
+//! `integration-tests/tests/ai_gdrive_corpus_materialize.rs`), while the manifest
+//! stays in the repository.
+//!
+//! **What this module deliberately does NOT do.** It does not assert the
+//! extraction — the parser's scene-chunk count, label sequence and cast
+//! classification are the infra sweep's contract, and duplicating them here would
+//! turn one contract into two. It publishes only the facts the round trip needs:
+//! which manifest rows are scripts, how many scenes each declares, and which
+//! scene numbers its own index lists.
+//!
+//! The module is pure (no env reads, no IO beyond reading the two files it is
+//! handed), so its parsing is unit-tested in
+//! `crates/api/tests/ai_import_corpus_manifest.rs` — a `harness = false` cucumber
+//! runner has no libtest and could not run them.
+
+// Compiled into three targets (the manifest contract test, and both runners through
+// the shared harness); the cap is read by the live runner alone. One documented
+// module-level allow, because `#[expect]` would be unfulfilled in the target that
+// DOES use it and `#[allow]` on an item is rejected by `clippy::allow_attributes`.
+#![allow(
+    dead_code,
+    reason = "one module, three targets: the corpus cap is read by the live runner only"
+)]
+
+use std::path::{Path, PathBuf};
+
+/// The corpus directory: a local folder of the confidential PDFs.
+pub const CORPUS_ENV: &str = "AI_EVAL_CORPUS_DIR";
+
+/// Optional cap on the number of documents, for a cheap local run against a paid
+/// provider. Unset means "the whole manifest".
+///
+/// Used by the live runner alone; the fixture runner compiles this module through
+/// the shared harness and never caps anything.
+pub const LIMIT_ENV: &str = "AI_EVAL_CORPUS_LIMIT";
+
+/// One manifest row this round trip can drive: a script with a declared scene
+/// count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorpusDocument {
+    /// The file name inside [`CORPUS_ENV`]'s directory.
+    pub file: String,
+    /// The scene count the corpus owner states for this document.
+    pub scenes: usize,
+    /// The EXACT ordered scene numbers the document's own index lists, when the
+    /// manifest states them.
+    pub labels: Option<Vec<u32>>,
+    /// The human note from the manifest, for the per-document report line.
+    pub note: String,
+}
+
+impl CorpusDocument {
+    /// The document path inside `directory`.
+    #[must_use]
+    pub fn path(&self, directory: &Path) -> PathBuf {
+        directory.join(&self.file)
+    }
+}
+
+/// The manifest that defines the corpus.
+///
+/// Same file and same override as the extraction sweep
+/// (`crates/infra/tests/ai_document_eval_corpus.rs`): the PDFs stay confidential and
+/// out of Git, the expectations do not, and one override must not mean two
+/// different corpora depending on which test asked.
+#[must_use]
+pub fn manifest_path() -> PathBuf {
+    match std::env::var_os("AI_EVAL_CORPUS_MANIFEST").map(PathBuf::from) {
+        Some(path) => path,
+        None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/ai_eval_corpus.tsv"),
+    }
+}
+
+/// The manifest's column count: `file  kind  scenes  note  cast  sched  labels`.
+const COLUMNS: usize = 7;
+
+/// Parse the manifest into the documents a round trip can drive.
+///
+/// Only `kind = script` rows are returned: a shooting schedule is read by the
+/// schedule worker, not by the script path, so applying one would fail for a
+/// reason that has nothing to do with the corpus contract.
+///
+/// # Errors
+/// A malformed row, an unknown `kind`, a non-numeric or zero scene count, or an
+/// unparseable `labels=` column — the manifest is a contract, so a line the
+/// parser does not understand is a failure rather than a row it quietly drops.
+pub fn read_manifest(path: &Path) -> Result<Vec<CorpusDocument>, String> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let mut documents = Vec::new();
+    for (index, line) in raw.lines().enumerate() {
+        let number = index + 1;
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let columns: Vec<&str> = line.split('\t').map(str::trim).collect();
+        if columns.len() != COLUMNS {
+            return Err(format!(
+                "{}:{number}: expected {COLUMNS} tab-separated columns, found {}",
+                path.display(),
+                columns.len()
+            ));
+        }
+        let (file, kind, scenes, note, labels) =
+            (columns[0], columns[1], columns[2], columns[3], columns[6]);
+        match kind {
+            "script" => {}
+            "schedule" => continue,
+            other => {
+                return Err(format!(
+                    "{}:{number}: unknown kind {other:?} (expected `script` or `schedule`)",
+                    path.display()
+                ));
+            }
+        }
+        if file.is_empty() {
+            return Err(format!("{}:{number}: empty file column", path.display()));
+        }
+        let scenes: usize = scenes.parse().map_err(|error| {
+            format!(
+                "{}:{number}: scene count {scenes:?} is not a number: {error}",
+                path.display()
+            )
+        })?;
+        if scenes == 0 {
+            return Err(format!(
+                "{}:{number}: a script must declare at least one scene",
+                path.display()
+            ));
+        }
+        documents.push(CorpusDocument {
+            file: file.to_owned(),
+            scenes,
+            labels: declared_labels(labels)
+                .map_err(|error| format!("{}:{number}: {error}", path.display()))?,
+            note: note.to_owned(),
+        });
+    }
+    Ok(documents)
+}
+
+/// Parse the manifest's `labels=` column: `labels=1..40` (an ascending inclusive
+/// run), `labels=1|2|5A` (an explicit list; a trailing suffix is dropped because
+/// the scene NUMBER is what the read model carries) or `-` for no assertion.
+///
+/// # Errors
+/// A column that is neither `-` nor prefixed `labels=`, a descending range, an
+/// empty list, or an entry whose leading digits are not a number.
+pub fn declared_labels(raw: &str) -> Result<Option<Vec<u32>>, String> {
+    let value = raw.trim();
+    if value.is_empty() || value == "-" {
+        return Ok(None);
+    }
+    let Some(list) = value.strip_prefix("labels=") else {
+        return Err(format!("expected `labels=…` or `-`, found {value:?}"));
+    };
+    let number = |entry: &str| -> Result<u32, String> {
+        let digits: String = entry
+            .trim()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits
+            .parse()
+            .map_err(|error| format!("scene label {entry:?} is not a number: {error}"))
+    };
+    if let Some((start, end)) = list.split_once("..") {
+        let (start, end) = (number(start)?, number(end)?);
+        if start > end {
+            return Err(format!("label range {list:?} is descending"));
+        }
+        return Ok(Some((start..=end).collect()));
+    }
+    let mut labels = Vec::new();
+    for entry in list
+        .split('|')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+    {
+        labels.push(number(entry)?);
+    }
+    if labels.is_empty() {
+        return Err("`labels=` names no scene".to_owned());
+    }
+    Ok(Some(labels))
+}
+
+/// Parse the `AI_EVAL_CORPUS_LIMIT` value, when set.
+///
+/// A typo must not turn a capped run into a full paid sweep, so a value that is
+/// not a positive integer is an error rather than "unset".
+///
+/// # Errors
+/// A non-numeric or zero value.
+pub fn parse_limit(raw: Option<&str>) -> Result<Option<usize>, String> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let limit: usize = raw
+        .parse()
+        .map_err(|error| format!("{LIMIT_ENV}={raw:?} is not a positive integer: {error}"))?;
+    if limit == 0 {
+        return Err(format!("{LIMIT_ENV}=0 would sweep nothing"));
+    }
+    Ok(Some(limit))
+}
+
+/// Resolve the documents to drive: the manifest's scripts, capped by `limit`, all
+/// of which must be present in `directory`.
+///
+/// # Errors
+/// An unreadable manifest or directory, or a listed document that is absent. A
+/// partial corpus is a failure for the same reason the extraction sweep treats it
+/// as one: checking only the files that happen to be there would let a partial
+/// checkout pass as a green sweep.
+pub fn resolve(
+    directory: &Path,
+    manifest: &Path,
+    limit: Option<usize>,
+) -> Result<Vec<CorpusDocument>, String> {
+    if !directory.is_dir() {
+        return Err(format!(
+            "{CORPUS_ENV}={} is not a directory",
+            directory.display()
+        ));
+    }
+    let manifest_documents = read_manifest(manifest)?;
+    if manifest_documents.is_empty() {
+        return Err(format!("{} lists no script", manifest.display()));
+    }
+    let mut documents = Vec::with_capacity(manifest_documents.len());
+    let mut absent = Vec::new();
+    for document in manifest_documents {
+        if document.path(directory).is_file() {
+            documents.push(document);
+        } else {
+            absent.push(document.file);
+        }
+    }
+    if !absent.is_empty() {
+        return Err(format!(
+            "the corpus is incomplete — {} listed document(s) missing from {}: {}",
+            absent.len(),
+            directory.display(),
+            absent.join(", ")
+        ));
+    }
+    if let Some(limit) = limit {
+        documents.truncate(limit);
+    }
+    Ok(documents)
+}

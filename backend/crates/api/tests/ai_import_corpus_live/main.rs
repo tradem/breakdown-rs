@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: AGPL-3.0
+// Copyright (C) 2024-2026 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+//! The Gherkin acceptance runner for the REAL Golden Corpus (issue #1047
+//! criterion 10, the live half of the #1045 harness).
+//!
+//! `tests/features_corpus_live/ai_import_corpus_live.feature` states the contract;
+//! [`harness`] implements the round trip it talks about. This file wires the two
+//! together and adds the one thing a real document cannot be asked for: its own
+//! declared scene count and label sequence, read from
+//! `backend/config/ai_eval_corpus.tsv` — the same manifest the extraction sweep
+//! (`infra/tests/ai_document_eval_corpus.rs`) reads, so the two contracts cannot
+//! drift apart.
+//!
+//! **Why a separate test target from `ai_import_round_trip`.** `build_app` reads
+//! its configuration from the PROCESS environment and spawns ~30 projectors, so
+//! one composition per process is the only honest shape — and the two runs bind
+//! DIFFERENT models: the fixture suite must never leave the machine (a local
+//! double), this one must reach the operator's provider. A single binary that
+//! switched at runtime would have to start or skip the double depending on a
+//! variable, and a stray `AI_IMPORT_TEST_PROVIDER_BASE_URL` in the operator's
+//! shell would then turn a paid sweep into a green test of the double.
+//!
+//! **Gating.** Without `BREAKDOWN_FULL_STACK_TESTS=1` (Docker) AND
+//! `AI_EVAL_CORPUS_DIR` (the confidential PDFs, never committed) AND the three
+//! `AI_LLM_*` variables, the runner prints which one is missing and exits 0. It
+//! never silently asserts nothing: every missing input is named.
+//!
+//! **Cost.** One extraction pass per document — the model is called once per
+//! chunk. The second apply of the same review is free: it replays the request the
+//! durable run slot already holds, so idempotence costs no provider call. For a
+//! cheap local run set `AI_EVAL_CORPUS_LIMIT=1`.
+
+// Test code: the workspace denies `clippy::expect_used`/`panic`; a cucumber step
+// has no place to return an error to, so panics ARE the assertion mechanism, and
+// `stdout` carries the per-document report the issue asks for.
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    reason = "test binary: unwrap/expect/panic (and println for the per-document report) are the assertion mechanism, AGENTS.md §3"
+)]
+// cucumber's `#[given]`/`#[when]`/`#[then]` macros require an `async fn` step
+// signature; a pure assertion step has nothing to await.
+#![allow(
+    clippy::unused_async,
+    reason = "cucumber step signatures must be async even when the step only asserts"
+)]
+
+// The round trip itself is the SAME code the fixture suite drives — one harness,
+// two documents sources — so this runner cannot assert something the other one
+// silently stopped doing.
+#[path = "../ai_import_round_trip/harness.rs"]
+mod harness;
+
+use std::env;
+use std::path::PathBuf;
+
+use cucumber::{World as _, given, then, when};
+use serde_json::Value;
+
+use harness::corpus::{self, CorpusDocument};
+use harness::{Binding, Harness};
+
+const REPORT: &str = "[corpus-live]";
+
+/// What one document's sweep proved, kept so the `Then` steps can assert over the
+/// whole corpus in an error message that names the offending document.
+#[derive(Debug)]
+struct DocReport {
+    file: String,
+    /// The scene count the manifest declares for this document.
+    declared_scenes: usize,
+    /// The scene count the review (the stored preview) carried.
+    preview_scenes: usize,
+    /// The scene count the read model carries after the apply.
+    applied_scenes: usize,
+    /// The scene numbers the read model carries, in list order.
+    scene_numbers: Vec<Option<i64>>,
+    /// The scene numbers the manifest declares, when it declares them.
+    declared_labels: Option<Vec<u32>>,
+    /// How many completeness gaps the apply's own verdict reported.
+    gaps: usize,
+    /// Gaps that name a scene the read-back does NOT carry — a verdict that
+    /// describes a document that was never written.
+    gaps_naming_a_missing_scene: Vec<String>,
+    /// Whether the apply's own completeness verdict is clean, and which fields its
+    /// gaps name (reported, never asserted — see the feature file).
+    verdict_clean: bool,
+    gap_fields: Vec<String>,
+    /// The shooting days the apply created.
+    created_days: u64,
+    /// Whether replaying the same review changed anything it must not.
+    replay_changed: bool,
+}
+
+#[derive(Debug, Default, cucumber::World)]
+struct World {
+    /// The documents the manifest resolved, in manifest order.
+    documents: Vec<CorpusDocument>,
+    /// What each document's sweep proved.
+    reports: Vec<DocReport>,
+}
+
+/// Is Docker available? The suite composes the real backend against containers.
+fn full_stack_enabled() -> bool {
+    env::var("BREAKDOWN_FULL_STACK_TESTS").is_ok_and(|value| value.trim() == "1")
+}
+
+/// Why the sweep cannot run, or `None` when every input is present.
+///
+/// Every missing input is named: a live corpus gate that skipped on an unset
+/// variable without saying which one is a gate nobody can fix.
+fn missing_input() -> Option<String> {
+    if !full_stack_enabled() {
+        return Some(
+            "BREAKDOWN_FULL_STACK_TESTS is not 1 (needs Docker for PostgreSQL, SierraDB, Garage \
+             and Vault)"
+                .to_owned(),
+        );
+    }
+    let mut missing = Vec::new();
+    if env::var_os(corpus::CORPUS_ENV).is_none() {
+        missing.push(format!(
+            "{} (the confidential corpus PDFs, materialised by \
+             `cargo test -p integration-tests --test ai_gdrive_corpus_materialize`)",
+            corpus::CORPUS_ENV
+        ));
+    }
+    for name in ["AI_LLM_PROVIDER", "AI_LLM_MODEL", "AI_LLM_API_KEY"] {
+        let present = env::var(name).is_ok_and(|value| !value.trim().is_empty());
+        if !present {
+            missing.push(format!("{name} (the live provider binding)"));
+        }
+    }
+    if missing.is_empty() {
+        None
+    } else {
+        Some(format!("not configured: {}", missing.join(", ")))
+    }
+}
+
+#[given("the live provider and the golden corpus")]
+async fn the_live_provider_and_the_corpus(world: &mut World) {
+    let directory = PathBuf::from(env::var_os(corpus::CORPUS_ENV).unwrap_or_else(|| {
+        panic!(
+            "{REPORT} {} must name the corpus directory",
+            corpus::CORPUS_ENV
+        )
+    }));
+    let limit = corpus::parse_limit(env::var(corpus::LIMIT_ENV).ok().as_deref())
+        .unwrap_or_else(|error| panic!("{REPORT} {error}"));
+    let documents = corpus::resolve(&directory, &corpus::manifest_path(), limit)
+        .unwrap_or_else(|error| panic!("{REPORT} {error}"));
+    println!(
+        "{REPORT} {} document(s) from {} (manifest {}){}",
+        documents.len(),
+        directory.display(),
+        corpus::manifest_path().display(),
+        limit.map_or_else(String::new, |limit| format!(", capped at {limit}"))
+    );
+    world.documents = documents;
+}
+
+#[when("every corpus script is imported, reviewed and applied twice")]
+async fn every_script_is_applied_twice(world: &mut World) {
+    assert!(
+        !world.documents.is_empty(),
+        "{REPORT} the Given step resolved no document"
+    );
+    // One composition for the whole process (`build_app` spawns ~30 projectors and
+    // reads the process environment), so the harness is taken once and reused —
+    // each document still gets its own season, block and episode.
+    let harness = Harness::shared(Binding::Live).await;
+    for document in &world.documents {
+        println!(
+            "{REPORT} === {} — {} (declared {} scene(s)) ===",
+            document.file, document.note, document.scenes
+        );
+        let trip = harness.begin(None, &document.file).await;
+        let first = trip.run().await;
+        first.report(&document.file);
+        assert!(
+            first.settled,
+            "{REPORT} {}: the read-back never settled — every assertion below would compare \
+             whatever the last poll happened to see",
+            document.file
+        );
+
+        // The review the harness sends is the client's own: every row `Create`,
+        // every outfit accepted, every day group accepted, every blocking
+        // uncertainty acknowledged exactly once. So "what the reviewer approved"
+        // is exactly what the preview carried.
+        let preview_scenes = trip.rows.len();
+        let applied_scenes = first.scenes.len();
+        // `read_back` builds this list from the public list route, so it is in the
+        // document's own scene order — and it asserts that order before returning.
+        let scene_numbers: Vec<Option<i64>> = first
+            .scenes
+            .iter()
+            .map(|scene| scene.get("scene_number").and_then(Value::as_i64))
+            .collect();
+        let gaps_naming_a_missing_scene = gaps_naming_a_missing_scene(&document.file, &first);
+        let gaps = first.gaps().len();
+        let verdict_clean = first.is_complete();
+        let gap_fields = first.gap_fields();
+        let created_days = first.created_days();
+
+        // The second apply replays the SAME stored request: no provider call, and
+        // nothing may change.
+        let second = trip.run().await;
+        second.report(&document.file);
+        assert!(
+            second.settled,
+            "{REPORT} {}: the replay's read-back never settled",
+            document.file
+        );
+        let replay_changed = !second.wrote_nothing()
+            || second.read_model_fingerprint() != first.read_model_fingerprint();
+
+        world.reports.push(DocReport {
+            file: document.file.clone(),
+            declared_scenes: document.scenes,
+            preview_scenes,
+            applied_scenes,
+            scene_numbers,
+            declared_labels: document.labels.clone(),
+            gaps,
+            gaps_naming_a_missing_scene,
+            verdict_clean,
+            gap_fields,
+            created_days,
+            replay_changed,
+        });
+    }
+}
+
+/// The verdict gaps whose scene number the read-back does not carry.
+///
+/// A gap WITHOUT a scene number is fine here: the corpus verdict can legitimately
+/// report a document-level finding, and this gate is not the place to decide what
+/// such a finding means. A gap that NAMES a scene the read-back does not have is
+/// different — the verdict would then be describing a document that was never
+/// written, which is exactly the class of defect #1047 is about.
+fn gaps_naming_a_missing_scene(file: &str, outcome: &harness::Outcome) -> Vec<String> {
+    let carried: Vec<i64> = outcome
+        .scenes
+        .iter()
+        .filter_map(|scene| scene.get("scene_number").and_then(Value::as_i64))
+        .collect();
+    outcome
+        .gaps()
+        .iter()
+        .filter_map(|gap| {
+            let number = gap.get("scene_number").and_then(Value::as_i64)?;
+            (!carried.contains(&number)).then(|| {
+                format!(
+                    "{file}: the verdict names scene {number}, the read-back carries {carried:?}: \
+                     {gap}"
+                )
+            })
+        })
+        .collect()
+}
+
+#[then("every document persists exactly its declared scenes")]
+async fn every_document_persists_its_scenes(world: &mut World) {
+    assert!(
+        !world.reports.is_empty(),
+        "{REPORT} the When step swept no document"
+    );
+    let mut failures = Vec::new();
+    for report in &world.reports {
+        if report.preview_scenes != report.declared_scenes {
+            failures.push(format!(
+                "{}: the manifest declares {} scene(s), the preview carries {} — either the \
+                 extraction dropped a chunk or the manifest expectation is stale",
+                report.file, report.declared_scenes, report.preview_scenes
+            ));
+        }
+        if report.applied_scenes != report.preview_scenes {
+            failures.push(format!(
+                "{}: the reviewer approved {} row(s), the read model carries {} — the empty-episode \
+                 defect of #1047",
+                report.file, report.preview_scenes, report.applied_scenes
+            ));
+        }
+        if report.applied_scenes == 0 {
+            failures.push(format!(
+                "{}: the apply persisted NO scene at all",
+                report.file
+            ));
+        }
+        if let Some(declared) = &report.declared_labels {
+            let expected: Vec<Option<i64>> = declared
+                .iter()
+                .map(|label| Some(i64::from(*label)))
+                .collect();
+            if report.scene_numbers != expected {
+                failures.push(format!(
+                    "{}: the manifest declares scene numbers {declared:?}, the read model carries \
+                     {:?}",
+                    report.file, report.scene_numbers
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{REPORT} the corpus did not round-trip:\n  {}",
+        failures.join("\n  ")
+    );
+}
+
+#[then("every completeness gap names a scene the read-back carries")]
+async fn every_gap_names_a_written_scene(world: &mut World) {
+    let failures: Vec<String> = world
+        .reports
+        .iter()
+        .flat_map(|report| report.gaps_naming_a_missing_scene.clone())
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "{REPORT} the verdict describes scenes that were never written:\n  {}",
+        failures.join("\n  ")
+    );
+    // Reported, never asserted: a real script through a real model may legitimately
+    // leave a blank synopsis or an undressed figure. What must not happen is a
+    // SILENT gap, and that is what the assertion above catches (issue #1047).
+    for report in &world.reports {
+        println!(
+            "{REPORT} {}: verdict {}, {} completeness gap(s) over field(s) {:?}, {} day(s) created \
+             — every gap names a scene the read-back carries",
+            report.file,
+            if report.verdict_clean {
+                "clean"
+            } else {
+                "incomplete"
+            },
+            report.gaps,
+            report.gap_fields,
+            report.created_days
+        );
+    }
+}
+
+#[then("re-applying a document's review changes nothing")]
+async fn reapply_changes_nothing(world: &mut World) {
+    let changed: Vec<&str> = world
+        .reports
+        .iter()
+        .filter(|report| report.replay_changed)
+        .map(|report| report.file.as_str())
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "{REPORT} replaying the same review changed the read model or appended an event for: \
+         {changed:?} — a confirmed scene/outfit/day is adopted, never duplicated"
+    );
+}
+
+#[tokio::main]
+async fn main() {
+    if let Some(reason) = missing_input() {
+        println!("{REPORT} skipping the live corpus sweep: {reason}");
+        return;
+    }
+    // `build_app` deliberately does NOT initialise tracing (a global subscriber may
+    // be set only once per process, and the binary owns that job), so the runner
+    // does it here: `RUST_LOG=infra=info` then shows the workers' own report.
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_test_writer()
+        .try_init();
+
+    // `run_and_exit` is what makes a failed scenario fail the build: cucumber-rs
+    // exits with the number of failed scenarios. `fail_on_skipped()` because
+    // cucumber 0.23 counts an UNDEFINED step as skipped and would otherwise let a
+    // step whose text drifted from its binding silently stop running.
+    //
+    // `max_concurrent_scenarios(1)`: one composition, one provider budget.
+    World::cucumber()
+        .max_concurrent_scenarios(1)
+        .fail_on_skipped()
+        .run_and_exit("tests/features_corpus_live")
+        .await;
+}

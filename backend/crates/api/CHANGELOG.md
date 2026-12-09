@@ -19,6 +19,25 @@ crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
 ## [0.76.3] - Unreleased
+### Added (issue #1047, live corpus round trip)
+
+- **The Golden Corpus now round-trips through the public HTTP API, so the
+  empty-episode defect has a gate that can see a real script.** The acceptance
+  suite of issue #1045 shipped with a hand-written PDF and a model double; its
+  harness doc-comment claimed a "live/nightly mode reads the manifest instead" that
+  did not exist, and #1047's symptom (three uploaded scripts, three created
+  episodes, zero persisted scenes) was therefore never asserted by anything. The
+  new `ai_import_corpus_live` test target drives the SAME harness with
+  `mode = None`: it uploads each script listed in `config/ai_eval_corpus.tsv` from
+  `AI_EVAL_CORPUS_DIR` through the operator's own provider, and asserts what a real
+  document can be held to — the manifest's declared scene count reaches the review,
+  the review's rows all reach the read model (and not zero), the read model carries
+  the manifest's label sequence, every completeness gap names a scene that was
+  written, and replaying the same review changes nothing. The gap COUNT is reported
+  per document rather than asserted: a real model may legitimately leave a blank
+  synopsis, and a gate that went red for the provider's honesty would be ignored
+  within a week. Test-only change; no wire contract, no runtime path.
+  `AI_EVAL_CORPUS_LIMIT` caps the sweep for a cheap local run.
 ### Added (issue #1047)
 
 - **Twelve expected apply-request refusals answer registered, branchable problem codes instead of
