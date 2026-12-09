@@ -33,11 +33,23 @@ commits (ADR-020 D5).
   document can be held to — the manifest's declared scene count reaches the review,
   the review's rows all reach the read model (and not zero), the read model carries
   the manifest's label sequence, every completeness gap names a scene that was
-  written, and replaying the same review changes nothing. The gap COUNT is reported
-  per document rather than asserted: a real model may legitimately leave a blank
-  synopsis, and a gate that went red for the provider's honesty would be ignored
-  within a week. Test-only change; no wire contract, no runtime path.
-  `AI_EVAL_CORPUS_LIMIT` caps the sweep for a cheap local run.
+  written, and replaying the same review changes nothing. Test-only change; no
+  wire contract, no runtime path. `AI_EVAL_CORPUS_LIMIT` caps the sweep for a
+  cheap local run.
+- **…and it holds every document to its end parameters, not just its row count
+  (2026-12-10).** The five assertions a costume department works from are now on
+  the read model: every scene carries a non-blank synopsis (`SceneView.summary`),
+  every synopsis carries a Decision Model star rating (`synopsis_score` in
+  `0.0..=1.0`), every figure the manifest's `cast=` column declares is present
+  **with its declared category**, every figure a scene casts wears at least one
+  look in that scene (`outfit_beats`), and every scene sits on exactly one
+  shooting day. Hard assertions on a curated corpus: the earlier "only report the
+  gap count" leg is gone, because a gate that stays green while figures stay
+  undressed is not a gate. The star rating is why the live binding now also
+  requires the Decision Model slot (`AI_LLM_DECISION_PROVIDER` /
+  `AI_LLM_DECISION_MODEL`; one request per chunk, ~double the sweep, best-effort
+  by contract — an unscored chunk is reported per scene number, apart from an
+  out-of-range score). Test-only change; no wire contract, no runtime path.
 ### Added (issue #1047)
 
 - **Twelve expected apply-request refusals answer registered, branchable problem codes instead of

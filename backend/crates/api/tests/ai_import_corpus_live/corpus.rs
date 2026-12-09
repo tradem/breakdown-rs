@@ -18,11 +18,18 @@
 //! stays in the repository.
 //!
 //! **What this module deliberately does NOT do.** It does not assert the
-//! extraction — the parser's scene-chunk count, label sequence and cast
-//! classification are the infra sweep's contract, and duplicating them here would
-//! turn one contract into two. It publishes only the facts the round trip needs:
-//! which manifest rows are scripts, how many scenes each declares, and which
-//! scene numbers its own index lists.
+//! extraction — how the parser chunks, numbers and classifies a document is the
+//! infra sweep's contract, and duplicating it here would turn one contract into
+//! two. It publishes only the facts the round trip needs: which manifest rows are
+//! scripts, how many scenes each declares, which scene numbers its own index
+//! lists, and which figures (with which category) the document declares.
+//!
+//! The cast column is shared with the infra sweep, not duplicated: the same
+//! `cast=<name>:<category>,…` grammar, the same three categories. The two suites
+//! ask different questions of it — the infra sweep asks "does the parsed
+//! `CastDirectory` resolve this figure", the round trip asks "did this figure
+//! reach the READ MODEL with the category the document declares" — but they read
+//! one statement of the cast, so a hand-edit cannot make them disagree.
 //!
 //! The module is pure (no env reads, no IO beyond reading the two files it is
 //! handed), so its parsing is unit-tested in
@@ -61,8 +68,25 @@ pub struct CorpusDocument {
     /// The EXACT ordered scene numbers the document's own index lists, when the
     /// manifest states them.
     pub labels: Option<Vec<u32>>,
+    /// The figures the document declares, with the category its own cast section
+    /// gives them (empty when the manifest states `-`).
+    pub cast: Vec<CastAssertion>,
     /// The human note from the manifest, for the per-document report line.
     pub note: String,
+}
+
+/// One `name:category` entry of the manifest's cast column.
+///
+/// `category` stays a `&'static str`-shaped `String` on purpose: the read model
+/// serialises `CharacterCategory` as exactly these three words, so comparing the
+/// document's own wording against the wire value needs no copy of the enum here —
+/// and an unknown word fails while the manifest is parsed, not after a paid run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CastAssertion {
+    /// The figure's name as the document writes it.
+    pub name: String,
+    /// `main_cast`, `guest` or `extra`.
+    pub category: String,
 }
 
 impl CorpusDocument {
@@ -150,10 +174,65 @@ pub fn read_manifest(path: &Path) -> Result<Vec<CorpusDocument>, String> {
             scenes,
             labels: declared_labels(labels)
                 .map_err(|error| format!("{}:{number}: {error}", path.display()))?,
+            cast: declared_cast(columns[4])
+                .map_err(|error| format!("{}:{number}: {error}", path.display()))?,
             note: note.to_owned(),
         });
     }
     Ok(documents)
+}
+
+/// The categories the manifest may name — the exact wire values of
+/// `CharacterCategory` (`main_cast`, `guest`, `extra`).
+pub const CAST_CATEGORIES: [&str; 3] = ["main_cast", "guest", "extra"];
+
+/// Parse the manifest's `cast=` column: `cast=<name>:<category>,…` or `-`.
+///
+/// The grammar is the infra sweep's (`ai_document_eval_corpus.rs`), deliberately:
+/// one manifest, one reading of it. A name may contain a colon only in the sense
+/// of the category separator, so `name:category` splits on the LAST colon.
+///
+/// # Errors
+/// A column that is neither `-` nor prefixed `cast=`, an entry without a category,
+/// an unknown category, or an empty name.
+pub fn declared_cast(raw: &str) -> Result<Vec<CastAssertion>, String> {
+    let value = raw.trim();
+    if value.is_empty() || value == "-" {
+        return Ok(Vec::new());
+    }
+    let Some(list) = value.strip_prefix("cast=") else {
+        return Err(format!(
+            "expected `cast=<name>:<category>,…` or `-`, found {value:?}"
+        ));
+    };
+    let mut cast = Vec::new();
+    for entry in list
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+    {
+        let Some((name, category)) = entry.rsplit_once(':') else {
+            return Err(format!("cast assertion {entry:?} needs `name:category`"));
+        };
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(format!("cast assertion {entry:?} names no figure"));
+        }
+        let category = category.trim();
+        if !CAST_CATEGORIES.contains(&category) {
+            return Err(format!(
+                "unknown cast category {category:?} (expected one of {CAST_CATEGORIES:?})"
+            ));
+        }
+        cast.push(CastAssertion {
+            name: name.to_owned(),
+            category: category.to_owned(),
+        });
+    }
+    if cast.is_empty() {
+        return Err("`cast=` names no figure".to_owned());
+    }
+    Ok(cast)
 }
 
 /// Parse the manifest's `labels=` column: `labels=1..40` (an ascending inclusive

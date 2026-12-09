@@ -20,10 +20,27 @@
 #     document that does not exist)
 #   * replaying the same review changes nothing             (adoption, never duplication)
 #
-# What it deliberately does NOT assert: that a real script comes out "clean". A real
-# model may leave a blank synopsis or an undressed figure, and a gate that went red
-# for the provider's honesty would be ignored within a week. The gap count is
-# printed per document instead.
+# It also holds every document to its END PARAMETERS — the state a costume
+# department actually works from, asserted on the read model rather than on the
+# apply's own opinion of itself:
+#   (a) every scene carries a non-blank synopsis             (`SceneView.summary`)
+#   (b) every synopsis carries a Decision Model star rating   (`synopsis_score`)
+#   (c) every figure the document declares is present with
+#       the category it declares                             (manifest `cast=`)
+#   (d) every figure a scene casts wears a look in that scene (`outfit_beats`)
+#   (e) every scene sits on exactly one shooting day          (`shooting_day_ids`)
+#
+# (b) is why the live binding requires a Decision Model slot: without one every
+# score is honestly `None`, and the assertion would be about the configuration
+# instead of the document. (c) is the explicit cast check — the expected names and
+# categories come from the manifest's `cast=` column, the same statement the
+# extraction sweep reads, so the two suites cannot disagree about who is expected.
+#
+# These are HARD assertions on a CURATED corpus (deliberate, 2026-12-10): a
+# document whose figures stay undressed or whose scenes lose their day is a
+# finding, not the provider's honesty. The apply's completeness verdict is still
+# reported as well, so a red gate shows both what was written and what the apply
+# thought about it.
 Feature: The Golden Corpus round-trips through the public API
   The pipeline is real (chunking, the extraction and apply workers, the projectors);
   only the infrastructure is provided by the test, and the provider is the operator's.
@@ -32,6 +49,11 @@ Feature: The Golden Corpus round-trips through the public API
     Given the live provider and the golden corpus
     When every corpus script is imported, reviewed and applied twice
     Then every document persists exactly its declared scenes
+    And every scene carries a non-blank synopsis
+    And every scene's synopsis carries a star rating
+    And every expected cast member is present with its category
+    And every figure in every scene wears at least one look
+    And every scene is scheduled on exactly one shooting day
     And every completeness gap names a scene the read-back carries
     And no projection was dead-lettered and every planned shoot landed
     And re-applying a document's review changes nothing

@@ -23,9 +23,10 @@ sequence in order; every completeness gap naming a scene the read-back carries; 
 replay of the same review changing neither the write path nor the read-model
 fingerprint.
 
-The round trip SHALL NOT be blocking on the completeness verdict being clean: a real
-script through a real model may leave a blank synopsis or an undressed figure, and the
-gap count SHALL be reported per document instead.
+The round trip SHALL additionally hold every document to its end parameters (see the
+requirement below) and SHALL report the apply's completeness verdict (gap count and
+the fields the gaps name) alongside them. The verdict is the apply's own opinion; the
+end parameters are asserted on the READ MODEL, because that is what a client sees.
 
 #### Scenario: A declared scene count that does not reach the review fails the sweep
 
@@ -48,14 +49,68 @@ gap count SHALL be reported per document instead.
 - **THEN** the sweep fails naming the declared and the actual sequence
 - **AND** the failure does not depend on the scene count matching
 
-#### Scenario: An incomplete document is reported, not failed
+#### Scenario: The completeness verdict is reported next to the end parameters
 
-- **WHEN** a real document applies with completeness gaps that each name a written
-  scene
+- **WHEN** a document's apply reports completeness gaps
 - **THEN** the sweep reports the gap count and the fields those gaps name
-- **AND** the scenario passes
+- **AND** the gate's pass/fail is decided by the end-parameter requirement below,
+  naming the offending scenes
 
 #### Scenario: Replaying an applied review changes nothing
 
 - **WHEN** the same stored review is applied a second time
 - **THEN** the replay appended no event and the read-model fingerprint is unchanged
+
+### Requirement: The round trip SHALL hold every document to its end parameters
+
+For every applied document, the round trip SHALL assert on the read model, as blocking
+conditions:
+
+1. every applied scene carries a **non-blank synopsis** (`SceneView.summary`);
+2. every scene's synopsis carries a **Decision Model star rating**
+   (`synopsis_score`, `0.0..=1.0`, which the client renders as 1–5 stars);
+3. every figure the manifest's `cast=` column declares for that document is **present
+   with its declared category** (`CharacterView.name` / `CharacterView.category`);
+4. every figure a scene casts wears **at least one look in that scene**
+   (`SceneView.outfit_beats` against `SceneView.assigned_characters`);
+5. every scene is scheduled on **exactly one shooting day**
+   (`SceneView.shooting_day_ids`).
+
+Each failure SHALL name the document and the offending scene numbers (or figure names),
+and an out-of-range score SHALL be reported apart from an absent one: the Decision
+Model pass is best-effort by contract, so "unscored" and "scored wrongly" have
+different causes.
+
+Because requirement 2 cannot hold without a Decision Model slot, the live binding SHALL
+include `AI_LLM_DECISION_PROVIDER` and `AI_LLM_DECISION_MODEL` (a curated decision model
+of that provider), and a missing one SHALL skip with the variable named — never produce
+a sweep that asserts unscored scenes. The slot SHALL reuse the extraction credential
+(same-key reuse), so a split-billing decision provider is out of scope.
+
+#### Scenario: A scene without a synopsis fails the sweep
+
+- **WHEN** an applied scene's `summary` is absent or blank
+- **THEN** the sweep fails naming the document and that scene number
+
+#### Scenario: A synopsis without a star rating fails the sweep
+
+- **WHEN** an applied scene's `synopsis_score` is `None`
+- **THEN** the sweep fails naming the document and the unscored scene numbers
+- **AND** the failure states that the Decision Model slot is required for the
+  assertion to be meaningful
+
+#### Scenario: A declared figure missing from the read model fails the sweep
+
+- **WHEN** the manifest declares a figure (with a category) that the read model does not
+  carry, or carries with another category
+- **THEN** the sweep fails naming the figure, the declared category and the actual one
+
+#### Scenario: A cast figure without a look fails the sweep
+
+- **WHEN** a scene's `assigned_characters` contains a figure with no `outfit_beats` entry
+- **THEN** the sweep fails naming the document, the scene number and the figure
+
+#### Scenario: A scene without exactly one shooting day fails the sweep
+
+- **WHEN** an applied scene carries zero or more than one shooting day
+- **THEN** the sweep fails naming the document, the scene number and the day count

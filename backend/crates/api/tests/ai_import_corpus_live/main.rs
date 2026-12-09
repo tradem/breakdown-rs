@@ -100,6 +100,63 @@ struct DocReport {
     planned_shoots_reported: u64,
     /// Whether replaying the same review changed anything it must not.
     replay_changed: bool,
+    /// What each applied scene carries for the end-parameter checks (issue
+    /// #1047, criterion "all expected end parameters").
+    scenes: Vec<SceneFacts>,
+    /// The figures the document declares, `name` + `category`, straight from the
+    /// manifest — the explicit list "all expected actors are present" is about.
+    declared_cast: Vec<corpus::CastAssertion>,
+    /// The season's figures as the READ MODEL carries them: `(name, category)`.
+    season_cast: Vec<(String, String)>,
+}
+
+/// What ONE applied scene carries, reduced to the five end parameters a document
+/// is held to.
+///
+/// Collected while the read-back is still in scope (the `When` step) so each
+/// `Then` step can assert one parameter across every document and name the scenes
+/// that violate it — a `Then` that re-read the API would assert a later state than
+/// the one the replay comparison saw.
+#[derive(Debug)]
+struct SceneFacts {
+    /// The scene number the read model carries, for the failure messages.
+    label: Option<i64>,
+    /// Whether the synopsis (`SceneView.summary`) is absent or blank.
+    synopsis_blank: bool,
+    /// The Decision Model quality score of that synopsis (0.0..=1.0), rendered as
+    /// stars by the client (`AiScoreStars`, issue #722/#723).
+    synopsis_score: Option<f64>,
+    /// The Decision Model quality score of the scene itself, reported alongside.
+    scene_score: Option<f64>,
+    /// The figures the scene casts, as NAMES (an id the season does not carry
+    /// stays visible as `<unknown:…>` instead of quietly shrinking the list).
+    cast: Vec<String>,
+    /// The figures that actually WEAR something in this scene.
+    dressed: Vec<String>,
+    /// How many shooting days the scene is scheduled on.
+    shooting_days: usize,
+}
+
+impl SceneFacts {
+    /// The scene as `#<label>` (or `#?`), for a failure message.
+    fn id(&self) -> String {
+        self.label
+            .map_or_else(|| "#?".to_owned(), |label| format!("#{label}"))
+    }
+
+    /// Whether every figure the scene casts wears at least one look.
+    fn every_figure_is_dressed(&self) -> bool {
+        self.cast.iter().all(|name| self.dressed.contains(name))
+    }
+
+    /// The cast figures without a look.
+    fn undressed(&self) -> Vec<&str> {
+        self.cast
+            .iter()
+            .filter(|name| !self.dressed.contains(*name))
+            .map(String::as_str)
+            .collect()
+    }
 }
 
 #[derive(Debug, Default, cucumber::World)]
@@ -137,7 +194,15 @@ fn missing_input() -> Option<String> {
             corpus::CORPUS_ENV
         ));
     }
-    for name in ["AI_LLM_PROVIDER", "AI_LLM_MODEL", "AI_LLM_API_KEY"] {
+    for name in [
+        "AI_LLM_PROVIDER",
+        "AI_LLM_MODEL",
+        "AI_LLM_API_KEY",
+        // The Decision slot: without it no score exists, so the star assertion
+        // would fail for a configuration reason instead of a document's.
+        "AI_LLM_DECISION_PROVIDER",
+        "AI_LLM_DECISION_MODEL",
+    ] {
         let present = env::var(name).is_ok_and(|value| !value.trim().is_empty());
         if !present {
             missing.push(format!("{name} (the live provider binding)"));
@@ -262,9 +327,333 @@ async fn every_script_is_applied_twice(world: &mut World) {
             planned_shoots_in_read_model,
             planned_shoots_reported,
             replay_changed,
+            scenes: scene_facts(&first),
+            declared_cast: document.cast.clone(),
+            season_cast: season_cast(&first),
         });
     }
     world.dead_letters = harness::dead_letters().await;
+}
+
+/// One value-resolution helper: the season's figures as `id -> name`.
+///
+/// A scene carries ids, the assertions are about NAMES (that is what a manifest
+/// states and what a reviewer reads), so the map is built once per document.
+fn figure_names(outcome: &harness::Outcome) -> Vec<(String, String)> {
+    outcome
+        .characters
+        .iter()
+        .filter_map(|character| {
+            Some((
+                character.get("id")?.as_str()?.to_owned(),
+                character.get("name")?.as_str()?.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// The season's figures as `(name, category)` — the read model's answer to "which
+/// actors are present".
+fn season_cast(outcome: &harness::Outcome) -> Vec<(String, String)> {
+    outcome
+        .characters
+        .iter()
+        .filter_map(|character| {
+            Some((
+                character.get("name")?.as_str()?.to_owned(),
+                character
+                    .get("category")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// Reduce the applied scenes to the five end parameters (issue #1047).
+fn scene_facts(outcome: &harness::Outcome) -> Vec<SceneFacts> {
+    let names = figure_names(outcome);
+    let resolve = |id: &str| {
+        names
+            .iter()
+            .find(|(character_id, _)| character_id == id)
+            .map_or_else(|| format!("<unknown:{id}>"), |(_, name)| name.clone())
+    };
+    outcome
+        .scenes
+        .iter()
+        .map(|scene| {
+            let cast: Vec<String> = scene
+                .get("assigned_characters")
+                .and_then(Value::as_array)
+                .map_or_else(Vec::new, |ids| {
+                    ids.iter().filter_map(Value::as_str).map(resolve).collect()
+                });
+            let mut dressed: Vec<String> = Vec::new();
+            for beat in scene
+                .get("outfit_beats")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                // A beat IS the look: without an outfit id there is nothing the
+                // wardrobe could hand out, so it does not dress the figure.
+                let (Some(character_id), Some(_outfit)) = (
+                    beat.get("character_id").and_then(Value::as_str),
+                    beat.get("outfit_id").and_then(Value::as_str),
+                ) else {
+                    continue;
+                };
+                let name = resolve(character_id);
+                if !dressed.contains(&name) {
+                    dressed.push(name);
+                }
+            }
+            SceneFacts {
+                label: scene.get("scene_number").and_then(Value::as_i64),
+                synopsis_blank: scene
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .is_none_or(|text| text.trim().is_empty()),
+                synopsis_score: scene.get("synopsis_score").and_then(Value::as_f64),
+                scene_score: scene.get("scene_score").and_then(Value::as_f64),
+                cast,
+                dressed,
+                shooting_days: scene
+                    .get("shooting_day_ids")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len),
+            }
+        })
+        .collect()
+}
+
+/// Render `n` of `total` plus the offending scene labels, or `ok` when there are
+/// none — the shape every end-parameter report line uses.
+fn tally(offenders: &[String], total: usize, ok: &str) -> String {
+    if offenders.is_empty() {
+        if total == 0 {
+            "none".to_owned()
+        } else {
+            format!("{total}/{total} {ok}")
+        }
+    } else {
+        format!(
+            "{}/{} {ok} — {}",
+            total - offenders.len().min(total),
+            total,
+            offenders.join(", ")
+        )
+    }
+}
+
+/// (a) Every applied scene carries a non-blank synopsis.
+///
+/// The read model's `summary` is the TL;DR the reviewer sees as the synopsis
+/// (`scene_detail_screen.dart`, `scene-synopsis-text`); a scene without one is a
+/// row the apply accepted but a human cannot review.
+#[then("every scene carries a non-blank synopsis")]
+async fn every_scene_has_a_synopsis(world: &mut World) {
+    let mut offenders = Vec::new();
+    for report in &world.reports {
+        let blank: Vec<String> = report
+            .scenes
+            .iter()
+            .filter(|scene| scene.synopsis_blank)
+            .map(SceneFacts::id)
+            .collect();
+        println!(
+            "{REPORT} {}: {}",
+            report.file,
+            tally(&blank, report.scenes.len(), "synopsis non-blank")
+        );
+        if !blank.is_empty() {
+            offenders.push(format!("{}: scenes {}", report.file, blank.join(", ")));
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "{REPORT} scenes without a synopsis — the reviewer cannot approve what has no TL;DR:\n  {}",
+        offenders.join("\n  ")
+    );
+}
+
+/// (b) Every synopsis carries a Decision Model star rating.
+///
+/// `SceneView.synopsis_score` is `0.0..=1.0` and the client renders it as 1–5
+/// stars (`aiScoreStarsFor`); `None` is the documented "unscored" absence, which
+/// is why the harness REQUIRES a decision binding rather than accepting `None`.
+/// Two distinct failures are reported apart: an out-of-range score is a contract
+/// breach, an absent one is the best-effort pass having missed a chunk.
+#[then("every scene's synopsis carries a star rating")]
+async fn every_synopsis_carries_a_rating(world: &mut World) {
+    let mut absent = Vec::new();
+    let mut out_of_range = Vec::new();
+    for report in &world.reports {
+        let mut unscored = Vec::new();
+        let mut off_range = Vec::new();
+        let mut lowest: Option<f64> = None;
+        for scene in &report.scenes {
+            match scene.synopsis_score {
+                Some(score) if (0.0..=1.0).contains(&score) => {
+                    lowest = Some(lowest.map_or(score, |current: f64| current.min(score)));
+                }
+                Some(score) => off_range.push(format!("{} ({score})", scene.id())),
+                None => unscored.push(scene.id()),
+            }
+        }
+        let scored = report.scenes.len() - unscored.len() - off_range.len();
+        // Reported next to the synopsis rating, never asserted: the scene score is
+        // the same rubric's opinion of the scene body, so it cannot fail where the
+        // synopsis score passed, and a red gate should not have to be read twice to
+        // learn which of the two was low.
+        let lowest_scene = report
+            .scenes
+            .iter()
+            .filter_map(|scene| scene.scene_score)
+            .fold(None, |current: Option<f64>, score| {
+                Some(current.map_or(score, |lowest: f64| lowest.min(score)))
+            });
+        println!(
+            "{REPORT} {}: {scored}/{} synopsis scored{}",
+            report.file,
+            report.scenes.len(),
+            match (lowest, lowest_scene) {
+                (None, _) => String::new(),
+                (Some(synopsis), Some(scene)) =>
+                    format!(" (lowest synopsis {synopsis:.2}, lowest scene {scene:.2})"),
+                (Some(synopsis), None) => format!(" (lowest synopsis {synopsis:.2})"),
+            }
+        );
+        if !unscored.is_empty() {
+            absent.push(format!(
+                "{}: {} unscored scene(s) {}",
+                report.file,
+                unscored.len(),
+                unscored.join(", ")
+            ));
+        }
+        if !off_range.is_empty() {
+            out_of_range.push(format!("{}: {}", report.file, off_range.join(", ")));
+        }
+    }
+    assert!(
+        out_of_range.is_empty(),
+        "{REPORT} synopsis_score must be a 0.0..=1.0 probability, and the client turns it into \
+         stars:\n  {}",
+        out_of_range.join("\n  ")
+    );
+    assert!(
+        absent.is_empty(),
+        "{REPORT} no star rating exists for these scenes. `synopsis_score` is produced by the \
+         Decision Model pass (issue #722) — absent means either the slot is unset (the harness \
+         now requires AI_LLM_DECISION_*) or the best-effort pass failed for that chunk:\n  {}",
+        absent.join("\n  ")
+    );
+}
+
+/// (c) Every figure the DOCUMENT declares is present with the category it declares.
+///
+/// The expectation is the manifest's `cast=` column — the same statement the
+/// extraction sweep reads (#961), asked here of the read model: is the figure
+/// there, and with the category the document's own cast section gives it.
+#[then("every expected cast member is present with its category")]
+async fn every_expected_cast_member_is_present(world: &mut World) {
+    let mut offenders = Vec::new();
+    for report in &world.reports {
+        let mut missing = Vec::new();
+        for declared in &report.declared_cast {
+            match report
+                .season_cast
+                .iter()
+                .find(|(name, _)| name == &declared.name)
+            {
+                None => missing.push(format!("{} ({}, absent)", declared.name, declared.category)),
+                Some((_, category)) if category != &declared.category => missing.push(format!(
+                    "{} (declared {}, read model says {})",
+                    declared.name, declared.category, category
+                )),
+                Some(_) => {}
+            }
+        }
+        println!(
+            "{REPORT} {}: {} of {} declared figure(s) present with their category",
+            report.file,
+            report.declared_cast.len() - missing.len(),
+            report.declared_cast.len()
+        );
+        if !missing.is_empty() {
+            offenders.push(format!("{}: {}", report.file, missing.join("; ")));
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "{REPORT} the read model disagrees with the document about its cast (manifest \
+         `config/ai_eval_corpus.tsv`, `cast=` column):\n  {}",
+        offenders.join("\n  ")
+    );
+}
+
+/// (d) Every figure a scene casts wears at least one look IN THAT SCENE.
+///
+/// The scene-side casting relation is `outfit_beats` (issue #546): a figure in
+/// `assigned_characters` without a beat is cast but undressed, which the wardrobe
+/// department would discover on set.
+#[then("every figure in every scene wears at least one look")]
+async fn every_figure_wears_a_look(world: &mut World) {
+    let mut offenders = Vec::new();
+    for report in &world.reports {
+        let undressed: Vec<String> = report
+            .scenes
+            .iter()
+            .filter(|scene| !scene.every_figure_is_dressed())
+            .map(|scene| format!("{} ({})", scene.id(), scene.undressed().join(", ")))
+            .collect();
+        println!(
+            "{REPORT} {}: {}",
+            report.file,
+            tally(&undressed, report.scenes.len(), "scene(s) fully dressed")
+        );
+        if !undressed.is_empty() {
+            offenders.push(format!("{}: {}", report.file, undressed.join(" · ")));
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "{REPORT} cast but undressed figures (scene → figures):\n  {}",
+        offenders.join("\n  ")
+    );
+}
+
+/// (e) Every scene is scheduled on exactly one shooting day.
+///
+/// One day per scene is the export contract: a scene on no day is invisible to
+/// the call sheet, a scene on two days is shot twice.
+#[then("every scene is scheduled on exactly one shooting day")]
+async fn every_scene_has_one_shooting_day(world: &mut World) {
+    let mut offenders = Vec::new();
+    for report in &world.reports {
+        let wrong: Vec<String> = report
+            .scenes
+            .iter()
+            .filter(|scene| scene.shooting_days != 1)
+            .map(|scene| format!("{} ({} day(s))", scene.id(), scene.shooting_days))
+            .collect();
+        println!(
+            "{REPORT} {}: {}",
+            report.file,
+            tally(&wrong, report.scenes.len(), "scene(s) on exactly one day")
+        );
+        if !wrong.is_empty() {
+            offenders.push(format!("{}: {}", report.file, wrong.join(", ")));
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "{REPORT} scenes are not scheduled on exactly one shooting day:\n  {}",
+        offenders.join("\n  ")
+    );
 }
 
 /// The verdict gaps whose scene number the read-back does not carry.

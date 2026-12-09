@@ -28,7 +28,10 @@ use std::path::{Path, PathBuf};
 #[path = "ai_import_corpus_live/corpus.rs"]
 mod corpus;
 
-use corpus::{CorpusDocument, declared_labels, parse_limit, read_manifest, resolve};
+use corpus::{
+    CAST_CATEGORIES, CorpusDocument, declared_cast, declared_labels, parse_limit, read_manifest,
+    resolve,
+};
 
 /// A manifest shaped like the committed one: a comment block, a script with a
 /// label RUN, a script with an explicit label LIST including a suffixed scene,
@@ -74,6 +77,43 @@ fn documents() -> Vec<CorpusDocument> {
     documents
 }
 
+/// The cast column is the round trip's ONLY statement of which figures a document
+/// declares, so its grammar has to fail loudly rather than yield a short list: a
+/// silently dropped entry would turn "every expected cast member is present" into
+/// an assertion about the figures that happened to survive parsing.
+#[test]
+fn the_cast_column_parses_or_says_why_it_cannot() {
+    assert_eq!(declared_cast("-"), Ok(Vec::new()), "`-` states no cast");
+    assert_eq!(declared_cast("  "), Ok(Vec::new()));
+    assert_eq!(declared_cast(""), Ok(Vec::new()));
+
+    let parsed = declared_cast("cast=Dr. Leyla Sherbaz:main_cast,Mutter mit Kind:extra")
+        .expect("names with spaces, dots and colons-free text parse");
+    assert_eq!(
+        parsed
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Dr. Leyla Sherbaz", "Mutter mit Kind"]
+    );
+    assert_eq!(parsed[0].category, "main_cast");
+    assert_eq!(parsed[1].category, "extra");
+
+    // Every category the enum serialises to must parse; anything else must not.
+    for category in CAST_CATEGORIES {
+        let parsed = declared_cast(&format!("cast=A:{category}")).expect("a known category parses");
+        assert_eq!(parsed[0].category, category);
+    }
+    assert!(declared_cast("cast=A:lead").is_err(), "unknown category");
+    assert!(declared_cast("cast=A").is_err(), "no category at all");
+    assert!(declared_cast("cast=:guest").is_err(), "no name");
+    assert!(
+        declared_cast("A:guest").is_err(),
+        "missing the `cast=` prefix"
+    );
+    assert!(declared_cast("cast=,").is_err(), "a list of nothing");
+}
+
 #[test]
 fn the_committed_manifest_is_where_the_runner_looks_for_it_and_it_parses() {
     let path = corpus::manifest_path();
@@ -90,6 +130,14 @@ fn the_committed_manifest_is_where_the_runner_looks_for_it_and_it_parses() {
     );
     for document in &documents {
         assert!(document.scenes > 0, "{} declares no scene", document.file);
+        // Every script in the committed manifest must state at least one figure:
+        // the round trip's "every expected cast member is present" step is only a
+        // gate where the manifest says who is expected.
+        assert!(
+            !document.cast.is_empty(),
+            "{} declares no cast, so the round trip cannot check its figures",
+            document.file
+        );
     }
 }
 

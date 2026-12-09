@@ -1142,19 +1142,31 @@ struct LiveProvider {
     model: String,
     /// The secret stored in the Vault-backed credential and sent as the bearer.
     api_key: String,
+    /// The curated provider key of the DECISION slot (issue #722).
+    decision_key: String,
+    /// The curated decision model id sent as `decision_model`.
+    decision_model: String,
 }
 
 impl LiveProvider {
-    /// Resolve `AI_LLM_*`, or `None` when any of the three is missing/blank.
+    /// Resolve `AI_LLM_*` and `AI_LLM_DECISION_*`, or `None` when any is
+    /// missing/blank.
     ///
-    /// All three are REQUIRED and none is defaulted: a silent default model would
+    /// All of them are REQUIRED and none is defaulted: a silent default model would
     /// spend money on a model the operator did not choose, and a silent default
     /// provider would send a confidential script to a host they did not name.
+    ///
+    /// The Decision slot is required for the same reason in the other direction: a
+    /// run without it produces no `synopsis_score`, so "every synopsis carries a
+    /// star rating" would assert a field the configuration forbids — a gate that
+    /// passes or fails for a reason unrelated to the corpus.
     fn from_env() -> Option<Self> {
         Some(Self {
             key: env_non_empty("AI_LLM_PROVIDER")?,
             model: env_non_empty("AI_LLM_MODEL")?,
             api_key: env_non_empty("AI_LLM_API_KEY")?,
+            decision_key: env_non_empty("AI_LLM_DECISION_PROVIDER")?,
+            decision_model: env_non_empty("AI_LLM_DECISION_MODEL")?,
         })
     }
 }
@@ -1197,7 +1209,10 @@ impl Harness {
                                  smoke's variables) — none is defaulted"
                             );
                         };
-                        println!("{REPORT} live provider {} model {}", live.key, live.model);
+                        println!(
+                            "{REPORT} live provider {} model {}, decision {} model {}",
+                            live.key, live.model, live.decision_key, live.decision_model
+                        );
                         stack.publish_environment(None);
                         // A redirect the OPERATOR set deliberately (a local
                         // OpenAI-compatible stub) is the one way to exercise this
@@ -1447,19 +1462,43 @@ impl Harness {
             "script": defaults.get("script").cloned().unwrap_or(Value::Null),
             "schedule": defaults.get("schedule").cloned().unwrap_or(Value::Null),
         });
+        // The DECISION slot (issue #722) is what produces `synopsis_score` /
+        // `scene_score`: one decision request per chunk, best-effort by contract —
+        // without the slot every score is honestly `None`, so the corpus sweep's
+        // "every synopsis carries a star rating" would be asserting a field the
+        // configuration forbids. Only the LIVE binding has one: the local double
+        // answers extraction requests for the fixture PDF and has nothing to say
+        // about how good the extraction was.
+        let mut config_body = json!({
+            "provider": config_provider,
+            "assistant_model": assistant_model,
+            "image_model": Value::Null,
+            "prompts": prompts,
+            "vault_key_id": vault_key_id,
+            "cost_display_preference": "token",
+        });
+        if let Engine::Live(live) = &self.engine {
+            // Same-key reuse is the documented shape when the decision provider IS
+            // the extraction provider (`CreateAiConfigRequest`): one credential, one
+            // bill. A split-billing decision provider would need its own credential
+            // and therefore its own configuration path — not modelled here, so say
+            // so instead of sending a key the server would refuse.
+            assert_eq!(
+                live.decision_key, live.key,
+                "{REPORT} [{label}] this harness reuses the extraction credential for the \
+                 decision slot, so AI_LLM_DECISION_PROVIDER must equal AI_LLM_PROVIDER \
+                 (split billing needs its own credential)"
+            );
+            config_body["decision_provider"] = json!(live.decision_key);
+            config_body["decision_model"] = json!(live.decision_model);
+            config_body["decision_vault_key_id"] = json!(vault_key_id);
+        }
         let config = call_ok(
             app,
             "POST",
             "/v1/ai-import/config",
             Some(&block_id),
-            Some(json!({
-                "provider": config_provider,
-                "assistant_model": assistant_model,
-                "image_model": Value::Null,
-                "prompts": prompts,
-                "vault_key_id": vault_key_id,
-                "cost_display_preference": "token",
-            })),
+            Some(config_body),
         )
         .await;
         let config_id = id_of(&config, "AI config");

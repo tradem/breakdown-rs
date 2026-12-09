@@ -163,6 +163,20 @@ jobs:
           AI_LLM_PROVIDER: ${{ vars.AI_CORPUS_PROVIDER }}
           AI_LLM_MODEL: ${{ vars.AI_CORPUS_MODEL }}
           AI_LLM_API_KEY: ${{ secrets.AI_LLM_PROBE_API_KEY }}
+          # The DECISION slot (issue #722). One decision request per script chunk
+          # produces `synopsis_score` / `scene_score` — the star ratings — and
+          # without the slot every score is honestly `None`. The sweep asserts the
+          # ratings, so the slot is part of its binding, not an optimisation:
+          # `AI_EVAL_DECISION_*` defaults would be "stars are not checked".
+          #
+          # `clef-flash` is the cheapest curated decision model of the neuralwatt
+          # account the probe key belongs to (`curated_decision_model_ids`), so the
+          # pass roughly doubles the sweep's calls (one per chunk, ~40 for a
+          # 40-scene script) without doubling its price class. Same key: the
+          # decision slot reuses the extraction credential (same-key reuse,
+          # `CreateAiConfigRequest`).
+          AI_LLM_DECISION_PROVIDER: ${{ vars.AI_CORPUS_DECISION_PROVIDER || 'neuralwatt' }}
+          AI_LLM_DECISION_MODEL: ${{ vars.AI_CORPUS_DECISION_MODEL || 'clef-flash' }}
           GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
@@ -197,7 +211,7 @@ jobs:
             echo "skipped: AI_LLM_API_KEY is not configured (the round trip needs the real provider)"
             exit 0
           fi
-          echo "corpus round trip: provider=${AI_LLM_PROVIDER:-<unset>} model=${AI_LLM_MODEL:-<unset>} limit=${AI_EVAL_CORPUS_LIMIT:-<whole manifest>}"
+          echo "corpus round trip: provider=${AI_LLM_PROVIDER:-<unset>} model=${AI_LLM_MODEL:-<unset>} decision=${AI_LLM_DECISION_MODEL:-<unset>} limit=${AI_EVAL_CORPUS_LIMIT:-<whole manifest>}"
           # Materialise the confidential PDFs first: the runner asserts that every
           # document the manifest lists is present, so a partial download fails
           # there with the missing file names.
