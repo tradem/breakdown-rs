@@ -1594,6 +1594,79 @@ class AppLocalizationsEn extends AppLocalizations {
       'The preview no longer offers this wardrobe choice — refresh the preview and apply again.';
 
   @override
+  String get aiApplyErrorContradictoryOutcome =>
+      'The apply is marked \"accept as-is\" but reports edited rows — clear that checkbox and try again.';
+
+  @override
+  String get aiApplyErrorDuplicateMapping =>
+      'The same script row was decided twice — refresh the preview and apply again.';
+
+  @override
+  String get aiApplyErrorDuplicateEpisodeGroup =>
+      'The same episode group was decided twice — refresh the preview and apply again.';
+
+  @override
+  String get aiApplyErrorUnknownEpisodeGroup =>
+      'The apply decides an episode group the preview does not carry — refresh the preview and apply again.';
+
+  @override
+  String get aiApplyErrorDuplicateCreateNumber =>
+      'Two episode groups create the same episode number — give each group its own number and try again.';
+
+  @override
+  String get aiApplyErrorUnknownAcknowledgement =>
+      'A confirmed review question is no longer in the preview — refresh the preview and apply again.';
+
+  @override
+  String get aiApplyErrorDuplicateShootingDayGroup =>
+      'The same shooting-day group was decided twice — refresh the preview and apply again.';
+
+  @override
+  String get aiApplyErrorUnknownShootingDayGroup =>
+      'The apply decides a shooting-day group the preview does not carry — refresh the preview and apply again.';
+
+  @override
+  String get aiApplyErrorMappingCountExceeded =>
+      'The apply decides more script rows than the preview carries — refresh the preview and apply again.';
+
+  @override
+  String get aiApplyErrorOutfitDecisionCountExceeded =>
+      'The apply decides more outfit rows than the preview carries — refresh the preview and apply again.';
+
+  @override
+  String get aiApplyErrorEpisodeGroupCountExceeded =>
+      'The apply decides more episode groups than the preview carries — refresh the preview and apply again.';
+
+  @override
+  String get aiApplyErrorShootingDayGroupCountExceeded =>
+      'The apply decides more shooting-day groups than the preview carries — refresh the preview and apply again.';
+
+  @override
+  String aiApplyErrorContextDraft(Object draftRef) {
+    return 'Affected row: $draftRef';
+  }
+
+  @override
+  String aiApplyErrorContextEpisodeGroup(Object episodeRef) {
+    return 'Affected episode group: $episodeRef';
+  }
+
+  @override
+  String aiApplyErrorContextDayGroup(Object dayRef) {
+    return 'Affected shooting-day group: $dayRef';
+  }
+
+  @override
+  String aiApplyErrorContextUncertainty(Object sceneIndex, Object field) {
+    return 'Affected review question: scene $sceneIndex, field $field';
+  }
+
+  @override
+  String aiApplyErrorContextCreateNumber(Object number) {
+    return 'Contested episode number: $number';
+  }
+
+  @override
   String get aiApplyUncertaintiesTitle =>
       'Open review questions — confirm to apply:';
 

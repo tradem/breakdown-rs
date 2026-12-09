@@ -1612,6 +1612,79 @@ class AppLocalizationsDe extends AppLocalizations {
       'Die Vorschau bietet diese Garderoben-Wahl nicht mehr an – lade die Vorschau neu und übernimm erneut.';
 
   @override
+  String get aiApplyErrorContradictoryOutcome =>
+      'Die Übernahme ist als „unverändert übernehmen“ markiert, meldet aber bearbeitete Zeilen – entferne den Haken und versuche es erneut.';
+
+  @override
+  String get aiApplyErrorDuplicateMapping =>
+      'Dieselbe Skriptzeile wurde doppelt entschieden – lade die Vorschau neu und übernimm erneut.';
+
+  @override
+  String get aiApplyErrorDuplicateEpisodeGroup =>
+      'Dieselbe Episoden-Gruppe wurde doppelt entschieden – lade die Vorschau neu und übernimm erneut.';
+
+  @override
+  String get aiApplyErrorUnknownEpisodeGroup =>
+      'Die Übernahme entscheidet eine Episoden-Gruppe, die die Vorschau nicht enthält – lade die Vorschau neu und übernimm erneut.';
+
+  @override
+  String get aiApplyErrorDuplicateCreateNumber =>
+      'Zwei Episoden-Gruppen legen dieselbe Episodennummer an – vergib jeder Gruppe eine eigene Nummer und versuche es erneut.';
+
+  @override
+  String get aiApplyErrorUnknownAcknowledgement =>
+      'Eine bestätigte Prüffrage ist in der Vorschau nicht mehr vorhanden – lade die Vorschau neu und übernimm erneut.';
+
+  @override
+  String get aiApplyErrorDuplicateShootingDayGroup =>
+      'Dieselbe Drehtag-Gruppe wurde doppelt entschieden – lade die Vorschau neu und übernimm erneut.';
+
+  @override
+  String get aiApplyErrorUnknownShootingDayGroup =>
+      'Die Übernahme entscheidet eine Drehtag-Gruppe, die die Vorschau nicht enthält – lade die Vorschau neu und übernimm erneut.';
+
+  @override
+  String get aiApplyErrorMappingCountExceeded =>
+      'Die Übernahme entscheidet mehr Skriptzeilen, als die Vorschau enthält – lade die Vorschau neu und übernimm erneut.';
+
+  @override
+  String get aiApplyErrorOutfitDecisionCountExceeded =>
+      'Die Übernahme entscheidet mehr Kostümzeilen, als die Vorschau enthält – lade die Vorschau neu und übernimm erneut.';
+
+  @override
+  String get aiApplyErrorEpisodeGroupCountExceeded =>
+      'Die Übernahme entscheidet mehr Episoden-Gruppen, als die Vorschau enthält – lade die Vorschau neu und übernimm erneut.';
+
+  @override
+  String get aiApplyErrorShootingDayGroupCountExceeded =>
+      'Die Übernahme entscheidet mehr Drehtag-Gruppen, als die Vorschau enthält – lade die Vorschau neu und übernimm erneut.';
+
+  @override
+  String aiApplyErrorContextDraft(Object draftRef) {
+    return 'Betroffene Zeile: $draftRef';
+  }
+
+  @override
+  String aiApplyErrorContextEpisodeGroup(Object episodeRef) {
+    return 'Betroffene Episoden-Gruppe: $episodeRef';
+  }
+
+  @override
+  String aiApplyErrorContextDayGroup(Object dayRef) {
+    return 'Betroffene Drehtag-Gruppe: $dayRef';
+  }
+
+  @override
+  String aiApplyErrorContextUncertainty(Object sceneIndex, Object field) {
+    return 'Betroffene Prüffrage: Szene $sceneIndex, Feld $field';
+  }
+
+  @override
+  String aiApplyErrorContextCreateNumber(Object number) {
+    return 'Umstrittene Episodennummer: $number';
+  }
+
+  @override
   String get aiApplyUncertaintiesTitle =>
       'Offene Prüffragen – zum Übernehmen bestätigen:';
 

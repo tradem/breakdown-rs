@@ -1,0 +1,11 @@
+{
+  "code": "ai-import.apply-shooting-day-group-count-exceeded",
+  "detail": "Die Übernahme entscheidet mehr Drehtag-Gruppen, als die Vorschau enthält. Laden Sie die Vorschau neu und übernehmen Sie erneut.",
+  "extensions": {
+    "day_group_count": 9,
+    "preview_day_group_count": 9
+  },
+  "status": 422,
+  "title": "AI import apply carries more shooting-day groups than the preview has",
+  "type": "https://docs.breakdown.example/problems/ai-import.apply-shooting-day-group-count-exceeded"
+}

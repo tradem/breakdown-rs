@@ -892,6 +892,24 @@ class _AiApplySectionState extends ConsumerState<AiApplySection> {
                         color: Theme.of(context).colorScheme.error,
                       ),
                     ),
+                    // Issue #1047: WHICH entry the refusal is about. The
+                    // narrative above says what is wrong; without this line the
+                    // reviewer of a 40-row preview was left with the generic
+                    // "the apply failed" text and no place to look. Absent (no
+                    // placeholder) for codes that carry no such context, so an
+                    // older backend degrades to the narrative alone.
+                    if (aiApplyErrorContext(
+                          l10nOf(context),
+                          state.commandError!,
+                        )
+                        case final contextLine?)
+                      Text(
+                        key: const Key('ai-apply-error-context'),
+                        contextLine,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
                     // Issue #663: the server's `blocking_uncertainties`
                     // extension lists exactly what still blocks — render the
                     // items inline so the reviewer can resolve without

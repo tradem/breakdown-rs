@@ -2549,6 +2549,108 @@ abstract class AppLocalizations {
   /// **'Die Vorschau bietet diese Garderoben-Wahl nicht mehr an – lade die Vorschau neu und übernimm erneut.'**
   String get aiApplyErrorUnknownContinuityCandidate;
 
+  /// Issue #1047: `ai-import.apply-contradictory-outcome` - accept_as_is together with a non-zero edit distance.
+  ///
+  /// In de, this message translates to:
+  /// **'Die Übernahme ist als „unverändert übernehmen“ markiert, meldet aber bearbeitete Zeilen – entferne den Haken und versuche es erneut.'**
+  String get aiApplyErrorContradictoryOutcome;
+
+  /// Issue #1047: `ai-import.apply-duplicate-mapping`.
+  ///
+  /// In de, this message translates to:
+  /// **'Dieselbe Skriptzeile wurde doppelt entschieden – lade die Vorschau neu und übernimm erneut.'**
+  String get aiApplyErrorDuplicateMapping;
+
+  /// Issue #1047: `ai-import.apply-duplicate-episode-group`.
+  ///
+  /// In de, this message translates to:
+  /// **'Dieselbe Episoden-Gruppe wurde doppelt entschieden – lade die Vorschau neu und übernimm erneut.'**
+  String get aiApplyErrorDuplicateEpisodeGroup;
+
+  /// Issue #1047: `ai-import.apply-unknown-episode-group`.
+  ///
+  /// In de, this message translates to:
+  /// **'Die Übernahme entscheidet eine Episoden-Gruppe, die die Vorschau nicht enthält – lade die Vorschau neu und übernimm erneut.'**
+  String get aiApplyErrorUnknownEpisodeGroup;
+
+  /// Issue #1047: `ai-import.apply-duplicate-create-number`.
+  ///
+  /// In de, this message translates to:
+  /// **'Zwei Episoden-Gruppen legen dieselbe Episodennummer an – vergib jeder Gruppe eine eigene Nummer und versuche es erneut.'**
+  String get aiApplyErrorDuplicateCreateNumber;
+
+  /// Issue #1047: `ai-import.apply-unknown-acknowledgement`.
+  ///
+  /// In de, this message translates to:
+  /// **'Eine bestätigte Prüffrage ist in der Vorschau nicht mehr vorhanden – lade die Vorschau neu und übernimm erneut.'**
+  String get aiApplyErrorUnknownAcknowledgement;
+
+  /// Issue #1047: `ai-import.apply-duplicate-shooting-day-group`.
+  ///
+  /// In de, this message translates to:
+  /// **'Dieselbe Drehtag-Gruppe wurde doppelt entschieden – lade die Vorschau neu und übernimm erneut.'**
+  String get aiApplyErrorDuplicateShootingDayGroup;
+
+  /// Issue #1047: `ai-import.apply-unknown-shooting-day-group`.
+  ///
+  /// In de, this message translates to:
+  /// **'Die Übernahme entscheidet eine Drehtag-Gruppe, die die Vorschau nicht enthält – lade die Vorschau neu und übernimm erneut.'**
+  String get aiApplyErrorUnknownShootingDayGroup;
+
+  /// Issue #1047: `ai-import.apply-mapping-count-exceeded`.
+  ///
+  /// In de, this message translates to:
+  /// **'Die Übernahme entscheidet mehr Skriptzeilen, als die Vorschau enthält – lade die Vorschau neu und übernimm erneut.'**
+  String get aiApplyErrorMappingCountExceeded;
+
+  /// Issue #1047: `ai-import.apply-outfit-decision-count-exceeded`.
+  ///
+  /// In de, this message translates to:
+  /// **'Die Übernahme entscheidet mehr Kostümzeilen, als die Vorschau enthält – lade die Vorschau neu und übernimm erneut.'**
+  String get aiApplyErrorOutfitDecisionCountExceeded;
+
+  /// Issue #1047: `ai-import.apply-episode-group-count-exceeded`.
+  ///
+  /// In de, this message translates to:
+  /// **'Die Übernahme entscheidet mehr Episoden-Gruppen, als die Vorschau enthält – lade die Vorschau neu und übernimm erneut.'**
+  String get aiApplyErrorEpisodeGroupCountExceeded;
+
+  /// Issue #1047: `ai-import.apply-shooting-day-group-count-exceeded`.
+  ///
+  /// In de, this message translates to:
+  /// **'Die Übernahme entscheidet mehr Drehtag-Gruppen, als die Vorschau enthält – lade die Vorschau neu und übernimm erneut.'**
+  String get aiApplyErrorShootingDayGroupCountExceeded;
+
+  /// Issue #1047: names the draft row a refusal is about.
+  ///
+  /// In de, this message translates to:
+  /// **'Betroffene Zeile: {draftRef}'**
+  String aiApplyErrorContextDraft(Object draftRef);
+
+  /// Issue #1047: names the episode group a refusal is about.
+  ///
+  /// In de, this message translates to:
+  /// **'Betroffene Episoden-Gruppe: {episodeRef}'**
+  String aiApplyErrorContextEpisodeGroup(Object episodeRef);
+
+  /// Issue #1047: names the shooting-day group a refusal is about.
+  ///
+  /// In de, this message translates to:
+  /// **'Betroffene Drehtag-Gruppe: {dayRef}'**
+  String aiApplyErrorContextDayGroup(Object dayRef);
+
+  /// Issue #1047: names the `(scene_index, field)` acknowledgement pair a refusal is about.
+  ///
+  /// In de, this message translates to:
+  /// **'Betroffene Prüffrage: Szene {sceneIndex}, Feld {field}'**
+  String aiApplyErrorContextUncertainty(Object sceneIndex, Object field);
+
+  /// Issue #1047: names the episode number two groups both want to create.
+  ///
+  /// In de, this message translates to:
+  /// **'Umstrittene Episodennummer: {number}'**
+  String aiApplyErrorContextCreateNumber(Object number);
+
   /// No description provided for @aiApplyUncertaintiesTitle.
   ///
   /// In de, this message translates to:

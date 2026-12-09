@@ -1,0 +1,10 @@
+{
+  "code": "ai-import.apply-contradictory-outcome",
+  "detail": "Die Übernahme ist als „unverändert übernehmen“ markiert, meldet aber bearbeitete Zeilen. Entfernen Sie den Haken bei „unverändert übernehmen“ und versuchen Sie es erneut.",
+  "extensions": {
+    "edit_distance": 3
+  },
+  "status": 422,
+  "title": "AI import apply accepts as-is with a non-zero edit distance",
+  "type": "https://docs.breakdown.example/problems/ai-import.apply-contradictory-outcome"
+}

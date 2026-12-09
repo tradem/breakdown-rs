@@ -1,0 +1,10 @@
+{
+  "code": "ai-import.apply-duplicate-episode-group",
+  "detail": "Eine Episoden-Gruppe wurde doppelt entschieden. Laden Sie die Vorschau neu und übernehmen Sie erneut.",
+  "extensions": {
+    "episode_ref": "ep:3"
+  },
+  "status": 409,
+  "title": "AI import apply decides the same episode group twice",
+  "type": "https://docs.breakdown.example/problems/ai-import.apply-duplicate-episode-group"
+}

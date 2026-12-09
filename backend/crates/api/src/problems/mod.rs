@@ -419,6 +419,33 @@ pub enum ApiError {
         /// steal the slot (`ApplyProgress::STALE_AFTER`).
         stale_after_seconds: u64,
     },
+    /// 409/422 — the apply **request itself** is invalid in a way the reviewer
+    /// can fix without the server guessing (issue #1047): a duplicate or
+    /// unknown review decision, a decision list longer than the preview, a
+    /// contradictory accept-as-is outcome, two groups creating one episode
+    /// number, or an acknowledgement with nothing to acknowledge.
+    ///
+    /// One variant for the whole class, because the twelve branches differ only
+    /// in *which registered code* they emit and *which declared extension
+    /// fields* carry the context — rendering is one fold over both. The code
+    /// must come from the registry (`ai-import.apply-*`, each entry declaring
+    /// its S0 extension whitelist in `breakdown_core::error_registry`), so an
+    /// unregistered code cannot be emitted and the builder drops an undeclared
+    /// extension field loudly instead of putting it on the wire (ADR-031 D4).
+    ///
+    /// Before #1047 every one of those branches answered the same content-free
+    /// `422 domain.validation`, which the apply card could only render as "the
+    /// apply failed (domain.validation)" — no scene/group/field context, no
+    /// recovery action.
+    AiImportApplyInvalidRequest {
+        /// The registered refusal this request violates.
+        code: ProblemCode,
+        /// Declared S0 extension fields (ADR-031 D4): every value was supplied
+        /// by the client in this very request body (a draft/episode/day group
+        /// ref, a create number, an acknowledgement pair, a count). No
+        /// aggregate id, no identity — S2 stays structurally absent.
+        extensions: Vec<(&'static str, serde_json::Value)>,
+    },
     /// 409 `episode.number-already-exists` — the create-number pre-check
     /// (#404 doctrine) found the number taken. The S1 `existing_episode_id`
     /// extension carries the existing episode's id and `number` the
@@ -592,6 +619,18 @@ impl ApiError {
                 problem(AI_IMPORT_APPLY_MISSING_EPISODE_GROUP)
                     .extension("episode_ref", episode_ref)
                     .build()
+            }
+            ApiError::AiImportApplyInvalidRequest { code, extensions } => {
+                tracing::debug!(
+                    code = code.code,
+                    fields = extensions.len(),
+                    "rendering ai-import apply request refusal"
+                );
+                let mut builder = problem(code);
+                for (field, value) in extensions {
+                    builder = builder.extension(field, value);
+                }
+                builder.build()
             }
             ApiError::AiImportApplyInFlight {
                 age_seconds,

@@ -58,6 +58,12 @@ use breakdown_core::episode::ports::{EpisodeCommands, EpisodeRepository};
 use breakdown_core::episode::views::EpisodeView;
 use breakdown_core::error::DomainError;
 use breakdown_core::error_registry::{
+    AI_IMPORT_APPLY_CONTRADICTORY_OUTCOME, AI_IMPORT_APPLY_DUPLICATE_CREATE_NUMBER,
+    AI_IMPORT_APPLY_DUPLICATE_EPISODE_GROUP, AI_IMPORT_APPLY_DUPLICATE_MAPPING,
+    AI_IMPORT_APPLY_DUPLICATE_SHOOTING_DAY_GROUP, AI_IMPORT_APPLY_EPISODE_GROUP_COUNT_EXCEEDED,
+    AI_IMPORT_APPLY_MAPPING_COUNT_EXCEEDED, AI_IMPORT_APPLY_OUTFIT_DECISION_COUNT_EXCEEDED,
+    AI_IMPORT_APPLY_SHOOTING_DAY_GROUP_COUNT_EXCEEDED, AI_IMPORT_APPLY_UNKNOWN_ACKNOWLEDGEMENT,
+    AI_IMPORT_APPLY_UNKNOWN_EPISODE_GROUP, AI_IMPORT_APPLY_UNKNOWN_SHOOTING_DAY_GROUP,
     BLOCK_NUMBER_ALREADY_EXISTS, COSTUME_CATEGORY_ARCHIVED, MEMBERSHIP_NOT_FOUND,
     PIECE_CONTAINER_UNRESOLVED, SCENE_SHOOT_PAIR_ALREADY_EXISTS, SEASON_ARCHIVED, SEASON_NOT_FOUND,
     SEASON_NUMBER_ALREADY_EXISTS, SHOOTING_DAY_EPISODE_MISMATCH,
@@ -7719,20 +7725,31 @@ pub struct ApplyAiImportRequest {
     pub accept_as_is: bool,
     pub edit_distance: u32,
     /// Per-episode-group targets (issue #581). Absent or empty → every draft
-    /// row applies to `episode_id` (the single-episode flow). A group the
-    /// preview does not carry, a duplicate group ref, or two groups creating
-    /// the same episode number is a validation error; a create number already
-    /// taken in the series is a 409 `episode.number-already-exists` pre-check
-    /// (#404 doctrine — the projection unique index stays authoritative).
+    /// row applies to `episode_id` (the single-episode flow). Each malformed
+    /// shape answers its own registered code (issue #1047), so the apply card
+    /// can name the offending group instead of the generic
+    /// `domain.validation`: a group the preview does not carry is
+    /// `409 ai-import.apply-unknown-episode-group`, a repeated ref
+    /// `409 ai-import.apply-duplicate-episode-group`, two groups creating the
+    /// same episode number `409 ai-import.apply-duplicate-create-number`, and
+    /// a longer list than the preview has groups
+    /// `422 ai-import.apply-episode-group-count-exceeded`. A create number
+    /// already taken in the series is a `409 episode.number-already-exists`
+    /// pre-check (#404 doctrine — the projection unique index stays
+    /// authoritative).
     #[serde(default)]
     pub episode_groups: Vec<ApplyEpisodeGroupRequest>,
     /// Per-shooting-day-group decisions (issue #706). Absent or empty → a
     /// preview carrying day groups is still appliable for its scenes, but the
     /// apply gate refuses while a referenced group has no decision (`409
     /// ai-import.apply-missing-shooting-day-group` — same client-bug class
-    /// as the episode groups). Old clients omit the field (serde default =
-    /// empty), so previews stored before this change still apply when they
-    /// carry no day metadata.
+    /// as the episode groups). A day group the preview does not carry answers
+    /// `409 ai-import.apply-unknown-shooting-day-group`, a repeated ref `409
+    /// ai-import.apply-duplicate-shooting-day-group`, and a list longer than
+    /// the preview's group count
+    /// `422 ai-import.apply-shooting-day-group-count-exceeded` (issue #1047).
+    /// Old clients omit the field (serde default = empty), so previews stored
+    /// before this change still apply when they carry no day metadata.
     #[serde(default)]
     pub shooting_days: Vec<ApplyShootingDayRequest>,
     /// Reviewer acknowledgements of blocking `field_ambiguity` uncertainties
@@ -7741,8 +7758,10 @@ pub struct ApplyAiImportRequest {
     /// display-only; correcting a wrong value happens post-apply via normal
     /// scene editing). Request-carried because a stored preview is an
     /// immutable payload blob. Every entry must reference a blocking
-    /// uncertainty the preview actually carries; anything else is a
-    /// validation error. A repeated `(scene_index, field)` pair is a no-op
+    /// uncertainty the preview actually carries; anything else answers
+    /// `409 ai-import.apply-unknown-acknowledgement` with the S0 `scene_index`
+    /// / `field` extensions naming the pair (issue #1047). A repeated
+    /// `(scene_index, field)` pair is a no-op
     /// (issue #821): the list is set-shaped, the pair is the entire payload,
     /// and the existence check still runs on every entry, so a duplicate can
     /// never smuggle in an unknown pair. Refusing duplicates with the
@@ -7848,11 +7867,15 @@ pub async fn apply_ai_import<P: Ports>(
         .ok_or(ApiError::NotFound("AI preview"))?;
     // An accept-as-is outcome means the user made zero edits; a nonzero
     // edit_distance alongside it is contradictory and would persist an
-    // invalid applied outcome (issue #171 review).
+    // invalid applied outcome (issue #171 review). Issue #1047: this expected
+    // refusal answers a registered code carrying the rejected count (S0
+    // `edit_distance`), so the apply card can point at the contradiction
+    // instead of rendering the generic `domain.validation` text.
     if request.accept_as_is && request.edit_distance != 0 {
-        return Err(ApiError::Validation(
-            "accept_as_is requires edit_distance = 0",
-        ));
+        return Err(ApiError::AiImportApplyInvalidRequest {
+            code: AI_IMPORT_APPLY_CONTRADICTORY_OUTCOME,
+            extensions: vec![("edit_distance", serde_json::json!(request.edit_distance))],
+        });
     }
     let telemetry = Telemetry {
         doc_kind: Some(job.document_kind),
@@ -7910,9 +7933,13 @@ pub async fn apply_ai_import<P: Ports>(
             let mut seen_update_ids = std::collections::HashSet::new();
             for mapping in &request.mappings {
                 if !seen_draft_refs.insert(mapping.draft_ref.clone()) {
-                    return Err(ApiError::Validation(
-                        "duplicate mapping for the same draft row",
-                    ));
+                    // Issue #1047: one draft row mapped twice has no defined
+                    // winner, so it is its own branchable refusal; the S0
+                    // `draft_ref` extension names the row.
+                    return Err(ApiError::AiImportApplyInvalidRequest {
+                        code: AI_IMPORT_APPLY_DUPLICATE_MAPPING,
+                        extensions: vec![("draft_ref", serde_json::json!(mapping.draft_ref))],
+                    });
                 }
                 if let breakdown_core::ai::ApplyMappingDecision::Update { aggregate_id, .. } =
                     mapping.decision
@@ -7927,9 +7954,19 @@ pub async fn apply_ai_import<P: Ports>(
                 }
             }
             if request.mappings.len() > preview.scenes.len() {
-                return Err(ApiError::Validation(
-                    "apply carries more mappings than the preview contains scenes",
-                ));
+                // Issue #1047: the excess cannot be matched to a preview row,
+                // so both counts travel (S0) and the screen can say "N > M"
+                // instead of guessing which list is stale.
+                return Err(ApiError::AiImportApplyInvalidRequest {
+                    code: AI_IMPORT_APPLY_MAPPING_COUNT_EXCEEDED,
+                    extensions: vec![
+                        ("mapping_count", serde_json::json!(request.mappings.len())),
+                        (
+                            "preview_scene_count",
+                            serde_json::json!(preview.scenes.len()),
+                        ),
+                    ],
+                });
             }
             // Per-row piece decisions are resolved by a linear scan of that
             // row's list, so an unbounded decision list would turn one apply into
@@ -7943,9 +7980,13 @@ pub async fn apply_ai_import<P: Ports>(
             let preview_outfits: usize =
                 preview.scenes.iter().map(|scene| scene.outfits.len()).sum();
             if outfit_decisions > preview_outfits {
-                return Err(ApiError::Validation(
-                    "apply carries more outfit decisions than the preview contains outfits",
-                ));
+                return Err(ApiError::AiImportApplyInvalidRequest {
+                    code: AI_IMPORT_APPLY_OUTFIT_DECISION_COUNT_EXCEEDED,
+                    extensions: vec![
+                        ("decision_count", serde_json::json!(outfit_decisions)),
+                        ("preview_outfit_count", serde_json::json!(preview_outfits)),
+                    ],
+                });
             }
             // Issue #581: validate the per-group episode targets against the
             // preview BEFORE dispatching — a group the preview does not carry or
@@ -7959,28 +8000,50 @@ pub async fn apply_ai_import<P: Ports>(
             // rejected by construction (the linear `contains` below stays
             // O(n·m)-free for an oversized body).
             if request.episode_groups.len() > preview_group_refs.len() {
-                return Err(ApiError::Validation(
-                    "apply carries more episode groups than the preview contains",
-                ));
+                return Err(ApiError::AiImportApplyInvalidRequest {
+                    code: AI_IMPORT_APPLY_EPISODE_GROUP_COUNT_EXCEEDED,
+                    extensions: vec![
+                        (
+                            "group_count",
+                            serde_json::json!(request.episode_groups.len()),
+                        ),
+                        (
+                            "preview_group_count",
+                            serde_json::json!(preview_group_refs.len()),
+                        ),
+                    ],
+                });
             }
             let mut seen_group_refs = std::collections::HashSet::new();
             let mut create_numbers = std::collections::HashSet::new();
             for group in &request.episode_groups {
                 if !seen_group_refs.insert(group.episode_ref.clone()) {
-                    return Err(ApiError::Validation(
-                        "duplicate episode group in apply request",
-                    ));
+                    return Err(ApiError::AiImportApplyInvalidRequest {
+                        code: AI_IMPORT_APPLY_DUPLICATE_EPISODE_GROUP,
+                        extensions: vec![("episode_ref", serde_json::json!(group.episode_ref))],
+                    });
                 }
                 if !preview_group_refs.contains(&group.episode_ref) {
-                    return Err(ApiError::Validation(
-                        "apply maps an episode group the preview does not carry",
-                    ));
+                    // Issue #1047: the OPPOSITE staleness direction of
+                    // `ai-import.apply-missing-episode-group` — the request
+                    // decides a group the (immutable) preview never carried.
+                    return Err(ApiError::AiImportApplyInvalidRequest {
+                        code: AI_IMPORT_APPLY_UNKNOWN_EPISODE_GROUP,
+                        extensions: vec![("episode_ref", serde_json::json!(group.episode_ref))],
+                    });
                 }
                 if let EpisodeTarget::Create { number, .. } = &group.target {
                     if !create_numbers.insert(*number) {
-                        return Err(ApiError::Validation(
-                            "two episode groups create the same episode number",
-                        ));
+                        // Issue #1047: the second create could only ever fail
+                        // against `idx_projection_episode_project_number`
+                        // AFTER the first one wrote scenes — a partially
+                        // applied import. The S0 `number` extension names the
+                        // contested number so the screen can point at both
+                        // groups.
+                        return Err(ApiError::AiImportApplyInvalidRequest {
+                            code: AI_IMPORT_APPLY_DUPLICATE_CREATE_NUMBER,
+                            extensions: vec![("number", serde_json::json!(number))],
+                        });
                     }
                     // Issue #665: the existing episode's id travels as the
                     // S1 `existing_episode_id` extension so the client can
@@ -8060,9 +8123,16 @@ pub async fn apply_ai_import<P: Ports>(
                         && uncertainty.scene_index == acknowledgement.scene_index
                         && uncertainty.field == acknowledgement.field
                 }) {
-                    return Err(ApiError::Validation(
-                        "acknowledgement references an uncertainty the preview does not carry",
-                    ));
+                    return Err(ApiError::AiImportApplyInvalidRequest {
+                        code: AI_IMPORT_APPLY_UNKNOWN_ACKNOWLEDGEMENT,
+                        extensions: vec![
+                            (
+                                "scene_index",
+                                serde_json::json!(acknowledgement.scene_index),
+                            ),
+                            ("field", serde_json::json!(acknowledgement.field)),
+                        ],
+                    });
                 }
             }
             // Issue #663: render the uncertainty-gate refusal as a branchable
@@ -8112,21 +8182,33 @@ pub async fn apply_ai_import<P: Ports>(
             // ai-import.apply-missing-shooting-day-group`.
             let preview_day_refs = shooting_day_group_refs(&preview);
             if request.shooting_days.len() > preview_day_refs.len() {
-                return Err(ApiError::Validation(
-                    "apply carries more shooting-day groups than the preview contains",
-                ));
+                return Err(ApiError::AiImportApplyInvalidRequest {
+                    code: AI_IMPORT_APPLY_SHOOTING_DAY_GROUP_COUNT_EXCEEDED,
+                    extensions: vec![
+                        (
+                            "day_group_count",
+                            serde_json::json!(request.shooting_days.len()),
+                        ),
+                        (
+                            "preview_day_group_count",
+                            serde_json::json!(preview_day_refs.len()),
+                        ),
+                    ],
+                });
             }
             let mut seen_day_refs = std::collections::HashSet::new();
             for day in &request.shooting_days {
                 if !seen_day_refs.insert(day.day_ref.clone()) {
-                    return Err(ApiError::Validation(
-                        "duplicate shooting-day group in apply request",
-                    ));
+                    return Err(ApiError::AiImportApplyInvalidRequest {
+                        code: AI_IMPORT_APPLY_DUPLICATE_SHOOTING_DAY_GROUP,
+                        extensions: vec![("day_ref", serde_json::json!(day.day_ref))],
+                    });
                 }
                 if !preview_day_refs.contains(&day.day_ref) {
-                    return Err(ApiError::Validation(
-                        "apply decides a shooting-day group the preview does not carry",
-                    ));
+                    return Err(ApiError::AiImportApplyInvalidRequest {
+                        code: AI_IMPORT_APPLY_UNKNOWN_SHOOTING_DAY_GROUP,
+                        extensions: vec![("day_ref", serde_json::json!(day.day_ref))],
+                    });
                 }
             }
             let shooting_days: Vec<ShootingDayPlan> = request
