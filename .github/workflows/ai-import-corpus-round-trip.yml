@@ -53,6 +53,15 @@ on:
         description: "How many corpus documents to sweep (blank = the whole manifest)"
         required: false
         default: "1"
+  # Run it on demand WITHOUT merging: adding the label below to a pull request
+  # triggers the sweep against that PR's head. `workflow_dispatch` cannot do this —
+  # GitHub only offers it for a workflow that already exists on the default branch.
+  #
+  # Secrets reach a `pull_request` run only for a branch in THIS repository; a fork
+  # gets none, so the runner skips itself with the missing variable named. The label
+  # is the cost control: nothing runs until someone adds it.
+  pull_request:
+    types: [labeled]
 
 permissions:
   contents: read
@@ -70,6 +79,10 @@ env:
 jobs:
   corpus-round-trip:
     name: Golden Corpus through the public API
+    # `labeled` fires for ANY label; only the opt-in one pays for a sweep.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.label.name == 'run-ai-corpus'
     runs-on: ubuntu-latest
     # 5 documents × up to ~43 paid chunk calls each. The provider's own latency
     # dominates (measured in the nightly reasoning probe: ~40 calls take 4 min at
@@ -130,9 +143,19 @@ jobs:
       - name: Golden Corpus round trip (nightly, paid)
         timeout-minutes: 140
         env:
-          AI_LLM_API_KEY: ${{ secrets.AI_LLM_API_KEY }}
-          AI_LLM_PROVIDER: ${{ vars.AI_LLM_PROVIDER }}
-          AI_LLM_MODEL: ${{ vars.AI_LLM_MODEL }}
+          # Its OWN provider/model/key, not the ingestion smoke's. The reasoning is
+          # the one that split the reasoning-effort probe off in #950: one provider
+          # outage must not silence two unrelated checks. The corpus sweep asks
+          # whether the PIPELINE persists what the review approved — a cheap model
+          # answers that just as well, and a weak model is arguably the harder test
+          # (an under-extracting model surfaces as "the manifest declares 40
+          # scene(s), the preview carries N", which names its own cause).
+          #
+          # The key is the probe credential (`neuralwatt`); pointing
+          # `AI_CORPUS_PROVIDER` at a different provider needs its own secret.
+          AI_LLM_PROVIDER: ${{ vars.AI_CORPUS_PROVIDER }}
+          AI_LLM_MODEL: ${{ vars.AI_CORPUS_MODEL }}
+          AI_LLM_API_KEY: ${{ secrets.AI_LLM_PROBE_API_KEY }}
           GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
