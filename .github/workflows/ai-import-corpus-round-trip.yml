@@ -161,9 +161,11 @@ jobs:
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           GDRIVE_ROOT: ${{ secrets.GDRIVE_ROOT }}
           AI_EVAL_CORPUS_DIR: ${{ runner.temp }}/ai-eval-corpus
-          # Empty on the scheduled run (no inputs) and blank-tolerant in the
-          # runner: `parse_limit` treats "" as "the whole manifest".
-          AI_EVAL_CORPUS_LIMIT: ${{ inputs.limit }}
+          # schedule -> the whole manifest (no input); workflow_dispatch -> its
+          # `limit` input (default 1); a label-triggered PR run -> 1 document, so a
+          # first smoke does not cost the whole sweep. Blank-tolerant in the runner:
+          # `parse_limit` treats "" as "the whole manifest".
+          AI_EVAL_CORPUS_LIMIT: ${{ inputs.limit || (github.event_name == 'pull_request' && '1' || '') }}
           # The composed backend spawns ~30 projectors and reads the process
           # environment; this variable is what lets the runner start it at all.
           BREAKDOWN_FULL_STACK_TESTS: "1"
@@ -186,4 +188,9 @@ jobs:
           # document the manifest lists is present, so a partial download fails
           # there with the missing file names.
           cargo test -p integration-tests --test ai_gdrive_corpus_materialize -- --nocapture
-          cargo test -p api --test ai_import_corpus_live -- --nocapture
+          # No `-- --nocapture` for the runner: a `harness = false` target receives
+          # the extra args ITSELF and cucumber's CLI parser rejects libtest flags
+          # (`error: unexpected argument '--nocapture' found`, first real run of this
+          # workflow). The runner prints its report unconditionally — the same rule
+          # `integration-tests.yml` documents for the fixture runner.
+          cargo test -p api --test ai_import_corpus_live
