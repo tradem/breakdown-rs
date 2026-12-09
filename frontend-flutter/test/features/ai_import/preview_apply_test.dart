@@ -5191,7 +5191,11 @@ void main() {
       final rendered = <String>{};
       for (final code in codes) {
         final copy = aiApplyErrorCopy(l10n, ProblemError(code: code));
-        expect(copy, isNot(generic), reason: '$code must not render generically');
+        expect(
+          copy,
+          isNot(generic),
+          reason: '$code must not render generically',
+        );
         // Every stale-review branch names the one honest recovery: refresh the
         // preview. The two branches the reviewer fixes in place
         // (self-contradictory submit, two groups on one create number) say so
@@ -5293,7 +5297,8 @@ void main() {
           ),
         ),
         isNull,
-        reason: 'the narrative copy already names the side; no entry to point at',
+        reason:
+            'the narrative copy already names the side; no entry to point at',
       );
     });
   });
@@ -5582,49 +5587,45 @@ void main() {
       expect(find.byKey(const Key('ai-apply-error')), findsOneWidget);
       // The narrative names the recovery instead of the generic
       // `domain.validation` rendering.
-      expect(
-        find.textContaining('decided twice'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('decided twice'), findsOneWidget);
       // The context line names WHICH row.
-      expect(
-        find.byKey(const Key('ai-apply-error-context')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const Key('ai-apply-error-context')), findsOneWidget);
       expect(find.textContaining('scene-7'), findsOneWidget);
     });
 
     // The context line is optional wire metadata: a refusal without it (an
     // older backend, or a code that carries no entry by design) must render the
     // narrative alone, never an empty line or a placeholder.
-    testWidgets('a refusal without an entry extension renders no context line',
-        (tester) async {
-      await setupContainer(
-        applyQueue: [
-          const Left(
-            ProblemError(
-              code: 'ai-import.apply-mapping-count-exceeded',
-              status: 422,
-              extensions: {'mapping_count': 9, 'preview_scene_count': 4},
+    testWidgets(
+      'a refusal without an entry extension renders no context line',
+      (tester) async {
+        await setupContainer(
+          applyQueue: [
+            const Left(
+              ProblemError(
+                code: 'ai-import.apply-mapping-count-exceeded',
+                status: 422,
+                extensions: {'mapping_count': 9, 'preview_scene_count': 4},
+              ),
             ),
-          ),
-        ],
-      );
-      await pumpPreview(tester);
+          ],
+        );
+        await pumpPreview(tester);
 
-      await tester.tap(find.byKey(const Key('ai-apply-uncertainty-ack-0')));
-      await tester.pump();
-      await tester.tap(find.byKey(const Key('ai-apply-review-checkbox')));
-      await tester.pump();
-      await tester.tap(find.byKey(const Key('ai-apply-submit')));
-      await tester.pump();
+        await tester.tap(find.byKey(const Key('ai-apply-uncertainty-ack-0')));
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('ai-apply-review-checkbox')));
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('ai-apply-submit')));
+        await tester.pump();
 
-      expect(
-        find.textContaining('more script rows than the preview'),
-        findsOneWidget,
-      );
-      expect(find.byKey(const Key('ai-apply-error-context')), findsNothing);
-    });
+        expect(
+          find.textContaining('more script rows than the preview'),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('ai-apply-error-context')), findsNothing);
+      },
+    );
   });
 }
 

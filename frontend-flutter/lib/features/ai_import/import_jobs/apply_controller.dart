@@ -1869,7 +1869,8 @@ String? aiApplyErrorContext(AppLocalizations l10n, ProblemError error) {
   final draftRef = text('draft_ref');
   if (draftRef != null) return l10n.aiApplyErrorContextDraft(draftRef);
   final episodeRef = text('episode_ref');
-  if (episodeRef != null) return l10n.aiApplyErrorContextEpisodeGroup(episodeRef);
+  if (episodeRef != null)
+    return l10n.aiApplyErrorContextEpisodeGroup(episodeRef);
   final dayRef = text('day_ref');
   if (dayRef != null) return l10n.aiApplyErrorContextDayGroup(dayRef);
   final sceneIndex = ext['scene_index'];
