@@ -1686,9 +1686,23 @@ impl RoundTrip {
         let days_uri = format!("/v1/episodes/{applied_episode}/shooting-days");
         let characters_uri = format!("/v1/characters?season_id={}&limit=50", self.season_id);
         let mut previous: Option<Vec<String>> = None;
+        // The last COMPLETE read, returned when the budget runs out. Every request
+        // below is bounded by the same absolute deadline, and a request STARTED
+        // with an expired budget aborts as `deadline has elapsed` — which reads like
+        // a hung route instead of the lag it is (the fourth live corpus run reported
+        // exactly that on a single `GET /v1/scenes/{id}`). So the budget is checked
+        // before each request, and expiry RETURNS what was read instead of panicking.
+        let (mut last_scenes, mut last_days, mut last_characters) =
+            (Vec::new(), Vec::new(), Vec::new());
         loop {
+            if std::time::Instant::now() >= deadline {
+                return (last_scenes, last_days, last_characters, false);
+            }
             let mut scenes = Vec::with_capacity(listed_ids.len());
             for id in &listed_ids {
+                if std::time::Instant::now() >= deadline {
+                    return (last_scenes, last_days, last_characters, false);
+                }
                 scenes.push(
                     await_get_ok(
                         app,
@@ -1729,12 +1743,9 @@ impl RoundTrip {
                 return (scenes, shooting_days, characters, true);
             }
             previous = Some(snapshot);
-            if std::time::Instant::now() >= deadline {
-                // Not a panic: the caller asserts on the rows it got and on
-                // `settled`, so a lagging relation names itself instead of
-                // masquerading as a hung route.
-                return (scenes, shooting_days, characters, false);
-            }
+            last_scenes = scenes;
+            last_days = shooting_days;
+            last_characters = characters;
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }
     }
