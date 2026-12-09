@@ -188,6 +188,49 @@ async fn the_document_is_applied(world: &mut World) {
     world.outcome = Some(outcome);
 }
 
+/// The review acknowledged the fixture's blocking ambiguity exactly once, and did
+/// NOT acknowledge the non-blocking `dropped_row` one.
+///
+/// This is the invariant the first live corpus run exposed: the harness derived its
+/// acknowledgement list from a `blocking: bool` the wire type does not have, so any
+/// preview carrying a real uncertainty produced an EMPTY list and the apply
+/// answered `409 ai-import.apply-blocked`. Blocking is `kind` alone
+/// (`field_ambiguity`), which the double now states on every mode (issue #1047).
+#[then("the review acknowledged exactly the blocking ambiguity")]
+async fn the_review_acknowledged_the_blocking_ambiguity(world: &mut World) {
+    let trip = world
+        .trip
+        .as_ref()
+        .expect("the Given step composed the stack");
+    let acknowledged: Vec<Value> = trip
+        .apply_body
+        .get("uncertainty_acknowledgements")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let blocking_field = harness::FIXTURE_BLOCKING_UNCERTAINTY_FIELD;
+    let non_blocking_field = harness::FIXTURE_NON_BLOCKING_UNCERTAINTY_FIELD;
+    // One pair per scene, in scene order, each exactly once (#821: the pair is the
+    // whole payload, so a repeated pair is a no-op and must never be sent).
+    let indices: Vec<i64> = acknowledged
+        .iter()
+        .filter(|entry| entry.get("field").and_then(Value::as_str) == Some(blocking_field))
+        .filter_map(|entry| entry.get("scene_index").and_then(Value::as_i64))
+        .collect();
+    assert_eq!(
+        indices,
+        vec![0, 1, 2],
+        "{REPORT} the review must acknowledge the blocking ({blocking_field}) pair of EVERY \
+         scene exactly once; it sent {acknowledged:?}"
+    );
+    assert_eq!(
+        indices.len(),
+        acknowledged.len(),
+        "{REPORT} a `dropped_row` uncertainty ({non_blocking_field}) does NOT gate the apply and \
+         must not be acknowledged; the review sent {acknowledged:?}"
+    );
+}
+
 #[then("the completeness verdict is clean")]
 async fn verdict_is_clean(world: &mut World) {
     let outcome = world.outcome();

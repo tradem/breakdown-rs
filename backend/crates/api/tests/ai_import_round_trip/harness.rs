@@ -73,6 +73,20 @@ const REPORT: &str = "[round-trip]";
 /// The scene count the hand-written fixture PDF states.
 const FIXTURE_SCENE_COUNT: usize = 3;
 
+/// The field the double states a BLOCKING ambiguity for: one pair per scene, so the
+/// review carries three, and every one of them must be acknowledged exactly once.
+///
+/// The double answers one row per chunk and the extraction re-bases a chunk-local
+/// `scene_index` onto the document scene, so a single `scene_index: 0` in the answer
+/// becomes one pair on EACH of the three scenes — which is what makes this a real
+/// test of the `(scene_index, field)` dedupe rather than of a constant.
+pub const FIXTURE_BLOCKING_UNCERTAINTY_FIELD: &str = "characters";
+
+/// The non-blocking kind the double states alongside it: a `dropped_row` is
+/// reported, never applied, and it must NOT be acknowledged (only
+/// [`UncertaintyKind::blocks_apply`]` = field_ambiguity` gates an apply).
+pub const FIXTURE_NON_BLOCKING_UNCERTAINTY_FIELD: &str = "outfits";
+
 /// The model id the local double answers under. A named constant because it is
 /// now only ever a double id: the live corpus run sends the real one.
 const DOUBLE_MODEL: &str = "round-trip-double";
@@ -345,7 +359,39 @@ fn answer_for_chunk(body: &Value, mode: Mode) -> Value {
         "title": Value::Null,
         "block_number": Value::Null,
         "scenes": scenes,
-        "uncertainties": [],
+        // One BLOCKING `field_ambiguity` on scene 2, in every mode.
+        //
+        // Its absence is what let a harness bug through the PR gate: the
+        // acknowledgement list was derived from a `blocking: bool` that the wire
+        // type does not have, so ANY preview carrying a real uncertainty produced
+        // an empty acknowledgement list and the apply answered
+        // `409 ai-import.apply-blocked`. The double answered `"uncertainties": []`,
+        // so the gate never exercised the path — the first live corpus run did, on
+        // two of the 23 ambiguities a real broadcast script produces (issue #1047).
+        //
+        // Blocking is derived from `kind` alone (`UncertaintyKind::blocks_apply`),
+        // and `dropped_row` deliberately does not block: it is paired here so the
+        // fixture proves BOTH halves of the rule instead of only the blocking one.
+        "uncertainties": [
+            {
+                // `scene_index: 0` is the CHUNK's own scene: the double answers one
+                // row per chunk, and the extraction re-bases a chunk-local index
+                // onto the document's scene. An index of 1 here would name a scene
+                // the chunk does not have and land on the wrong row.
+                "scene_index": 0,
+                "field": "characters",
+                "note": "the fixture double is deliberately unsure who is on set",
+                "suggested_value": Value::Null,
+                "kind": "field_ambiguity",
+            },
+            {
+                "scene_index": 0,
+                "field": "outfits",
+                "note": "a dropped costume is reported, never applied",
+                "suggested_value": Value::Null,
+                "kind": "dropped_row",
+            },
+        ],
         "scenes_detected": 0,
         "scenes_extracted": 0,
         "scenes_synthesized": 0,
@@ -1395,19 +1441,46 @@ impl Harness {
                 })
             })
             .collect();
-        let day_groups = distinct_group_keys(&rows, "shooting_day", "day:");
+        let day_groups = distinct_group_keys(&rows, "shooting_day", "day:", "day-l:");
         let shooting_days: Vec<Value> = day_groups
             .iter()
             .map(|group| json!({ "day_ref": group, "accepted": true }))
             .collect();
+        // Episode groups (issue #581): the client sends one decision per preview
+        // group, seeded with "create the episode the heading names". A group whose
+        // heading states no NUMBER has no accept-everything answer — the client
+        // keeps Apply disabled until the reviewer picks a number or an existing
+        // episode (`hasCompleteGroupTargets`), and this harness cannot invent a
+        // reviewer decision.
+        let (episode_groups, unresolved_groups) = episode_group_decisions(&rows);
+        assert!(
+            unresolved_groups.is_empty(),
+            "{REPORT} [{label}] the preview carries {} episode group(s) whose heading states no \
+             number ({unresolved_groups:?}); the client keeps Apply disabled until the reviewer \
+             picks a target, so 'accept everything the preview offers' has no answer here",
+            unresolved_groups.len()
+        );
         let acknowledgements = distinct_acknowledgements(context);
+        println!(
+            "{REPORT} [{label}] {} block(s): {} episode group(s) {:?}, {} day group(s) {:?}, \
+             {} acknowledgement(s)",
+            rows.len(),
+            episode_groups.len(),
+            episode_groups
+                .iter()
+                .filter_map(|group| group.get("episode_ref").and_then(Value::as_str))
+                .collect::<Vec<_>>(),
+            shooting_days.len(),
+            day_groups,
+            acknowledgements.len(),
+        );
         let apply_body = json!({
             "episode_id": episode_id,
             "project_id": project_id,
             "mappings": mappings,
             "accept_as_is": true,
             "edit_distance": 0,
-            "episode_groups": [],
+            "episode_groups": episode_groups,
             "shooting_days": shooting_days,
             "uncertainty_acknowledgements": acknowledgements,
             "continuity_selections": [],
@@ -1656,7 +1729,12 @@ impl RoundTrip {
 }
 
 /// The distinct group keys a preview carries for `field` (`day:` / `ep:`).
-fn distinct_group_keys(rows: &[Value], field: &str, prefix: &str) -> Vec<String> {
+fn distinct_group_keys(
+    rows: &[Value],
+    field: &str,
+    number_prefix: &str,
+    label_prefix: &str,
+) -> Vec<String> {
     let mut keys: Vec<String> = Vec::new();
     for row in rows {
         let Some(group) = row.get(field).filter(|value| !value.is_null()) else {
@@ -1665,12 +1743,18 @@ fn distinct_group_keys(rows: &[Value], field: &str, prefix: &str) -> Vec<String>
         let key = group
             .get("number")
             .and_then(Value::as_i64)
-            .map(|number| format!("{prefix}{number}"))
+            .map(|number| format!("{number_prefix}{number}"))
             .or_else(|| {
+                // `core::ai::DraftEpisode::group_key` falls back to the TITLE
+                // (`ep-t:<title>`); a shooting day falls back to its LABEL
+                // (`day-l:<label>`). Both refs travel verbatim in the apply
+                // request, so the prefixes are not interchangeable.
                 group
                     .get("label")
+                    .or_else(|| group.get("title"))
                     .and_then(Value::as_str)
-                    .map(|label| format!("day-l:{label}"))
+                    .filter(|text| !text.trim().is_empty())
+                    .map(|text| format!("{label_prefix}{}", text.trim()))
             });
         if let Some(key) = key
             && !keys.contains(&key)
@@ -1679,6 +1763,58 @@ fn distinct_group_keys(rows: &[Value], field: &str, prefix: &str) -> Vec<String>
         }
     }
     keys
+}
+
+/// One decision per preview episode group, seeded the way the client seeds it:
+/// create the episode the group's heading names (`Create { number, name }`).
+///
+/// Returns the wire decisions and the refs that have no accept-everything answer —
+/// a group whose heading carries a title but no number. The ref derivation matches
+/// `core::ai::episode_group_refs` (`ep:<n>` / `ep-t:<title>`), because the apply
+/// endpoint validates the request's decisions against exactly that list.
+///
+/// The four double modes produce no episode metadata, so this path is exercised
+/// only by the live corpus run — which is why the decision is built from the
+/// PREVIEW rather than hardcoded to `[]` (issue #1047).
+fn episode_group_decisions(rows: &[Value]) -> (Vec<Value>, Vec<String>) {
+    let mut seen: Vec<String> = Vec::new();
+    let mut decisions = Vec::new();
+    let mut unresolved = Vec::new();
+    for row in rows {
+        let Some(episode) = row.get("episode").filter(|value| !value.is_null()) else {
+            continue;
+        };
+        let number = episode.get("number").and_then(Value::as_i64);
+        let title = episode
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|title| !title.trim().is_empty());
+        let reference = number.map_or_else(
+            || title.map(|title| format!("ep-t:{}", title.trim())),
+            |number| Some(format!("ep:{number}")),
+        );
+        let Some(reference) = reference else {
+            continue;
+        };
+        if seen.contains(&reference) {
+            continue;
+        }
+        seen.push(reference.clone());
+        match number {
+            Some(number) => decisions.push(json!({
+                "episode_ref": reference,
+                "target": {
+                    "kind": "create",
+                    "number": number,
+                    "name": title,
+                },
+            })),
+            // A title without a number: `EpisodeTarget::Create` requires one, and
+            // pointing it at an existing episode would be inventing a decision.
+            None => unresolved.push(reference),
+        }
+    }
+    (decisions, unresolved)
 }
 
 /// Acknowledge every distinct BLOCKING `field_ambiguity` uncertainty exactly once
@@ -1692,11 +1828,22 @@ fn distinct_acknowledgements(context: &Value) -> Vec<Value> {
         .cloned()
         .unwrap_or_default()
     {
-        if !uncertainty
-            .get("blocking")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
+        // "Blocking" is NOT a wire field: `core::ai::Uncertainty` carries only
+        // `kind`, and `UncertaintyKind::blocks_apply()` decides — `field_ambiguity`
+        // blocks, `dropped_row` does not (the surviving data is not uncertain).
+        // An absent `kind` is the `#[serde(default)]` field ambiguity, which is why
+        // an older stored preview keeps gating exactly as it did.
+        //
+        // This used to read a `blocking: bool` that does not exist, so a preview
+        // carrying ANY real uncertainty produced an EMPTY acknowledgement list and
+        // the apply answered `409 ai-import.apply-blocked`. The PR gate never saw
+        // it because the double answers `"uncertainties": []` — found by the first
+        // live corpus run (issue #1047).
+        let blocking = uncertainty
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_none_or(|kind| kind == "field_ambiguity");
+        if !blocking {
             continue;
         }
         let Some(scene_index) = uncertainty.get("scene_index").and_then(Value::as_i64) else {
