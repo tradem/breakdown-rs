@@ -781,6 +781,32 @@ pub async fn planned_scene_shoots(episode_id: &str) -> i64 {
     count
 }
 
+/// Poll the planned-shoot count until it reaches `expected`, or the budget expires.
+///
+/// The first version of the check above queried ONCE, right after the scene read-back,
+/// and reported "the apply reported 40 planned shoot(s), the read model holds 31" — nine
+/// rows short, with an EMPTY dead-letter table. That combination is lag, not loss: the
+/// scene_shoot projector writes in its own partition and needs longer than the scene
+/// read-back to catch up on a 40-scene episode. Every other projection check in this
+/// harness waits; this one must too, or it reports a projection window as data loss.
+pub async fn planned_scene_shoots_settled(
+    episode_id: &str,
+    expected: u64,
+    budget: std::time::Duration,
+) -> i64 {
+    let deadline = deadline_in(budget.as_secs());
+    let mut count = planned_scene_shoots(episode_id).await;
+    loop {
+        if count == i64::try_from(expected).unwrap_or(i64::MAX)
+            || std::time::Instant::now() >= deadline
+        {
+            return count;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        count = planned_scene_shoots(episode_id).await;
+    }
+}
+
 /// A pool on the composed stack's database.
 async fn database_pool() -> sqlx::PgPool {
     let url = std::env::var("DATABASE_URL")

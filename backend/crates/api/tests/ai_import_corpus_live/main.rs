@@ -215,12 +215,19 @@ async fn every_script_is_applied_twice(world: &mut World) {
         let verdict_clean = first.is_complete();
         let gap_fields = first.gap_fields();
         let created_days = first.created_days();
-        let planned_shoots_in_read_model = harness::planned_scene_shoots(&first.episode_id).await;
         let planned_shoots_reported = first
             .summary
             .get("planned_scene_shoots")
             .and_then(Value::as_u64)
             .unwrap_or_default();
+        // Waits, like every other projection check here: the scene_shoot projector runs
+        // in its own partition and needs longer than the scene read-back to catch up.
+        let planned_shoots_in_read_model = harness::planned_scene_shoots_settled(
+            &first.episode_id,
+            planned_shoots_reported,
+            std::time::Duration::from_mins(5),
+        )
+        .await;
 
         // The second apply replays the same review — with the ONE edit a real client
         // makes between the two: it ADOPTS the episode the first apply created
