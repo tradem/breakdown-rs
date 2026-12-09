@@ -18,6 +18,33 @@ crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
 ## [0.98.0] - Unreleased
+### Changed (issue #1066)
+
+- **A projector spawner hands its `Supervisor` back instead of pushing it into a process-global
+  registry.** `supervisor::register`/`take_supervisors` and the `static Mutex<Vec<Supervisor>>`
+  behind them are gone; the 27 `spawn_*_projector` functions now return
+  `projectors::ProjectorHandle<A>` (`ActorRef<A>` + the `Supervisor` of its loop, `Deref` to the
+  actor) and the four photo-saga spawners return `Result<Supervisor>`. Registration is therefore
+  something the *caller* does by owning the value: a boot can no longer take — or abort on its
+  error path — a supervisor another caller (a test, a second composition) started, which the
+  registry could not prevent because the spawners are `pub` and callable outside a boot.
+  `spawn_all_audit_projectors` grew a `&mut AuditProjectorHandles` out-parameter for the same
+  reason: a failure half-way now leaves the handles with the caller, which is the only place that
+  can stop and join them. An audit slot is written **once**: both spawners refuse a collection that
+  already holds a supervisor for the category, because re-storing would drop that supervisor — which
+  *aborts* its loop instead of stopping and joining it, leaving a loop nobody can reach.
+  `test-support`-gated `supervisor::live_loops::count()` and `live_loops::epochs()` make "the
+  teardown joined everything" measurable (issue #1066's acceptance criterion): the loop counter
+  cannot see an epoch task that was asked to abort but has not been scheduled yet, and that task
+  keeps its projector `ActorRef` clone and its subscription alive.
+  **Breaking (in-tree consumers only):** the return types above and the removed registry
+  functions — no out-of-tree consumer can reach them, and the change lands inside the not yet
+  released `0.98.0` MINOR, so no separate bump.
+- **`tasks::AbortOnDrop` documents which teardown guarantee a loop gets.** "Killed" (abort, no
+  wait) is acceptable exactly where a loop owns nothing worth flushing; the doc now states the
+  rule and the `Supervisor` / `StoppableTask` / `AbortOnDrop` split next to it, so a new loop can
+  be classified instead of guessed.
+
 ### Fixed (issue #1061)
 
 - **A recovered day creation is no longer reported as a script apply's created day.** The

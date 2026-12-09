@@ -365,14 +365,17 @@ async fn continuity_photo_delete_on_zero_refcount() -> Result<()> {
 
     // Spawn ContinuityDeletionSaga (after projectors so replay picks up events).
     tokio::time::sleep(Duration::from_millis(500)).await;
-    infra::photo::sagas::spawn_continuity_deletion_saga(
+    // Both sagas are held for the rest of the case: dropping a `Supervisor`
+    // aborts its loop (issue #1066).
+    let _continuity_deletion_saga = infra::photo::sagas::spawn_continuity_deletion_saga(
         cmd_service.clone(),
         photo_repo.clone(),
         Arc::clone(&client),
     )
     .await?;
-    infra::photo::sagas::spawn_photo_bytes_cleanup_saga(storage.clone(), Arc::clone(&client))
-        .await?;
+    let _bytes_cleanup_saga =
+        infra::photo::sagas::spawn_photo_bytes_cleanup_saga(storage.clone(), Arc::clone(&client))
+            .await?;
 
     let shoot_id = SceneShootId::new();
     let scene_id = Uuid::now_v7();

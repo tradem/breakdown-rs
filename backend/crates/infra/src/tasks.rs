@@ -15,13 +15,33 @@
 //! must observe a shutdown signal of their own; aborting is for the loops that
 //! hold no state worth draining.
 
-/// A spawned task that is aborted when this guard is dropped.
+/// A spawned task that is **killed**, not joined, when this guard is dropped.
 ///
 /// Use it for background loops that would otherwise outlive the composition that
 /// started them: the report-archive worker's poll and reconcile loops, and the
 /// Vault token renewal. A loop that must *drain* before it ends (the AI import
 /// workers, the permit reclaimer) needs a shutdown signal instead — see
-/// `crate::ai::worker_loop::idle_or_stop` and `PermitReclaimer::abort_and_join`.
+/// `crate::ai::worker_loop::idle_or_stop`, `StoppableTask` and
+/// `PermitReclaimer::abort_and_join`.
+///
+/// # Which teardown guarantee does a loop get?
+///
+/// Two questions decide it, and they are deliberately separate:
+///
+/// | Loop shape | `Drop` | Teardown path |
+/// |---|---|---|
+/// | `Supervisor` (projectors, sagas, reactors) | aborts | [`stop_and_join`](crate::projectors::supervisor::Supervisor::stop_and_join) — signal **and** join, epoch included |
+/// | `StoppableTask` (session-scoped advisory locks) | asks to stop, does not wait | `stop_and_join` — the unlock must run |
+/// | `AbortOnDrop` (this type) | aborts (**killed**) | `abort_and_join` — killed *and* observed |
+///
+/// "Killed" is acceptable exactly where the loop owns nothing worth flushing:
+/// the report-archive workers re-claim their jobs on restart, the Vault renewal
+/// re-arms from the token's own TTL, and the GC schedulers sweep again on the
+/// next tick. Where a lock or a batch is in flight, "killed" is not acceptable —
+/// that is what `StoppableTask` is for. The `Drop` impl is therefore only a
+/// safety net (a cancelled boot cannot await); every path a caller can observe
+/// (`BootedApp::serve`/`shutdown`) joins, so "stopped" is provable rather than
+/// assumed (issue #1066).
 #[derive(Debug)]
 pub struct AbortOnDrop {
     handle: Option<tokio::task::JoinHandle<()>>,

@@ -182,8 +182,18 @@ async fn await_proj_version(pool: &sqlx::PgPool, table: &str, id: Uuid, min_vers
     }
 }
 
+/// The projectors `init` starts, owned by the caller for the case's duration.
+///
+/// They used to be pushed into a process-wide registry inside `infra`, which is
+/// why this helper could return just the pools. Since issue #1066 a projector is
+/// only alive while its owner holds the `Supervisor`, so `init` hands the set
+/// back and every case binds it — dropping it at the end of the case stops the
+/// loops it started (and nothing else).
+type Projectors = Vec<infra::projectors::supervisor::Supervisor>;
+
 /// Spin up: postgres + sierradb + all projectors.
 async fn init() -> Result<(
+    Projectors,
     sqlx::PgPool,
     CommandService,
     testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
@@ -202,42 +212,53 @@ async fn init() -> Result<(
     let r5 = std::sync::Arc::clone(&sierra_client);
     let r6 = std::sync::Arc::clone(&sierra_client);
 
-    let _sp = infra::projectors::spawn_season_projector(
-        pool.clone(),
-        r1,
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _sp = infra::projectors::spawn_block_projector(
-        pool.clone(),
-        r2,
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _sp = infra::projectors::spawn_episode_projector(
-        pool.clone(),
-        r3,
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _sp = infra::projectors::spawn_scene_projector(
-        pool.clone(),
-        r4,
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _sp = infra::projectors::spawn_character_projector(
-        pool.clone(),
-        r5,
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _sp = infra::projectors::spawn_piece_projector(
-        pool.clone(),
-        r6,
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    // Each spawner returns the actor handle AND the supervisor of its loop; the
+    // supervisor is what keeps the loop alive, so it is collected here (issue
+    // #1066) and handed to the case.
+    let projectors: Projectors = vec![
+        infra::projectors::spawn_season_projector(
+            pool.clone(),
+            r1,
+            infra::projectors::ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+        infra::projectors::spawn_block_projector(
+            pool.clone(),
+            r2,
+            infra::projectors::ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+        infra::projectors::spawn_episode_projector(
+            pool.clone(),
+            r3,
+            infra::projectors::ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+        infra::projectors::spawn_scene_projector(
+            pool.clone(),
+            r4,
+            infra::projectors::ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+        infra::projectors::spawn_character_projector(
+            pool.clone(),
+            r5,
+            infra::projectors::ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+        infra::projectors::spawn_piece_projector(
+            pool.clone(),
+            r6,
+            infra::projectors::ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+    ];
 
     // Give the supervisor background tasks a chance to enter their epoch loop
     // (tokio::spawn + first backoff + Redis subscription). In slow CI environments
@@ -245,7 +266,7 @@ async fn init() -> Result<(
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let cmd_service = CommandService::new(sierra_client.get_multiplexed_async_connection().await?);
-    Ok((pool, cmd_service, pg_guard, sierra_guard))
+    Ok((projectors, pool, cmd_service, pg_guard, sierra_guard))
 }
 
 // ---------------------------------------------------------------------------
@@ -254,7 +275,7 @@ async fn init() -> Result<(
 
 #[tokio::test]
 async fn scene_create() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
     let (_season_id, episode_id) = seed_season_and_episode(&pool, &cmd_svc).await;
     let scene_cmd = infra::event_store::SceneCommandsImpl::new(cmd_svc);
     let scene_repo = infra::queries::SceneRepositoryImpl::new(pool.clone());
@@ -293,7 +314,7 @@ async fn scene_create() -> Result<()> {
 
 #[tokio::test]
 async fn scene_update_details() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
     let (_season_id, episode_id) = seed_season_and_episode(&pool, &cmd_svc).await;
     let scene_cmd = infra::event_store::SceneCommandsImpl::new(cmd_svc);
     let scene_repo = infra::queries::SceneRepositoryImpl::new(pool.clone());
@@ -354,7 +375,7 @@ async fn scene_update_details() -> Result<()> {
 
 #[tokio::test]
 async fn scene_assign_remove_character() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
     let (_season_id, episode_id) = seed_season_and_episode(&pool, &cmd_svc).await;
     let scene_cmd = infra::event_store::SceneCommandsImpl::new(cmd_svc);
     let scene_repo = infra::queries::SceneRepositoryImpl::new(pool.clone());
@@ -425,7 +446,7 @@ async fn scene_assign_remove_character() -> Result<()> {
 
 #[tokio::test]
 async fn character_create() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
     let (season_id, _project_id) = seed_season(&pool, &cmd_svc).await;
     let char_cmd = infra::event_store::CharacterCommandsImpl::new(cmd_svc);
     let char_repo = infra::queries::CharacterRepositoryImpl::new(pool.clone());
@@ -453,7 +474,7 @@ async fn character_create() -> Result<()> {
 
 #[tokio::test]
 async fn character_update_measurements() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
     let (season_id, _project_id) = seed_season(&pool, &cmd_svc).await;
     let char_cmd = infra::event_store::CharacterCommandsImpl::new(cmd_svc);
     let char_repo = infra::queries::CharacterRepositoryImpl::new(pool.clone());
@@ -495,7 +516,7 @@ async fn character_update_measurements() -> Result<()> {
 
 #[tokio::test]
 async fn character_update_contact_info() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
     let (season_id, _project_id) = seed_season(&pool, &cmd_svc).await;
     let char_cmd = infra::event_store::CharacterCommandsImpl::new(cmd_svc);
     let char_repo = infra::queries::CharacterRepositoryImpl::new(pool.clone());
@@ -539,7 +560,7 @@ async fn character_update_contact_info() -> Result<()> {
 
 #[tokio::test]
 async fn piece_create() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
     let piece_cmd = infra::event_store::WardrobeCommandsImpl::new(cmd_svc);
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
@@ -567,7 +588,7 @@ async fn piece_create() -> Result<()> {
 
 #[tokio::test]
 async fn piece_notes() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
     let piece_cmd = infra::event_store::WardrobeCommandsImpl::new(cmd_svc);
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
@@ -607,7 +628,7 @@ async fn piece_set_category_noop_redelivery_succeeds() -> Result<()> {
     // (CodeRabbit review): re-setting the category the piece already
     // carries emits no event; the adapter must return Ok with the unchanged
     // version, never a 409 "command produced no events".
-    let (pool, cmd_svc, _pg, _sierra) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
     let piece_cmd = infra::event_store::WardrobeCommandsImpl::new(cmd_svc);
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
@@ -665,7 +686,7 @@ async fn piece_set_category_noop_redelivery_succeeds() -> Result<()> {
 async fn piece_set_category_clear_empty_succeeds() -> Result<()> {
     // Issue #543: clearing an already-uncategorised piece is likewise a
     // state-based no-op and must succeed through the production adapter.
-    let (pool, cmd_svc, _pg, _sierra) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
     let piece_cmd = infra::event_store::WardrobeCommandsImpl::new(cmd_svc);
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
@@ -707,7 +728,7 @@ async fn piece_set_category_clear_empty_succeeds() -> Result<()> {
 
 #[tokio::test]
 async fn piece_assign_unassign() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
     let (season_id, _project_id) = seed_season(&pool, &cmd_svc).await;
     let piece_cmd = infra::event_store::WardrobeCommandsImpl::new(cmd_svc.clone());
     let char_cmd = infra::event_store::CharacterCommandsImpl::new(cmd_svc);
@@ -786,7 +807,7 @@ async fn piece_assign_unassign() -> Result<()> {
 
 #[tokio::test]
 async fn piece_detail_add_remove() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
     let piece_cmd = infra::event_store::WardrobeCommandsImpl::new(cmd_svc);
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
@@ -844,7 +865,7 @@ async fn piece_detail_add_remove() -> Result<()> {
 
 #[tokio::test]
 async fn piece_photo_link_unlink() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
     let piece_cmd = infra::event_store::WardrobeCommandsImpl::new(cmd_svc);
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
@@ -902,7 +923,7 @@ async fn piece_photo_link_unlink() -> Result<()> {
 
 #[tokio::test]
 async fn season_create() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
     let season_cmd = infra::event_store::SeasonCommandsImpl::new(cmd_svc);
     let season_repo = infra::queries::SeasonRepositoryImpl::new(pool.clone());
 
@@ -929,7 +950,7 @@ async fn season_create() -> Result<()> {
 
 #[tokio::test]
 async fn block_create() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
     let block_cmd = infra::event_store::BlockCommandsImpl::new(cmd_svc);
     let block_repo = infra::queries::BlockRepositoryImpl::new(pool.clone());
 
@@ -957,7 +978,7 @@ async fn block_create() -> Result<()> {
 
 #[tokio::test]
 async fn episode_create() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
     let episode_cmd = infra::event_store::EpisodeCommandsImpl::new(cmd_svc);
     let episode_repo = infra::queries::EpisodeRepositoryImpl::new(pool.clone());
 
@@ -994,7 +1015,7 @@ async fn episode_create() -> Result<()> {
 /// `ShootingDayWrapped`.
 #[tokio::test]
 async fn scene_shoot_start_rejected_on_wrapped_day_write_side() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
     let (_season_id, episode_id) = seed_season_and_episode(&pool, &cmd_svc).await;
     let episode_id = EpisodeId(episode_id);
 
@@ -1103,7 +1124,7 @@ async fn scene_shoot_start_rejected_on_wrapped_day_write_side() -> Result<()> {
 /// assertions (yield-bounded scheduling check instead).
 #[tokio::test]
 async fn wrap_finality_gate_serializes_per_day() -> Result<()> {
-    let (pool, _cmd_svc, _pg, _sierra) = init().await?;
+    let (_projectors, pool, _cmd_svc, _pg, _sierra) = init().await?;
     let gate = infra::event_store::WrapFinalityGate::new(pool);
     let day_a = ShootingDayId::new();
     let day_b = ShootingDayId::new();

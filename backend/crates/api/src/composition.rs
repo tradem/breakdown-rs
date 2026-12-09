@@ -21,6 +21,10 @@
 //!    would abort them on return. The failure this guards against is already
 //!    recorded in this file's history: a missing photo projector left
 //!    `GET /pieces/{id}/photos` empty while the upload still answered `201`.
+//!    (Issue #1066 closed the hole in that ownership: every projector spawner
+//!    returns its supervisor, so the boot owns exactly the loops it started —
+//!    there is no process-global registry left to take, and the 16 `ActorRef`s
+//!    that used to sit in an untyped keepalive list are gone.)
 //! 2. `serve` + the shutdown sequence moved into [`BootedApp::serve`], because
 //!    both consume the supervisors and the AI worker handles.
 //! 3. `main` now only initialises tracing, calls [`build_app`], binds and serves.
@@ -29,7 +33,6 @@
 //! projector list, the saga list, the worker wiring — is unchanged.
 
 use axum::Router;
-use std::any::Any;
 use std::env;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -202,21 +205,39 @@ async fn connect_pg_pool(
     Ok(pool)
 }
 
-/// Every supervisor a running API must keep alive, plus the AI worker shutdown
-/// state.
+/// Every supervised background loop a running API owns, plus the AI worker
+/// shutdown state.
 ///
-/// The handles are boxed rather than named individually: they are 18 distinct
-/// generic types (`ActorRef<SeasonProcessor>`, `AuditProjectorHandles`, …) and
-/// the list exists for one property only — *being held*. Boxing keeps the
-/// property and makes "a new `spawn_*` must be added here" a one-line review
-/// question instead of a struct rewrite. `ActorRef`'s own documentation names
-/// this shape ("or type-erased wrapper boxing one") as the reason its mailbox
-/// channel stays open while any handle lives.
+/// The four lists are **typed** on purpose (issue #1066). The previous shape
+/// kept the 16 projector `ActorRef`s in a `Vec<Box<dyn Any + Send + Sync>>`
+/// "keepalive" list, which could hold anything — including a bare `JoinHandle`,
+/// whose `Drop` *detaches* the task instead of stopping it. That is how a
+/// projector outlived `BootedApp`. The two properties a teardown needs are now
+/// guaranteed by construction:
+///
+/// | Field | Drop does | Teardown does |
+/// |---|---|---|
+/// | `supervisors` | aborts (safety net) | **stops and joins** every projector, saga and reactor loop |
+/// | `graceful` | aborts (safety net) | **asks to stop, then joins** (advisory-lock loops must unlock) |
+/// | `tasks` | aborts (safety net) | **aborts, then joins** (drain-free loops) |
+/// | `ai` | **detaches** the workers, **aborts** the permit reclaimer | ordered AI worker shutdown, joined |
+///
+/// A spawner that returns a `Supervisor` and is not adopted here therefore
+/// aborts its loop the moment `build_app` returns — a loud, immediate failure
+/// rather than a silent detach.
+///
+/// The `ai` row is deliberately not a safety net, and dropping `BootedApp` is
+/// therefore the one path that does *not* join everything:
+/// [`AiShutdown`] holds bare `JoinHandle`s, whose `Drop` detaches, and the
+/// AI workers are stopped by closing their `watch` channels — so a worker in the
+/// middle of a job keeps running until it observes the shutdown it was never
+/// asked to await. The permit reclaimer is the opposite failure: `Drop` aborts
+/// it without draining, which is why its queued reclaims fall back to their
+/// lease. Only [`BootedApp::serve`] and [`BootedApp::shutdown`] give the AI
+/// workers their ordered, joined shutdown.
 pub struct BootedApp {
     app: Router,
     app_state: AppState<ProductionPorts>,
-    /// Dropping this stops the background tasks behind the handles.
-    keepalive: Vec<Box<dyn Any + Send + Sync>>,
     /// Projector (and projector-like saga) loops, kept typed so teardown can
     /// stop **and join** them after the AI workers. Dropping one aborts it —
     /// the join path is [`teardown`], which both `serve` and `shutdown` use.
@@ -242,7 +263,6 @@ async fn teardown(
     supervisors: Vec<infra::projectors::supervisor::Supervisor>,
     graceful: Vec<infra::tasks::StoppableTask>,
     tasks: Vec<infra::tasks::AbortOnDrop>,
-    keepalive: Vec<Box<dyn Any + Send + Sync>>,
 ) {
     ai.shutdown().await;
     for supervisor in supervisors {
@@ -257,7 +277,6 @@ async fn teardown(
     for task in tasks {
         task.abort_and_join().await;
     }
-    drop(keepalive);
 }
 
 /// The AI-import worker teardown state, carried from [`build_app`] to
@@ -312,7 +331,6 @@ impl BootedApp {
     pub async fn serve(self, listener: tokio::net::TcpListener) -> Result<()> {
         let Self {
             app,
-            keepalive,
             supervisors,
             graceful,
             tasks,
@@ -335,7 +353,7 @@ impl BootedApp {
             .with_graceful_shutdown(wait_for_shutdown())
             .await;
 
-        teardown(ai, supervisors, graceful, tasks, keepalive).await;
+        teardown(ai, supervisors, graceful, tasks).await;
 
         serve_result?;
 
@@ -349,14 +367,13 @@ impl BootedApp {
     /// [`Self::serve`], so no test leaves a reclaimer holding capacity.
     pub async fn shutdown(self) {
         let Self {
-            keepalive,
             supervisors,
             graceful,
             tasks,
             ai,
             ..
         } = self;
-        teardown(ai, supervisors, graceful, tasks, keepalive).await;
+        teardown(ai, supervisors, graceful, tasks).await;
     }
 }
 
@@ -374,17 +391,12 @@ impl BootedApp {
 /// event store, an invalid TLS/auth/document-parser configuration, a renderer
 /// without fonts, `AI_IMPORT_ENABLED` without payload storage.
 pub async fn build_app() -> Result<BootedApp> {
-    // One boot at a time. The projector spawners register their supervisors in a
-    // process-wide slot (they return an `ActorRef`), so two concurrent boots
-    // could drain each other's loops. Production boots once; the composition
-    // test boots sequentially.
-    let _boot = BOOT_LOCK.lock().await;
-
-    // Every supervisor this boot starts — projectors (registered at spawn), the
-    // photo sagas, the audit group, the season-seeding reactor — is collected
-    // here, so `Ok`, `Err` and a *cancelled* boot all leave nothing running.
+    // Every supervisor this boot starts — the projectors, the photo sagas, the
+    // audit group, the season-seeding reactor, the wrap-archival saga — is
+    // collected here from the value its spawner returned, so `Ok` and `Err` both
+    // leave nothing running and no boot can touch another boot's loops
+    // (issue #1066, follow-up 4: there is no process-global registry any more).
     let mut owned: Vec<infra::projectors::supervisor::Supervisor> = Vec::new();
-    let _scope = BootScope;
 
     // The task lists live HERE, not in the boot body: a returned error used to
     // drop them (abort, not join) before this handler could see them.
@@ -393,7 +405,6 @@ pub async fn build_app() -> Result<BootedApp> {
 
     let result = build_app_inner(&mut owned, &mut early_tasks, &mut early_graceful).await;
 
-    owned.extend(infra::projectors::supervisor::take_supervisors());
     match result {
         Ok(mut booted) => {
             booted.supervisors = owned;
@@ -421,26 +432,15 @@ pub async fn build_app() -> Result<BootedApp> {
     }
 }
 
-/// Aborts whatever a boot registered if the boot future is **dropped** (request
-/// cancelled, task aborted). Only cancellation reaches this path — the `Ok` and
-/// `Err` arms above join explicitly, because a `Drop` cannot await.
-struct BootScope;
-
-impl Drop for BootScope {
-    fn drop(&mut self) {
-        let leaked = infra::projectors::supervisor::take_supervisors();
-        if !leaked.is_empty() {
-            warn!(
-                abandoned = leaked.len(),
-                "build_app was cancelled; aborting the supervisors it had registered"
-            );
-        }
-        drop(leaked);
-    }
-}
-
-/// Serialises [`build_app`] runs (see the comment there).
-static BOOT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+// A cancelled boot (the future dropped, the task aborted) needs no separate
+// cleanup hook any more: `owned` and the two task lists are *locals*, so dropping
+// them aborts every loop this boot started — and nothing else. The previous
+// `BootScope` guard only existed because the supervisors lived in a process-wide
+// registry that a cancellation had to be scrubbed out of (issue #1066).
+//
+// This is deliberately abort, not join: a `Drop` cannot await. The `Ok` and
+// `Err` arms above are the paths that join, and they are the ones a caller can
+// observe.
 
 async fn build_app_inner(
     owned: &mut Vec<infra::projectors::supervisor::Supervisor>,
@@ -612,119 +612,164 @@ async fn build_app_inner(
     let cmd_service = CommandService::new(sierra_conn);
 
     // Start one PostgresProcessor per aggregate, each with its own checkpoint stream.
-    let season_projector = infra::projectors::spawn_season_projector(
-        projector_pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::default(),
-    )
-    .await?;
-    let block_projector = infra::projectors::spawn_block_projector(
-        projector_pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::default(),
-    )
-    .await?;
-    let episode_projector = infra::projectors::spawn_episode_projector(
-        projector_pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::default(),
-    )
-    .await?;
-    let scene_projector = infra::projectors::spawn_scene_projector(
-        projector_pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::default(),
-    )
-    .await?;
-    let character_projector = infra::projectors::spawn_character_projector(
-        projector_pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::default(),
-    )
-    .await?;
-    let piece_projector = infra::projectors::spawn_piece_projector(
-        projector_pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::default(),
-    )
-    .await?;
+    owned.push(
+        infra::projectors::spawn_season_projector(
+            projector_pool.clone(),
+            Arc::clone(&redis_client),
+            infra::projectors::ProjectorFlushConfig::default(),
+        )
+        .await?
+        .into_supervisor(),
+    );
+    owned.push(
+        infra::projectors::spawn_block_projector(
+            projector_pool.clone(),
+            Arc::clone(&redis_client),
+            infra::projectors::ProjectorFlushConfig::default(),
+        )
+        .await?
+        .into_supervisor(),
+    );
+    owned.push(
+        infra::projectors::spawn_episode_projector(
+            projector_pool.clone(),
+            Arc::clone(&redis_client),
+            infra::projectors::ProjectorFlushConfig::default(),
+        )
+        .await?
+        .into_supervisor(),
+    );
+    owned.push(
+        infra::projectors::spawn_scene_projector(
+            projector_pool.clone(),
+            Arc::clone(&redis_client),
+            infra::projectors::ProjectorFlushConfig::default(),
+        )
+        .await?
+        .into_supervisor(),
+    );
+    owned.push(
+        infra::projectors::spawn_character_projector(
+            projector_pool.clone(),
+            Arc::clone(&redis_client),
+            infra::projectors::ProjectorFlushConfig::default(),
+        )
+        .await?
+        .into_supervisor(),
+    );
+    owned.push(
+        infra::projectors::spawn_piece_projector(
+            projector_pool.clone(),
+            Arc::clone(&redis_client),
+            infra::projectors::ProjectorFlushConfig::default(),
+        )
+        .await?
+        .into_supervisor(),
+    );
     // Outfits are their own aggregate/stream: the character-bound look that
     // scenes cast. A separate projector keeps replay/checkpoint independent.
-    let outfit_projector = infra::projectors::spawn_outfit_projector(
-        projector_pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::default(),
-    )
-    .await?;
-    let membership_projector = infra::projectors::spawn_membership_projector(
-        projector_pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::default(),
-    )
-    .await?;
+    owned.push(
+        infra::projectors::spawn_outfit_projector(
+            projector_pool.clone(),
+            Arc::clone(&redis_client),
+            infra::projectors::ProjectorFlushConfig::default(),
+        )
+        .await?
+        .into_supervisor(),
+    );
+    owned.push(
+        infra::projectors::spawn_membership_projector(
+            projector_pool.clone(),
+            Arc::clone(&redis_client),
+            infra::projectors::ProjectorFlushConfig::default(),
+        )
+        .await?
+        .into_supervisor(),
+    );
     // Project-scoped costume membership (openspec change
     // `project-scoped-membership`): a second, additive scope so a season with
     // no blocks is not role-less by construction. Its own stream
     // (`project_membership-<project_id>`) and checkpoint row.
-    let project_membership_projector = infra::projectors::spawn_project_membership_projector(
+    owned.push(
+        infra::projectors::spawn_project_membership_projector(
+            projector_pool.clone(),
+            Arc::clone(&redis_client),
+            infra::projectors::ProjectorFlushConfig::default(),
+        )
+        .await?
+        .into_supervisor(),
+    );
+    // Spawn all 13 category audit projectors into a handle set THIS boot owns
+    // (issue #1066): the container is filled as the loops start, so the ones
+    // already running are adopted before the `?` below can return — the error
+    // path then stops and JOINS them instead of `?`-dropping (aborting) them.
+    let mut audit_handles = infra::projectors::AuditProjectorHandles::new();
+    let audit_result = infra::projectors::spawn_all_audit_projectors(
         projector_pool.clone(),
         Arc::clone(&redis_client),
         infra::projectors::ProjectorFlushConfig::default(),
+        &mut audit_handles,
     )
-    .await?;
-    // Spawn all 11 category audit projectors and keep their supervisor handles
-    // alive for the process lifetime. The handles' Drop aborts the projectors,
-    // so they MUST be held here (not dropped at end of function).
-    let audit_handles = infra::projectors::spawn_all_audit_projectors(
-        projector_pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::default(),
-    )
-    .await?;
-    // Adopted into the boot scope IMMEDIATELY: a `?` further down would
-    // otherwise drop (i.e. abort, not join) audit supervisors that are already
-    // running — and a failure *inside* this call leaves the partially created
-    // ones registered, which the scope also collects (PR #1060).
+    .await;
     owned.extend(audit_handles.into_supervisors());
-    let shooting_day_projector = infra::projectors::spawn_shooting_day_projector(
-        projector_pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::default(),
-    )
-    .await?;
-    let costume_category_projector = infra::projectors::spawn_costume_category_projector(
-        projector_pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::default(),
-    )
-    .await?;
-    let settings_projector = infra::projectors::spawn_settings_projector(
-        projector_pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::default(),
-    )
-    .await?;
-    let ai_config_projector = infra::projectors::spawn_ai_config_projector(
-        projector_pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::default(),
-    )
-    .await?;
-    let scene_shoot_projector = infra::projectors::spawn_scene_shoot_projector(
-        projector_pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::default(),
-    )
-    .await?;
+    audit_result?;
+    owned.push(
+        infra::projectors::spawn_shooting_day_projector(
+            projector_pool.clone(),
+            Arc::clone(&redis_client),
+            infra::projectors::ProjectorFlushConfig::default(),
+        )
+        .await?
+        .into_supervisor(),
+    );
+    owned.push(
+        infra::projectors::spawn_costume_category_projector(
+            projector_pool.clone(),
+            Arc::clone(&redis_client),
+            infra::projectors::ProjectorFlushConfig::default(),
+        )
+        .await?
+        .into_supervisor(),
+    );
+    owned.push(
+        infra::projectors::spawn_settings_projector(
+            projector_pool.clone(),
+            Arc::clone(&redis_client),
+            infra::projectors::ProjectorFlushConfig::default(),
+        )
+        .await?
+        .into_supervisor(),
+    );
+    owned.push(
+        infra::projectors::spawn_ai_config_projector(
+            projector_pool.clone(),
+            Arc::clone(&redis_client),
+            infra::projectors::ProjectorFlushConfig::default(),
+        )
+        .await?
+        .into_supervisor(),
+    );
+    owned.push(
+        infra::projectors::spawn_scene_shoot_projector(
+            projector_pool.clone(),
+            Arc::clone(&redis_client),
+            infra::projectors::ProjectorFlushConfig::default(),
+        )
+        .await?
+        .into_supervisor(),
+    );
     // ADR-036: claim-lifecycle projection for the `reservation` category
     // (observability + reaper candidate selection only; the event store holds
     // the authoritative claim state).
-    let reservation_projector = infra::projectors::spawn_reservation_projector(
-        projector_pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::default(),
-    )
-    .await?;
+    owned.push(
+        infra::projectors::spawn_reservation_projector(
+            projector_pool.clone(),
+            Arc::clone(&redis_client),
+            infra::projectors::ProjectorFlushConfig::default(),
+        )
+        .await?
+        .into_supervisor(),
+    );
     // The photo read model (`projection_photo` + `projection_photo_variant`)
     // is written ONLY by this projector. Without it the upload path still
     // returns 201 and the thumbnail saga still generates variants, but the
@@ -733,12 +778,15 @@ async fn build_app_inner(
     // call `spawn_photo_projector` explicitly, which is why the omission
     // was invisible to CI; the four photo sagas below are NOT a substitute
     // (they dispatch commands, they do not project the read model).
-    let photo_projector = infra::projectors::spawn_photo_projector(
-        projector_pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::default(),
-    )
-    .await?;
+    owned.push(
+        infra::projectors::spawn_photo_projector(
+            projector_pool.clone(),
+            Arc::clone(&redis_client),
+            infra::projectors::ProjectorFlushConfig::default(),
+        )
+        .await?
+        .into_supervisor(),
+    );
     // Event-reactor saga: seeds default costume categories on SeasonCreated.
     // A `Supervisor`: dropping it aborts, so the fallible startup steps below
     // cannot detach the reactor, and `teardown` joins it (PR #1060).
@@ -796,29 +844,40 @@ async fn build_app_inner(
     let scene_shoot_report_repo = SceneShootReportRepositoryImpl::new(pool.clone());
 
     // --- Spawn photo sagas (thumbnail, deletion, bytes-cleanup) ---
-    infra::photo::sagas::spawn_photo_thumbnail_saga(
-        cmd_service.clone(),
-        photo_storage.clone(),
-        Arc::clone(&redis_client),
-    )
-    .await?;
-    infra::photo::sagas::spawn_photo_deletion_saga(
-        cmd_service.clone(),
-        photo_repo.clone(),
-        Arc::clone(&redis_client),
-    )
-    .await?;
-    infra::photo::sagas::spawn_photo_bytes_cleanup_saga(
-        photo_storage.clone(),
-        Arc::clone(&redis_client),
-    )
-    .await?;
-    infra::photo::sagas::spawn_continuity_deletion_saga(
-        cmd_service.clone(),
-        photo_repo.clone(),
-        Arc::clone(&redis_client),
-    )
-    .await?;
+    // Each returns the `Supervisor` its loop runs on, adopted here at creation:
+    // a `?` further down stops and joins them via this boot's error path
+    // (issue #1066 — previously they registered into a process-global slot).
+    owned.push(
+        infra::photo::sagas::spawn_photo_thumbnail_saga(
+            cmd_service.clone(),
+            photo_storage.clone(),
+            Arc::clone(&redis_client),
+        )
+        .await?,
+    );
+    owned.push(
+        infra::photo::sagas::spawn_photo_deletion_saga(
+            cmd_service.clone(),
+            photo_repo.clone(),
+            Arc::clone(&redis_client),
+        )
+        .await?,
+    );
+    owned.push(
+        infra::photo::sagas::spawn_photo_bytes_cleanup_saga(
+            photo_storage.clone(),
+            Arc::clone(&redis_client),
+        )
+        .await?,
+    );
+    owned.push(
+        infra::photo::sagas::spawn_continuity_deletion_saga(
+            cmd_service.clone(),
+            photo_repo.clone(),
+            Arc::clone(&redis_client),
+        )
+        .await?,
+    );
     info!("photo sagas spawned");
 
     // --- Spawn the orphan GC scheduler ---
@@ -1019,8 +1078,9 @@ async fn build_app_inner(
     // untouched. Renewing at half the 24 h periodic TTL keeps a long-running
     // API's token alive without re-running the one-shot bootstrap.
     let vault_health_client = Arc::new(credential_vault.clone());
-    // Guarded where it is created: everything between here and `keepalive` (AI
-    // extractor config, report storage, ...) can return `Err` (PR #1060).
+    // Guarded where it is created: everything between here and the teardown
+    // lists (AI extractor config, report storage, ...) can return `Err`, and a
+    // bare `JoinHandle` would then DETACH this loop (PR #1060).
     early_tasks.push(infra::tasks::AbortOnDrop::new(
         Arc::clone(&vault_health_client).spawn_token_renewal(),
     ));
@@ -1314,43 +1374,6 @@ async fn build_app_inner(
         .with_state(app_state.clone())
         .layer(TraceLayer::new_for_http());
 
-    // Issue #1045 (stack step 3a): every supervisor whose `Drop` stops a
-    // background task is owned by the returned value instead of this scope. A
-    // new `spawn_*` that returns a handle and is not listed here aborts its task
-    // the moment `build_app` returns — the failure the photo projector's own
-    // comment records (an empty `GET /pieces/{id}/photos` behind a `201`).
-    let keepalive: Vec<Box<dyn Any + Send + Sync>> = vec![
-        Box::new(season_projector),
-        Box::new(block_projector),
-        Box::new(episode_projector),
-        Box::new(scene_projector),
-        Box::new(character_projector),
-        Box::new(piece_projector),
-        Box::new(outfit_projector),
-        Box::new(membership_projector),
-        Box::new(project_membership_projector),
-        // moved into `supervisors` below
-        Box::new(shooting_day_projector),
-        Box::new(costume_category_projector),
-        Box::new(settings_projector),
-        Box::new(ai_config_projector),
-        Box::new(scene_shoot_projector),
-        Box::new(reservation_projector),
-        Box::new(photo_projector),
-        // The season-seeding reactor's supervisor (CodeRabbit review,
-        // PR #1060): held as an abort-on-drop guard, because holding a bare
-        // `JoinHandle` only DEFERS the detach — the subscription would keep
-        // dispatching `CreateCostumeCategory` after teardown.
-    ];
-
-    // Every projector loop registers itself at spawn (the spawners return an
-    // `ActorRef`, so a return-value hand-off would have to change 18 signatures
-    // and their test call sites). Taking the registry here is what turns "the
-    // list stops on drop" into "teardown stops AND joins".
-
-    // The wrap-archival saga is a supervised loop too, so it is joined like the
-    // projectors rather than merely aborted (CodeRabbit review, PR #1060).
-
     // Drain-free loops: aborted AND joined. Dropping a bare `JoinHandle`
     // DETACHES it, which is how the report worker kept claiming archive jobs and
     // the Vault renewal kept running after `shutdown()` had returned.
@@ -1365,8 +1388,8 @@ async fn build_app_inner(
     Ok(BootedApp {
         app,
         app_state,
-        keepalive,
-        // Filled by `build_app` with everything this boot started.
+        // Filled by `build_app` from the `owned` vector every spawner feeds, so
+        // a failure anywhere above still leaves them to its error path.
         supervisors: Vec::new(),
         graceful,
         tasks,

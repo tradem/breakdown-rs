@@ -19,6 +19,18 @@ crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
 ## [0.76.3] - Unreleased
+### Changed (issue #1066)
+
+- **`BootedApp` owns typed shutdown handles, and every supervised loop it holds is joined before
+  `serve`/`shutdown` returns.** The 16 `ActorRef`s that used to sit in a
+  `Vec<Box<dyn Any + Send + Sync>>` "keepalive" list are gone — that list could hold anything,
+  including a bare `JoinHandle` whose `Drop` *detaches* the task, which is exactly how a
+  projector outlived the app. Each spawner's `Supervisor` is now adopted into
+  `BootedApp::supervisors` at creation, so the boot owns precisely the loops it started, and the
+  single `teardown` path stops and joins them after the AI workers (whose commands the projectors
+  must still project). `BOOT_LOCK` and the `BootScope` cancellation guard went with the registry:
+  the supervisors are locals, so a cancelled boot aborts its own and nobody else's. No public
+  signature changed — `build_app`, `BootedApp::serve` and `BootedApp::shutdown` are untouched.
 ### Changed (issue #1045, stack step 3a)
 
 - **The composition root is a library seam.** `main` used to *be* the composition: the two

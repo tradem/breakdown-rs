@@ -248,10 +248,15 @@ async fn eappend_project_membership(
     Ok(())
 }
 
+/// The projectors `init_project_membership` starts, owned by the caller for the
+/// case's duration (issue #1066).
+type Projectors = Vec<infra::projectors::supervisor::Supervisor>;
+
 /// Postgres + SierraDB + every projector this file reads from (season, block,
 /// block membership, project membership) and a SierraDB-backed
 /// `CommandService`.
 async fn init_project_membership() -> Result<(
+    Projectors,
     PgPool,
     Arc<RedisClient>,
     CommandService,
@@ -262,13 +267,25 @@ async fn init_project_membership() -> Result<(
     let (sierra_client, _sierra_conn, sierra_guard) = fixtures::spawn_sierradb().await?;
     let flush = infra::projectors::ProjectorFlushConfig::test_profile();
 
-    let _pmp =
-        spawn_project_membership_projector(pool.clone(), Arc::clone(&sierra_client), flush).await?;
-    // The project fallback resolves the project THROUGH `projection_season`.
-    let _sp = spawn_season_projector(pool.clone(), Arc::clone(&sierra_client), flush).await?;
-    // Block scope: `projection_block` feeds both membership scopes.
-    let _bp = spawn_block_projector(pool.clone(), Arc::clone(&sierra_client), flush).await?;
-    let _mp = spawn_membership_projector(pool.clone(), Arc::clone(&sierra_client), flush).await?;
+    // Owned, not dropped: the `Supervisor` is what keeps each loop alive, so it is
+    // handed to the case (issue #1066 — this used to go into a process-global
+    // registry).
+    let projectors: Projectors = vec![
+        spawn_project_membership_projector(pool.clone(), Arc::clone(&sierra_client), flush)
+            .await?
+            .into_supervisor(),
+        // The project fallback resolves the project THROUGH `projection_season`.
+        spawn_season_projector(pool.clone(), Arc::clone(&sierra_client), flush)
+            .await?
+            .into_supervisor(),
+        // Block scope: `projection_block` feeds both membership scopes.
+        spawn_block_projector(pool.clone(), Arc::clone(&sierra_client), flush)
+            .await?
+            .into_supervisor(),
+        spawn_membership_projector(pool.clone(), Arc::clone(&sierra_client), flush)
+            .await?
+            .into_supervisor(),
+    ];
     // Let the subscriptions settle before appending events.
     tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -278,7 +295,14 @@ async fn init_project_membership() -> Result<(
             .await
             .map_err(|e| anyhow!("SierraDB connection failed: {e}"))?,
     );
-    Ok((pool, sierra_client, cmd_service, pg_guard, sierra_guard))
+    Ok((
+        projectors,
+        pool,
+        sierra_client,
+        cmd_service,
+        pg_guard,
+        sierra_guard,
+    ))
 }
 
 /// Tier-3 (task 2.2 / 2.5): the project-membership projector is idempotent
@@ -294,7 +318,8 @@ async fn init_project_membership() -> Result<(
 ///    `active`, so a revoked grant is inert.
 #[tokio::test]
 async fn project_membership_projector_is_idempotent_under_redelivery() -> Result<()> {
-    let (pool, redis_client, _cmd_svc, _pg, _sierra) = init_project_membership().await?;
+    let (_projectors, pool, redis_client, _cmd_svc, _pg, _sierra) =
+        init_project_membership().await?;
     let project_id = ProjectId::from_uuid(Uuid::now_v7());
     let owner = UserId::from_sub("project-owner");
     let supervisor = UserId::from_sub("project-supervisor");
@@ -398,7 +423,8 @@ async fn project_membership_projector_is_idempotent_under_redelivery() -> Result
 /// answered `403 ai-import.forbidden` for the production's own costume designer.
 #[tokio::test]
 async fn season_creation_bootstraps_the_project_scoped_owner_role() -> Result<()> {
-    let (pool, _redis_client, cmd_svc, _pg, _sierra) = init_project_membership().await?;
+    let (_projectors, pool, _redis_client, cmd_svc, _pg, _sierra) =
+        init_project_membership().await?;
     let seasons = SeasonCommandsImpl::new(cmd_svc);
     let repo = MembershipRepositoryImpl::new(pool.clone());
 
@@ -486,7 +512,8 @@ async fn season_creation_bootstraps_the_project_scoped_owner_role() -> Result<()
 ///    grant never reaches `has_active_report_archive_role_in_season`.
 #[tokio::test]
 async fn effective_role_resolves_block_first_then_the_seasons_project() -> Result<()> {
-    let (pool, redis_client, cmd_svc, _pg, _sierra) = init_project_membership().await?;
+    let (_projectors, pool, redis_client, cmd_svc, _pg, _sierra) =
+        init_project_membership().await?;
     let seasons = SeasonCommandsImpl::new(cmd_svc.clone());
     let blocks = BlockCommandsImpl::new(cmd_svc.clone());
     let membership = MembershipCommandsImpl::new(cmd_svc);
@@ -682,7 +709,8 @@ async fn the_aggregate_refuses_a_non_costume_project_grant() -> Result<()> {
     use kameo_es::command_service::ExecuteExt;
     use sierradb_client::ExpectedVersion;
 
-    let (pool, _redis_client, cmd_svc, _pg, _sierra) = init_project_membership().await?;
+    let (_projectors, pool, _redis_client, cmd_svc, _pg, _sierra) =
+        init_project_membership().await?;
     let project_id = ProjectId::from_uuid(Uuid::now_v7());
 
     let result = breakdown_core::project_membership::ProjectMembership::execute(

@@ -182,7 +182,7 @@ pub async fn spawn_continuity_deletion_saga(
     cmd_service: CommandService,
     repo: PhotoRepositoryImpl,
     redis_client: Arc<RedisClient>,
-) -> Result<()> {
+) -> Result<supervisor::Supervisor> {
     let saga = ContinuityDeletionSaga::new(cmd_service, repo);
     let handle = supervisor::run_with_restart("continuity_deletion_saga", move || {
         let mut saga = saga.clone();
@@ -198,9 +198,8 @@ pub async fn spawn_continuity_deletion_saga(
             Ok::<_, anyhow::Error>(())
         }
     })?;
-    // NOT dropped: dropping a `Supervisor` aborts its loop, which would stop the
-    // saga the moment it was started. Hand it to the boot registry so the
-    // composition root owns it and can stop-and-join it (PR #1060).
-    supervisor::register(handle)?;
-    Ok(())
+    // Returned, never dropped in place: dropping a `Supervisor` aborts its loop,
+    // which would stop the saga the moment it was started. The caller owns it and
+    // is the only place that can stop *and join* it (issue #1066).
+    Ok(handle)
 }

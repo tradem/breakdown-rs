@@ -184,15 +184,19 @@ async fn photo_upload_then_delete_round_trip() -> Result<()> {
     )
     .await?;
 
-    // Spawn photo sagas.
-    infra::photo::sagas::spawn_photo_thumbnail_saga(
+    // Spawn photo sagas — held for the rest of the case, because dropping a
+    // `Supervisor` aborts its loop (issue #1066).
+    let _thumbnail_saga = infra::photo::sagas::spawn_photo_thumbnail_saga(
         cmd_service.clone(),
         storage.clone(),
         Arc::clone(&redis_client),
     )
     .await?;
-    infra::photo::sagas::spawn_photo_bytes_cleanup_saga(storage.clone(), Arc::clone(&redis_client))
-        .await?;
+    let _bytes_cleanup_saga = infra::photo::sagas::spawn_photo_bytes_cleanup_saga(
+        storage.clone(),
+        Arc::clone(&redis_client),
+    )
+    .await?;
 
     // Generate a photo ID and store original bytes in Garage.
     let photo_id = PhotoId::new();

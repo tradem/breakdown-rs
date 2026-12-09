@@ -120,32 +120,47 @@ struct Harness {
     preview_id: AiImportJobId,
     episode_id: EpisodeId,
     pool: sqlx::PgPool,
+    /// The projectors this harness started. Owned, not dropped (issue #1066): a
+    /// projector lives only as long as its `Supervisor` is held, so the harness
+    /// has to carry them — the old process-global registry kept them alive after
+    /// this function returned.
+    _projectors: Vec<infra::projectors::supervisor::Supervisor>,
 }
 
 async fn harness() -> Result<Harness> {
     let (pool, pg_container) = spawn_postgres_with_connections(20).await?;
     let (redis_client, conn, sierra_container) = spawn_sierradb().await?;
 
+    let mut projectors: Vec<infra::projectors::supervisor::Supervisor> = Vec::new();
     let cmd_service = CommandService::new(conn);
     let finality_gate = WrapFinalityGate::new(pool.clone());
-    let _scene_proj = spawn_scene_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _sd_proj = spawn_shooting_day_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _ss_proj = spawn_scene_shoot_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    projectors.push(
+        spawn_scene_projector(
+            pool.clone(),
+            Arc::clone(&redis_client),
+            ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+    );
+    projectors.push(
+        spawn_shooting_day_projector(
+            pool.clone(),
+            Arc::clone(&redis_client),
+            ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+    );
+    projectors.push(
+        spawn_scene_shoot_projector(
+            pool.clone(),
+            Arc::clone(&redis_client),
+            ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+    );
 
     let queue = PgAiImportQueue::new(pool.clone());
     // The apply path claims a terminal job's single-flight slot (issue #800), so
@@ -179,6 +194,7 @@ async fn harness() -> Result<Harness> {
         preview_id,
         episode_id: EpisodeId::new(),
         pool,
+        _projectors: projectors,
     })
 }
 

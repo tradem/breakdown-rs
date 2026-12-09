@@ -87,43 +87,111 @@ impl<T> Drop for EpochGuard<T> {
     }
 }
 
-/// Supervisors spawned by [`crate::projectors`] since the last [`take_supervisors`].
+/// How many supervised loops — and supervised epoch tasks — are alive right now
+/// (test instrumentation).
 ///
-/// The projector spawners hand back an `ActorRef` (18 call sites, tests
-/// included) and would each have to thread a second value through their
-/// signature to carry the handle. Registering at spawn time keeps that API and
-/// still gives the composition root one place to stop **and join** every
-/// projector: it takes the registry once in `build_app` and stops it after the
-/// AI workers have been joined.
-static SUPERVISORS: std::sync::Mutex<Vec<Supervisor>> = std::sync::Mutex::new(Vec::new());
+/// Issue #1066's acceptance criterion is a test that boots the composed app,
+/// tears it down and asserts every supervised task is finished — and a finished
+/// `tokio` task leaves nothing to inspect. Counting at spawn and at completion
+/// (normal exit, [`Supervisor::stop_and_join`], or an abort) is the smallest
+/// hook that turns that claim into an assertion.
+///
+/// Two counters, because they answer different questions. A loop outlives its
+/// epochs by design (it spawns the next one after a backoff), so counting loops
+/// alone cannot tell a **joined** epoch from an **aborted-but-still-running**
+/// one: `EpochGuard::drop` requests an abort and returns, and the task runs on
+/// until the runtime schedules it to observe the cancellation, holding its
+/// projector `ActorRef` clone and its subscription in the meantime. The
+/// acceptance criterion is that no such task is left, so epoch tasks are counted
+/// in their own right.
+///
+/// It is *observability only*: nothing joins through it, and release builds
+/// contain none of it. Supervision proper is ownership — every spawner hands
+/// its [`Supervisor`] back to the caller, so the composition root owns exactly
+/// the loops its own boot started (issue #1066, follow-up 4).
+#[cfg(feature = "test-support")]
+pub mod live_loops {
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Hand a freshly spawned supervisor to the registry (see [`take_supervisors`]).
-///
-/// # Errors
-/// Only when the registry mutex is poisoned, which would mean a previous
-/// registration panicked mid-push — surfaced rather than swallowed.
-pub fn register(supervisor: Supervisor) -> anyhow::Result<()> {
-    match SUPERVISORS.lock() {
-        Ok(mut guard) => {
-            guard.push(supervisor);
-            Ok(())
-        }
-        Err(poisoned) => {
-            let mut guard = poisoned.into_inner();
-            guard.push(supervisor);
-            anyhow::bail!("supervisor registry was poisoned; handle recorded anyway")
-        }
+    static LIVE: AtomicUsize = AtomicUsize::new(0);
+    static EPOCHS: AtomicUsize = AtomicUsize::new(0);
+
+    pub(crate) fn spawned() {
+        LIVE.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn finished() {
+        LIVE.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn epoch_spawned() {
+        EPOCHS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn epoch_finished() {
+        EPOCHS.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// How many supervised loops are alive right now.
+    #[must_use]
+    pub fn count() -> usize {
+        LIVE.load(Ordering::SeqCst)
+    }
+
+    /// How many supervised **epoch tasks** are alive right now.
+    ///
+    /// Zero after a joined teardown. A dropped `Supervisor` aborting its loop
+    /// would leave this above zero for a while (see the module doc), which is
+    /// exactly the leak [`count`] cannot see.
+    #[must_use]
+    pub fn epochs() -> usize {
+        EPOCHS.load(Ordering::SeqCst)
     }
 }
 
-/// Take ownership of every registered supervisor. The registry is left empty.
-pub fn take_supervisors() -> Vec<Supervisor> {
-    match SUPERVISORS.lock() {
-        Ok(mut guard) => std::mem::take(&mut *guard),
-        Err(poisoned) => {
-            tracing::error!("supervisor registry poisoned; recovering the handles");
-            std::mem::take(&mut *poisoned.into_inner())
-        }
+/// Counts a supervisor loop for its whole life, including cancellation.
+///
+/// The guard is created at spawn and moved into the spawned future, so it drops
+/// on every exit — the loop returning, `stop_and_join` completing, or the task
+/// being aborted. A counter that only decremented in the loop body would report
+/// an aborted loop as still alive, which is the one state this hook exists to
+/// rule out.
+struct LiveLoopGuard;
+
+impl LiveLoopGuard {
+    fn new() -> Self {
+        #[cfg(feature = "test-support")]
+        live_loops::spawned();
+        Self
+    }
+}
+
+impl Drop for LiveLoopGuard {
+    fn drop(&mut self) {
+        #[cfg(feature = "test-support")]
+        live_loops::finished();
+    }
+}
+
+/// The same hook for one **epoch task**.
+///
+/// Created just before the task is spawned and moved into its future, so every
+/// exit path decrements: the epoch returning, the loop aborting it through
+/// [`EpochGuard`], and a task cancelled before its first poll.
+struct LiveEpochGuard;
+
+impl LiveEpochGuard {
+    fn new() -> Self {
+        #[cfg(feature = "test-support")]
+        live_loops::epoch_spawned();
+        Self
+    }
+}
+
+impl Drop for LiveEpochGuard {
+    fn drop(&mut self) {
+        #[cfg(feature = "test-support")]
+        live_loops::epoch_finished();
     }
 }
 
@@ -252,7 +320,13 @@ where
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-    let handle = tokio::spawn(supervisor_loop(category, make_epoch, config, stop_rx));
+    let live = LiveLoopGuard::new();
+    let handle = tokio::spawn(async move {
+        // Owned by the future, so `finished()` also covers an abort before the
+        // first poll of the loop below.
+        let _live = live;
+        supervisor_loop(category, make_epoch, config, stop_rx).await;
+    });
     Ok(Supervisor {
         handle: Some(handle),
         stop: stop_tx,
@@ -289,8 +363,15 @@ async fn supervisor_loop<F, Fut>(
 
         let started_at = Instant::now();
         let epoch_fut = make_epoch();
+        // Owned by the epoch task itself: the counter drops when the task's
+        // future drops, which is the only moment the epoch's `ActorRef` clone
+        // and its subscription are really gone.
+        let epoch_live = LiveEpochGuard::new();
 
-        let mut epoch = EpochGuard(Some(tokio::spawn(epoch_fut)));
+        let mut epoch = EpochGuard(Some(tokio::spawn(async move {
+            let _live = epoch_live;
+            epoch_fut.await
+        })));
         let Some(epoch_handle) = epoch.0.as_mut() else {
             return;
         };

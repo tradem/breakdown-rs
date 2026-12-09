@@ -130,7 +130,12 @@ async fn await_proj_version(pool: &sqlx::PgPool, table: &str, id: Uuid, min_vers
 }
 
 /// Spin up: postgres + sierradb + all projectors.
+///
+/// The first element owns the projector loops (issue #1066): each spawner
+/// returns the `Supervisor` its loop runs on, and only the holder keeps it alive,
+/// so the set travels back to the case instead of dying with this function.
 async fn init() -> Result<(
+    Projectors,
     sqlx::PgPool,
     CommandService,
     testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
@@ -139,49 +144,53 @@ async fn init() -> Result<(
     let (pool, pg_guard) = fixtures::spawn_postgres().await?;
     let (sierra_client, _sierra_conn, sierra_guard) = fixtures::spawn_sierradb().await?;
 
-    let r1 = std::sync::Arc::clone(&sierra_client);
-    let r2 = std::sync::Arc::clone(&sierra_client);
-    let r3 = std::sync::Arc::clone(&sierra_client);
-    let r4 = std::sync::Arc::clone(&sierra_client);
-    let r5 = std::sync::Arc::clone(&sierra_client);
-    let r6 = std::sync::Arc::clone(&sierra_client);
-
-    let _sp = spawn_season_projector(
-        pool.clone(),
-        r1,
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _sp = spawn_block_projector(
-        pool.clone(),
-        r2,
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _sp = spawn_episode_projector(
-        pool.clone(),
-        r3,
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _sp = spawn_scene_projector(
-        pool.clone(),
-        r4,
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _sp = spawn_character_projector(
-        pool.clone(),
-        r5,
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _sp = spawn_piece_projector(
-        pool.clone(),
-        r6,
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    // Each spawner hands back the `Supervisor` of its loop, and that value is what
+    // keeps the loop alive — so the set is returned to the case instead of being
+    // dropped here (issue #1066).
+    let projectors: Projectors = vec![
+        spawn_season_projector(
+            pool.clone(),
+            std::sync::Arc::clone(&sierra_client),
+            infra::projectors::ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+        spawn_block_projector(
+            pool.clone(),
+            std::sync::Arc::clone(&sierra_client),
+            infra::projectors::ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+        spawn_episode_projector(
+            pool.clone(),
+            std::sync::Arc::clone(&sierra_client),
+            infra::projectors::ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+        spawn_scene_projector(
+            pool.clone(),
+            std::sync::Arc::clone(&sierra_client),
+            infra::projectors::ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+        spawn_character_projector(
+            pool.clone(),
+            std::sync::Arc::clone(&sierra_client),
+            infra::projectors::ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+        spawn_piece_projector(
+            pool.clone(),
+            std::sync::Arc::clone(&sierra_client),
+            infra::projectors::ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+    ];
 
     // Give the supervisor background tasks a chance to enter their epoch loop
     // (tokio::spawn + first backoff + Redis subscription). In slow CI environments
@@ -190,8 +199,12 @@ async fn init() -> Result<(
 
     let cmd_service = CommandService::new(sierra_client.get_multiplexed_async_connection().await?);
 
-    Ok((pool, cmd_service, pg_guard, sierra_guard))
+    Ok((projectors, pool, cmd_service, pg_guard, sierra_guard))
 }
+
+/// The projectors `init` starts, owned by the caller for the case's duration
+/// (issue #1066).
+type Projectors = Vec<infra::projectors::supervisor::Supervisor>;
 
 /// Test user for commands that require actor identification.
 fn test_user() -> breakdown_core::shared::UserId {
@@ -204,7 +217,7 @@ fn test_user() -> breakdown_core::shared::UserId {
 
 #[tokio::test]
 async fn scenes_by_episode_returns_data() -> Result<()> {
-    let (pool, cmd_svc, _pg_guard, _sierra_guard) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg_guard, _sierra_guard) = init().await?;
     let episode_id = EpisodeId::new();
     let scene_repo = SceneRepositoryImpl::new(pool.clone());
     let scene_cmd = SceneCommandsImpl::new(cmd_svc);
@@ -246,7 +259,7 @@ async fn scenes_by_episode_returns_data() -> Result<()> {
 
 #[tokio::test]
 async fn characters_by_season_returns_data() -> Result<()> {
-    let (pool, cmd_svc, _pg_guard, _sierra_guard) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg_guard, _sierra_guard) = init().await?;
     let season_id = SeasonId::new();
     let char_repo = CharacterRepositoryImpl::new(pool.clone());
     let char_cmd = CharacterCommandsImpl::new(cmd_svc);
@@ -279,7 +292,7 @@ async fn characters_by_season_returns_data() -> Result<()> {
 
 #[tokio::test]
 async fn pieces_by_season_returns_data() -> Result<()> {
-    let (pool, cmd_svc, _pg_guard, _sierra_guard) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg_guard, _sierra_guard) = init().await?;
     let season_id = SeasonId::new();
     let char_cmd = CharacterCommandsImpl::new(cmd_svc.clone());
     let piece_cmd = WardrobeCommandsImpl::new(cmd_svc);
@@ -346,7 +359,7 @@ async fn pieces_by_season_returns_data() -> Result<()> {
 
 #[tokio::test]
 async fn pieces_with_details_returns_data() -> Result<()> {
-    let (pool, cmd_svc, _pg_guard, _sierra_guard) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg_guard, _sierra_guard) = init().await?;
     let piece_repo = PieceRepositoryImpl::new(pool.clone());
     let piece_cmd = WardrobeCommandsImpl::new(cmd_svc);
 
@@ -419,7 +432,7 @@ async fn pieces_with_details_returns_data() -> Result<()> {
 
 #[tokio::test]
 async fn seasons_by_project_returns_data() -> Result<()> {
-    let (pool, cmd_svc, _pg_guard, _sierra_guard) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg_guard, _sierra_guard) = init().await?;
     let project_id = ProjectId::new();
     let season_repo = SeasonRepositoryImpl::new(pool.clone());
     let season_cmd = SeasonCommandsImpl::new(cmd_svc);
@@ -460,7 +473,7 @@ async fn seasons_by_project_returns_data() -> Result<()> {
 /// command is an idempotent-reject (409 `season.archived`).
 #[tokio::test]
 async fn season_archive_round_trip_projects_flag_and_filters_list() -> Result<()> {
-    let (pool, cmd_svc, _pg_guard, _sierra_guard) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg_guard, _sierra_guard) = init().await?;
     let project_id = ProjectId::new();
     let season_repo = SeasonRepositoryImpl::new(pool.clone());
     let season_cmd = SeasonCommandsImpl::new(cmd_svc);
@@ -557,7 +570,7 @@ async fn season_archive_round_trip_projects_flag_and_filters_list() -> Result<()
 
 #[tokio::test]
 async fn blocks_by_season_returns_data() -> Result<()> {
-    let (pool, cmd_svc, _pg_guard, _sierra_guard) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg_guard, _sierra_guard) = init().await?;
     let season_id = SeasonId::new();
     let project_id = ProjectId::new();
     let block_repo = BlockRepositoryImpl::new(pool.clone());
@@ -586,7 +599,7 @@ async fn blocks_by_season_returns_data() -> Result<()> {
 
 #[tokio::test]
 async fn episodes_by_project_returns_data() -> Result<()> {
-    let (pool, cmd_svc, _pg_guard, _sierra_guard) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg_guard, _sierra_guard) = init().await?;
     let block_id = BlockId::new();
     let project_id = ProjectId::new();
     let episode_repo = EpisodeRepositoryImpl::new(pool.clone());
@@ -619,7 +632,7 @@ async fn episodes_by_project_returns_data() -> Result<()> {
 
 #[tokio::test]
 async fn character_measurements_persist() -> Result<()> {
-    let (pool, cmd_svc, _pg_guard, _sierra_guard) = init().await?;
+    let (_projectors, pool, cmd_svc, _pg_guard, _sierra_guard) = init().await?;
     let season_id = SeasonId::new();
     let char_cmd = CharacterCommandsImpl::new(cmd_svc);
     let char_repo = CharacterRepositoryImpl::new(pool.clone());

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: glm-5.3-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 #![allow(
     clippy::unwrap_used,
@@ -65,9 +66,14 @@ fn encode_event<E: serde::Serialize>(event: &E) -> Result<Vec<u8>> {
     Ok(payload)
 }
 
+/// The projectors `init` starts, owned by the caller for the case's duration
+/// (issue #1066: a projector lives only as long as its `Supervisor` is held).
+type Projectors = Vec<infra::projectors::supervisor::Supervisor>;
+
 /// Shared harness: SierraDB + Postgres containers, episode projector and the
 /// ADR-036 reservation projector in the test profile.
 async fn init() -> Result<(
+    Projectors,
     sqlx::PgPool,
     Arc<redis::Client>,
     testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
@@ -78,20 +84,24 @@ async fn init() -> Result<(
 
     let r1 = std::sync::Arc::clone(&sierra_client);
     let r2 = std::sync::Arc::clone(&sierra_client);
-    let _episode_proj = infra::projectors::spawn_episode_projector(
-        pool.clone(),
-        r1,
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _reservation_proj = infra::projectors::spawn_reservation_projector(
-        pool.clone(),
-        r2,
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let projectors: Projectors = vec![
+        infra::projectors::spawn_episode_projector(
+            pool.clone(),
+            r1,
+            infra::projectors::ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+        infra::projectors::spawn_reservation_projector(
+            pool.clone(),
+            r2,
+            infra::projectors::ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+    ];
 
-    Ok((pool, sierra_client, pg_guard, sierra_guard))
+    Ok((projectors, pool, sierra_client, pg_guard, sierra_guard))
 }
 
 async fn store_for(sierra_client: &Arc<redis::Client>) -> Result<ReservationStore> {
@@ -187,7 +197,7 @@ fn episode_key(project_id: Uuid, number: i32) -> String {
 /// episode because no losing aggregate event exists to project).
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_creates_same_episode_number_exactly_one_wins() -> Result<()> {
-    let (_pool, sierra_client, _pg, _sierra) = init().await?;
+    let (_projectors, _pool, sierra_client, _pg, _sierra) = init().await?;
 
     let project_id = Uuid::now_v7();
     let block_id = Uuid::now_v7();
@@ -255,7 +265,7 @@ async fn concurrent_creates_same_episode_number_exactly_one_wins() -> Result<()>
 /// #182 mirror) instead of conflicts.
 #[tokio::test(flavor = "multi_thread")]
 async fn create_failure_keeps_claim_reaper_consumes_realized_claim() -> Result<()> {
-    let (pool, sierra_client, _pg, _sierra) = init().await?;
+    let (_projectors, pool, sierra_client, _pg, _sierra) = init().await?;
 
     let project_id = Uuid::now_v7();
     let block_id = Uuid::now_v7();
@@ -382,7 +392,7 @@ async fn create_failure_keeps_claim_reaper_consumes_realized_claim() -> Result<(
 /// (AI-apply crash-recovery convergence, issue #182 mirror via ADR-036 §2).
 #[tokio::test(flavor = "multi_thread")]
 async fn same_aggregate_claim_is_recovered_not_conflicted() -> Result<()> {
-    let (_pool, sierra_client, _pg, _sierra) = init().await?;
+    let (_projectors, _pool, sierra_client, _pg, _sierra) = init().await?;
     let store = store_for(&sierra_client).await?;
 
     let project_id = Uuid::now_v7();
@@ -425,7 +435,7 @@ async fn same_aggregate_claim_is_recovered_not_conflicted() -> Result<()> {
 /// from here on (ADR-036 §3.2).
 #[tokio::test(flavor = "multi_thread")]
 async fn reaper_consumes_a_realized_claim() -> Result<()> {
-    let (pool, sierra_client, _pg, _sierra) = init().await?;
+    let (_projectors, pool, sierra_client, _pg, _sierra) = init().await?;
 
     let project_id = Uuid::now_v7();
     let block_id = Uuid::now_v7();
@@ -502,7 +512,7 @@ async fn reaper_consumes_a_realized_claim() -> Result<()> {
 /// reservations).
 #[tokio::test(flavor = "multi_thread")]
 async fn reaper_releases_a_crash_orphan() -> Result<()> {
-    let (pool, sierra_client, _pg, _sierra) = init().await?;
+    let (_projectors, pool, sierra_client, _pg, _sierra) = init().await?;
 
     let project_id = Uuid::now_v7();
     let orphan_id = Uuid::now_v7();
@@ -596,7 +606,7 @@ async fn reaper_releases_a_crash_orphan() -> Result<()> {
 /// and a competitor create succeeds (ADR-036 §3.2 realized-key check).
 #[tokio::test(flavor = "multi_thread")]
 async fn reaper_releases_a_claim_whose_aggregate_carries_a_different_key() -> Result<()> {
-    let (pool, sierra_client, _pg, _sierra) = init().await?;
+    let (_projectors, pool, sierra_client, _pg, _sierra) = init().await?;
 
     let project_id = Uuid::now_v7();
     let stuck_id = Uuid::now_v7();
@@ -705,7 +715,7 @@ async fn reaper_releases_a_claim_whose_aggregate_carries_a_different_key() -> Re
 /// answers the registered 409 with an empty aggregate stream).
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_creates_same_season_number_exactly_one_wins() -> Result<()> {
-    let (_pool, sierra_client, _pg, _sierra) = init().await?;
+    let (_projectors, _pool, sierra_client, _pg, _sierra) = init().await?;
 
     let project_id = Uuid::now_v7();
     let id_a = Uuid::now_v7();

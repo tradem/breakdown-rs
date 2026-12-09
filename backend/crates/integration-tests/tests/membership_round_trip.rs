@@ -212,6 +212,7 @@ fn test_project_id() -> ProjectId {
 }
 
 async fn init_membership() -> Result<(
+    Projectors,
     PgPool,
     CommandService,
     ContainerAsync<Postgres>,
@@ -220,27 +221,39 @@ async fn init_membership() -> Result<(
     let (pool, pg_guard) = fixtures::spawn_postgres().await?;
     let (sierra_client, _sierra_conn, sierra_guard) = fixtures::spawn_sierradb().await?;
 
-    // Spawn the membership projector (subscribes to `membership-*` streams).
-    let _mp = spawn_membership_projector(
-        pool.clone(),
-        Arc::clone(&sierra_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    // The block projector feeds `projection_block.project_id`, the column the
-    // project-scoped audit gate joins on (issue #342).
-    let _bp = spawn_block_projector(
-        pool.clone(),
-        Arc::clone(&sierra_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    // Each spawner returns the `Supervisor` of its loop as well as the actor, and
+    // that value is what keeps the loop alive — so it is handed to the case, not
+    // dropped here (issue #1066; the process-global registry it used to go into
+    // is gone).
+    let projectors: Projectors = vec![
+        // The membership projector (subscribes to `membership-*` streams).
+        spawn_membership_projector(
+            pool.clone(),
+            Arc::clone(&sierra_client),
+            infra::projectors::ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+        // The block projector feeds `projection_block.project_id`, the column the
+        // project-scoped audit gate joins on (issue #342).
+        spawn_block_projector(
+            pool.clone(),
+            Arc::clone(&sierra_client),
+            infra::projectors::ProjectorFlushConfig::test_profile(),
+        )
+        .await?
+        .into_supervisor(),
+    ];
     // Let the subscription settle before appending events.
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let cmd_service = CommandService::new(sierra_client.get_multiplexed_async_connection().await?);
-    Ok((pool, cmd_service, pg_guard, sierra_guard))
+    Ok((projectors, pool, cmd_service, pg_guard, sierra_guard))
 }
+
+/// The projectors `init_membership` starts, owned by the caller for the case's
+/// duration (issue #1066).
+type Projectors = Vec<infra::projectors::supervisor::Supervisor>;
 
 /// EAPPEND a `MembershipEvent` to a SierraDB stream (CBOR payload), mirroring
 /// the audit projector round-trip helper.
@@ -279,7 +292,7 @@ async fn eappend_membership(
 /// projector → PG), then read back through `MembershipRepositoryImpl`.
 #[tokio::test]
 async fn command_invite_accept_round_trips_into_membership_projection() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init_membership().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init_membership().await?;
     let membership = MembershipCommandsImpl::new(cmd_svc);
     let repo = MembershipRepositoryImpl::new(pool.clone());
 
@@ -355,7 +368,7 @@ async fn command_invite_accept_round_trips_into_membership_projection() -> Resul
 /// leave (the actor leaves themselves, not another member).
 #[tokio::test]
 async fn command_grant_remove_leave_round_trips_into_membership_projection() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init_membership().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init_membership().await?;
     let membership = MembershipCommandsImpl::new(cmd_svc);
     let repo = MembershipRepositoryImpl::new(pool.clone());
 
@@ -542,7 +555,7 @@ async fn membership_projector_is_idempotent_under_redelivery() -> Result<()> {
 /// of a block that belongs to the queried project.
 #[tokio::test]
 async fn has_active_membership_in_project_scopes_the_audit_gate_by_project() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init_membership().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init_membership().await?;
     let membership = MembershipCommandsImpl::new(cmd_svc.clone());
     let blocks = BlockCommandsImpl::new(cmd_svc);
     let repo = MembershipRepositoryImpl::new(pool.clone());
@@ -775,7 +788,7 @@ async fn credential_role(repo: &MembershipRepositoryImpl, user_id: UserId) -> Re
 /// callers whose only active block lives in a *different* season.
 #[tokio::test]
 async fn report_archive_role_allowlist_round_trips_through_real_sql() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init_membership().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init_membership().await?;
     let membership = MembershipCommandsImpl::new(cmd_svc.clone());
     let blocks = BlockCommandsImpl::new(cmd_svc);
     let repo = MembershipRepositoryImpl::new(pool.clone());
@@ -947,7 +960,7 @@ async fn report_archive_role_allowlist_round_trips_through_real_sql() -> Result<
 /// tenant boundary.
 #[tokio::test]
 async fn piece_role_gate_families_round_trip_through_real_sql() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init_membership().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init_membership().await?;
     let membership = MembershipCommandsImpl::new(cmd_svc.clone());
     let blocks = BlockCommandsImpl::new(cmd_svc);
     let repo = MembershipRepositoryImpl::new(pool.clone());
@@ -1109,7 +1122,7 @@ async fn piece_role_gate_families_round_trip_through_real_sql() -> Result<()> {
 /// grants access while a removed member and a stranger are denied.
 #[tokio::test]
 async fn credential_role_allowlist_round_trips_through_real_sql() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init_membership().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init_membership().await?;
     let membership = MembershipCommandsImpl::new(cmd_svc.clone());
     let blocks = BlockCommandsImpl::new(cmd_svc);
     let repo = MembershipRepositoryImpl::new(pool.clone());
@@ -1230,7 +1243,7 @@ async fn ops_role(repo: &MembershipRepositoryImpl, user_id: UserId) -> Result<bo
 /// piece-dept role and a stranger are all denied.
 #[tokio::test]
 async fn ops_role_gate_round_trips_through_real_sql() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init_membership().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init_membership().await?;
     let membership = MembershipCommandsImpl::new(cmd_svc.clone());
     let blocks = BlockCommandsImpl::new(cmd_svc);
     let repo = MembershipRepositoryImpl::new(pool.clone());
@@ -1385,7 +1398,7 @@ async fn ops_role_gate_round_trips_through_real_sql() -> Result<()> {
 /// non-piece roles and memberships of a *foreign* project stay denied.
 #[tokio::test]
 async fn piece_role_in_project_allowlist_round_trips_through_real_sql() -> Result<()> {
-    let (pool, cmd_svc, _pg, _sierra) = init_membership().await?;
+    let (_projectors, pool, cmd_svc, _pg, _sierra) = init_membership().await?;
     let membership = MembershipCommandsImpl::new(cmd_svc.clone());
     let blocks = BlockCommandsImpl::new(cmd_svc);
     let repo = MembershipRepositoryImpl::new(pool.clone());

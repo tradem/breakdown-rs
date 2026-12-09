@@ -154,20 +154,25 @@ async fn photo_nm_deletion_round_trip() -> Result<()> {
     // -----------------------------------------------------------------------
     // 4. Sagas (thumbnail, deletion, bytes-cleanup)
     // -----------------------------------------------------------------------
-    infra::photo::sagas::spawn_photo_thumbnail_saga(
+    // Held for the rest of the case: dropping a `Supervisor` aborts its loop
+    // (issue #1066).
+    let _thumbnail_saga = infra::photo::sagas::spawn_photo_thumbnail_saga(
         cmd_service.clone(),
         storage.clone(),
         Arc::clone(&redis_client),
     )
     .await?;
-    infra::photo::sagas::spawn_photo_deletion_saga(
+    let _deletion_saga = infra::photo::sagas::spawn_photo_deletion_saga(
         cmd_service.clone(),
         photo_repo.clone(),
         Arc::clone(&redis_client),
     )
     .await?;
-    infra::photo::sagas::spawn_photo_bytes_cleanup_saga(storage.clone(), Arc::clone(&redis_client))
-        .await?;
+    let _bytes_cleanup_saga = infra::photo::sagas::spawn_photo_bytes_cleanup_saga(
+        storage.clone(),
+        Arc::clone(&redis_client),
+    )
+    .await?;
 
     // -----------------------------------------------------------------------
     // 5. Create photo P (store bytes + UploadPhoto)

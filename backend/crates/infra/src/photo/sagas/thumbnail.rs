@@ -5,6 +5,7 @@
 // Co-authored-by: hy3 (opencode-go)
 // Co-authored-by: glm-5.2 (neuralwatt)
 // Co-authored-by: longcat-2.0 (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -485,7 +486,7 @@ pub async fn spawn_photo_thumbnail_saga(
     cmd_service: CommandService,
     storage: OpenDalPhotoStorage,
     redis_client: Arc<RedisClient>,
-) -> Result<()> {
+) -> Result<supervisor::Supervisor> {
     let saga = PhotoThumbnailSaga::new(cmd_service, storage);
     let handle = supervisor::run_with_restart("photo_thumbnail_saga", move || {
         let mut saga = saga.clone();
@@ -501,11 +502,10 @@ pub async fn spawn_photo_thumbnail_saga(
             Ok::<_, anyhow::Error>(())
         }
     })?;
-    // NOT dropped: dropping a `Supervisor` aborts its loop, which would stop the
-    // saga the moment it was started. Hand it to the boot registry so the
-    // composition root owns it and can stop-and-join it (PR #1060).
-    supervisor::register(handle)?;
-    Ok(())
+    // Returned, never dropped in place: dropping a `Supervisor` aborts its loop,
+    // which would stop the saga the moment it was started. The caller owns it and
+    // is the only place that can stop *and join* it (issue #1066).
+    Ok(handle)
 }
 
 /// Whether a variant of a photo aggregate state is already `Ready`.

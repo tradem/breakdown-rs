@@ -18,6 +18,7 @@ mod block;
 mod character;
 mod costume_category;
 mod episode;
+mod handle;
 pub mod health;
 mod invariant_skip;
 mod membership;
@@ -49,6 +50,7 @@ pub use character::CharacterProjector;
 pub use breakdown_core::ops::{CheckpointProgress, DeadLetterEntry};
 pub use costume_category::CostumeCategoryProjector;
 pub use episode::EpisodeProjector;
+pub use handle::ProjectorHandle;
 pub use health::ProjectorHealthRepository;
 pub use membership::MembershipProjector;
 pub use outfit::OutfitProjector;
@@ -79,7 +81,7 @@ use breakdown_core::scene_shoot::aggregate::SceneShootAggregate;
 use breakdown_core::season::aggregate::SeasonAggregate;
 use breakdown_core::settings::aggregate::SettingsAggregate;
 use breakdown_core::shooting_day::aggregate::ShootingDayAggregate;
-use kameo::actor::{ActorRef, Spawn};
+use kameo::actor::Spawn;
 use kameo_es::event_handler::postgres::PostgresProcessor;
 use kameo_es::event_handler::{EventErrorClassify, EventHandlerStreamBuilder};
 use redis::Client as RedisClient;
@@ -221,16 +223,24 @@ type ReservationProcessor =
 
 /// Spawn a supervised projector subscription loop.
 ///
-/// `category` is a human-readable name used in tracing.  The supervisor
-/// wraps the SierraDB subscription + `stream.run()` in a restart loop
-/// with exponential backoff and bounded retry budget.
+/// `category` is a human-readable name used in tracing. The supervisor wraps
+/// the SierraDB subscription + `stream.run()` in a restart loop with
+/// exponential backoff and a bounded retry budget.
+///
+/// The macro **returns** the [`supervisor::Supervisor`] that owns the loop. It
+/// used to push it into a process-global registry instead, which made
+/// registration something the *process* did rather than something the caller
+/// did — a boot could take, or its error path could abort, a supervisor another
+/// caller had started (issue #1066, follow-up 4). Returning the value makes
+/// ownership local: every `spawn_*_projector` pairs it with its `ActorRef` in a
+/// [`ProjectorHandle`] and hands both back to its caller.
 macro_rules! run_projection_stream {
     ($entity:ty, $category:expr, $redis_client:expr, $actor_ref:expr) => {{
         let actor_ref_inner = $actor_ref.clone();
         let redis_client_inner = $redis_client.clone();
         let category = $category;
 
-        let handle = supervisor::run_with_restart(category, move || {
+        supervisor::run_with_restart(category, move || {
             let mut ar = actor_ref_inner.clone();
             let client = redis_client_inner.clone();
             async move {
@@ -241,37 +251,7 @@ macro_rules! run_projection_stream {
                     .await
                     .map_err(|e| anyhow::Error::from(e))
             }
-        })?;
-        // Hand the supervisor to the process registry instead of dropping it:
-        // a dropped handle detaches the loop, and the composition root needs a
-        // value it can stop AND join after the AI workers (PR #1060, #1066).
-        supervisor::register(handle)?;
-        Ok::<_, anyhow::Error>(())
-    }};
-}
-
-/// Same as `run_projection_stream!` but returns the supervisor `JoinHandle`
-/// instead of dropping it. Caller **must** keep the handle alive to prevent
-/// the supervisor loop from being cancelled.
-macro_rules! run_projection_stream_handle {
-    ($entity:ty, $category:expr, $redis_client:expr, $actor_ref:expr) => {{
-        let actor_ref_inner = $actor_ref.clone();
-        let redis_client_inner = $redis_client.clone();
-        let category = $category;
-
-        let handle = supervisor::run_with_restart(category, move || {
-            let mut ar = actor_ref_inner.clone();
-            let client = redis_client_inner.clone();
-            async move {
-                let mut manager = client.subscription_manager().await?;
-                let mut stream = <($entity,)>::event_handler_stream(&mut manager, &mut ar).await?;
-                stream
-                    .run(&mut ar)
-                    .await
-                    .map_err(|e| anyhow::Error::from(e))
-            }
-        })?;
-        Ok::<_, anyhow::Error>(handle)
+        })
     }};
 }
 
@@ -299,9 +279,28 @@ impl AuditProjectorHandles {
         }
     }
 
+    /// Put a spawned supervisor in its category slot.
+    ///
+    /// **A slot is written once.** Re-storing would drop the supervisor already
+    /// there, and a dropped supervisor *aborts* its loop instead of stopping and
+    /// joining it — so the replaced loop would keep running while the caller
+    /// lost the only handle that could stop it (CodeRabbit, PR #1070). Every
+    /// spawner therefore refuses an occupied slot up front
+    /// ([`spawn_single_audit_projector`]); this assignment is the second, silent
+    /// half of that rule and is only reachable through it.
     pub fn store(&mut self, idx: usize, handle: supervisor::Supervisor) {
         debug_assert!(idx < AUDIT_CATEGORY_COUNT);
+        debug_assert!(
+            self.handles[idx].is_none(),
+            "audit category {idx} already holds a supervisor; a slot is written once"
+        );
         self.handles[idx] = Some(handle);
+    }
+
+    /// Whether `category` has already been spawned into this collection.
+    #[must_use]
+    pub fn is_occupied(&self, category: AuditCategory) -> bool {
+        self.handles[category as usize].is_some()
     }
 }
 
@@ -329,7 +328,7 @@ pub async fn spawn_scene_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<SceneProcessor>> {
+) -> Result<ProjectorHandle<SceneProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         SceneProcessor::new(
@@ -342,8 +341,8 @@ pub async fn spawn_scene_projector(
         .await?,
     );
     let actor_ref = SceneProcessor::spawn(processor);
-    run_projection_stream!(SceneAggregate, "scene", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor = run_projection_stream!(SceneAggregate, "scene", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the character projector actor and start its subscription loop.
@@ -351,7 +350,7 @@ pub async fn spawn_character_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<CharacterProcessor>> {
+) -> Result<ProjectorHandle<CharacterProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         CharacterProcessor::new(
@@ -364,8 +363,9 @@ pub async fn spawn_character_projector(
         .await?,
     );
     let actor_ref = CharacterProcessor::spawn(processor);
-    run_projection_stream!(CharacterAggregate, "character", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor =
+        run_projection_stream!(CharacterAggregate, "character", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the piece (wardrobe fundus) projector actor and start its
@@ -374,7 +374,7 @@ pub async fn spawn_piece_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<PieceProcessor>> {
+) -> Result<ProjectorHandle<PieceProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         PieceProcessor::new(
@@ -387,8 +387,8 @@ pub async fn spawn_piece_projector(
         .await?,
     );
     let actor_ref = PieceProcessor::spawn(processor);
-    run_projection_stream!(PieceAggregate, "piece", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor = run_projection_stream!(PieceAggregate, "piece", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the outfit (character look) projector actor and start its subscription
@@ -397,7 +397,7 @@ pub async fn spawn_outfit_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<OutfitProcessor>> {
+) -> Result<ProjectorHandle<OutfitProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         OutfitProcessor::new(
@@ -410,8 +410,8 @@ pub async fn spawn_outfit_projector(
         .await?,
     );
     let actor_ref = OutfitProcessor::spawn(processor);
-    run_projection_stream!(OutfitAggregate, "outfit", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor = run_projection_stream!(OutfitAggregate, "outfit", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the costume-category projector actor and start its SierraDB subscription loop.
@@ -419,7 +419,7 @@ pub async fn spawn_costume_category_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<CostumeCategoryProcessor>> {
+) -> Result<ProjectorHandle<CostumeCategoryProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         CostumeCategoryProcessor::new(
@@ -432,13 +432,13 @@ pub async fn spawn_costume_category_projector(
         .await?,
     );
     let actor_ref = CostumeCategoryProcessor::spawn(processor);
-    run_projection_stream!(
+    let supervisor = run_projection_stream!(
         CostumeCategoryAggregate,
         "costume_category",
         redis_client,
         actor_ref
     )?;
-    Ok(actor_ref)
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the season projector actor and start its SierraDB subscription loop.
@@ -446,7 +446,7 @@ pub async fn spawn_season_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<SeasonProcessor>> {
+) -> Result<ProjectorHandle<SeasonProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         SeasonProcessor::new(
@@ -459,8 +459,8 @@ pub async fn spawn_season_projector(
         .await?,
     );
     let actor_ref = SeasonProcessor::spawn(processor);
-    run_projection_stream!(SeasonAggregate, "season", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor = run_projection_stream!(SeasonAggregate, "season", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the block projector actor and start its SierraDB subscription loop.
@@ -468,7 +468,7 @@ pub async fn spawn_block_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<BlockProcessor>> {
+) -> Result<ProjectorHandle<BlockProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         BlockProcessor::new(
@@ -481,8 +481,8 @@ pub async fn spawn_block_projector(
         .await?,
     );
     let actor_ref = BlockProcessor::spawn(processor);
-    run_projection_stream!(BlockAggregate, "block", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor = run_projection_stream!(BlockAggregate, "block", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the episode projector actor and start its SierraDB subscription loop.
@@ -490,7 +490,7 @@ pub async fn spawn_episode_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<EpisodeProcessor>> {
+) -> Result<ProjectorHandle<EpisodeProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         EpisodeProcessor::new(
@@ -503,8 +503,8 @@ pub async fn spawn_episode_projector(
         .await?,
     );
     let actor_ref = EpisodeProcessor::spawn(processor);
-    run_projection_stream!(EpisodeAggregate, "episode", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor = run_projection_stream!(EpisodeAggregate, "episode", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the project-membership projector actor and start its SierraDB
@@ -517,7 +517,7 @@ pub async fn spawn_project_membership_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<ProjectMembershipProcessor>> {
+) -> Result<ProjectorHandle<ProjectMembershipProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         ProjectMembershipProcessor::new(
@@ -530,13 +530,13 @@ pub async fn spawn_project_membership_projector(
         .await?,
     );
     let actor_ref = ProjectMembershipProcessor::spawn(processor);
-    run_projection_stream!(
+    let supervisor = run_projection_stream!(
         ProjectMembership,
         "project_membership",
         redis_client,
         actor_ref
     )?;
-    Ok(actor_ref)
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the membership projector actor and start its SierraDB subscription loop.
@@ -548,7 +548,7 @@ pub async fn spawn_reservation_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<ReservationProcessor>> {
+) -> Result<ProjectorHandle<ReservationProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         ReservationProcessor::new(
@@ -561,20 +561,20 @@ pub async fn spawn_reservation_projector(
         .await?,
     );
     let actor_ref = ReservationProcessor::spawn(processor);
-    run_projection_stream!(
+    let supervisor = run_projection_stream!(
         crate::reservations::event::ReservationEntity,
         crate::reservations::event::RESERVATION_CATEGORY,
         redis_client,
         actor_ref
     )?;
-    Ok(actor_ref)
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 pub async fn spawn_membership_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<MembershipProcessor>> {
+) -> Result<ProjectorHandle<MembershipProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         MembershipProcessor::new(
@@ -587,8 +587,9 @@ pub async fn spawn_membership_projector(
         .await?,
     );
     let actor_ref = MembershipProcessor::spawn(processor);
-    run_projection_stream!(BlockMembership, "membership", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor =
+        run_projection_stream!(BlockMembership, "membership", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 // ── Generalized audit projector spawns (1 per category) ──────────────
@@ -598,7 +599,7 @@ pub async fn spawn_season_audit_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<SeasonAuditProcessor>> {
+) -> Result<ProjectorHandle<SeasonAuditProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         SeasonAuditProcessor::new(
@@ -611,8 +612,9 @@ pub async fn spawn_season_audit_projector(
         .await?,
     );
     let actor_ref = SeasonAuditProcessor::spawn(processor);
-    run_projection_stream!(SeasonAggregate, "audit:season", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor =
+        run_projection_stream!(SeasonAggregate, "audit:season", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the block audit projector.
@@ -620,7 +622,7 @@ pub async fn spawn_block_audit_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<BlockAuditProcessor>> {
+) -> Result<ProjectorHandle<BlockAuditProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         BlockAuditProcessor::new(
@@ -633,8 +635,9 @@ pub async fn spawn_block_audit_projector(
         .await?,
     );
     let actor_ref = BlockAuditProcessor::spawn(processor);
-    run_projection_stream!(BlockAggregate, "audit:block", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor =
+        run_projection_stream!(BlockAggregate, "audit:block", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the episode audit projector.
@@ -642,7 +645,7 @@ pub async fn spawn_episode_audit_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<EpisodeAuditProcessor>> {
+) -> Result<ProjectorHandle<EpisodeAuditProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         EpisodeAuditProcessor::new(
@@ -655,8 +658,9 @@ pub async fn spawn_episode_audit_projector(
         .await?,
     );
     let actor_ref = EpisodeAuditProcessor::spawn(processor);
-    run_projection_stream!(EpisodeAggregate, "audit:episode", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor =
+        run_projection_stream!(EpisodeAggregate, "audit:episode", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the scene audit projector.
@@ -664,7 +668,7 @@ pub async fn spawn_scene_audit_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<SceneAuditProcessor>> {
+) -> Result<ProjectorHandle<SceneAuditProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         SceneAuditProcessor::new(
@@ -677,8 +681,9 @@ pub async fn spawn_scene_audit_projector(
         .await?,
     );
     let actor_ref = SceneAuditProcessor::spawn(processor);
-    run_projection_stream!(SceneAggregate, "audit:scene", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor =
+        run_projection_stream!(SceneAggregate, "audit:scene", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the scene-shoot audit projector.
@@ -686,7 +691,7 @@ pub async fn spawn_scene_shoot_audit_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<SceneShootAuditProcessor>> {
+) -> Result<ProjectorHandle<SceneShootAuditProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         SceneShootAuditProcessor::new(
@@ -699,13 +704,13 @@ pub async fn spawn_scene_shoot_audit_projector(
         .await?,
     );
     let actor_ref = SceneShootAuditProcessor::spawn(processor);
-    run_projection_stream!(
+    let supervisor = run_projection_stream!(
         SceneShootAggregate,
         "audit:scene_shoot",
         redis_client,
         actor_ref
     )?;
-    Ok(actor_ref)
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the shooting-day audit projector.
@@ -713,7 +718,7 @@ pub async fn spawn_shooting_day_audit_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<ShootingDayAuditProcessor>> {
+) -> Result<ProjectorHandle<ShootingDayAuditProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         ShootingDayAuditProcessor::new(
@@ -726,13 +731,13 @@ pub async fn spawn_shooting_day_audit_projector(
         .await?,
     );
     let actor_ref = ShootingDayAuditProcessor::spawn(processor);
-    run_projection_stream!(
+    let supervisor = run_projection_stream!(
         ShootingDayAggregate,
         "audit:shooting_day",
         redis_client,
         actor_ref
     )?;
-    Ok(actor_ref)
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the character audit projector.
@@ -740,7 +745,7 @@ pub async fn spawn_character_audit_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<CharacterAuditProcessor>> {
+) -> Result<ProjectorHandle<CharacterAuditProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         CharacterAuditProcessor::new(
@@ -753,13 +758,13 @@ pub async fn spawn_character_audit_projector(
         .await?,
     );
     let actor_ref = CharacterAuditProcessor::spawn(processor);
-    run_projection_stream!(
+    let supervisor = run_projection_stream!(
         CharacterAggregate,
         "audit:character",
         redis_client,
         actor_ref
     )?;
-    Ok(actor_ref)
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the piece audit projector.
@@ -767,7 +772,7 @@ pub async fn spawn_piece_audit_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<PieceAuditProcessor>> {
+) -> Result<ProjectorHandle<PieceAuditProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         PieceAuditProcessor::new(
@@ -780,8 +785,9 @@ pub async fn spawn_piece_audit_projector(
         .await?,
     );
     let actor_ref = PieceAuditProcessor::spawn(processor);
-    run_projection_stream!(PieceAggregate, "audit:piece", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor =
+        run_projection_stream!(PieceAggregate, "audit:piece", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the outfit audit projector.
@@ -789,7 +795,7 @@ pub async fn spawn_outfit_audit_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<OutfitAuditProcessor>> {
+) -> Result<ProjectorHandle<OutfitAuditProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         OutfitAuditProcessor::new(
@@ -802,8 +808,9 @@ pub async fn spawn_outfit_audit_projector(
         .await?,
     );
     let actor_ref = OutfitAuditProcessor::spawn(processor);
-    run_projection_stream!(OutfitAggregate, "audit:outfit", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor =
+        run_projection_stream!(OutfitAggregate, "audit:outfit", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the costume-category audit projector.
@@ -811,7 +818,7 @@ pub async fn spawn_costume_category_audit_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<CostumeCategoryAuditProcessor>> {
+) -> Result<ProjectorHandle<CostumeCategoryAuditProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         CostumeCategoryAuditProcessor::new(
@@ -824,13 +831,13 @@ pub async fn spawn_costume_category_audit_projector(
         .await?,
     );
     let actor_ref = CostumeCategoryAuditProcessor::spawn(processor);
-    run_projection_stream!(
+    let supervisor = run_projection_stream!(
         CostumeCategoryAggregate,
         "audit:costume_category",
         redis_client,
         actor_ref
     )?;
-    Ok(actor_ref)
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the photo audit projector.
@@ -838,7 +845,7 @@ pub async fn spawn_photo_audit_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<PhotoAuditProcessor>> {
+) -> Result<ProjectorHandle<PhotoAuditProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         PhotoAuditProcessor::new(
@@ -851,8 +858,9 @@ pub async fn spawn_photo_audit_projector(
         .await?,
     );
     let actor_ref = PhotoAuditProcessor::spawn(processor);
-    run_projection_stream!(PhotoAggregate, "audit:photo", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor =
+        run_projection_stream!(PhotoAggregate, "audit:photo", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn audit projectors for a specific set of categories.
@@ -880,16 +888,25 @@ pub async fn spawn_audit_projectors_for_types(
     Ok(())
 }
 
-/// Spawn **all** generalized audit projectors at once.
+/// Spawn **all** generalized audit projectors into a caller-owned
+/// [`AuditProjectorHandles`].
 ///
-/// This is the preferred entry point for new code that does not need
-/// a specific `ActorRef` return value. It covers every aggregate
-/// category including membership.
+/// This is the preferred entry point for new code that does not need a specific
+/// `ActorRef` return value. It covers every aggregate category including
+/// membership.
+///
+/// The out-parameter is the ownership rule of issue #1066: the handles are
+/// filled in **as they are spawned**, so a failure half-way leaves the caller
+/// holding the loops that are already running and it can stop *and join* them.
+/// The previous shape kept them local and pushed the partial set into a
+/// process-global registry, which meant a failed boot could abort (or take)
+/// projectors it never spawned.
 pub async fn spawn_all_audit_projectors(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<AuditProjectorHandles> {
+    handles: &mut AuditProjectorHandles,
+) -> Result<()> {
     let categories = [
         AuditCategory::Season,
         AuditCategory::Block,
@@ -905,40 +922,20 @@ pub async fn spawn_all_audit_projectors(
         AuditCategory::Membership,
         AuditCategory::Settings,
     ];
-    let mut handles = AuditProjectorHandles::new();
     for category in categories {
-        if let Err(error) = spawn_single_audit_projector(
+        // No error handling here on purpose: the categories spawned before a
+        // failure stay in `handles`, which the CALLER owns — it is the only
+        // place that can stop and join them.
+        spawn_single_audit_projector(
             category,
-            &mut handles,
+            handles,
             pool.clone(),
             Arc::clone(&redis_client),
             config,
         )
-        .await
-        {
-            // The categories spawned before the failure are already running.
-            // Hand them to the boot registry so the `Err` path of `build_app`
-            // stops and JOINs them instead of `?`-dropping (aborting) this
-            // struct (CodeRabbit review, PR #1060).
-            let partial = handles.into_supervisors();
-            let abandoned = partial.len();
-            for supervisor in partial {
-                if let Err(register_error) = supervisor::register(supervisor) {
-                    tracing::error!(
-                        error = %register_error,
-                        "could not register a partially started audit projector"
-                    );
-                }
-            }
-            tracing::error!(
-                %error,
-                abandoned,
-                "audit projector spawn failed; the ones already running were handed to the boot scope"
-            );
-            return Err(error);
-        }
+        .await?;
     }
-    Ok(handles)
+    Ok(())
 }
 
 /// Spawn **one** specific audit projector by category.
@@ -952,6 +949,19 @@ pub async fn spawn_single_audit_projector(
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
 ) -> Result<()> {
+    // A slot is written once (CodeRabbit, PR #1070). Storing over an occupied
+    // slot would drop the supervisor already there, and `Supervisor::drop`
+    // *aborts* — the replaced loop would keep running with nobody left able to
+    // stop and join it. Checked before anything is created, so a rejected call
+    // spawns nothing.
+    if handlers.is_occupied(category) {
+        anyhow::bail!(
+            "audit projector for {category:?} was already spawned into this handle \
+             collection; a slot is written once, and re-spawning would abandon the \
+             running loop (its supervisor would be dropped, i.e. aborted, not joined)"
+        );
+    }
+
     // Exhaustive match on AuditCategory — adding a variant without
     // an arm causes a compile error.
     match category {
@@ -968,8 +978,7 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = SeasonAuditProcessor::spawn(processor);
-            let handle =
-                run_projection_stream_handle!(SeasonAggregate, "audit:season", redis_client, ar)?;
+            let handle = run_projection_stream!(SeasonAggregate, "audit:season", redis_client, ar)?;
             handlers.store(AuditCategory::Season as usize, handle);
         }
         AuditCategory::Block => {
@@ -985,8 +994,7 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = BlockAuditProcessor::spawn(processor);
-            let handle =
-                run_projection_stream_handle!(BlockAggregate, "audit:block", redis_client, ar)?;
+            let handle = run_projection_stream!(BlockAggregate, "audit:block", redis_client, ar)?;
             handlers.store(AuditCategory::Block as usize, handle);
         }
         AuditCategory::Episode => {
@@ -1003,7 +1011,7 @@ pub async fn spawn_single_audit_projector(
             );
             let ar = EpisodeAuditProcessor::spawn(processor);
             let handle =
-                run_projection_stream_handle!(EpisodeAggregate, "audit:episode", redis_client, ar)?;
+                run_projection_stream!(EpisodeAggregate, "audit:episode", redis_client, ar)?;
             handlers.store(AuditCategory::Episode as usize, handle);
         }
         AuditCategory::Scene => {
@@ -1019,8 +1027,7 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = SceneAuditProcessor::spawn(processor);
-            let handle =
-                run_projection_stream_handle!(SceneAggregate, "audit:scene", redis_client, ar)?;
+            let handle = run_projection_stream!(SceneAggregate, "audit:scene", redis_client, ar)?;
             handlers.store(AuditCategory::Scene as usize, handle);
         }
         AuditCategory::SceneShoot => {
@@ -1036,12 +1043,8 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = SceneShootAuditProcessor::spawn(processor);
-            let handle = run_projection_stream_handle!(
-                SceneShootAggregate,
-                "audit:scene_shoot",
-                redis_client,
-                ar
-            )?;
+            let handle =
+                run_projection_stream!(SceneShootAggregate, "audit:scene_shoot", redis_client, ar)?;
             handlers.store(AuditCategory::SceneShoot as usize, handle);
         }
         AuditCategory::ShootingDay => {
@@ -1057,7 +1060,7 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = ShootingDayAuditProcessor::spawn(processor);
-            let handle = run_projection_stream_handle!(
+            let handle = run_projection_stream!(
                 ShootingDayAggregate,
                 "audit:shooting_day",
                 redis_client,
@@ -1078,12 +1081,8 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = CharacterAuditProcessor::spawn(processor);
-            let handle = run_projection_stream_handle!(
-                CharacterAggregate,
-                "audit:character",
-                redis_client,
-                ar
-            )?;
+            let handle =
+                run_projection_stream!(CharacterAggregate, "audit:character", redis_client, ar)?;
             handlers.store(AuditCategory::Character as usize, handle);
         }
         AuditCategory::Piece => {
@@ -1099,8 +1098,7 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = PieceAuditProcessor::spawn(processor);
-            let handle =
-                run_projection_stream_handle!(PieceAggregate, "audit:piece", redis_client, ar)?;
+            let handle = run_projection_stream!(PieceAggregate, "audit:piece", redis_client, ar)?;
             handlers.store(AuditCategory::Piece as usize, handle);
         }
         AuditCategory::Outfit => {
@@ -1116,8 +1114,7 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = OutfitAuditProcessor::spawn(processor);
-            let handle =
-                run_projection_stream_handle!(OutfitAggregate, "audit:outfit", redis_client, ar)?;
+            let handle = run_projection_stream!(OutfitAggregate, "audit:outfit", redis_client, ar)?;
             handlers.store(AuditCategory::Outfit as usize, handle);
         }
         AuditCategory::CostumeCategory => {
@@ -1133,7 +1130,7 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = CostumeCategoryAuditProcessor::spawn(processor);
-            let handle = run_projection_stream_handle!(
+            let handle = run_projection_stream!(
                 CostumeCategoryAggregate,
                 "audit:costume_category",
                 redis_client,
@@ -1154,8 +1151,7 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = PhotoAuditProcessor::spawn(processor);
-            let handle =
-                run_projection_stream_handle!(PhotoAggregate, "audit:photo", redis_client, ar)?;
+            let handle = run_projection_stream!(PhotoAggregate, "audit:photo", redis_client, ar)?;
             handlers.store(AuditCategory::Photo as usize, handle);
         }
         AuditCategory::Membership => {
@@ -1171,12 +1167,8 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = MembershipAuditProcessor::spawn(processor);
-            let handle = run_projection_stream_handle!(
-                BlockMembership,
-                "audit:membership",
-                redis_client,
-                ar
-            )?;
+            let handle =
+                run_projection_stream!(BlockMembership, "audit:membership", redis_client, ar)?;
             handlers.store(AuditCategory::Membership as usize, handle);
         }
         AuditCategory::Settings => {
@@ -1192,12 +1184,8 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = SettingsAuditProcessor::spawn(processor);
-            let handle = run_projection_stream_handle!(
-                SettingsAggregate,
-                "audit:settings",
-                redis_client,
-                ar
-            )?;
+            let handle =
+                run_projection_stream!(SettingsAggregate, "audit:settings", redis_client, ar)?;
             handlers.store(AuditCategory::Settings as usize, handle);
         }
     }
@@ -1209,7 +1197,7 @@ pub async fn spawn_membership_audit_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<MembershipAuditProcessor>> {
+) -> Result<ProjectorHandle<MembershipAuditProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         MembershipAuditProcessor::new(
@@ -1222,8 +1210,9 @@ pub async fn spawn_membership_audit_projector(
         .await?,
     );
     let actor_ref = MembershipAuditProcessor::spawn(processor);
-    run_projection_stream!(BlockMembership, "audit:membership", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor =
+        run_projection_stream!(BlockMembership, "audit:membership", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the Settings projector actor and start its SierraDB subscription loop.
@@ -1231,15 +1220,16 @@ pub async fn spawn_settings_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<SettingsProcessor>> {
+) -> Result<ProjectorHandle<SettingsProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         SettingsProcessor::new(pool, conn, CHECKPOINTS_TABLE, "settings", SettingsProjector)
             .await?,
     );
     let actor_ref = SettingsProcessor::spawn(processor);
-    run_projection_stream!(SettingsAggregate, "settings", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor =
+        run_projection_stream!(SettingsAggregate, "settings", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the AI configuration projector actor and start its SierraDB subscription loop.
@@ -1247,7 +1237,7 @@ pub async fn spawn_ai_config_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<AiConfigProcessor>> {
+) -> Result<ProjectorHandle<AiConfigProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         AiConfigProcessor::new(
@@ -1260,8 +1250,8 @@ pub async fn spawn_ai_config_projector(
         .await?,
     );
     let actor_ref = AiConfigProcessor::spawn(processor);
-    run_projection_stream!(AiConfig, "ai_config", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor = run_projection_stream!(AiConfig, "ai_config", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the shooting-day projector actor and start its SierraDB subscription loop.
@@ -1269,7 +1259,7 @@ pub async fn spawn_shooting_day_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<ShootingDayProcessor>> {
+) -> Result<ProjectorHandle<ShootingDayProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         ShootingDayProcessor::new(
@@ -1282,13 +1272,13 @@ pub async fn spawn_shooting_day_projector(
         .await?,
     );
     let actor_ref = ShootingDayProcessor::spawn(processor);
-    run_projection_stream!(
+    let supervisor = run_projection_stream!(
         ShootingDayAggregate,
         "shooting_day",
         redis_client,
         actor_ref
     )?;
-    Ok(actor_ref)
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the photo projector actor and start its SierraDB subscription loop.
@@ -1296,7 +1286,7 @@ pub async fn spawn_photo_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<PhotoProcessor>> {
+) -> Result<ProjectorHandle<PhotoProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         PhotoProcessor::new(
@@ -1309,8 +1299,8 @@ pub async fn spawn_photo_projector(
         .await?,
     );
     let actor_ref = PhotoProcessor::spawn(processor);
-    run_projection_stream!(PhotoAggregate, "photo", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor = run_projection_stream!(PhotoAggregate, "photo", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 /// Spawn the scene-shoot projector actor and start its SierraDB subscription loop.
@@ -1318,7 +1308,7 @@ pub async fn spawn_scene_shoot_projector(
     pool: PgPool,
     redis_client: Arc<RedisClient>,
     config: ProjectorFlushConfig,
-) -> Result<ActorRef<SceneShootProcessor>> {
+) -> Result<ProjectorHandle<SceneShootProcessor>> {
     let conn = redis_client.get_multiplexed_async_connection().await?;
     let processor = config.apply(
         SceneShootProcessor::new(
@@ -1331,8 +1321,9 @@ pub async fn spawn_scene_shoot_projector(
         .await?,
     );
     let actor_ref = SceneShootProcessor::spawn(processor);
-    run_projection_stream!(SceneShootAggregate, "scene_shoot", redis_client, actor_ref)?;
-    Ok(actor_ref)
+    let supervisor =
+        run_projection_stream!(SceneShootAggregate, "scene_shoot", redis_client, actor_ref)?;
+    Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
 // --- P4.1 mutation-hardening: spawn/flush/handle guards ---
@@ -1450,6 +1441,88 @@ mod mutation_tests {
         );
     }
 
+    /// Issue #1066, follow-up 4: supervision is **caller-owned**, not
+    /// process-global.
+    ///
+    /// Two independent owners each spawn and keep their own supervisor. Stopping
+    /// one must leave the other's loop running — the property the old
+    /// `static SUPERVISORS` registry could not offer, because
+    /// `take_supervisors` handed whoever asked every loop the *process* had
+    /// registered, including loops another caller (a test, a second
+    /// composition) had started, and a failed boot's error path then stopped
+    /// them.
+    ///
+    /// The assertion is on the epochs' own `Drop` guards, not on a counter: an
+    /// aborted epoch future runs its drops, so "did owner B's loop die when owner
+    /// A stopped?" is observed directly.
+    ///
+    /// The wait below is per owner, and that is load-bearing: a single shared
+    /// `started` flag was `true` as soon as *one* epoch ran, so the stop could land
+    /// while the other epoch task had never been polled — and an unpolled future
+    /// never builds the `AbortFlag` inside its body, so its flag never flipped.
+    /// Waiting for both guarantees each guard exists before either stop.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_supervision_scopes_are_independent() {
+        struct AbortFlag(Arc<AtomicBool>);
+        impl Drop for AbortFlag {
+            fn drop(&mut self) {
+                self.0.store(true, SeqCst);
+            }
+        }
+
+        let dropped_one = Arc::new(AtomicBool::new(false));
+        let dropped_two = Arc::new(AtomicBool::new(false));
+        let started_one = Arc::new(AtomicBool::new(false));
+        let started_two = Arc::new(AtomicBool::new(false));
+        let never = Arc::new(tokio::sync::Notify::new());
+
+        let spawn_scope = |started: &Arc<AtomicBool>, dropped: &Arc<AtomicBool>| {
+            let never = Arc::clone(&never);
+            let started = Arc::clone(started);
+            let dropped = Arc::clone(dropped);
+            supervisor::run_with_restart("test:scope", move || {
+                let never = Arc::clone(&never);
+                let started = Arc::clone(&started);
+                let dropped = Arc::clone(&dropped);
+                async move {
+                    let _guard = AbortFlag(dropped);
+                    started.store(true, SeqCst);
+                    never.notified().await;
+                    Ok(())
+                }
+            })
+            .expect("a supervisor spawns")
+        };
+        let one = spawn_scope(&started_one, &dropped_one);
+        let two = spawn_scope(&started_two, &dropped_two);
+
+        // Both epochs must actually be running before either is stopped,
+        // otherwise "two was untouched" would be vacuously true.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !(started_one.load(SeqCst) && started_two.load(SeqCst)) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("both epochs must start");
+
+        one.stop_and_join().await;
+        assert!(
+            dropped_one.load(SeqCst),
+            "the stopped owner's loop (and its epoch) must have ended"
+        );
+        assert!(
+            !dropped_two.load(SeqCst),
+            "stopping one owner must not touch another owner's loop"
+        );
+
+        two.stop_and_join().await;
+        assert!(
+            dropped_two.load(SeqCst),
+            "the second owner's loop must end when its own supervisor is stopped"
+        );
+    }
+
     // --- spawn_* error-propagation guards ---
     //
     // These kill the `spawn_single_audit_projector -> Ok(())`,
@@ -1488,6 +1561,45 @@ mod mutation_tests {
         );
     }
 
+    /// CodeRabbit, PR #1070: a slot is written once.
+    ///
+    /// `AuditProjectorHandles::store` used to replace an occupied slot, which
+    /// **drops** the supervisor already there — and `Supervisor::drop` aborts
+    /// rather than stopping and joining, so the replaced loop would keep running
+    /// with nobody left holding the handle that could end it. The spawn now
+    /// refuses an occupied slot before it creates anything.
+    #[tokio::test]
+    async fn spawn_single_audit_projector_refuses_an_occupied_slot() {
+        let mut handles = AuditProjectorHandles::new();
+        handles.store(
+            AuditCategory::Season as usize,
+            supervisor::run_with_restart("test:audit-occupied", || async {
+                std::future::pending::<anyhow::Result<()>>().await
+            })
+            .expect("a supervisor spawns"),
+        );
+
+        let result = spawn_single_audit_projector(
+            AuditCategory::Season,
+            &mut handles,
+            dead_pool(),
+            dead_redis(),
+            ProjectorFlushConfig::test_profile(),
+        )
+        .await;
+
+        let err = result.expect_err("an occupied slot must be refused");
+        assert!(
+            err.to_string().contains("already spawned"),
+            "the refusal must say why, got: {err}"
+        );
+        assert!(
+            handles.is_occupied(AuditCategory::Season),
+            "the supervisor that was already there must survive the refused spawn"
+        );
+        handles.stop_and_join().await;
+    }
+
     #[tokio::test]
     async fn spawn_audit_projectors_for_types_propagates_connection_error() {
         let categories = [AuditCategory::Season, AuditCategory::Block];
@@ -1507,15 +1619,25 @@ mod mutation_tests {
 
     #[tokio::test]
     async fn spawn_all_audit_projectors_propagates_connection_error() {
+        // The handles are the caller's, so the partial set a failure leaves
+        // behind is still observable here — that is the ownership rule of
+        // issue #1066 made testable.
+        let mut handles = AuditProjectorHandles::new();
         let result = spawn_all_audit_projectors(
             dead_pool(),
             dead_redis(),
             ProjectorFlushConfig::test_profile(),
+            &mut handles,
         )
         .await;
         assert!(
             result.is_err(),
             "spawn_all_audit_projectors must propagate connection errors"
+        );
+        assert_eq!(
+            handles.into_supervisors().len(),
+            0,
+            "a connection that never succeeds must not leave a supervisor behind"
         );
     }
 }
