@@ -208,9 +208,13 @@ async fn every_script_is_applied_twice(world: &mut World) {
         let gap_fields = first.gap_fields();
         let created_days = first.created_days();
 
-        // The second apply replays the SAME stored request: no provider call, and
-        // nothing may change.
-        let second = trip.run().await;
+        // The second apply replays the same review — with the ONE edit a real client
+        // makes between the two: it ADOPTS the episode the first apply created
+        // (`adoptCreatedEpisode`, #665) instead of asking for another one. Re-sending
+        // `create { number }` is refused by the #404 pre-check
+        // (`409 episode.number-already-exists`), and adoption is client state the
+        // server cannot guess.
+        let second = trip.run_with(trip.replay_body(&first.episode_id)).await;
         second.report(&document.file);
         assert!(
             second.settled,

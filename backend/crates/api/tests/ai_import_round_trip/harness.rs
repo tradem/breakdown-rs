@@ -1570,13 +1570,25 @@ impl RoundTrip {
     /// `build_app` spawned executes it), so the outcome is polled off the job
     /// read — never asserted right after the 202.
     pub async fn apply(&self) -> Value {
+        self.apply_with(self.apply_body.clone()).await
+    }
+
+    /// POST an explicit review body.
+    ///
+    /// The replay uses it: a second apply cannot re-send `create { number: 292 }`
+    /// once the first one created that episode — the #404 pre-check refuses it with
+    /// `episode.number-already-exists`, which the sixth live corpus run reported.
+    /// That is not a defect: adoption is CLIENT state (`adoptCreatedEpisode`,
+    /// #665), so a retry sends `existing`, exactly as [`Self::replay_body`] builds
+    /// it.
+    pub async fn apply_with(&self, body: Value) -> Value {
         let app = &self.harness.app;
         let accepted = call_ok(
             app,
             "POST",
             &format!("/v1/ai-import/jobs/{}/apply", self.job_id),
             Some(&self.block_id),
-            Some(self.apply_body.clone()),
+            Some(body),
         )
         .await;
         println!(
@@ -1778,9 +1790,41 @@ impl RoundTrip {
             .map_or_else(|| self.episode_id.clone(), str::to_owned)
     }
 
+    /// The review body a RETRY sends: every episode group that would CREATE an
+    /// episode points at the one the first apply created instead.
+    ///
+    /// This is `adoptCreatedEpisode` (#665) in one line — the client flips the group
+    /// after an in-preview create, because the server cannot guess it. A preview
+    /// without episode metadata produces a body identical to the original, so the
+    /// fixture's replay is unchanged.
+    pub fn replay_body(&self, adopted_episode: &str) -> Value {
+        let mut body = self.apply_body.clone();
+        if let Some(groups) = body.get_mut("episode_groups").and_then(Value::as_array_mut) {
+            for group in groups {
+                let creates = group
+                    .get("target")
+                    .and_then(|target| target.get("kind"))
+                    .and_then(Value::as_str)
+                    == Some("create");
+                if creates {
+                    group["target"] = json!({
+                        "kind": "existing",
+                        "episode_id": adopted_episode,
+                    });
+                }
+            }
+        }
+        body
+    }
+
     /// The whole path: apply once and read back.
     pub async fn run(&self) -> Outcome {
-        let summary = self.apply().await;
+        self.run_with(self.apply_body.clone()).await
+    }
+
+    /// Apply an explicit review body, then read it back.
+    pub async fn run_with(&self, body: Value) -> Outcome {
+        let summary = self.apply_with(body).await;
         let applied_episode = self.applied_episode(&summary);
         let (scenes, shooting_days, characters, settled) = self.read_back(&applied_episode).await;
         Outcome {
