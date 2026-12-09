@@ -1,0 +1,11 @@
+{
+  "code": "ai-import.apply-outfit-decision-count-exceeded",
+  "detail": "Die Übernahme entscheidet mehr Kostümzeilen, als die Vorschau enthält. Laden Sie die Vorschau neu und übernehmen Sie erneut.",
+  "extensions": {
+    "decision_count": 9,
+    "preview_outfit_count": 9
+  },
+  "status": 422,
+  "title": "AI import apply carries more outfit decisions than the preview has outfits",
+  "type": "https://docs.breakdown.example/problems/ai-import.apply-outfit-decision-count-exceeded"
+}

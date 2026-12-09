@@ -123,6 +123,42 @@ problem-ai-import-apply-unknown-continuity-candidate =
 problem-ai-import-apply-missing-shooting-day-group =
     A shooting-day group has no review decision. Refresh the preview and re-apply.
 
+problem-ai-import-apply-contradictory-outcome =
+    The apply reports itself as unedited but states a non-zero edit distance. Reload the preview and review the decisions again.
+
+problem-ai-import-apply-duplicate-mapping =
+    A script row was decided twice. Refresh the preview and re-apply.
+
+problem-ai-import-apply-mapping-count-exceeded =
+    The apply decides more script rows than the preview carries. Refresh the preview and re-apply.
+
+problem-ai-import-apply-outfit-decision-count-exceeded =
+    The apply decides more outfit rows than the preview carries. Refresh the preview and re-apply.
+
+problem-ai-import-apply-episode-group-count-exceeded =
+    The apply decides more episode groups than the preview carries. Refresh the preview and re-apply.
+
+problem-ai-import-apply-duplicate-episode-group =
+    An episode group was decided twice. Refresh the preview and re-apply.
+
+problem-ai-import-apply-unknown-episode-group =
+    The apply decides an episode group the preview does not carry. Refresh the preview and re-apply.
+
+problem-ai-import-apply-duplicate-create-number =
+    Two episode groups create the same episode number. Give each group its own number and try again.
+
+problem-ai-import-apply-unknown-acknowledgement =
+    An acknowledged review question is no longer in the preview. Refresh the preview and re-apply.
+
+problem-ai-import-apply-shooting-day-group-count-exceeded =
+    The apply decides more shooting-day groups than the preview carries. Refresh the preview and re-apply.
+
+problem-ai-import-apply-duplicate-shooting-day-group =
+    A shooting-day group was decided twice. Refresh the preview and re-apply.
+
+problem-ai-import-apply-unknown-shooting-day-group =
+    The apply decides a shooting-day group the preview does not carry. Refresh the preview and re-apply.
+
 problem-shooting-day-target-wrapped =
     The target shooting day is already wrapped. A planned day cannot be merged into a finalised day.
 

@@ -1,0 +1,10 @@
+{
+  "code": "ai-import.apply-duplicate-create-number",
+  "detail": "Zwei Episoden-Gruppen legen dieselbe Episodennummer an. Vergeben Sie jeder Gruppe eine eigene Nummer und versuchen Sie es erneut.",
+  "extensions": {
+    "number": 7
+  },
+  "status": 409,
+  "title": "AI import apply creates the same episode number twice",
+  "type": "https://docs.breakdown.example/problems/ai-import.apply-duplicate-create-number"
+}

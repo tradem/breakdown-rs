@@ -1327,11 +1327,18 @@ components:
         episode_groups:
           description: |-
             Per-episode-group targets (issue #581). Absent or empty → every draft
-            row applies to `episode_id` (the single-episode flow). A group the
-            preview does not carry, a duplicate group ref, or two groups creating
-            the same episode number is a validation error; a create number already
-            taken in the series is a 409 `episode.number-already-exists` pre-check
-            (#404 doctrine — the projection unique index stays authoritative).
+            row applies to `episode_id` (the single-episode flow). Each malformed
+            shape answers its own registered code (issue #1047), so the apply card
+            can name the offending group instead of the generic
+            `domain.validation`: a group the preview does not carry is
+            `409 ai-import.apply-unknown-episode-group`, a repeated ref
+            `409 ai-import.apply-duplicate-episode-group`, two groups creating the
+            same episode number `409 ai-import.apply-duplicate-create-number`, and
+            a longer list than the preview has groups
+            `422 ai-import.apply-episode-group-count-exceeded`. A create number
+            already taken in the series is a `409 episode.number-already-exists`
+            pre-check (#404 doctrine — the projection unique index stays
+            authoritative).
           items:
             $ref: '#/components/schemas/ApplyEpisodeGroupRequest'
           type: array
@@ -1351,9 +1358,13 @@ components:
             preview carrying day groups is still appliable for its scenes, but the
             apply gate refuses while a referenced group has no decision (`409
             ai-import.apply-missing-shooting-day-group` — same client-bug class
-            as the episode groups). Old clients omit the field (serde default =
-            empty), so previews stored before this change still apply when they
-            carry no day metadata.
+            as the episode groups). A day group the preview does not carry answers
+            `409 ai-import.apply-unknown-shooting-day-group`, a repeated ref `409
+            ai-import.apply-duplicate-shooting-day-group`, and a list longer than
+            the preview's group count
+            `422 ai-import.apply-shooting-day-group-count-exceeded` (issue #1047).
+            Old clients omit the field (serde default = empty), so previews stored
+            before this change still apply when they carry no day metadata.
           items:
             $ref: '#/components/schemas/ApplyShootingDayRequest'
           type: array
@@ -1365,8 +1376,10 @@ components:
             display-only; correcting a wrong value happens post-apply via normal
             scene editing). Request-carried because a stored preview is an
             immutable payload blob. Every entry must reference a blocking
-            uncertainty the preview actually carries; anything else is a
-            validation error. A repeated `(scene_index, field)` pair is a no-op
+            uncertainty the preview actually carries; anything else answers
+            `409 ai-import.apply-unknown-acknowledgement` with the S0 `scene_index`
+            / `field` extensions naming the pair (issue #1047). A repeated
+            `(scene_index, field)` pair is a no-op
             (issue #821): the list is set-shaped, the pair is the entire payload,
             and the existence check still runs on every entry, so a duplicate can
             never smuggle in an unknown pair. Refusing duplicates with the
@@ -12481,6 +12494,83 @@ x-code-registry:
   status: 409
   title: AI import apply selects a continuity candidate the preview does not offer
   type: https://docs.breakdown.example/problems/ai-import.apply-unknown-continuity-candidate
+- code: ai-import.apply-contradictory-outcome
+  extensions:
+  - edit_distance
+  status: 422
+  title: AI import apply accepts as-is with a non-zero edit distance
+  type: https://docs.breakdown.example/problems/ai-import.apply-contradictory-outcome
+- code: ai-import.apply-duplicate-mapping
+  extensions:
+  - draft_ref
+  status: 409
+  title: AI import apply maps the same draft row twice
+  type: https://docs.breakdown.example/problems/ai-import.apply-duplicate-mapping
+- code: ai-import.apply-mapping-count-exceeded
+  extensions:
+  - mapping_count
+  - preview_scene_count
+  status: 422
+  title: AI import apply carries more mappings than the preview has scenes
+  type: https://docs.breakdown.example/problems/ai-import.apply-mapping-count-exceeded
+- code: ai-import.apply-outfit-decision-count-exceeded
+  extensions:
+  - decision_count
+  - preview_outfit_count
+  status: 422
+  title: AI import apply carries more outfit decisions than the preview has outfits
+  type: https://docs.breakdown.example/problems/ai-import.apply-outfit-decision-count-exceeded
+- code: ai-import.apply-episode-group-count-exceeded
+  extensions:
+  - group_count
+  - preview_group_count
+  status: 422
+  title: AI import apply carries more episode groups than the preview has
+  type: https://docs.breakdown.example/problems/ai-import.apply-episode-group-count-exceeded
+- code: ai-import.apply-duplicate-episode-group
+  extensions:
+  - episode_ref
+  status: 409
+  title: AI import apply decides the same episode group twice
+  type: https://docs.breakdown.example/problems/ai-import.apply-duplicate-episode-group
+- code: ai-import.apply-unknown-episode-group
+  extensions:
+  - episode_ref
+  status: 409
+  title: AI import apply decides an episode group the preview does not carry
+  type: https://docs.breakdown.example/problems/ai-import.apply-unknown-episode-group
+- code: ai-import.apply-duplicate-create-number
+  extensions:
+  - number
+  status: 409
+  title: AI import apply creates the same episode number twice
+  type: https://docs.breakdown.example/problems/ai-import.apply-duplicate-create-number
+- code: ai-import.apply-unknown-acknowledgement
+  extensions:
+  - scene_index
+  - field
+  status: 409
+  title: AI import apply acknowledges an uncertainty the preview does not carry
+  type: https://docs.breakdown.example/problems/ai-import.apply-unknown-acknowledgement
+- code: ai-import.apply-shooting-day-group-count-exceeded
+  extensions:
+  - day_group_count
+  - preview_day_group_count
+  status: 422
+  title: AI import apply carries more shooting-day groups than the preview has
+  type: https://docs.breakdown.example/problems/ai-import.apply-shooting-day-group-count-exceeded
+- code: ai-import.apply-duplicate-shooting-day-group
+  extensions:
+  - day_ref
+  status: 409
+  title: AI import apply decides the same shooting-day group twice
+  type: https://docs.breakdown.example/problems/ai-import.apply-duplicate-shooting-day-group
+- code: ai-import.apply-unknown-shooting-day-group
+  extensions:
+  - day_ref
+  status: 409
+  title: AI import apply decides a shooting-day group the preview does not carry
+  type: https://docs.breakdown.example/problems/ai-import.apply-unknown-shooting-day-group
 - code: shooting-day.target-wrapped
   extensions:
   - shooting_day_id

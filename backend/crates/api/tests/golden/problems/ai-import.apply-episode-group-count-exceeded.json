@@ -1,0 +1,11 @@
+{
+  "code": "ai-import.apply-episode-group-count-exceeded",
+  "detail": "Die Übernahme entscheidet mehr Episoden-Gruppen, als die Vorschau enthält. Laden Sie die Vorschau neu und übernehmen Sie erneut.",
+  "extensions": {
+    "group_count": 9,
+    "preview_group_count": 9
+  },
+  "status": 422,
+  "title": "AI import apply carries more episode groups than the preview has",
+  "type": "https://docs.breakdown.example/problems/ai-import.apply-episode-group-count-exceeded"
+}

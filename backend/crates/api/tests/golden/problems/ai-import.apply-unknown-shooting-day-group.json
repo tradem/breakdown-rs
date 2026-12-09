@@ -1,0 +1,10 @@
+{
+  "code": "ai-import.apply-unknown-shooting-day-group",
+  "detail": "Die Übernahme entscheidet eine Drehtag-Gruppe, die die Vorschau nicht enthält. Laden Sie die Vorschau neu und übernehmen Sie erneut.",
+  "extensions": {
+    "day_ref": "day:2"
+  },
+  "status": 409,
+  "title": "AI import apply decides a shooting-day group the preview does not carry",
+  "type": "https://docs.breakdown.example/problems/ai-import.apply-unknown-shooting-day-group"
+}

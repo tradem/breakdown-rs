@@ -529,6 +529,90 @@
   "aiApplyErrorMissingMapping": "Eine Skriptzeile hat keine Prüfentscheidung – lade die Vorschau neu und übernimm erneut.",
   "aiApplyErrorMissingEpisodeGroup": "Ein Episoden-Ziel passt nicht mehr zur Vorschau – lade die Vorschau neu und übernimm erneut.",
   "aiApplyErrorUnknownContinuityCandidate": "Die Vorschau bietet diese Garderoben-Wahl nicht mehr an – lade die Vorschau neu und übernimm erneut.",
+  "aiApplyErrorContradictoryOutcome": "Die Übernahme gilt als unverändert, meldet aber eine Editierdistanz ungleich null – lade die Vorschau neu und prüfe die Entscheidungen erneut.",
+  "@aiApplyErrorContradictoryOutcome": {
+    "description": "Issue #1047: `ai-import.apply-contradictory-outcome` - accept_as_is together with a non-zero edit distance."
+  },
+  "aiApplyErrorDuplicateMapping": "Dieselbe Skriptzeile wurde doppelt entschieden – lade die Vorschau neu und übernimm erneut.",
+  "@aiApplyErrorDuplicateMapping": {
+    "description": "Issue #1047: `ai-import.apply-duplicate-mapping`."
+  },
+  "aiApplyErrorDuplicateEpisodeGroup": "Dieselbe Episoden-Gruppe wurde doppelt entschieden – lade die Vorschau neu und übernimm erneut.",
+  "@aiApplyErrorDuplicateEpisodeGroup": {
+    "description": "Issue #1047: `ai-import.apply-duplicate-episode-group`."
+  },
+  "aiApplyErrorUnknownEpisodeGroup": "Die Übernahme entscheidet eine Episoden-Gruppe, die die Vorschau nicht enthält – lade die Vorschau neu und übernimm erneut.",
+  "@aiApplyErrorUnknownEpisodeGroup": {
+    "description": "Issue #1047: `ai-import.apply-unknown-episode-group`."
+  },
+  "aiApplyErrorDuplicateCreateNumber": "Zwei Episoden-Gruppen legen dieselbe Episodennummer an – vergib jeder Gruppe eine eigene Nummer und versuche es erneut.",
+  "@aiApplyErrorDuplicateCreateNumber": {
+    "description": "Issue #1047: `ai-import.apply-duplicate-create-number`."
+  },
+  "aiApplyErrorUnknownAcknowledgement": "Eine bestätigte Prüffrage ist in der Vorschau nicht mehr vorhanden – lade die Vorschau neu und übernimm erneut.",
+  "@aiApplyErrorUnknownAcknowledgement": {
+    "description": "Issue #1047: `ai-import.apply-unknown-acknowledgement`."
+  },
+  "aiApplyErrorDuplicateShootingDayGroup": "Dieselbe Drehtag-Gruppe wurde doppelt entschieden – lade die Vorschau neu und übernimm erneut.",
+  "@aiApplyErrorDuplicateShootingDayGroup": {
+    "description": "Issue #1047: `ai-import.apply-duplicate-shooting-day-group`."
+  },
+  "aiApplyErrorUnknownShootingDayGroup": "Die Übernahme entscheidet eine Drehtag-Gruppe, die die Vorschau nicht enthält – lade die Vorschau neu und übernimm erneut.",
+  "@aiApplyErrorUnknownShootingDayGroup": {
+    "description": "Issue #1047: `ai-import.apply-unknown-shooting-day-group`."
+  },
+  "aiApplyErrorMappingCountExceeded": "Die Übernahme entscheidet mehr Skriptzeilen, als die Vorschau enthält – lade die Vorschau neu und übernimm erneut.",
+  "@aiApplyErrorMappingCountExceeded": {
+    "description": "Issue #1047: `ai-import.apply-mapping-count-exceeded`."
+  },
+  "aiApplyErrorOutfitDecisionCountExceeded": "Die Übernahme entscheidet mehr Kostümzeilen, als die Vorschau enthält – lade die Vorschau neu und übernimm erneut.",
+  "@aiApplyErrorOutfitDecisionCountExceeded": {
+    "description": "Issue #1047: `ai-import.apply-outfit-decision-count-exceeded`."
+  },
+  "aiApplyErrorEpisodeGroupCountExceeded": "Die Übernahme entscheidet mehr Episoden-Gruppen, als die Vorschau enthält – lade die Vorschau neu und übernimm erneut.",
+  "@aiApplyErrorEpisodeGroupCountExceeded": {
+    "description": "Issue #1047: `ai-import.apply-episode-group-count-exceeded`."
+  },
+  "aiApplyErrorShootingDayGroupCountExceeded": "Die Übernahme entscheidet mehr Drehtag-Gruppen, als die Vorschau enthält – lade die Vorschau neu und übernimm erneut.",
+  "@aiApplyErrorShootingDayGroupCountExceeded": {
+    "description": "Issue #1047: `ai-import.apply-shooting-day-group-count-exceeded`."
+  },
+  "aiApplyErrorContextDraft": "Betroffene Zeile: {draftRef}",
+  "@aiApplyErrorContextDraft": {
+    "description": "Issue #1047: names the draft row a refusal is about.",
+    "placeholders": {
+      "draftRef": {}
+    }
+  },
+  "aiApplyErrorContextEpisodeGroup": "Betroffene Episoden-Gruppe: {episodeRef}",
+  "@aiApplyErrorContextEpisodeGroup": {
+    "description": "Issue #1047: names the episode group a refusal is about.",
+    "placeholders": {
+      "episodeRef": {}
+    }
+  },
+  "aiApplyErrorContextDayGroup": "Betroffene Drehtag-Gruppe: {dayRef}",
+  "@aiApplyErrorContextDayGroup": {
+    "description": "Issue #1047: names the shooting-day group a refusal is about.",
+    "placeholders": {
+      "dayRef": {}
+    }
+  },
+  "aiApplyErrorContextUncertainty": "Betroffene Prüffrage: Szene {sceneIndex}, Feld {field}",
+  "@aiApplyErrorContextUncertainty": {
+    "description": "Issue #1047: names the `(scene_index, field)` acknowledgement pair a refusal is about.",
+    "placeholders": {
+      "sceneIndex": {},
+      "field": {}
+    }
+  },
+  "aiApplyErrorContextCreateNumber": "Umstrittene Episodennummer: {number}",
+  "@aiApplyErrorContextCreateNumber": {
+    "description": "Issue #1047: names the episode number two groups both want to create.",
+    "placeholders": {
+      "number": {}
+    }
+  },
   "aiApplyUncertaintiesTitle": "Offene Prüffragen – zum Übernehmen bestätigen:",
   "aiApplyAcknowledgeUncertainty": "Als geklärt bestätigen und wie extrahiert übernehmen",
   "aiApplyContinuityGapPicked": "Szene {scene} · {character} → {look}",

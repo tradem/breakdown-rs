@@ -1771,6 +1771,47 @@ String aiApplyErrorCopy(AppLocalizations l10n, ProblemError error) =>
       // is the only honest resolution, the pick cannot be re-derived here.
       'ai-import.apply-unknown-continuity-candidate' =>
         l10n.aiApplyErrorUnknownContinuityCandidate,
+      // Issue #1047: the apply REQUEST itself is not what the (immutable)
+      // preview expects. Every branch used to answer the same content-free
+      // `422 domain.validation`, so the card could only say "the apply failed"
+      // — the reviewer was told nothing about which row, group or question was
+      // wrong. Each code now names its own recovery; the affected entry travels
+      // through [aiApplyErrorContext] (see the code's registry extensions).
+      'ai-import.apply-contradictory-outcome' ||
+      'ai_import.apply_contradictory_outcome' =>
+        l10n.aiApplyErrorContradictoryOutcome,
+      'ai-import.apply-duplicate-mapping' ||
+      'ai_import.apply_duplicate_mapping' => l10n.aiApplyErrorDuplicateMapping,
+      'ai-import.apply-duplicate-episode-group' ||
+      'ai_import.apply_duplicate_episode_group' =>
+        l10n.aiApplyErrorDuplicateEpisodeGroup,
+      'ai-import.apply-unknown-episode-group' ||
+      'ai_import.apply_unknown_episode_group' =>
+        l10n.aiApplyErrorUnknownEpisodeGroup,
+      'ai-import.apply-duplicate-create-number' ||
+      'ai_import.apply_duplicate_create_number' =>
+        l10n.aiApplyErrorDuplicateCreateNumber,
+      'ai-import.apply-unknown-acknowledgement' ||
+      'ai_import.apply_unknown_acknowledgement' =>
+        l10n.aiApplyErrorUnknownAcknowledgement,
+      'ai-import.apply-duplicate-shooting-day-group' ||
+      'ai_import.apply_duplicate_shooting_day_group' =>
+        l10n.aiApplyErrorDuplicateShootingDayGroup,
+      'ai-import.apply-unknown-shooting-day-group' ||
+      'ai_import.apply_unknown_shooting_day_group' =>
+        l10n.aiApplyErrorUnknownShootingDayGroup,
+      'ai-import.apply-mapping-count-exceeded' ||
+      'ai_import.apply_mapping_count_exceeded' =>
+        l10n.aiApplyErrorMappingCountExceeded,
+      'ai-import.apply-outfit-decision-count-exceeded' ||
+      'ai_import.apply_outfit_decision_count_exceeded' =>
+        l10n.aiApplyErrorOutfitDecisionCountExceeded,
+      'ai-import.apply-episode-group-count-exceeded' ||
+      'ai_import.apply_episode_group_count_exceeded' =>
+        l10n.aiApplyErrorEpisodeGroupCountExceeded,
+      'ai-import.apply-shooting-day-group-count-exceeded' ||
+      'ai_import.apply_shooting_day_group_count_exceeded' =>
+        l10n.aiApplyErrorShootingDayGroupCountExceeded,
       _ when error.code.startsWith('transport.') => l10n.aiApplyErrorNetwork,
       // A client-side dispatch failure that never produced a wire code (see
       // [AiApplyController.reportDispatchFailure]): the tap was swallowed by an
@@ -1803,6 +1844,44 @@ List<(int, String, String)> blockingUncertaintyItems(ProblemError error) {
           item['note'] as String,
         ),
   ];
+}
+
+/// The affected-entry line for an apply-request refusal (issue #1047).
+///
+/// [aiApplyErrorCopy] says WHAT is wrong; this says WHICH row, group or review
+/// question it is about, so the reviewer can act without hunting through a
+/// 40-row preview. The facts come from the code's declared registry extensions
+/// (`draft_ref` / `episode_ref` / `day_ref` / `scene_index` + `field` /
+/// `number`) and are therefore client-supplied request data — never an
+/// aggregate identity (ADR-031 D4).
+///
+/// `null` for every other code, and for a refusal whose extensions are absent
+/// (an older backend): the narrative copy then stays the whole message instead
+/// of rendering a placeholder with nothing to substitute.
+String? aiApplyErrorContext(AppLocalizations l10n, ProblemError error) {
+  final ext = error.extensions;
+  if (ext == null) return null;
+  String? text(String key) {
+    final value = ext[key];
+    return value is String && value.isNotEmpty ? value : null;
+  }
+
+  final draftRef = text('draft_ref');
+  if (draftRef != null) return l10n.aiApplyErrorContextDraft(draftRef);
+  final episodeRef = text('episode_ref');
+  if (episodeRef != null) {
+    return l10n.aiApplyErrorContextEpisodeGroup(episodeRef);
+  }
+  final dayRef = text('day_ref');
+  if (dayRef != null) return l10n.aiApplyErrorContextDayGroup(dayRef);
+  final sceneIndex = ext['scene_index'];
+  final field = text('field');
+  if (sceneIndex is int && field != null) {
+    return l10n.aiApplyErrorContextUncertainty('$sceneIndex', field);
+  }
+  final number = ext['number'];
+  if (number is int) return l10n.aiApplyErrorContextCreateNumber('$number');
+  return null;
 }
 
 /// Parses the S1 extensions of `409 episode.number-already-exists` (issue

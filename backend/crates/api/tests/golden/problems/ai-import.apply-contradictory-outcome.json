@@ -1,0 +1,10 @@
+{
+  "code": "ai-import.apply-contradictory-outcome",
+  "detail": "Die Übernahme gilt als unverändert, meldet aber eine Editierdistanz ungleich null. Laden Sie die Vorschau neu und prüfen Sie die Entscheidungen erneut.",
+  "extensions": {
+    "edit_distance": 3
+  },
+  "status": 422,
+  "title": "AI import apply accepts as-is with a non-zero edit distance",
+  "type": "https://docs.breakdown.example/problems/ai-import.apply-contradictory-outcome"
+}

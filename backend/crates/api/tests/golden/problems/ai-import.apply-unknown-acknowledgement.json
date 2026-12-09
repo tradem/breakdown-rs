@@ -1,0 +1,11 @@
+{
+  "code": "ai-import.apply-unknown-acknowledgement",
+  "detail": "Eine bestätigte Prüffrage ist in der Vorschau nicht mehr vorhanden. Laden Sie die Vorschau neu und übernehmen Sie erneut.",
+  "extensions": {
+    "field": "location",
+    "scene_index": 0
+  },
+  "status": 409,
+  "title": "AI import apply acknowledges an uncertainty the preview does not carry",
+  "type": "https://docs.breakdown.example/problems/ai-import.apply-unknown-acknowledgement"
+}

@@ -1,0 +1,11 @@
+{
+  "code": "ai-import.apply-mapping-count-exceeded",
+  "detail": "Die Übernahme entscheidet mehr Skriptzeilen, als die Vorschau enthält. Laden Sie die Vorschau neu und übernehmen Sie erneut.",
+  "extensions": {
+    "mapping_count": 9,
+    "preview_scene_count": 9
+  },
+  "status": 422,
+  "title": "AI import apply carries more mappings than the preview has scenes",
+  "type": "https://docs.breakdown.example/problems/ai-import.apply-mapping-count-exceeded"
+}

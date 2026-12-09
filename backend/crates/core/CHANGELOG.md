@@ -19,6 +19,28 @@ crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
 ## [0.86.0] - Unreleased
+### Added (issue #1047)
+
+- **Twelve registered problem codes for the expected AI-import apply-request refusals.** The apply
+  endpoint answered `422 domain.validation` for all of them, which is content-free by construction:
+  the client could not tell a duplicated mapping decision from an unknown episode group, and every
+  case rendered as "the apply failed (domain.validation)". New registry entries (each declaring its
+  S0 extension whitelist — the values are client-supplied in the request body, ADR-031 D4):
+  `AI_IMPORT_APPLY_CONTRADICTORY_OUTCOME` (`edit_distance`), `AI_IMPORT_APPLY_DUPLICATE_MAPPING`
+  (`draft_ref`), `AI_IMPORT_APPLY_MAPPING_COUNT_EXCEEDED` (`mapping_count`, `preview_scene_count`),
+  `AI_IMPORT_APPLY_OUTFIT_DECISION_COUNT_EXCEEDED` (`decision_count`, `preview_outfit_count`),
+  `AI_IMPORT_APPLY_EPISODE_GROUP_COUNT_EXCEEDED` (`group_count`, `preview_group_count`),
+  `AI_IMPORT_APPLY_DUPLICATE_EPISODE_GROUP` (`episode_ref`),
+  `AI_IMPORT_APPLY_UNKNOWN_EPISODE_GROUP` (`episode_ref`),
+  `AI_IMPORT_APPLY_DUPLICATE_CREATE_NUMBER` (`number`),
+  `AI_IMPORT_APPLY_UNKNOWN_ACKNOWLEDGEMENT` (`scene_index`, `field`),
+  `AI_IMPORT_APPLY_SHOOTING_DAY_GROUP_COUNT_EXCEEDED` (`day_group_count`,
+  `preview_day_group_count`), `AI_IMPORT_APPLY_DUPLICATE_SHOOTING_DAY_GROUP` (`day_ref`) and
+  `AI_IMPORT_APPLY_UNKNOWN_SHOOTING_DAY_GROUP` (`day_ref`). The `unknown-*` codes are deliberately
+  distinct from the existing `apply-missing-*` pair: "the preview has something the request does not
+  decide" and "the request names something the preview does not carry" are opposite staleness
+  directions with different reviewer fixes. Additive only — `PROBLEM_CODE_COUNT` 121 → 133, no
+  published code changed or removed.
 ### Added (issue #1045)
 
 - **Scene completeness of a planned script apply.** New `ai::completeness` module:

@@ -1,0 +1,10 @@
+{
+  "code": "ai-import.apply-duplicate-mapping",
+  "detail": "Eine Skriptzeile wurde doppelt entschieden. Laden Sie die Vorschau neu und übernehmen Sie erneut.",
+  "extensions": {
+    "draft_ref": "scene-1"
+  },
+  "status": 409,
+  "title": "AI import apply maps the same draft row twice",
+  "type": "https://docs.breakdown.example/problems/ai-import.apply-duplicate-mapping"
+}

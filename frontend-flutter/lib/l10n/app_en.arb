@@ -491,6 +491,90 @@
   "aiApplyErrorMissingMapping": "A script row has no review decision — refresh the preview and re-apply.",
   "aiApplyErrorMissingEpisodeGroup": "An episode target no longer matches the preview — refresh the preview and re-apply.",
   "aiApplyErrorUnknownContinuityCandidate": "The preview no longer offers this wardrobe choice — refresh the preview and apply again.",
+  "aiApplyErrorContradictoryOutcome": "The apply reports no edits but states a non-zero edit distance — reload the preview and review the decisions again.",
+  "@aiApplyErrorContradictoryOutcome": {
+    "description": "Issue #1047: `ai-import.apply-contradictory-outcome` — accept_as_is together with a non-zero edit distance."
+  },
+  "aiApplyErrorDuplicateMapping": "The same script row was decided twice — refresh the preview and apply again.",
+  "@aiApplyErrorDuplicateMapping": {
+    "description": "Issue #1047: `ai-import.apply-duplicate-mapping`."
+  },
+  "aiApplyErrorDuplicateEpisodeGroup": "The same episode group was decided twice — refresh the preview and apply again.",
+  "@aiApplyErrorDuplicateEpisodeGroup": {
+    "description": "Issue #1047: `ai-import.apply-duplicate-episode-group`."
+  },
+  "aiApplyErrorUnknownEpisodeGroup": "The apply decides an episode group the preview does not carry — refresh the preview and apply again.",
+  "@aiApplyErrorUnknownEpisodeGroup": {
+    "description": "Issue #1047: `ai-import.apply-unknown-episode-group`."
+  },
+  "aiApplyErrorDuplicateCreateNumber": "Two episode groups create the same episode number — give each group its own number and try again.",
+  "@aiApplyErrorDuplicateCreateNumber": {
+    "description": "Issue #1047: `ai-import.apply-duplicate-create-number`."
+  },
+  "aiApplyErrorUnknownAcknowledgement": "A confirmed review question is no longer in the preview — refresh the preview and apply again.",
+  "@aiApplyErrorUnknownAcknowledgement": {
+    "description": "Issue #1047: `ai-import.apply-unknown-acknowledgement`."
+  },
+  "aiApplyErrorDuplicateShootingDayGroup": "The same shooting-day group was decided twice — refresh the preview and apply again.",
+  "@aiApplyErrorDuplicateShootingDayGroup": {
+    "description": "Issue #1047: `ai-import.apply-duplicate-shooting-day-group`."
+  },
+  "aiApplyErrorUnknownShootingDayGroup": "The apply decides a shooting-day group the preview does not carry — refresh the preview and apply again.",
+  "@aiApplyErrorUnknownShootingDayGroup": {
+    "description": "Issue #1047: `ai-import.apply-unknown-shooting-day-group`."
+  },
+  "aiApplyErrorMappingCountExceeded": "The apply decides more script rows than the preview carries — refresh the preview and apply again.",
+  "@aiApplyErrorMappingCountExceeded": {
+    "description": "Issue #1047: `ai-import.apply-mapping-count-exceeded`."
+  },
+  "aiApplyErrorOutfitDecisionCountExceeded": "The apply decides more outfit rows than the preview carries — refresh the preview and apply again.",
+  "@aiApplyErrorOutfitDecisionCountExceeded": {
+    "description": "Issue #1047: `ai-import.apply-outfit-decision-count-exceeded`."
+  },
+  "aiApplyErrorEpisodeGroupCountExceeded": "The apply decides more episode groups than the preview carries — refresh the preview and apply again.",
+  "@aiApplyErrorEpisodeGroupCountExceeded": {
+    "description": "Issue #1047: `ai-import.apply-episode-group-count-exceeded`."
+  },
+  "aiApplyErrorShootingDayGroupCountExceeded": "The apply decides more shooting-day groups than the preview carries — refresh the preview and apply again.",
+  "@aiApplyErrorShootingDayGroupCountExceeded": {
+    "description": "Issue #1047: `ai-import.apply-shooting-day-group-count-exceeded`."
+  },
+  "aiApplyErrorContextDraft": "Affected row: {draftRef}",
+  "@aiApplyErrorContextDraft": {
+    "description": "Issue #1047: names the draft row a refusal is about.",
+    "placeholders": {
+      "draftRef": {}
+    }
+  },
+  "aiApplyErrorContextEpisodeGroup": "Affected episode group: {episodeRef}",
+  "@aiApplyErrorContextEpisodeGroup": {
+    "description": "Issue #1047: names the episode group a refusal is about.",
+    "placeholders": {
+      "episodeRef": {}
+    }
+  },
+  "aiApplyErrorContextDayGroup": "Affected shooting-day group: {dayRef}",
+  "@aiApplyErrorContextDayGroup": {
+    "description": "Issue #1047: names the shooting-day group a refusal is about.",
+    "placeholders": {
+      "dayRef": {}
+    }
+  },
+  "aiApplyErrorContextUncertainty": "Affected review question: scene {sceneIndex}, field {field}",
+  "@aiApplyErrorContextUncertainty": {
+    "description": "Issue #1047: names the `(scene_index, field)` acknowledgement pair a refusal is about.",
+    "placeholders": {
+      "sceneIndex": {},
+      "field": {}
+    }
+  },
+  "aiApplyErrorContextCreateNumber": "Contested episode number: {number}",
+  "@aiApplyErrorContextCreateNumber": {
+    "description": "Issue #1047: names the episode number two groups both want to create.",
+    "placeholders": {
+      "number": {}
+    }
+  },
   "aiApplyUncertaintiesTitle": "Open review questions — confirm to apply:",
   "aiApplyAcknowledgeUncertainty": "Confirm as resolved and apply as extracted",
   "aiApplyContinuityGapPicked": "Scene {scene} · {character} → {look}",

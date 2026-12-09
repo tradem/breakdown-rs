@@ -19,6 +19,34 @@ crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
 ## [0.76.3] - Unreleased
+### Added (issue #1047)
+
+- **Twelve expected apply-request refusals answer registered, branchable problem codes instead of
+  the content-free `422 domain.validation`.** `POST /v1/ai-import/jobs/{id}/apply` used that one
+  code for every malformed request, so the apply card could only render "the apply failed
+  (domain.validation)": a reviewer with a 40-row preview had no way to tell which row, group, review
+  question or number the server had rejected, and no recovery to try. Each branch now names itself
+  and carries the offending entry as a declared S0 extension (all values are client-supplied in the
+  request body; no aggregate id, no identity — ADR-031 D4):
+  `ai-import.apply-contradictory-outcome` (`edit_distance`),
+  `ai-import.apply-duplicate-mapping` (`draft_ref`),
+  `ai-import.apply-mapping-count-exceeded` (`mapping_count`, `preview_scene_count`),
+  `ai-import.apply-outfit-decision-count-exceeded` (`decision_count`, `preview_outfit_count`),
+  `ai-import.apply-episode-group-count-exceeded` (`group_count`, `preview_group_count`),
+  `ai-import.apply-duplicate-episode-group` (`episode_ref`),
+  `ai-import.apply-unknown-episode-group` (`episode_ref`),
+  `ai-import.apply-duplicate-create-number` (`number`),
+  `ai-import.apply-unknown-acknowledgement` (`scene_index`, `field`),
+  `ai-import.apply-shooting-day-group-count-exceeded` (`day_group_count`,
+  `preview_day_group_count`), `ai-import.apply-duplicate-shooting-day-group` (`day_ref`) and
+  `ai-import.apply-unknown-shooting-day-group` (`day_ref`). The "too many" branches and the
+  self-contradicting submit are 422 (the request exceeds what the immutable preview carries, or
+  contradicts itself); the duplicate/unknown branches are 409 (a stale screen). Rendering goes
+  through one new
+  `ApiError::AiImportApplyInvalidRequest { code, extensions }` arm, so an unregistered code cannot
+  be emitted and an undeclared extension field is dropped loudly by the builder rather than put on
+  the wire. ADR-031 preserved: clients branch on `code`, and every code has `en`+`de` Fluent text
+  plus a golden snapshot.
 ### Changed (issue #1066)
 
 - **`BootedApp` owns typed shutdown handles, and every supervised loop it holds is joined before

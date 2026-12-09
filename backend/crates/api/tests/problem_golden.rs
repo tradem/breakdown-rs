@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 // Co-authored-by: glm-5.3-flash-flex (neuralwatt)
 // Co-authored-by: kimi-k3 (neuralwatt)
 
@@ -71,6 +72,20 @@ fn sample_extension_value(field: &str) -> serde_json::Value {
         // Issue #663: stable refs the apply-gate refusals point at.
         "draft_ref" => serde_json::json!("scene-1"),
         "episode_ref" => serde_json::json!("ep:3"),
+        // Issue #1047: the apply request refusals carry client-supplied
+        // counters and group/field references.
+        "day_ref" => serde_json::json!("day:2"),
+        "edit_distance" => serde_json::json!(3),
+        "scene_index" => serde_json::json!(0),
+        "field" => serde_json::json!("location"),
+        "mapping_count"
+        | "preview_scene_count"
+        | "decision_count"
+        | "preview_outfit_count"
+        | "group_count"
+        | "preview_group_count"
+        | "day_group_count"
+        | "preview_day_group_count" => serde_json::json!(9),
         // Issue #665: the existing episode's id + the requested number.
         "existing_episode_id" => serde_json::json!("00000000-0000-0000-0000-000000000001"),
         "number" => serde_json::json!(7),

@@ -39,7 +39,7 @@ pub const PROBLEM_DOCS_BASE: &str = "https://docs.breakdown.example";
 /// Kept in sync with the `problem_codes!` invocation below by a compile-time
 /// assertion — adding or removing a code without deliberately updating this
 /// count fails the build (issue #232).
-const PROBLEM_CODE_COUNT: usize = 121;
+const PROBLEM_CODE_COUNT: usize = 133;
 
 /// One registered problem code (ADR-031 D2/D4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1314,6 +1314,159 @@ problem_codes! {
         status: 409,
         title: "AI import apply selects a continuity candidate the preview does not offer",
         extensions: &["draft_ref"],
+    },
+
+    // ---------------------------------------------------------------------------
+    // AI-import apply request validation (issue #1047).
+    //
+    // These are the **expected** refusals of `POST /v1/ai-import/jobs/{id}/apply`:
+    // every one of them is reachable from a real review screen that went stale,
+    // double-tapped, or contradicted itself. Before #1047 they all answered the
+    // same content-free `422 domain.validation`, so the apply card could only
+    // render "the apply failed (domain.validation)" — the reviewer was told that
+    // something was wrong but never what, and never what to do about it.
+    //
+    // Every extension here is S0 (ADR-031 D4): the value was supplied by the
+    // client in this very request body (a draft ref, an episode/day group ref, a
+    // create number, an acknowledgement pair, a count). No aggregate id, no
+    // identity — the codes stay renderable without any authorization decision.
+    //
+    // Split from the `ai-import.apply-missing-*` codes on purpose: "the preview
+    // has something the request does not decide" and "the request names something
+    // the preview does not carry" are opposite staleness directions and the
+    // reviewer's fix differs (decide it vs. refresh the preview).
+    // ---------------------------------------------------------------------------
+    /// 422 — the request pairs `accept_as_is: true` with a non-zero
+    /// `edit_distance`. The two are contradictory: an accept-as-is outcome
+    /// means the reviewer changed nothing, and persisting both would record an
+    /// edit count that cannot have happened (issue #171 review). The S0
+    /// `edit_distance` extension carries the rejected count so the screen can
+    /// point at the contradiction instead of re-deriving it.
+    AI_IMPORT_APPLY_CONTRADICTORY_OUTCOME {
+        code: "ai-import.apply-contradictory-outcome",
+        status: 422,
+        title: "AI import apply accepts as-is with a non-zero edit distance",
+        extensions: &["edit_distance"],
+    },
+
+    /// 409 — the request carries two mapping decisions for one draft row. The
+    /// mapping list is keyed by `draft_ref`, so a repeat is a client bug with no
+    /// defined winner; the S0 `draft_ref` extension names the row.
+    AI_IMPORT_APPLY_DUPLICATE_MAPPING {
+        code: "ai-import.apply-duplicate-mapping",
+        status: 409,
+        title: "AI import apply maps the same draft row twice",
+        extensions: &["draft_ref"],
+    },
+
+    /// 422 — the request carries more mapping decisions than the preview has
+    /// scenes. The excess is provably undecidable (no row to decide), and
+    /// accepting it would let a body-paid list drive quadratic work. The S0
+    /// `mapping_count` / `preview_scene_count` extensions name both sides.
+    AI_IMPORT_APPLY_MAPPING_COUNT_EXCEEDED {
+        code: "ai-import.apply-mapping-count-exceeded",
+        status: 422,
+        title: "AI import apply carries more mappings than the preview has scenes",
+        extensions: &["mapping_count", "preview_scene_count"],
+    },
+
+    /// 422 — the request carries more per-row outfit decisions (summed over all
+    /// mappings) than the preview has outfit rows. Same class as
+    /// `ai-import.apply-mapping-count-exceeded`: the excess cannot be matched to
+    /// anything the preview offers. The S0 `decision_count` /
+    /// `preview_outfit_count` extensions name both sides.
+    AI_IMPORT_APPLY_OUTFIT_DECISION_COUNT_EXCEEDED {
+        code: "ai-import.apply-outfit-decision-count-exceeded",
+        status: 422,
+        title: "AI import apply carries more outfit decisions than the preview has outfits",
+        extensions: &["decision_count", "preview_outfit_count"],
+    },
+
+    /// 422 — the request carries more episode-group targets than the preview has
+    /// episode groups. The S0 `group_count` / `preview_group_count` extensions
+    /// name both sides.
+    AI_IMPORT_APPLY_EPISODE_GROUP_COUNT_EXCEEDED {
+        code: "ai-import.apply-episode-group-count-exceeded",
+        status: 422,
+        title: "AI import apply carries more episode groups than the preview has",
+        extensions: &["group_count", "preview_group_count"],
+    },
+
+    /// 409 — the request decides one episode group twice. Two targets for one
+    /// group is a client bug with no defined winner; the S0 `episode_ref`
+    /// extension names the group.
+    AI_IMPORT_APPLY_DUPLICATE_EPISODE_GROUP {
+        code: "ai-import.apply-duplicate-episode-group",
+        status: 409,
+        title: "AI import apply decides the same episode group twice",
+        extensions: &["episode_ref"],
+    },
+
+    /// 409 — the request decides an episode group the preview does not carry
+    /// (the screen is stale, or the preview was regenerated). The opposite
+    /// direction of `ai-import.apply-missing-episode-group`; the S0
+    /// `episode_ref` extension names the group.
+    AI_IMPORT_APPLY_UNKNOWN_EPISODE_GROUP {
+        code: "ai-import.apply-unknown-episode-group",
+        status: 409,
+        title: "AI import apply decides an episode group the preview does not carry",
+        extensions: &["episode_ref"],
+    },
+
+    /// 409 — two episode groups ask to CREATE the same episode number in one
+    /// apply. The second create could only ever fail against
+    /// `idx_projection_episode_project_number`, after the first one already
+    /// wrote scenes (a partially applied import). The S0 `number` extension
+    /// names the contested number so the screen can point at both groups.
+    AI_IMPORT_APPLY_DUPLICATE_CREATE_NUMBER {
+        code: "ai-import.apply-duplicate-create-number",
+        status: 409,
+        title: "AI import apply creates the same episode number twice",
+        extensions: &["number"],
+    },
+
+    /// 409 — the request acknowledges a `(scene_index, field)` pair the preview
+    /// does not carry as a blocking uncertainty. The acknowledgement list is
+    /// set-shaped and matched by that pair, so an unknown pair is a stale screen
+    /// rather than a review decision. The S0 `scene_index` / `field` extensions
+    /// name it. Distinct from `ai-import.apply-blocked`, which reports blockers
+    /// the reviewer has NOT acknowledged — this one reports an acknowledgement
+    /// with nothing to acknowledge.
+    AI_IMPORT_APPLY_UNKNOWN_ACKNOWLEDGEMENT {
+        code: "ai-import.apply-unknown-acknowledgement",
+        status: 409,
+        title: "AI import apply acknowledges an uncertainty the preview does not carry",
+        extensions: &["scene_index", "field"],
+    },
+
+    /// 422 — the request carries more shooting-day-group decisions than the
+    /// preview has day groups. The S0 `day_group_count` /
+    /// `preview_day_group_count` extensions name both sides.
+    AI_IMPORT_APPLY_SHOOTING_DAY_GROUP_COUNT_EXCEEDED {
+        code: "ai-import.apply-shooting-day-group-count-exceeded",
+        status: 422,
+        title: "AI import apply carries more shooting-day groups than the preview has",
+        extensions: &["day_group_count", "preview_day_group_count"],
+    },
+
+    /// 409 — the request decides one shooting-day group twice. The S0 `day_ref`
+    /// extension names the group.
+    AI_IMPORT_APPLY_DUPLICATE_SHOOTING_DAY_GROUP {
+        code: "ai-import.apply-duplicate-shooting-day-group",
+        status: 409,
+        title: "AI import apply decides the same shooting-day group twice",
+        extensions: &["day_ref"],
+    },
+
+    /// 409 — the request decides a shooting-day group the preview does not
+    /// carry. Same staleness class as
+    /// `ai-import.apply-unknown-episode-group`; the S0 `day_ref` extension names
+    /// the group.
+    AI_IMPORT_APPLY_UNKNOWN_SHOOTING_DAY_GROUP {
+        code: "ai-import.apply-unknown-shooting-day-group",
+        status: 409,
+        title: "AI import apply decides a shooting-day group the preview does not carry",
+        extensions: &["day_ref"],
     },
 
     /// 409 — the shooting-day link endpoint refused because the target day

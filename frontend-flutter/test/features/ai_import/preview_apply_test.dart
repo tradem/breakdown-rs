@@ -5163,6 +5163,143 @@ void main() {
         isNot(contains('domain.conflict')),
       );
     });
+
+    // Issue #1047: the twelve apply-request refusals used to answer one
+    // content-free `422 domain.validation`, so the card could only say "the
+    // apply failed (domain.validation)". Every branch now names itself, and
+    // never falls through to the generic code-rendering fallback.
+    test('every apply-request refusal (issue #1047) has its own copy', () {
+      final l10n = lookupAppLocalizations(const Locale('en'));
+      const codes = [
+        'ai-import.apply-contradictory-outcome',
+        'ai-import.apply-duplicate-mapping',
+        'ai-import.apply-mapping-count-exceeded',
+        'ai-import.apply-outfit-decision-count-exceeded',
+        'ai-import.apply-episode-group-count-exceeded',
+        'ai-import.apply-duplicate-episode-group',
+        'ai-import.apply-unknown-episode-group',
+        'ai-import.apply-duplicate-create-number',
+        'ai-import.apply-unknown-acknowledgement',
+        'ai-import.apply-shooting-day-group-count-exceeded',
+        'ai-import.apply-duplicate-shooting-day-group',
+        'ai-import.apply-unknown-shooting-day-group',
+      ];
+      final generic = aiApplyErrorCopy(
+        l10n,
+        const ProblemError(code: 'domain.validation'),
+      );
+      final rendered = <String>{};
+      for (final code in codes) {
+        final copy = aiApplyErrorCopy(l10n, ProblemError(code: code));
+        expect(
+          copy,
+          isNot(generic),
+          reason: '$code must not render generically',
+        );
+        // Every stale-review branch names the one honest recovery: refresh the
+        // preview. The one branch the reviewer fixes in place (two groups on
+        // one create number: give each its own) says so instead — and never
+        // a control the screen does not have (issue #1047 review).
+        if (code != 'ai-import.apply-duplicate-create-number') {
+          expect(copy, contains('preview'), reason: '$code must name its fix');
+        }
+        rendered.add(copy);
+      }
+      expect(
+        rendered,
+        hasLength(codes.length),
+        reason: 'each refusal must say something different',
+      );
+      // The snake_case spelling the pre-registry handlers used must not
+      // dead-end either.
+      expect(
+        aiApplyErrorCopy(
+          l10n,
+          const ProblemError(code: 'ai_import.apply_duplicate_mapping'),
+        ),
+        aiApplyErrorCopy(
+          l10n,
+          const ProblemError(code: 'ai-import.apply-duplicate-mapping'),
+        ),
+      );
+    });
+
+    test('aiApplyErrorContext names the refused entry, and stays quiet on a '
+        'problem without one (issue #1047)', () {
+      final l10n = lookupAppLocalizations(const Locale('en'));
+
+      expect(
+        aiApplyErrorContext(
+          l10n,
+          const ProblemError(
+            code: 'ai-import.apply-duplicate-mapping',
+            extensions: {'draft_ref': 'scene-7'},
+          ),
+        ),
+        contains('scene-7'),
+      );
+      expect(
+        aiApplyErrorContext(
+          l10n,
+          const ProblemError(
+            code: 'ai-import.apply-unknown-episode-group',
+            extensions: {'episode_ref': 'ep:294'},
+          ),
+        ),
+        contains('ep:294'),
+      );
+      expect(
+        aiApplyErrorContext(
+          l10n,
+          const ProblemError(
+            code: 'ai-import.apply-unknown-shooting-day-group',
+            extensions: {'day_ref': 'day:3'},
+          ),
+        ),
+        contains('day:3'),
+      );
+      expect(
+        aiApplyErrorContext(
+          l10n,
+          const ProblemError(
+            code: 'ai-import.apply-unknown-acknowledgement',
+            extensions: {'scene_index': 4, 'field': 'location'},
+          ),
+        ),
+        allOf(contains('4'), contains('location')),
+      );
+      expect(
+        aiApplyErrorContext(
+          l10n,
+          const ProblemError(
+            code: 'ai-import.apply-duplicate-create-number',
+            extensions: {'number': 294},
+          ),
+        ),
+        contains('294'),
+      );
+      // No extensions at all (an older backend) — and a code that carries
+      // none by design — render nothing, never a placeholder.
+      expect(
+        aiApplyErrorContext(
+          l10n,
+          const ProblemError(code: 'ai-import.apply-duplicate-mapping'),
+        ),
+        isNull,
+      );
+      expect(
+        aiApplyErrorContext(
+          l10n,
+          const ProblemError(
+            code: 'ai-import.apply-mapping-count-exceeded',
+            extensions: {'mapping_count': 9, 'preview_scene_count': 4},
+          ),
+        ),
+        isNull,
+        reason:
+            'the narrative copy already names the side; no entry to point at',
+      );
+    });
   });
 
   group('Uncertainty acknowledgements (apply card widget)', () {
@@ -5420,6 +5557,74 @@ void main() {
         findsOneWidget,
       );
     });
+
+    // Issue #1047: a refusal used to render as the bare generic code. The card
+    // must now name the offending entry the server named in its S0 extension —
+    // here the draft row of a duplicated mapping decision.
+    testWidgets('an apply-request refusal renders the refused entry inline '
+        '(issue #1047)', (tester) async {
+      await setupContainer(
+        applyQueue: [
+          const Left(
+            ProblemError(
+              code: 'ai-import.apply-duplicate-mapping',
+              status: 409,
+              extensions: {'draft_ref': 'scene-7'},
+            ),
+          ),
+        ],
+      );
+      await pumpPreview(tester);
+
+      await tester.tap(find.byKey(const Key('ai-apply-uncertainty-ack-0')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('ai-apply-review-checkbox')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('ai-apply-submit')));
+      await tester.pump();
+
+      expect(find.byKey(const Key('ai-apply-error')), findsOneWidget);
+      // The narrative names the recovery instead of the generic
+      // `domain.validation` rendering.
+      expect(find.textContaining('decided twice'), findsOneWidget);
+      // The context line names WHICH row.
+      expect(find.byKey(const Key('ai-apply-error-context')), findsOneWidget);
+      expect(find.textContaining('scene-7'), findsOneWidget);
+    });
+
+    // The context line is optional wire metadata: a refusal without it (an
+    // older backend, or a code that carries no entry by design) must render the
+    // narrative alone, never an empty line or a placeholder.
+    testWidgets(
+      'a refusal without an entry extension renders no context line',
+      (tester) async {
+        await setupContainer(
+          applyQueue: [
+            const Left(
+              ProblemError(
+                code: 'ai-import.apply-mapping-count-exceeded',
+                status: 422,
+                extensions: {'mapping_count': 9, 'preview_scene_count': 4},
+              ),
+            ),
+          ],
+        );
+        await pumpPreview(tester);
+
+        await tester.tap(find.byKey(const Key('ai-apply-uncertainty-ack-0')));
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('ai-apply-review-checkbox')));
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('ai-apply-submit')));
+        await tester.pump();
+
+        expect(
+          find.textContaining('more script rows than the preview'),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('ai-apply-error-context')), findsNothing);
+      },
+    );
   });
 }
 

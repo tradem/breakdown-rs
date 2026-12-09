@@ -123,6 +123,42 @@ problem-ai-import-apply-unknown-continuity-candidate =
 problem-ai-import-apply-missing-shooting-day-group =
     Eine Drehtag-Gruppe hat keine Prüfentscheidung. Laden Sie die Vorschau neu und übernehmen Sie erneut.
 
+problem-ai-import-apply-contradictory-outcome =
+    Die Übernahme gilt als unverändert, meldet aber eine Editierdistanz ungleich null. Laden Sie die Vorschau neu und prüfen Sie die Entscheidungen erneut.
+
+problem-ai-import-apply-duplicate-mapping =
+    Eine Skriptzeile wurde doppelt entschieden. Laden Sie die Vorschau neu und übernehmen Sie erneut.
+
+problem-ai-import-apply-mapping-count-exceeded =
+    Die Übernahme entscheidet mehr Skriptzeilen, als die Vorschau enthält. Laden Sie die Vorschau neu und übernehmen Sie erneut.
+
+problem-ai-import-apply-outfit-decision-count-exceeded =
+    Die Übernahme entscheidet mehr Kostümzeilen, als die Vorschau enthält. Laden Sie die Vorschau neu und übernehmen Sie erneut.
+
+problem-ai-import-apply-episode-group-count-exceeded =
+    Die Übernahme entscheidet mehr Episoden-Gruppen, als die Vorschau enthält. Laden Sie die Vorschau neu und übernehmen Sie erneut.
+
+problem-ai-import-apply-duplicate-episode-group =
+    Eine Episoden-Gruppe wurde doppelt entschieden. Laden Sie die Vorschau neu und übernehmen Sie erneut.
+
+problem-ai-import-apply-unknown-episode-group =
+    Die Übernahme entscheidet eine Episoden-Gruppe, die die Vorschau nicht enthält. Laden Sie die Vorschau neu und übernehmen Sie erneut.
+
+problem-ai-import-apply-duplicate-create-number =
+    Zwei Episoden-Gruppen legen dieselbe Episodennummer an. Vergeben Sie jeder Gruppe eine eigene Nummer und versuchen Sie es erneut.
+
+problem-ai-import-apply-unknown-acknowledgement =
+    Eine bestätigte Prüffrage ist in der Vorschau nicht mehr vorhanden. Laden Sie die Vorschau neu und übernehmen Sie erneut.
+
+problem-ai-import-apply-shooting-day-group-count-exceeded =
+    Die Übernahme entscheidet mehr Drehtag-Gruppen, als die Vorschau enthält. Laden Sie die Vorschau neu und übernehmen Sie erneut.
+
+problem-ai-import-apply-duplicate-shooting-day-group =
+    Eine Drehtag-Gruppe wurde doppelt entschieden. Laden Sie die Vorschau neu und übernehmen Sie erneut.
+
+problem-ai-import-apply-unknown-shooting-day-group =
+    Die Übernahme entscheidet eine Drehtag-Gruppe, die die Vorschau nicht enthält. Laden Sie die Vorschau neu und übernehmen Sie erneut.
+
 problem-shooting-day-target-wrapped =
     Der Zieltag ist bereits abgeschlossen (wrapped). Ein geplanter Drehtag kann nicht auf einen abgeschlossenen Tag verschmolzen werden.
 

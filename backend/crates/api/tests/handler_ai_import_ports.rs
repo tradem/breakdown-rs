@@ -33,11 +33,11 @@
 
 use api::auth::{AuthState, CurrentUser, auth_middleware};
 use api::handlers::{
-    AiImportJobResponse, ApplyAiImportRequest, ApplyEpisodeGroupRequest, CreateAiConfigRequest,
-    ListParams, RevokeAiConfigRequest, UpdateAiConfigRequest, apply_ai_import, create_ai_config,
-    delete_ai_import_job, get_ai_config, get_ai_import_job, get_ai_import_preview, list_ai_configs,
-    list_ai_import_jobs, put_ai_import_job_target, revoke_ai_config, update_ai_config,
-    upload_ai_schedule, upload_ai_script,
+    AiImportJobResponse, ApplyAiImportRequest, ApplyEpisodeGroupRequest, ApplyShootingDayRequest,
+    CreateAiConfigRequest, ListParams, RevokeAiConfigRequest, UpdateAiConfigRequest,
+    apply_ai_import, create_ai_config, delete_ai_import_job, get_ai_config, get_ai_import_job,
+    get_ai_import_preview, list_ai_configs, list_ai_import_jobs, put_ai_import_job_target,
+    revoke_ai_config, update_ai_config, upload_ai_schedule, upload_ai_script,
 };
 use api::problems::Json; // test-only alias for the wrapper extractor (ADR-031)
 use api::problems::{Path, Query};
@@ -51,9 +51,9 @@ use axum::routing::post;
 use breakdown_core::ai::{
     AiConfigView, AiImportJob, AiImportJobId, AiImportMappingRepository, AiImportPreviewResponse,
     AiImportQueue, AiPreviewPayload, ApplyMapping, ApplyMappingDecision, CostDisplayPreference,
-    DocumentKind, DraftEpisode, DraftScene, EpisodeTarget, JobStatus, LlmProvider, MergedPreview,
-    ScriptContext, ShootingSchedule, SourceFormat, TelemetryApplyState, Uncertainty,
-    UncertaintyAcknowledgement, UncertaintyKind,
+    DocumentKind, DraftEpisode, DraftScene, DraftShootingDay, EpisodeTarget, JobStatus,
+    LlmProvider, MergedPreview, OutfitDecision, ScriptContext, ShootingSchedule, SourceFormat,
+    TelemetryApplyState, Uncertainty, UncertaintyAcknowledgement, UncertaintyKind,
 };
 use breakdown_core::ai::{AiImportTarget, AiImportTargetRequest};
 use breakdown_core::block::BlockView;
@@ -2662,9 +2662,15 @@ async fn apply_ai_import_rejects_accept_as_is_with_a_nonzero_edit_distance() {
     .expect_err("contradictory telemetry must be rejected")
     .into_problem();
 
-    // ADR-031 D6: domain validation is 422 (was 400 pre-change).
+    // Issue #1047: 422 with its OWN registered code (it used to answer the
+    // content-free `domain.validation`), carrying the rejected count so the
+    // apply card can point at the contradiction instead of the generic text.
     assert_eq!(problem.status, StatusCode::UNPROCESSABLE_ENTITY.as_u16());
-    assert_eq!(problem.code, "domain.validation");
+    assert_eq!(problem.code, "ai-import.apply-contradictory-outcome");
+    assert_eq!(
+        problem_extension(&problem, "edit_distance"),
+        serde_json::json!(3)
+    );
     // Detail is localized (ADR-031 D5); the code is the contract.
     assert!(!problem.detail.is_empty());
     // The validation rejects before any write reaches either sink.
@@ -2679,6 +2685,373 @@ async fn apply_ai_import_rejects_accept_as_is_with_a_nonzero_edit_distance() {
     assert!(
         queue.telemetry.lock().await.is_empty(),
         "a rejected apply must not record telemetry"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Issue #1047 — the apply REQUEST refusals.
+//
+// Every branch below used to answer the same content-free
+// `422 domain.validation`: the apply card could only render "the apply failed
+// (domain.validation)" and the reviewer had no way to tell which row, group or
+// review question the server had rejected. Each branch now answers its own
+// registered code (ADR-031) plus the S0 extension naming the offending entry.
+//
+// One shared fixture: a job in a block the caller holds a piece role in, whose
+// stored preview is exactly the shape the branch needs.
+// ---------------------------------------------------------------------------
+
+/// A minimal, otherwise-valid script preview over `scenes`.
+fn preview_with(scenes: Vec<DraftScene>) -> ScriptContext {
+    ScriptContext {
+        block_number: None,
+        title: Some("test script".to_owned()),
+        scenes,
+        uncertainties: Vec::new(),
+        scenes_detected: 0,
+        scenes_extracted: 0,
+        scenes_synthesized: 0,
+    }
+}
+
+/// One draft row, ungrouped and un-dayed.
+fn draft_scene(index: usize) -> DraftScene {
+    DraftScene {
+        draft_ref: format!("scene-{index}"),
+        scene_number: Some(index as u32 + 1),
+        ..DraftScene::default()
+    }
+}
+
+/// One draft row belonging to episode group `ep:<number>`.
+fn draft_scene_in_episode(index: usize, number: i32) -> DraftScene {
+    DraftScene {
+        episode: Some(DraftEpisode {
+            number: Some(number),
+            title: None,
+        }),
+        ..draft_scene(index)
+    }
+}
+
+/// One draft row belonging to shooting-day group `day:<number>`.
+fn draft_scene_on_day(index: usize, number: i32) -> DraftScene {
+    DraftScene {
+        shooting_day: Some(DraftShootingDay {
+            number: Some(number),
+            label: None,
+            score: None,
+        }),
+        ..draft_scene(index)
+    }
+}
+
+/// An apply request that is valid apart from the field the branch under test
+/// overrides.
+fn apply_request(mappings: Vec<ApplyMapping>) -> ApplyAiImportRequest {
+    ApplyAiImportRequest {
+        episode_id: EpisodeId::new(),
+        project_id: None,
+        mappings,
+        accept_as_is: false,
+        edit_distance: 0,
+        episode_groups: Vec::new(),
+        shooting_days: Vec::new(),
+        uncertainty_acknowledgements: Vec::new(),
+        continuity_selections: Vec::new(),
+    }
+}
+
+/// A `Create` mapping decision for `draft_ref`.
+fn create_mapping(draft_ref: &str) -> ApplyMapping {
+    ApplyMapping {
+        draft_ref: draft_ref.to_owned(),
+        decision: ApplyMappingDecision::Create,
+        outfit_decisions: Vec::new(),
+    }
+}
+
+/// Seed a job whose stored preview is `preview` (the generic
+/// [`seed_applyable_script_job`] only varies the scene count).
+async fn seed_applyable_preview(
+    ports: &FakePorts,
+    block_id: Option<BlockId>,
+    preview: ScriptContext,
+) -> AiImportJobId {
+    let mut job = succeeded_job("placeholder");
+    job.block_id = block_id;
+    let handle = ports
+        .ai_payload_store
+        .put(
+            job.id,
+            serde_json::to_vec(&preview).expect("preview serializes"),
+        )
+        .await
+        .expect("preview store write should succeed");
+    job.preview_handle = Some(handle);
+    let job_id = job.id;
+    ports.ai_import_queue.seed(job).await;
+    job_id
+}
+
+/// The shared fixture of the issue #1047 refusal tests: `(ports, job id)` for a
+/// job whose preview is `preview`, in a block the caller may write to.
+async fn refusal_fixture(preview: ScriptContext) -> (FakePorts, AiImportJobId) {
+    let ports = FakePorts::default();
+    let block_id = BlockId::from_uuid(Uuid::now_v7());
+    *ports.episode_repo.block_id_override.lock().await = Some(block_id);
+    seed_ai_block_access(&ports, block_id).await;
+    let job_id = seed_applyable_preview(&ports, Some(block_id), preview).await;
+    (ports, job_id)
+}
+
+/// Dispatch `request` against `job_id` and return the rendered refusal.
+async fn expect_apply_refusal(
+    ports: FakePorts,
+    job_id: AiImportJobId,
+    request: ApplyAiImportRequest,
+) -> api::problems::ProblemDetails {
+    apply_ai_import::<FakePorts>(State(state(ports)), user(), Path(job_id), Json(request))
+        .await
+        .expect_err("the apply request must be refused")
+        .into_problem()
+}
+
+/// The declared extension field `field` of `problem`.
+fn problem_extension(problem: &api::problems::ProblemDetails, field: &str) -> serde_json::Value {
+    let message = format!(
+        "problem `{}` must carry the declared `{field}` extension (it used to answer `domain.validation`)",
+        problem.code
+    );
+    problem
+        .extensions
+        .as_ref()
+        .and_then(|extensions| extensions.get(field))
+        .cloned()
+        .expect(&message)
+}
+
+#[tokio::test]
+async fn apply_rejects_a_duplicate_mapping_with_its_own_code() {
+    let (ports, job_id) = refusal_fixture(preview_with(vec![draft_scene(0)])).await;
+    let mappings = ports.ai_import_mapping.clone();
+
+    let problem = expect_apply_refusal(
+        ports,
+        job_id,
+        apply_request(vec![create_mapping("scene-0"), create_mapping("scene-0")]),
+    )
+    .await;
+
+    assert_eq!(problem.status, StatusCode::CONFLICT.as_u16());
+    assert_eq!(problem.code, "ai-import.apply-duplicate-mapping");
+    assert_eq!(
+        problem_extension(&problem, "draft_ref"),
+        serde_json::json!("scene-0"),
+        "the client points at the offending row"
+    );
+    // A refused request writes nothing, as before.
+    assert!(
+        mappings
+            .list_by_preview(job_id)
+            .await
+            .expect("mapping read should succeed")
+            .is_empty(),
+        "a rejected apply must not write any mapping"
+    );
+}
+
+#[tokio::test]
+async fn apply_rejects_too_many_mappings_with_both_counts() {
+    let (ports, job_id) = refusal_fixture(preview_with(vec![draft_scene(0)])).await;
+
+    let problem = expect_apply_refusal(
+        ports,
+        job_id,
+        apply_request(vec![create_mapping("scene-0"), create_mapping("scene-1")]),
+    )
+    .await;
+
+    assert_eq!(problem.status, StatusCode::UNPROCESSABLE_ENTITY.as_u16());
+    assert_eq!(problem.code, "ai-import.apply-mapping-count-exceeded");
+    assert_eq!(
+        problem_extension(&problem, "mapping_count"),
+        serde_json::json!(2)
+    );
+    assert_eq!(
+        problem_extension(&problem, "preview_scene_count"),
+        serde_json::json!(1)
+    );
+}
+
+#[tokio::test]
+async fn apply_rejects_too_many_outfit_decisions_with_both_counts() {
+    let (ports, job_id) = refusal_fixture(preview_with(vec![draft_scene(0)])).await;
+    let mut mapping = create_mapping("scene-0");
+    mapping.outfit_decisions = vec![OutfitDecision {
+        ordinal: 0,
+        accepted: true,
+    }];
+
+    let problem = expect_apply_refusal(ports, job_id, apply_request(vec![mapping])).await;
+
+    assert_eq!(problem.status, StatusCode::UNPROCESSABLE_ENTITY.as_u16());
+    assert_eq!(
+        problem.code,
+        "ai-import.apply-outfit-decision-count-exceeded"
+    );
+    assert_eq!(
+        problem_extension(&problem, "decision_count"),
+        serde_json::json!(1)
+    );
+    assert_eq!(
+        problem_extension(&problem, "preview_outfit_count"),
+        serde_json::json!(0)
+    );
+}
+
+#[tokio::test]
+async fn apply_rejects_a_duplicate_episode_group_decision() {
+    let (ports, job_id) = refusal_fixture(preview_with(vec![
+        draft_scene_in_episode(0, 1),
+        draft_scene_in_episode(1, 2),
+    ]))
+    .await;
+    let mut request = apply_request(vec![create_mapping("scene-0")]);
+    request.episode_groups = vec![
+        ApplyEpisodeGroupRequest {
+            episode_ref: "ep:1".to_owned(),
+            target: EpisodeTarget::Create {
+                number: 11,
+                name: None,
+            },
+        },
+        ApplyEpisodeGroupRequest {
+            episode_ref: "ep:1".to_owned(),
+            target: EpisodeTarget::Create {
+                number: 12,
+                name: None,
+            },
+        },
+    ];
+
+    let problem = expect_apply_refusal(ports, job_id, request).await;
+
+    assert_eq!(problem.status, StatusCode::CONFLICT.as_u16());
+    assert_eq!(problem.code, "ai-import.apply-duplicate-episode-group");
+    assert_eq!(
+        problem_extension(&problem, "episode_ref"),
+        serde_json::json!("ep:1")
+    );
+}
+
+#[tokio::test]
+async fn apply_rejects_two_groups_creating_one_episode_number() {
+    let (ports, job_id) = refusal_fixture(preview_with(vec![
+        draft_scene_in_episode(0, 1),
+        draft_scene_in_episode(1, 2),
+    ]))
+    .await;
+    let mut request = apply_request(vec![create_mapping("scene-0")]);
+    request.episode_groups = vec![
+        ApplyEpisodeGroupRequest {
+            episode_ref: "ep:1".to_owned(),
+            target: EpisodeTarget::Create {
+                number: 42,
+                name: None,
+            },
+        },
+        ApplyEpisodeGroupRequest {
+            episode_ref: "ep:2".to_owned(),
+            target: EpisodeTarget::Create {
+                number: 42,
+                name: None,
+            },
+        },
+    ];
+
+    let problem = expect_apply_refusal(ports, job_id, request).await;
+
+    assert_eq!(problem.status, StatusCode::CONFLICT.as_u16());
+    assert_eq!(problem.code, "ai-import.apply-duplicate-create-number");
+    assert_eq!(problem_extension(&problem, "number"), serde_json::json!(42));
+}
+
+#[tokio::test]
+async fn apply_rejects_too_many_shooting_day_groups_with_both_counts() {
+    let (ports, job_id) = refusal_fixture(preview_with(vec![draft_scene(0)])).await;
+    let mut request = apply_request(vec![create_mapping("scene-0")]);
+    request.shooting_days = vec![ApplyShootingDayRequest {
+        day_ref: "day:1".to_owned(),
+        accepted: true,
+    }];
+
+    let problem = expect_apply_refusal(ports, job_id, request).await;
+
+    assert_eq!(problem.status, StatusCode::UNPROCESSABLE_ENTITY.as_u16());
+    assert_eq!(
+        problem.code,
+        "ai-import.apply-shooting-day-group-count-exceeded"
+    );
+    assert_eq!(
+        problem_extension(&problem, "day_group_count"),
+        serde_json::json!(1)
+    );
+    assert_eq!(
+        problem_extension(&problem, "preview_day_group_count"),
+        serde_json::json!(0)
+    );
+}
+
+#[tokio::test]
+async fn apply_rejects_a_duplicate_shooting_day_group_decision() {
+    let (ports, job_id) = refusal_fixture(preview_with(vec![
+        draft_scene_on_day(0, 1),
+        draft_scene_on_day(1, 2),
+    ]))
+    .await;
+    let mut request = apply_request(vec![create_mapping("scene-0")]);
+    request.shooting_days = vec![
+        ApplyShootingDayRequest {
+            day_ref: "day:1".to_owned(),
+            accepted: true,
+        },
+        ApplyShootingDayRequest {
+            day_ref: "day:1".to_owned(),
+            accepted: false,
+        },
+    ];
+
+    let problem = expect_apply_refusal(ports, job_id, request).await;
+
+    assert_eq!(problem.status, StatusCode::CONFLICT.as_u16());
+    assert_eq!(problem.code, "ai-import.apply-duplicate-shooting-day-group");
+    assert_eq!(
+        problem_extension(&problem, "day_ref"),
+        serde_json::json!("day:1")
+    );
+}
+
+#[tokio::test]
+async fn apply_rejects_a_shooting_day_group_the_preview_does_not_carry() {
+    let (ports, job_id) = refusal_fixture(preview_with(vec![
+        draft_scene_on_day(0, 1),
+        draft_scene_on_day(1, 2),
+    ]))
+    .await;
+    let mut request = apply_request(vec![create_mapping("scene-0")]);
+    request.shooting_days = vec![ApplyShootingDayRequest {
+        day_ref: "day:9".to_owned(),
+        accepted: true,
+    }];
+
+    let problem = expect_apply_refusal(ports, job_id, request).await;
+
+    assert_eq!(problem.status, StatusCode::CONFLICT.as_u16());
+    assert_eq!(problem.code, "ai-import.apply-unknown-shooting-day-group");
+    assert_eq!(
+        problem_extension(&problem, "day_ref"),
+        serde_json::json!("day:9")
     );
 }
 
@@ -4352,8 +4725,11 @@ async fn apply_ai_import_rejects_an_episode_group_the_preview_does_not_carry() {
     let block_id = BlockId::from_uuid(Uuid::now_v7());
     *ports.episode_repo.block_id_override.lock().await = Some(block_id);
     seed_ai_block_access(&ports, block_id).await;
-    // The preview carries NO episode metadata at all.
-    let job_id = seed_applyable_script_job(&ports, Some(block_id), 1).await;
+    // The preview carries ONE group (ep:7), so the count bound cannot fire and
+    // the unknown-ref branch is the one under test (issue #1047).
+    let job_id = seed_episode_grouped_script_job(&ports, Some(block_id), 1).await;
+    let mut unknown = create_group_request(9);
+    unknown.episode_ref = "ep:9".to_owned();
 
     let problem = apply_ai_import::<FakePorts>(
         State(state(ports)),
@@ -4371,15 +4747,21 @@ async fn apply_ai_import_rejects_an_episode_group_the_preview_does_not_carry() {
             }],
             accept_as_is: true,
             edit_distance: 0,
-            episode_groups: vec![create_group_request(7)],
+            episode_groups: vec![unknown],
             shooting_days: Vec::new(),
         }),
     )
     .await
     .expect_err("unknown group must be rejected")
     .into_problem();
-    assert_eq!(problem.status, StatusCode::UNPROCESSABLE_ENTITY.as_u16());
-    assert_eq!(problem.code, "domain.validation");
+    // Issue #1047: the opposite staleness direction of
+    // `ai-import.apply-missing-episode-group` — its own code, naming the group.
+    assert_eq!(problem.status, StatusCode::CONFLICT.as_u16());
+    assert_eq!(problem.code, "ai-import.apply-unknown-episode-group");
+    assert_eq!(
+        problem_extension(&problem, "episode_ref"),
+        serde_json::json!("ep:9")
+    );
 }
 
 #[tokio::test]
@@ -5039,8 +5421,17 @@ async fn apply_ai_import_rejects_more_episode_groups_than_the_preview_carries() 
     .await
     .expect_err("an oversized group list must be rejected before any read")
     .into_problem();
+    // Issue #1047: its own code, with both counts so the card can say "N > M".
     assert_eq!(problem.status, StatusCode::UNPROCESSABLE_ENTITY.as_u16());
-    assert_eq!(problem.code, "domain.validation");
+    assert_eq!(problem.code, "ai-import.apply-episode-group-count-exceeded");
+    assert_eq!(
+        problem_extension(&problem, "group_count"),
+        serde_json::json!(2)
+    );
+    assert_eq!(
+        problem_extension(&problem, "preview_group_count"),
+        serde_json::json!(1)
+    );
 }
 
 // ===========================================================================
@@ -5234,8 +5625,17 @@ async fn apply_rejects_an_acknowledgement_for_an_uncertainty_the_preview_does_no
     .expect_err("a foreign acknowledgement is a client bug")
     .into_problem();
 
-    assert_eq!(problem.status, StatusCode::UNPROCESSABLE_ENTITY.as_u16());
-    assert_eq!(problem.code, "domain.validation");
+    assert_eq!(problem.status, StatusCode::CONFLICT.as_u16());
+    // Issue #1047: its own branchable code, carrying the pair the client sent.
+    assert_eq!(problem.code, "ai-import.apply-unknown-acknowledgement");
+    assert_eq!(
+        problem_extension(&problem, "scene_index"),
+        serde_json::json!(99)
+    );
+    assert_eq!(
+        problem_extension(&problem, "field"),
+        serde_json::json!("location")
+    );
 }
 
 #[tokio::test]
