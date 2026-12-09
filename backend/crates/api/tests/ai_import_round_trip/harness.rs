@@ -1618,10 +1618,13 @@ impl RoundTrip {
     /// to require it — the previous shape returned its last read unconditionally,
     /// which made a timeout indistinguishable from a settled snapshot (CodeRabbit
     /// review, PR #1067).
-    pub async fn read_back(&self) -> (Vec<Value>, Vec<Value>, Vec<Value>, bool) {
+    pub async fn read_back(
+        &self,
+        applied_episode: &str,
+    ) -> (Vec<Value>, Vec<Value>, Vec<Value>, bool) {
         let app = &self.harness.app;
         let deadline = deadline_in(self.read_back_budget.as_secs());
-        let list_uri = format!("/v1/scenes?episode_id={}&limit=50", self.episode_id);
+        let list_uri = format!("/v1/scenes?episode_id={applied_episode}&limit=50");
         // The deadline is checked BEFORE each call, never after: a call started with
         // an already-expired budget aborts as `deadline has elapsed`, which reads
         // like a hung route instead of the lag it is (the first live corpus run
@@ -1680,7 +1683,7 @@ impl RoundTrip {
         }
 
         let listed_ids: Vec<String> = listed.iter().map(|scene| id_of(scene, "scene")).collect();
-        let days_uri = format!("/v1/episodes/{}/shooting-days", self.episode_id);
+        let days_uri = format!("/v1/episodes/{applied_episode}/shooting-days");
         let characters_uri = format!("/v1/characters?season_id={}&limit=50", self.season_id);
         let mut previous: Option<Vec<String>> = None;
         loop {
@@ -1736,13 +1739,32 @@ impl RoundTrip {
         }
     }
 
+    /// The episode the apply actually wrote to.
+    ///
+    /// Not necessarily the one `begin` created: a preview that carries episode
+    /// metadata is applied per GROUP, and the client's seeded default creates the
+    /// episode the group's heading names. The first live corpus run proved the cost
+    /// of assuming otherwise — the 40 rows went to a freshly created episode 292
+    /// while the read-back asked the empty one `begin` had made, and reported
+    /// "0 of 40 applied scenes became readable" (#1047).
+    fn applied_episode(&self, summary: &Value) -> String {
+        summary
+            .get("applied_episodes")
+            .and_then(Value::as_array)
+            .and_then(|episodes| episodes.first())
+            .and_then(|episode| episode.get("id"))
+            .and_then(Value::as_str)
+            .map_or_else(|| self.episode_id.clone(), str::to_owned)
+    }
+
     /// The whole path: apply once and read back.
     pub async fn run(&self) -> Outcome {
         let summary = self.apply().await;
-        let (scenes, shooting_days, characters, settled) = self.read_back().await;
+        let applied_episode = self.applied_episode(&summary);
+        let (scenes, shooting_days, characters, settled) = self.read_back(&applied_episode).await;
         Outcome {
             job_id: self.job_id.clone(),
-            episode_id: self.episode_id.clone(),
+            episode_id: applied_episode,
             summary,
             scenes,
             shooting_days,
