@@ -1384,7 +1384,14 @@ impl Harness {
             pdf.len()
         );
 
-        let job = poll_job(app, &job_id).await;
+        // A broadcast script is ~40 chunks through a real provider; the fixture is
+        // one page through a double. Measured on the nightly runner: 168 s for the
+        // good case, past 240 s when the provider was slow.
+        let job_budget = match document.mode {
+            Some(_) => std::time::Duration::from_secs(240),
+            None => std::time::Duration::from_mins(15),
+        };
+        let job = poll_job(app, &job_id, job_budget).await;
         assert_eq!(
             job.get("status").and_then(Value::as_str),
             Some("succeeded"),
@@ -1503,7 +1510,7 @@ impl Harness {
             expectation,
             read_back_budget: match document.mode {
                 Some(_) => std::time::Duration::from_secs(120),
-                None => std::time::Duration::from_secs(600),
+                None => std::time::Duration::from_mins(10),
             },
             expected_labels: document.labels.map(|labels| {
                 labels
@@ -2166,9 +2173,17 @@ async fn post_pdf(app: &Router, uri: &str, block_id: &str, pdf: &[u8]) -> Value 
 
 /// Poll the job read until the import worker finished, bounded in TIME (never a
 /// bare sleep loop): a stuck worker must fail the case, not hang CI.
-async fn poll_job(app: &Router, job_id: &str) -> Value {
-    let deadline = deadline_in(240);
+async fn poll_job(app: &Router, job_id: &str, budget: std::time::Duration) -> Value {
+    let deadline = deadline_in(budget.as_secs());
     loop {
+        // Checked BEFORE the call: a request started with an expired budget aborts
+        // as `deadline has elapsed`, which reads like a hung route instead of the
+        // slow extraction it is (the seventh live corpus run hit exactly that).
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{REPORT} job {job_id} did not finish within {} s",
+            budget.as_secs()
+        );
         let (_, job) = call_until(
             app,
             "GET",
@@ -2196,10 +2211,6 @@ async fn poll_job(app: &Router, job_id: &str) -> Value {
         if let Some(error) = job.get("last_error").and_then(Value::as_str) {
             println!("{REPORT} job {job_id} status {status}: {error}");
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{REPORT} job {job_id} did not finish within the deadline; last status {status}"
-        );
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
 }

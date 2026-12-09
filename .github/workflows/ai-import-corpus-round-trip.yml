@@ -134,6 +134,13 @@ jobs:
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
           workspaces: "backend"
+          # A gate that is still being brought up FAILS, and a cache is only saved
+          # on success by default — so each of the first runs recompiled the whole
+          # api+infra graph (~2m30s) and saved nothing for the next attempt. Cache
+          # the failures too, and cache the registry crates as well: the point is to
+          # spend the run's minutes on the corpus, not on re-deriving a build.
+          cache-on-failure: true
+          cache-all-crates: true
 
       # The deterministic page scan of the production script path shells out to
       # `pdftotext`; ubuntu-latest does not ship poppler-utils.
@@ -169,6 +176,13 @@ jobs:
           # The composed backend spawns ~30 projectors and reads the process
           # environment; this variable is what lets the runner start it at all.
           BREAKDOWN_FULL_STACK_TESTS: "1"
+          # Without this the run logs NOTHING but the runner's own report: the
+          # migrator's "projection migrations applied", a worker dead-letter, a
+          # provider refusal all live at info/warn and are invisible at the default
+          # level. `warn` keeps ERROR/WARN (migration failures, projector errors,
+          # 4xx/5xx from the provider) without the per-job noise; `RUST_LOG=info`
+          # also shows the migration line when a run looks like a schema problem.
+          RUST_LOG: warn
         run: |
           set -euo pipefail
           # Both gates read the environment, never an expression: no secret may
