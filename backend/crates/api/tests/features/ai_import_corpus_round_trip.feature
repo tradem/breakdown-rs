@@ -17,6 +17,7 @@ Feature: An imported script round-trips through the public API and its completen
     Given a composed backend with a "complete" model double
     When the document is imported, reviewed and applied
     Then the completeness verdict is clean
+    And the vault accepts a token renewal
     And every scene carries a non-blank synopsis
     And every scene carries its cast and one look per cast member
     And every scene is scheduled on exactly one shooting day

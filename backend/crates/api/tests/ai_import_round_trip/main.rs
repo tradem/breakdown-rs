@@ -188,6 +188,23 @@ async fn the_document_is_applied(world: &mut World) {
     world.outcome = Some(outcome);
 }
 
+/// The composed stack's Vault accepts a token renewal (issue #637, #1047).
+///
+/// `build_app` spawns the renewal loop and it renews once immediately, so a
+/// non-renewable fixture token fails on every boot — logged as an ERROR saying
+/// "Vault access will lapse", which a dev root token could never do. Asserting it here
+/// is also the first real coverage of the #637 path: the infra tests drive Vault
+/// through an HTTP stub, so nothing ever renewed against a real server.
+#[then("the vault accepts a token renewal")]
+async fn the_vault_renews_its_token(_world: &mut World) {
+    let client = infra::vault::VaultClient::from_env()
+        .expect("the composed stack publishes VAULT_ADDR and VAULT_APP_TOKEN_FILE");
+    client.renew_token().await.expect(
+        "the fixture must hand the client a RENEWABLE token; a root token answers 400 on \
+         auth/token/renew-self",
+    );
+}
+
 #[then("the completeness verdict is clean")]
 async fn verdict_is_clean(world: &mut World) {
     let outcome = world.outcome();
