@@ -1534,11 +1534,23 @@ impl Harness {
         // A broadcast script is ~40 chunks through a real provider; the fixture is
         // one page through a double. Measured on the nightly runner: 168 s for the
         // good case, past 240 s when the provider was slow.
+        // The corpus budget is 30 min, not 15: the Decision Model pass adds one
+        // request per chunk (`decision_scoring.rs`), so a 40-chunk script now needs
+        // roughly twice the wall clock — the first run with the slot configured
+        // reached 900 s exactly and the sweep failed as a "stuck job" (issue #1047).
+        // The elapsed time is reported either way, so a provider slowdown is visible
+        // instead of only ever surfacing as a timeout.
         let job_budget = match document.mode {
             Some(_) => std::time::Duration::from_secs(240),
-            None => std::time::Duration::from_mins(15),
+            None => std::time::Duration::from_mins(30),
         };
+        let started = std::time::Instant::now();
         let job = poll_job(app, &job_id, job_budget).await;
+        println!(
+            "{REPORT} [{label}] extraction job {} after {} s",
+            job.get("status").and_then(Value::as_str).unwrap_or("?"),
+            started.elapsed().as_secs()
+        );
         assert_eq!(
             job.get("status").and_then(Value::as_str),
             Some("succeeded"),

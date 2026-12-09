@@ -148,7 +148,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y poppler-utils
 
       - name: Golden Corpus round trip (nightly, paid)
-        timeout-minutes: 140
+        # 180, not 140: the Decision slot doubles the extraction's wall clock (one
+        # decision request per chunk), so the whole 5-document manifest now needs
+        # roughly 2 h of provider time on top of build + materialise.
+        timeout-minutes: 180
         env:
           # Its OWN provider/model/key, not the ingestion smoke's. The reasoning is
           # the one that split the reasoning-effort probe off in #950: one provider
