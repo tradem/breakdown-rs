@@ -45,6 +45,14 @@ on:
   schedule:
     - cron: "0 5 * * *"
   workflow_dispatch:
+    inputs:
+      # A manual dispatch defaults to ONE document: the whole manifest is ~200
+      # paid calls, which is the right nightly default and the wrong default for
+      # "does this thing work at all". Blank means the whole manifest.
+      limit:
+        description: "How many corpus documents to sweep (blank = the whole manifest)"
+        required: false
+        default: "1"
 
 permissions:
   contents: read
@@ -130,6 +138,9 @@ jobs:
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           GDRIVE_ROOT: ${{ secrets.GDRIVE_ROOT }}
           AI_EVAL_CORPUS_DIR: ${{ runner.temp }}/ai-eval-corpus
+          # Empty on the scheduled run (no inputs) and blank-tolerant in the
+          # runner: `parse_limit` treats "" as "the whole manifest".
+          AI_EVAL_CORPUS_LIMIT: ${{ inputs.limit }}
           # The composed backend spawns ~30 projectors and reads the process
           # environment; this variable is what lets the runner start it at all.
           BREAKDOWN_FULL_STACK_TESTS: "1"
@@ -147,7 +158,7 @@ jobs:
             echo "skipped: AI_LLM_API_KEY is not configured (the round trip needs the real provider)"
             exit 0
           fi
-          echo "corpus round trip: provider=${AI_LLM_PROVIDER:-<unset>} model=${AI_LLM_MODEL:-<unset>}"
+          echo "corpus round trip: provider=${AI_LLM_PROVIDER:-<unset>} model=${AI_LLM_MODEL:-<unset>} limit=${AI_EVAL_CORPUS_LIMIT:-<whole manifest>}"
           # Materialise the confidential PDFs first: the runner asserts that every
           # document the manifest lists is present, so a partial download fails
           # there with the missing file names.
