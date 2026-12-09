@@ -1499,6 +1499,10 @@ impl Harness {
             rows,
             apply_body,
             expectation,
+            read_back_budget: match document.mode {
+                Some(_) => std::time::Duration::from_secs(120),
+                None => std::time::Duration::from_secs(600),
+            },
             expected_labels: document.labels.map(|labels| {
                 labels
                     .into_iter()
@@ -1527,6 +1531,17 @@ pub struct RoundTrip {
     /// What this document's apply is expected to write — see
     /// [`Mode::expectation`] (fixture) and [`corpus_expectation`] (corpus).
     expectation: Expectation,
+    /// How long the read-back may take to settle.
+    ///
+    /// The fixture writes three scenes; a broadcast episode writes 40 scenes plus
+    /// ~28 characters, 18 outfits, 26 pieces and 40 day links, and every one of
+    /// those rows is written by a DIFFERENT projector. On a 2-core runner with ~30
+    /// projectors running, three scenes settle in seconds and forty do not — the
+    /// first live run hit exactly this (`GET /v1/scenes` had not caught up after
+    /// 120 s, which is a lag fact the harness has to accommodate, not a defect it
+    /// should report). The value is generous on purpose: a real stall still fails,
+    /// with the number of scenes that DID become readable.
+    read_back_budget: std::time::Duration,
     /// The exact scene numbers the read-back must carry, `None` when the source
     /// states none.
     expected_labels: Option<Vec<Option<i64>>>,
@@ -1605,12 +1620,17 @@ impl RoundTrip {
     /// review, PR #1067).
     pub async fn read_back(&self) -> (Vec<Value>, Vec<Value>, Vec<Value>, bool) {
         let app = &self.harness.app;
-        let deadline = deadline_in(120);
+        let deadline = deadline_in(self.read_back_budget.as_secs());
         let list_uri = format!("/v1/scenes?episode_id={}&limit=50", self.episode_id);
-        let listed = loop {
+        // The deadline is checked BEFORE each call, never after: a call started with
+        // an already-expired budget aborts as `deadline has elapsed`, which reads
+        // like a hung route instead of the lag it is (the first live corpus run
+        // reported exactly that).
+        let mut listed: Vec<Value> = Vec::new();
+        while std::time::Instant::now() < deadline {
             let (_, listed_response) =
                 call_until(app, "GET", &list_uri, Some(&self.block_id), None, deadline).await;
-            let listed: Vec<Value> = listed_response
+            listed = listed_response
                 .as_array()
                 .cloned()
                 .or_else(|| {
@@ -1620,17 +1640,18 @@ impl RoundTrip {
                         .cloned()
                 })
                 .unwrap_or_default();
-            if listed.len() >= self.rows.len() || std::time::Instant::now() >= deadline {
-                break listed;
+            if listed.len() >= self.rows.len() {
+                break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        };
+        }
         assert_eq!(
             listed.len(),
             self.rows.len(),
-            "{REPORT} {} of {} applied scenes became readable",
+            "{REPORT} {} of {} applied scenes became readable within {} s",
             listed.len(),
-            self.rows.len()
+            self.rows.len(),
+            self.read_back_budget.as_secs()
         );
         // The public list is ordered by the document's own scene number. Every
         // per-scene assertion below is a lookup by label, so a list that returned
@@ -1706,6 +1727,9 @@ impl RoundTrip {
             }
             previous = Some(snapshot);
             if std::time::Instant::now() >= deadline {
+                // Not a panic: the caller asserts on the rows it got and on
+                // `settled`, so a lagging relation names itself instead of
+                // masquerading as a hung route.
                 return (scenes, shooting_days, characters, false);
             }
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
