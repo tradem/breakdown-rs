@@ -1595,7 +1595,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get aiApplyErrorContradictoryOutcome =>
-      'The apply reports no edits but carries edited rows — reload the preview and review the decisions again.';
+      'The apply reports no edits but states a non-zero edit distance — reload the preview and review the decisions again.';
 
   @override
   String get aiApplyErrorDuplicateMapping =>

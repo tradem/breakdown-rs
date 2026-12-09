@@ -1613,7 +1613,7 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get aiApplyErrorContradictoryOutcome =>
-      'Die Übernahme gilt als unverändert, enthält aber bearbeitete Zeilen – lade die Vorschau neu und prüfe die Entscheidungen erneut.';
+      'Die Übernahme gilt als unverändert, meldet aber eine Editierdistanz ungleich null – lade die Vorschau neu und prüfe die Entscheidungen erneut.';
 
   @override
   String get aiApplyErrorDuplicateMapping =>

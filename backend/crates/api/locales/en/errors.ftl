@@ -124,7 +124,7 @@ problem-ai-import-apply-missing-shooting-day-group =
     A shooting-day group has no review decision. Refresh the preview and re-apply.
 
 problem-ai-import-apply-contradictory-outcome =
-    The apply reports itself as unedited but carries edited rows. Reload the preview and review the decisions again.
+    The apply reports itself as unedited but states a non-zero edit distance. Reload the preview and review the decisions again.
 
 problem-ai-import-apply-duplicate-mapping =
     A script row was decided twice. Refresh the preview and re-apply.

@@ -491,7 +491,7 @@
   "aiApplyErrorMissingMapping": "A script row has no review decision — refresh the preview and re-apply.",
   "aiApplyErrorMissingEpisodeGroup": "An episode target no longer matches the preview — refresh the preview and re-apply.",
   "aiApplyErrorUnknownContinuityCandidate": "The preview no longer offers this wardrobe choice — refresh the preview and apply again.",
-  "aiApplyErrorContradictoryOutcome": "The apply reports no edits but carries edited rows — reload the preview and review the decisions again.",
+  "aiApplyErrorContradictoryOutcome": "The apply reports no edits but states a non-zero edit distance — reload the preview and review the decisions again.",
   "@aiApplyErrorContradictoryOutcome": {
     "description": "Issue #1047: `ai-import.apply-contradictory-outcome` — accept_as_is together with a non-zero edit distance."
   },

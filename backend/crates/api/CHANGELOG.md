@@ -39,9 +39,10 @@ commits (ADR-020 D5).
   `ai-import.apply-unknown-acknowledgement` (`scene_index`, `field`),
   `ai-import.apply-shooting-day-group-count-exceeded` (`day_group_count`,
   `preview_day_group_count`), `ai-import.apply-duplicate-shooting-day-group` (`day_ref`) and
-  `ai-import.apply-unknown-shooting-day-group` (`day_ref`). The "too many" branches are 422 (the
-  request exceeds what the immutable preview carries); the duplicate/unknown/contradictory branches
-  are 409 (a stale screen or a self-contradicting submit). Rendering goes through one new
+  `ai-import.apply-unknown-shooting-day-group` (`day_ref`). The "too many" branches and the
+  self-contradicting submit are 422 (the request exceeds what the immutable preview carries, or
+  contradicts itself); the duplicate/unknown branches are 409 (a stale screen). Rendering goes
+  through one new
   `ApiError::AiImportApplyInvalidRequest { code, extensions }` arm, so an unregistered code cannot
   be emitted and an undeclared extension field is dropped loudly by the builder rather than put on
   the wire. ADR-031 preserved: clients branch on `code`, and every code has `en`+`de` Fluent text
