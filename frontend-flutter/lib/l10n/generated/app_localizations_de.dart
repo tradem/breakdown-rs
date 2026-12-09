@@ -1613,7 +1613,7 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get aiApplyErrorContradictoryOutcome =>
-      'Die Übernahme ist als „unverändert übernehmen“ markiert, meldet aber bearbeitete Zeilen – entferne den Haken und versuche es erneut.';
+      'Die Übernahme gilt als unverändert, enthält aber bearbeitete Zeilen – lade die Vorschau neu und prüfe die Entscheidungen erneut.';
 
   @override
   String get aiApplyErrorDuplicateMapping =>

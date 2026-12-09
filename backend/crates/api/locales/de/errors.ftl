@@ -124,7 +124,7 @@ problem-ai-import-apply-missing-shooting-day-group =
     Eine Drehtag-Gruppe hat keine Prüfentscheidung. Laden Sie die Vorschau neu und übernehmen Sie erneut.
 
 problem-ai-import-apply-contradictory-outcome =
-    Die Übernahme ist als „unverändert übernehmen“ markiert, meldet aber bearbeitete Zeilen. Entfernen Sie den Haken bei „unverändert übernehmen“ und versuchen Sie es erneut.
+    Die Übernahme gilt als unverändert, enthält aber bearbeitete Zeilen. Laden Sie die Vorschau neu und prüfen Sie die Entscheidungen erneut.
 
 problem-ai-import-apply-duplicate-mapping =
     Eine Skriptzeile wurde doppelt entschieden. Laden Sie die Vorschau neu und übernehmen Sie erneut.

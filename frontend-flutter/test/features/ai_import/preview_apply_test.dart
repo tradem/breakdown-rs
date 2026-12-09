@@ -5197,11 +5197,10 @@ void main() {
           reason: '$code must not render generically',
         );
         // Every stale-review branch names the one honest recovery: refresh the
-        // preview. The two branches the reviewer fixes in place
-        // (self-contradictory submit, two groups on one create number) say so
-        // instead.
-        if (code != 'ai-import.apply-contradictory-outcome' &&
-            code != 'ai-import.apply-duplicate-create-number') {
+        // preview. The one branch the reviewer fixes in place (two groups on
+        // one create number: give each its own) says so instead — and never
+        // a control the screen does not have (issue #1047 review).
+        if (code != 'ai-import.apply-duplicate-create-number') {
           expect(copy, contains('preview'), reason: '$code must name its fix');
         }
         rendered.add(copy);

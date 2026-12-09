@@ -2552,7 +2552,7 @@ abstract class AppLocalizations {
   /// Issue #1047: `ai-import.apply-contradictory-outcome` - accept_as_is together with a non-zero edit distance.
   ///
   /// In de, this message translates to:
-  /// **'Die Übernahme ist als „unverändert übernehmen“ markiert, meldet aber bearbeitete Zeilen – entferne den Haken und versuche es erneut.'**
+  /// **'Die Übernahme gilt als unverändert, enthält aber bearbeitete Zeilen – lade die Vorschau neu und prüfe die Entscheidungen erneut.'**
   String get aiApplyErrorContradictoryOutcome;
 
   /// Issue #1047: `ai-import.apply-duplicate-mapping`.

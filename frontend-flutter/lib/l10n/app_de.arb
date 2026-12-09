@@ -529,7 +529,7 @@
   "aiApplyErrorMissingMapping": "Eine Skriptzeile hat keine Prüfentscheidung – lade die Vorschau neu und übernimm erneut.",
   "aiApplyErrorMissingEpisodeGroup": "Ein Episoden-Ziel passt nicht mehr zur Vorschau – lade die Vorschau neu und übernimm erneut.",
   "aiApplyErrorUnknownContinuityCandidate": "Die Vorschau bietet diese Garderoben-Wahl nicht mehr an – lade die Vorschau neu und übernimm erneut.",
-  "aiApplyErrorContradictoryOutcome": "Die Übernahme ist als „unverändert übernehmen“ markiert, meldet aber bearbeitete Zeilen – entferne den Haken und versuche es erneut.",
+  "aiApplyErrorContradictoryOutcome": "Die Übernahme gilt als unverändert, enthält aber bearbeitete Zeilen – lade die Vorschau neu und prüfe die Entscheidungen erneut.",
   "@aiApplyErrorContradictoryOutcome": {
     "description": "Issue #1047: `ai-import.apply-contradictory-outcome` - accept_as_is together with a non-zero edit distance."
   },

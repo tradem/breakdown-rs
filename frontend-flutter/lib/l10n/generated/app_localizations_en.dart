@@ -1595,7 +1595,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get aiApplyErrorContradictoryOutcome =>
-      'The apply is marked \"accept as-is\" but reports edited rows — clear that checkbox and try again.';
+      'The apply reports no edits but carries edited rows — reload the preview and review the decisions again.';
 
   @override
   String get aiApplyErrorDuplicateMapping =>
