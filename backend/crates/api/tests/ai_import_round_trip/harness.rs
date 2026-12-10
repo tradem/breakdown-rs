@@ -70,11 +70,8 @@ pub mod corpus;
 
 const REPORT: &str = "[round-trip]";
 
-/// The explicit opt-in a LIVE sweep needs before it may use a redirected provider
-/// endpoint (`AI_IMPORT_TEST_PROVIDER_BASE_URL`). Unset means: refuse to run, because
-/// the redirect would receive the API key and the script text (CodeRabbit review,
-/// PR #1072).
-const ALLOW_OVERRIDE_ENV: &str = "AI_CORPUS_ALLOW_PROVIDER_OVERRIDE";
+/// Which binding a live-shaped corpus run uses: `live` (default) or `stub`.
+const CORPUS_BINDING_ENV: &str = "AI_CORPUS_PROVIDER_BINDING";
 
 /// The page size the list routes are read with. Above the routes' own defaults, and
 /// small enough that `offset` paging stays cheap on a loaded runner.
@@ -1232,7 +1229,7 @@ pub struct Harness {
 /// suite into a paid sweep, and the corpus runner must not fall back to the
 /// double when the key is missing (that would be a green sweep that never
 /// contacted a provider).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Binding {
     /// The local OpenAI-compatible double, redirected through
     /// `AI_IMPORT_TEST_PROVIDER_BASE_URL` (the PR gate, issue #1045).
@@ -1240,7 +1237,40 @@ pub enum Binding {
     /// The operator's real provider: `AI_LLM_PROVIDER`, `AI_LLM_MODEL` and
     /// `AI_LLM_API_KEY` — the same three variables the nightly LLM smoke uses, so
     /// one operator action configures both (issue #1047).
+    ///
+    /// This binding REFUSES a redirected endpoint outright: the override would
+    /// receive the API key and the script text, so a sweep that inherited one
+    /// proves nothing about the operator's model (CodeRabbit review, PR #1072).
+    /// A deliberate redirect is [`Self::Stub`].
     Live,
+    /// A live-SHAPED run against an operator-supplied OpenAI-compatible endpoint
+    /// (`AI_IMPORT_TEST_PROVIDER_BASE_URL`), selected explicitly with
+    /// `AI_CORPUS_PROVIDER_BINDING=stub`.
+    ///
+    /// A path of its own rather than a tolerated override on [`Self::Live`]
+    /// (CodeRabbit review, PR #1072): the run is honest about what it proves — it
+    /// asserts the harness and the pipeline against a stub, never that the corpus
+    /// reaches the operator's model — and the announcement says so.
+    Stub,
+}
+
+impl Binding {
+    /// Which binding the process should use, from `AI_CORPUS_PROVIDER_BINDING`.
+    ///
+    /// Unset/`live` is [`Self::Live`]; `stub` is [`Self::Stub`]. Anything else
+    /// fails loudly: a typo must not silently select the cheaper path, and the
+    /// nightly workflow sets nothing at all.
+    #[must_use]
+    pub fn from_env() -> Self {
+        match std::env::var(CORPUS_BINDING_ENV).as_deref() {
+            Ok("stub") => Self::Stub,
+            Ok("live") | Err(_) => Self::Live,
+            Ok(other) => panic!(
+                "{REPORT} {CORPUS_BINDING_ENV}={other:?} is not a binding \
+                 (expected `live` or `stub`)"
+            ),
+        }
+    }
 }
 
 /// How the composed backend reaches a model, once booted.
@@ -1318,7 +1348,33 @@ impl Harness {
                         stack.publish_environment(Some(&mock.base_url));
                         Engine::Double(mock)
                     }
-                    Binding::Live => {
+                    Binding::Live | Binding::Stub => {
+                        let stub = binding == Binding::Stub;
+                        let override_url = infra::ai::transport::hosted_base_url_override();
+                        if stub {
+                            assert!(
+                                override_url.is_some(),
+                                "{REPORT} {CORPUS_BINDING_ENV}=stub needs {} — without it the \
+                                 bindings are identical and this run would silently be a LIVE \
+                                 sweep",
+                                infra::ai::transport::TEST_PROVIDER_BASE_URL_ENV
+                            );
+                        } else {
+                            // Not "announced and tolerated": a redirected endpoint receives the
+                            // API key and the script text, and a sweep that used one proved
+                            // nothing about the operator's model. The deliberate case is
+                            // `AI_CORPUS_PROVIDER_BINDING=stub` (CodeRabbit review, PR #1072).
+                            assert!(
+                                override_url.is_none(),
+                                "{REPORT} {} is set ({url}), so this LIVE sweep would send the \
+                                 API key and the script text there instead of to the configured \
+                                 provider. Unset it, or run the stub binding \
+                                 ({CORPUS_BINDING_ENV}=stub) if a local endpoint is what you \
+                                 intend to exercise",
+                                infra::ai::transport::TEST_PROVIDER_BASE_URL_ENV,
+                                url = override_url.as_deref().unwrap_or_default()
+                            );
+                        }
                         let Some(live) = LiveProvider::from_env() else {
                             panic!(
                                 "{REPORT} the Live binding needs AI_LLM_PROVIDER, \
@@ -1327,37 +1383,20 @@ impl Harness {
                             );
                         };
                         println!(
-                            "{REPORT} live provider {} model {}, decision {} model {}",
-                            live.key, live.model, live.decision_key, live.decision_model
+                            "{REPORT} {} provider {} model {}, decision {} model {}",
+                            if stub { "stub" } else { "live" },
+                            live.key,
+                            live.model,
+                            live.decision_key,
+                            live.decision_model
                         );
                         stack.publish_environment(None);
-                        // A LIVE run must not inherit a redirected provider endpoint: the
-                        // override sends every hosted call — and the API key with it — to
-                        // whatever URL the environment names, and an announced redirect is
-                        // still a sweep that proved nothing about the operator's model
-                        // (CodeRabbit review, PR #1072 — Major, security).
-                        //
-                        // The affordable local path (point the sweep at your own
-                        // OpenAI-compatible stub) stays available, but only as an explicit
-                        // decision: `AI_CORPUS_ALLOW_PROVIDER_OVERRIDE=true`. The fixture
-                        // (`Binding::Double`) keeps using the override unconditionally — that
-                        // IS its provider.
-                        if let Some(url) = infra::ai::transport::hosted_base_url_override() {
-                            let allowed = std::env::var(ALLOW_OVERRIDE_ENV)
-                                .is_ok_and(|value| matches!(value.trim(), "1" | "true" | "yes"));
-                            assert!(
-                                allowed,
-                                "{REPORT} {} is set ({url}), so this live sweep would send the \
-                                 API key and the script text there instead of to the configured \
-                                 provider. Unset it, or set {ALLOW_OVERRIDE_ENV}=true if a \
-                                 local stub is what you intend to test",
-                                infra::ai::transport::TEST_PROVIDER_BASE_URL_ENV
-                            );
+                        if let Some(url) = override_url.as_deref() {
                             println!(
-                                "{REPORT} WARNING: provider calls go to {url} ({}), NOT to the \
-                                 real provider — {ALLOW_OVERRIDE_ENV} allowed it explicitly, so \
-                                 this sweep does not prove the corpus reaches the operator's \
-                                 model",
+                                "{REPORT} STUB binding: every provider call goes to {url} ({}), \
+                                 NOT to the operator's model — this run exercises the harness \
+                                 and the pipeline, and proves nothing about the corpus reaching \
+                                 a provider",
                                 infra::ai::transport::TEST_PROVIDER_BASE_URL_ENV
                             );
                         }

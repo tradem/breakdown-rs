@@ -255,7 +255,7 @@ async fn every_script_is_applied_twice(world: &mut World) {
     // One composition for the whole process (`build_app` spawns ~30 projectors and
     // reads the process environment), so the harness is taken once and reused —
     // each document still gets its own season, block and episode.
-    let harness = Harness::shared(Binding::Live).await;
+    let harness = Harness::shared(Binding::from_env()).await;
     for document in &world.documents {
         println!(
             "{REPORT} === {} — {} (declared {} scene(s)) ===",
@@ -367,7 +367,7 @@ async fn every_script_is_applied_twice(world: &mut World) {
             season_cast: season_cast(&second),
         });
     }
-    world.dead_letters = harness::dead_letters(harness::Binding::Live).await;
+    world.dead_letters = harness::dead_letters(harness::Binding::from_env()).await;
 }
 
 /// One value-resolution helper: the season's figures as `id -> name`.

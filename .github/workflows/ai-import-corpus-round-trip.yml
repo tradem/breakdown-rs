@@ -90,11 +90,12 @@ jobs:
     # the per-document report says where the time went.
     #
     # MUST stay above the paid step's own 180-minute timeout plus setup (checkout,
-    # toolchain, poppler, corpus materialisation): a job that dies at its own limit
-    # is cancelled mid-sweep and reports NOTHING, while a step that hits ITS limit
-    # fails with the corpus log attached — the failure stays attributable to the
-    # sweep (CodeRabbit review, PR #1072).
-    timeout-minutes: 210
+    # toolchain, poppler, Rust build, corpus materialisation): a job that dies at its
+    # own limit is cancelled mid-sweep and reports NOTHING, while a step that hits ITS
+    # limit fails with the corpus log attached — the failure stays attributable to the
+    # sweep. 240 leaves setup a full hour, not the 30 a 210 cap would (CodeRabbit
+    # review, PR #1072); a hung job still dies at its own limit.
+    timeout-minutes: 240
     defaults:
       run:
         working-directory: backend
