@@ -89,6 +89,82 @@ pub struct CastAssertion {
     pub category: String,
 }
 
+/// What one declared figure looks like in the read model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CastFinding {
+    /// Present with the category the document declares.
+    Present,
+    /// No read-model figure resolves to this declared name.
+    Absent,
+    /// Resolved, but no resolving figure carries the declared category. The
+    /// categories found are kept so the report can name them.
+    WrongCategory(Vec<String>),
+}
+
+/// Resolve every declared figure against the read model's `(name, category)` list
+/// with the SAME rule the extraction sweep uses (`core::ai::cast_directory_matches`,
+/// issue #961).
+///
+/// The direction matters and is the reason this lives in one place with tests: the
+/// manifest states canonical names (`Dr. Leyla Sherbaz`) and the read model the
+/// script's own scene cue (`LEYLA SHERBAZ`). The resolver takes a cue and a
+/// directory of canonical names, so the read-model names are the cues — running it
+/// the other way round reports an absent figure whenever the declared name carries
+/// a title the cue does not (`Dr.`), which is exactly the false negative the first
+/// corpus run produced.
+#[must_use]
+pub fn cast_findings(
+    declared_cast: &[CastAssertion],
+    read_model: &[(String, String)],
+) -> Vec<(CastAssertion, CastFinding)> {
+    let directory = breakdown_core::ai::CastDirectory {
+        entries: declared_cast
+            .iter()
+            .map(|assertion| breakdown_core::ai::CastDirectoryEntry {
+                canonical_name: assertion.name.clone(),
+                normalized_identity: breakdown_core::ai::character_identity(&assertion.name),
+                declared_category: match assertion.category.as_str() {
+                    "guest" => breakdown_core::character::CharacterCategory::Guest,
+                    "extra" => breakdown_core::character::CharacterCategory::Extra,
+                    // `main_cast` is the parser's only other accepted word, and it is
+                    // also the resolver's documented default category.
+                    _ => breakdown_core::character::CharacterCategory::MainCast,
+                },
+                raw_section: String::new(),
+                inline_ot: false,
+            })
+            .collect(),
+    };
+    // One resolution pass over the read model, then a lookup per declared figure:
+    // the reverse (one pass per declared figure) re-walks the whole directory.
+    let mut resolved: Vec<(&str, &str)> = Vec::new();
+    for (name, category) in read_model {
+        for entry in breakdown_core::ai::cast_directory_matches(name, &directory) {
+            resolved.push((entry.canonical_name.as_str(), category.as_str()));
+        }
+    }
+    declared_cast
+        .iter()
+        .map(|assertion| {
+            let hits: Vec<&str> = resolved
+                .iter()
+                .filter(|(declared, _)| *declared == assertion.name)
+                .map(|(_, category)| *category)
+                .collect();
+            let finding = match hits.as_slice() {
+                [] => CastFinding::Absent,
+                categories if categories.iter().any(|c| *c == assertion.category) => {
+                    CastFinding::Present
+                }
+                categories => {
+                    CastFinding::WrongCategory(categories.iter().map(|c| (*c).to_owned()).collect())
+                }
+            };
+            (assertion.clone(), finding)
+        })
+        .collect()
+}
+
 impl CorpusDocument {
     /// The document path inside `directory`.
     #[must_use]

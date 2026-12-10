@@ -58,7 +58,6 @@ mod harness;
 use std::env;
 use std::path::PathBuf;
 
-use breakdown_core::character::CharacterCategory;
 use cucumber::{World as _, given, then, when};
 use serde_json::Value;
 
@@ -590,38 +589,6 @@ async fn every_synopsis_carries_a_rating(world: &mut World) {
         }));
 }
 
-/// The read model's figures as a CAST DIRECTORY, so the document's declared names
-/// are resolved by the SAME rule the extraction sweep uses (`#961`).
-///
-/// A manifest states `Dr. Leyla Sherbaz`; the read model carries the script's own
-/// wording, `LEYLA SHERBAZ`. Comparing those two strings case-sensitively reported
-/// a figure as absent when she was there — the resolver's documented rule
-/// (normalized identity first, then a unique given-name/surname token match) is
-/// exactly the difference, so it is reused rather than re-implemented.
-fn cast_directory_of(season_cast: &[(String, String)]) -> breakdown_core::ai::CastDirectory {
-    breakdown_core::ai::CastDirectory {
-        entries: season_cast
-            .iter()
-            .map(|(name, category)| breakdown_core::ai::CastDirectoryEntry {
-                canonical_name: name.clone(),
-                normalized_identity: breakdown_core::ai::character_identity(name),
-                declared_category: match category.as_str() {
-                    "main_cast" => CharacterCategory::MainCast,
-                    "guest" => CharacterCategory::Guest,
-                    "extra" => CharacterCategory::Extra,
-                    // `corpus::declared_cast` validated the word against
-                    // `CAST_CATEGORIES` while parsing the manifest, so this arm
-                    // is unreachable for a manifest that parsed — an honest
-                    // default beats a panic in a report helper.
-                    _ => CharacterCategory::MainCast,
-                },
-                raw_section: String::new(),
-                inline_ot: false,
-            })
-            .collect(),
-    }
-}
-
 /// (c) Every figure the DOCUMENT declares is present with the category it declares.
 ///
 /// The expectation is the manifest's `cast=` column — the same statement the
@@ -631,32 +598,20 @@ fn cast_directory_of(season_cast: &[(String, String)]) -> breakdown_core::ai::Ca
 async fn every_expected_cast_member_is_present(world: &mut World) {
     let mut offenders = Vec::new();
     for report in &world.reports {
-        let directory = cast_directory_of(&report.season_cast);
+        // The resolution itself is `corpus::cast_findings` — one tested place, so the
+        // direction that reports a present figure as absent cannot come back (it did
+        // twice in paid runs).
         let mut missing = Vec::new();
-        for declared in &report.declared_cast {
-            let matches = breakdown_core::ai::cast_directory_matches(&declared.name, &directory);
-            match matches.as_slice() {
-                [] => missing.push(format!("{} ({}, absent)", declared.name, declared.category)),
-                [entry] if entry.declared_category.as_str() != declared.category => {
-                    missing.push(format!(
-                        "{} (declared {}, read model says {})",
-                        declared.name,
-                        declared.category,
-                        entry.declared_category.as_str()
-                    ));
+        for (declared, finding) in corpus::cast_findings(&report.declared_cast, &report.season_cast)
+        {
+            match finding {
+                corpus::CastFinding::Present => {}
+                corpus::CastFinding::Absent => {
+                    missing.push(format!("{} ({}, absent)", declared.name, declared.category));
                 }
-                [_] => {}
-                // Two entries the resolver cannot tell apart is a cast-directory
-                // ambiguity, not "present": the same rule the extraction sweep
-                // applies (`#961`) treats a shared token as ambiguous on purpose.
-                ambiguous => missing.push(format!(
-                    "{} (declared {}, ambiguous in the read model: {:?})",
-                    declared.name,
-                    declared.category,
-                    ambiguous
-                        .iter()
-                        .map(|entry| entry.canonical_name.as_str())
-                        .collect::<Vec<_>>()
+                corpus::CastFinding::WrongCategory(categories) => missing.push(format!(
+                    "{} (declared {}, read model says {categories:?})",
+                    declared.name, declared.category
                 )),
             }
         }

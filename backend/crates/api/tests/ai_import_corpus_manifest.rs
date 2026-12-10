@@ -114,6 +114,57 @@ fn the_cast_column_parses_or_says_why_it_cannot() {
     assert!(declared_cast("cast=,").is_err(), "a list of nothing");
 }
 
+/// The cast check has to survive the two spellings a document legitimately uses:
+/// the manifest's canonical name and the script's own scene cue. Both directions
+/// have already produced a false negative in a paid run.
+#[test]
+fn a_declared_figure_resolves_against_the_script_wording() {
+    let declared = declared_cast("cast=Dr. Leyla Sherbaz:main_cast,Mutter mit Kind:extra")
+        .expect("the committed grammar parses");
+    // The read model carries the SCRIPT's wording — upper case, no title, the
+    // parenthetical an extra's cue carries.
+    let read_model = vec![
+        ("LEYLA SHERBAZ".to_owned(), "main_cast".to_owned()),
+        ("MUTTER MIT KIND (OT)".to_owned(), "extra".to_owned()),
+    ];
+    let findings = corpus::cast_findings(&declared, &read_model);
+    assert_eq!(
+        findings
+            .iter()
+            .map(|(_, finding)| finding.clone())
+            .collect::<Vec<_>>(),
+        vec![corpus::CastFinding::Present, corpus::CastFinding::Present],
+        "both the title and the parenthetical are spelling, not identity"
+    );
+}
+
+#[test]
+fn a_declared_figure_is_absent_or_wrongly_categorised_in_words() {
+    let declared = declared_cast("cast=Dr. Leyla Sherbaz:main_cast,Mikko Rantala:guest")
+        .expect("the grammar parses");
+    let read_model = vec![
+        ("LEYLA SHERBAZ".to_owned(), "guest".to_owned()),
+        ("JULIA BERGER".to_owned(), "main_cast".to_owned()),
+    ];
+    let findings = corpus::cast_findings(&declared, &read_model);
+    assert_eq!(
+        findings[0].1,
+        corpus::CastFinding::WrongCategory(vec!["guest".to_owned()]),
+        "the figure is there, the category is not the document's"
+    );
+    assert_eq!(
+        findings[1].1,
+        corpus::CastFinding::Absent,
+        "a figure nobody resolves to is absent, never a silent pass"
+    );
+    // An empty read model must not report "present" for anything.
+    assert!(
+        corpus::cast_findings(&declared, &[])
+            .iter()
+            .all(|(_, finding)| *finding == corpus::CastFinding::Absent)
+    );
+}
+
 #[test]
 fn the_committed_manifest_is_where_the_runner_looks_for_it_and_it_parses() {
     let path = corpus::manifest_path();
