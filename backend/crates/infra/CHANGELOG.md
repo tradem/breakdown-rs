@@ -66,6 +66,26 @@ commits (ADR-020 D5).
   **Breaking (in-tree consumers: none):** `AppliedDay.created: bool` is replaced by
   `AppliedDay.creation`, hence the MINOR bump.
 
+### Fixed (issue #1079)
+
+- **A `200` whose BODY is not JSON is a retryable provider failure, not `domain.validation`.**
+  Both envelope decodes (`request_decoded` for scripts and schedules, `request_vision_decoded` for
+  page images) mapped ANY body that would not decode into `ChatCompletionResponse` — a body cut
+  off mid-stream, a garbled proxy answer, a gateway page served with `200` — to
+  `DomainError::validation`, which is non-retryable AND breaker-neutral. One such body therefore
+  permanently failed a job that had already paid for 39 of its 40 chunks: issue #1079's measured
+  run (`AI_LLM_MODEL=glm-5.3`, `292.pdf`, three chunks, ~40 000 paid output tokens) dead-lettered
+  on attempt 1 with `validation failed: invalid LLM response: error decoding response body`.
+  The two sites now share `client::classify_undecodable_body`, which answers
+  `ai-import.llm-provider-unavailable` (retryable `ServiceUnavailable`, provider-attributed so
+  `workers::is_provider_failure` counts it against the `(provider, model)` breaker) and keeps the
+  provider's own request id in the narrative, so the failed call stays findable in its dashboard.
+  Deliberately NOT merged with the CONTENT parse one layer down (`LLM JSON did not match
+  <schema>`): there the envelope arrived intact and the model's own answer is at fault, which
+  keeps its own bounded-budget recovery and its own classification. No in-attempt budget growth
+  is granted for a decode failure — the retry belongs to the scheduler that already bounds it.
+  No public-API change; `infra` stays 0.98.0 (unreleased).
+
 ## [0.97.1] - Unreleased
 ### Added (issue #1045)
 
