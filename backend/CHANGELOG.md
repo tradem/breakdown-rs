@@ -79,6 +79,21 @@ generated notes are never used.
 
 ### Fixed
 
+- **AI import: `neuralwatt/glm-5.3` imports a real script again (issue #1079).** Selecting that
+  curated model made EVERY import fail: the pair had no measured reasoning-effort pin, so the
+  provider's own (high) default applied, the model reasoned through its whole output budget, and
+  every chunk came back `finish_reason=length` with no content — three chunks, four paid attempts,
+  ~40 000 output tokens and ~7 minutes, then a dead letter. It is now pinned to `low`, like its
+  `-flash` sibling. Measured 2026-12-10 on the fixture `292.pdf` (issue #1079, probe runs
+  48590758853 and 48592612916): one scene chunk drops from 22 890 to 870 output tokens and from
+  113.8 s to 5.1 s (−96 % / −95 %), and the whole 40-chunk document completes for 15 258 output
+  tokens and 119 s with content on every chunk (0 failed chunks). `minimal` measured 765 tokens /
+  4.7 s — inside run-to-run noise, so the level the model family already uses wins. The measurement
+  recipe (and the two pinned rows, with their numbers) is in
+  `.github/instructions/ai-import.instructions.md` §"Reasoning effort: the per-pair pin", so the
+  next model addition copies a recipe instead of rediscovering this. No model was removed from the
+  catalogue and no wire/API surface changed; `infra` stays 0.98.0 (unreleased).
+
 - **AI import: a recovered day creation is no longer counted as a created day (issue #1061).**
   An applied script with ONE shooting-day group reported `created_days: 2` (1, 2 or 3 depending
   on timing) next to exactly one day in `GET /v1/episodes/{id}/shooting-days`. The script apply

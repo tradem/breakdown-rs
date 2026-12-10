@@ -1104,3 +1104,62 @@ Rules that must not drift:
 - **Shutdown joins**: the loop aborts-and-joins its in-flight runs before the
   pool teardown; an interrupted run is recovered by the staleness window, never
   rolled back (the protocol stays idempotent-and-converging).
+
+#### Reasoning effort: the per-pair pin, and how to measure the next model (issues #950, #1079)
+
+A reasoning model that is called with **no** `reasoning_effort` field uses the *provider's* default,
+which for the Neuralwatt GLM family is high enough to spend the whole output ceiling on reasoning
+and then answer with `finish_reason=length` and `content: null`. `AI_IMPORT_MAX_TOKENS_PER_REQ`
+(default 8 192) is then the binding constraint, and **every** import of a real script fails — not
+with an extraction problem but with an empty completion.
+
+Resolution is ONE chain, in `infra::ai::workers::resolved_reasoning_effort`: the operator's explicit
+`AiConfig.reasoning_effort`, else the curated pin
+`infra::ai::provider_registry::default_reasoning_effort(provider, model)`, else no field at all
+(send nothing, provider default). Both the script path and the schedule path call it — never inline
+a second copy.
+
+**The measured pins.** Only a pair with a measurement belongs in that table; everything else stays
+`None` on purpose, so a newly curated model inherits "provider default" and pinning is a deliberate,
+evidence-backed edit.
+
+| Pair | Pin | Measured on | Output tokens | Wall clock |
+|---|---|---|---|---|
+| `neuralwatt/glm-5.3-flash` | `low` | 2026-11-20, nightly run 44700866404 | 7 370 → 1 089 (−85 %) | 25.3 s → 4.4 s (−82 %) |
+| `neuralwatt/glm-5.3` | `low` | 2026-12-10, issue #1079 (runs 48590758853, 48592612916) | 22 890 → 870 on ONE chunk (−96 %); the whole 40-chunk `292.pdf` for 15 258 | 113.8 s → 5.1 s per chunk; 119 s for the document |
+
+Notes that matter when re-reading those numbers:
+
+- The `glm-5.3` baseline is **one 4 KB scene chunk** needing 22 890 output tokens — 2.8× the
+  production ceiling. That is the mechanism of the outage, not a slow day: the answer was cut off
+  before a single content token.
+- `minimal` was measured too (765 tokens / 4.7 s vs `low`'s 870 / 5.1 s). The difference is inside
+  run-to-run noise (a repeat `low` call of the same chunk returned 540 tokens), so the level the
+  model *family* is already pinned at wins on the smaller evidence base.
+- Both currents are pinned to the same level; do not "optimise" one without a measurement of both.
+
+**Measuring a new pair** (no code change, no fixture in Git — the probe reads the GDrive folder):
+
+1. `ai-import-nightly.yml` → step "Reasoning-effort probe", driven entirely by repository variables:
+   `AI_LLM_PROBE_PROVIDER`, `AI_LLM_PROBE_MODELS`, `AI_LLM_PROBE_EFFORTS` (`default` = send no
+   field), `AI_LLM_PROBE_DOC_MODEL`, `AI_LLM_PROBE_DOC_VARIANTS`, `AI_LLM_PROBE_DOC_CHUNKS`
+   (`all` or a count), `AI_LLM_PROBE_DOCUMENT` (default `292.pdf`), plus the optional
+   `AI_LLM_PROBE_PRICE_{IN,OUT}_PER_MTOK` so the pass reports money.
+2. Read the log lines `reasoning-effort row` (per model × variant) and `reasoning-effort comparison`
+   (cheapest vs provider default) — the table above is a transcription of those lines.
+3. Confirm the full document, not just the first chunk: `AI_LLM_PROBE_DOC_CHUNKS=all` must report
+   `chunks_failed=0` and `scenes_with_content` equal to `chunks_sent`. A pin that is cheap and
+   truncates is worse than no pin.
+4. Pin the winner in `default_reasoning_effort`, extend
+   `pinned_reasoning_efforts_name_curated_models_only` (it refuses ids that are not curated), and
+   record the numbers in the doc comment above the match — the row without its numbers is not
+   reviewable.
+
+`AI_IMPORT_MAX_TOKENS_PER_REQ` is deliberately NOT per model: it is one global cost ceiling, so
+raising it for one chatty model would raise the bill for every pair. Prefer the effort pin; a
+per-model budget needs its own measurement and its own decision.
+
+**When an effort pin cannot fix a pair**, do not delete the model from the catalogue (issue #1079
+acceptance criterion 5) and do not let a failing import be the user's only signal: decide it in
+catalogue terms — a capability the client reads — and document the decision next to this table
+(issue #1079 note 6).
