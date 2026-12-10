@@ -1148,3 +1148,97 @@ async fn a_failing_vision_pair_does_not_close_the_assistant_pair() {
         ProviderBreakerState::Open
     );
 }
+
+// ---------------------------------------------------------------------------
+// Issue #1079: the CLASSIFICATION decides retry-vs-dead-letter.
+//
+// The client maps a `200` body it cannot decode to a provider failure
+// (`client::classify_undecodable_body`). That value only helps if the loop the
+// chunk worker actually runs treats it as one — so this test drives the REAL
+// client against a mock server that answers every request with a garbled `200`,
+// through the same `retry_chat` the chunk loop calls, and watches the two
+// observable consequences: a second paid attempt, and two breaker records.
+//
+// Wall clock is NOT paused here (unlike the rest of this module): wiremock runs
+// a real server, and the loop's own in-attempt backoff is the ~1 s sleep this
+// test is willing to pay for a truthful end-to-end assertion (AGENTS.md §4
+// forbids gating on timing, not sleeping a known, analytic amount).
+// ---------------------------------------------------------------------------
+
+/// A `200` whose body is an HTML gateway page: valid HTTP, no completion.
+fn garbled_body_server() -> wiremock::ResponseTemplate {
+    wiremock::ResponseTemplate::new(200)
+        .insert_header("content-type", "text/html")
+        .set_body_string("<html><body>502 Bad Gateway</body></html>")
+}
+
+/// The request the worker builds for the pair under test.
+fn chat_request_for(model: &str) -> breakdown_core::ai::LlmChatRequest {
+    breakdown_core::ai::LlmChatRequest {
+        provider: LlmProvider::Neuralwatt,
+        model: model.to_owned(),
+        prompt: "Extract the scenes.".to_owned(),
+        source_text: "1. INT. KÜCHE - TAG".to_owned(),
+        max_tokens: 8_192,
+        response_schema: None,
+        reasoning_effort: None,
+    }
+}
+
+#[tokio::test]
+async fn a_garbled_200_body_is_retried_and_counted_not_dead_lettered() {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(garbled_body_server())
+        .mount(&server)
+        .await;
+
+    let mut client = crate::ai::client::OpenAiCompatibleChatClient::with_http(
+        reqwest::Client::new(),
+        LlmProvider::Neuralwatt,
+        "test-key".into(),
+        std::time::Duration::from_secs(10),
+    )
+    .expect("with_http builds a client for a hosted provider");
+    // Test seam (see the field's own doc): point the client at the mock server.
+    client.endpoint = format!("{}/chat/completions", server.uri());
+
+    let queue = BreakerQueue::new(ProviderBreakerState::Closed);
+    let gate = ProviderGate {
+        queue: queue.as_ref(),
+        provider: LlmProvider::Neuralwatt,
+        model: "glm-5.3",
+        threshold: 99, // never opens, so every failure must still be recorded
+        enabled: true,
+        trial: false,
+    };
+
+    // ONE in-attempt retry: the pre-fix classification (`validation`) granted
+    // ZERO, which is exactly how the job dead-lettered on its first garbled body.
+    let failure = super::retry_chat(&client, chat_request_for("glm-5.3"), 1, &gate)
+        .await
+        .expect_err("a body that is not JSON can never decode");
+
+    assert_eq!(
+        queue.recorded(),
+        vec![("failure", true), ("failure", true)],
+        "every retryable provider failure must reach the breaker counter — including \
+         the last one, and including a garbled-body failure"
+    );
+    let requests = server
+        .received_requests()
+        .await
+        .expect("wiremock records the requests");
+    assert_eq!(
+        requests.len(),
+        2,
+        "one garbled body is retried, not turned into a permanent failure after ONE \
+         paid request"
+    );
+    assert_eq!(
+        failure.error.code().code,
+        crate::ai::provider_watch::PROVIDER_UNAVAILABLE_CODE,
+        "the terminal error must name the PROVIDER, not our own input: {}",
+        failure.error
+    );
+}

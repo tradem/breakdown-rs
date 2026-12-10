@@ -1509,6 +1509,69 @@ async fn an_empty_completion_is_re_requested_with_a_doubled_budget() {
     );
 }
 
+/// Issue #1079: a bare `200` whose BODY is not JSON is a **provider**
+/// failure.
+///
+/// The incident: `glm-5.3` spent its whole output ceiling on reasoning, the
+/// provider answered the job with an undecodable `200`, and
+/// `DomainError::validation("invalid LLM response: error decoding response
+/// body")` dead-lettered an import that had already paid for 39 of its 40
+/// chunks. The garbled body is only the trigger; the defect is the
+/// classification, and it is provider-independent (any model, any provider).
+///
+/// Pinned here: the provider code, the retryable shape, the surviving request
+/// id, and the fact that a decode failure still costs exactly ONE paid request
+/// (the retry belongs to the scheduler — see the `retry_chat` counterpart in
+/// `provider_gate_tests`), not to an in-attempt budget re-request.
+#[tokio::test]
+async fn an_undecodable_200_body_is_a_retryable_provider_failure() {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/chat/completions"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "text/html")
+                .insert_header("x-request-id", "gw-1079-request")
+                .set_body_string("<html><body>502 Bad Gateway</body></html>"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = mock_client(&server);
+    let error = client
+        .chat_constrained(chat_request(8_192))
+        .await
+        .expect_err("a body that is not JSON cannot decode");
+
+    assert_eq!(
+        error.code().code,
+        crate::ai::provider_watch::PROVIDER_UNAVAILABLE_CODE,
+        "an undecodable `200` is the PROVIDER failing to deliver, never \
+         `domain.validation`: {error}"
+    );
+    assert!(
+        matches!(
+            error,
+            breakdown_core::error::DomainError::ServiceUnavailable { .. }
+        ),
+        "the retryable variant is what `sagas::is_transient` and the retry loop \
+         key on: {error}"
+    );
+    assert!(
+        error.is_retryable(),
+        "one garbled body must not dead-letter the job: {error}"
+    );
+    let narrative = format!("{error}");
+    assert!(
+        narrative.contains("gw-1079-request"),
+        "the provider's own request id must survive into `last_error`: {narrative}"
+    );
+    // Exactly ONE paid request: this is not a truncation, so the in-attempt
+    // budget growth does not apply.
+    server.verify().await;
+}
+
 /// A content-level refusal is one request and a terminal error — no grown
 /// budget, no second billable call, no breaker-counting provider error.
 #[tokio::test]

@@ -96,6 +96,22 @@ generated notes are never used.
   convention (a projection FK may only span tables ONE projector owns both sides of), and
   lag-vs-loss is answered by counting against the apply's own counters after settle. No wire
   change, no public Rust API change (`infra` 0.98.0 → 0.98.1).
+- **AI import: a `200` whose body is not JSON is retried, not dead-lettered (issue #1079).** The
+  envelope decode mapped ANY non-JSON body — a body cut off mid-stream, a garbled proxy answer, a
+  gateway page served with `200` — to `DomainError::validation`, which is non-retryable AND
+  breaker-neutral. One such body therefore permanently failed a job that had already paid for 39 of
+  its 40 chunks: the measured run (`AI_LLM_MODEL=glm-5.3`, `292.pdf`, three chunks, ~40 000 paid
+  output tokens) dead-lettered on attempt 1 with `validation failed: invalid LLM response: error
+  decoding response body`. Both decode sites (script/schedule and vision page path) now share one
+  classifier, `client::classify_undecodable_body`, which answers
+  `ai-import.llm-provider-unavailable` — the retryable `ServiceUnavailable` shape, attributed to
+  the provider so the `(provider, model)` breaker counts the attempt — and carries the provider's
+  own request id into `ai_import_job.last_error`. A decode failure is not a truncation, so it
+  earns no in-attempt budget growth; the retry is the scheduler's. The CONTENT parse one layer
+  down (`LLM JSON did not match <schema>`) keeps its own classification: there the envelope
+  arrived intact and the model's answer is at fault. Provider-independent — this fixes every
+  model, not `glm-5.3`. No wire or public-API change (`openapi.yaml` untouched), and no crate
+  version of its own (`infra` ships it inside the `0.98.1` bump recorded above).
 - **AI import: a recovered day creation is no longer counted as a created day (issue #1061).**
   An applied script with ONE shooting-day group reported `created_days: 2` (1, 2 or 3 depending
   on timing) next to exactly one day in `GET /v1/episodes/{id}/shooting-days`. The script apply
