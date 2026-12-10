@@ -27,7 +27,7 @@ plugins {
     // the KGP version from the build classpath). The declaration upgrades
     // that classpath and applies nothing, so no duplicate `kotlin` extension
     // is created. Re-check this pin when AGP or Flutter moves.
-    id("org.jetbrains.kotlin.android") version "2.4.21" apply false
+    id("org.jetbrains.kotlin.android") version "2.5.0" apply false
 }
 
 include(":app")

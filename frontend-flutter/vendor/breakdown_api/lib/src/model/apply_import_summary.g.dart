@@ -20,9 +20,13 @@ class _$ApplyImportSummary extends ApplyImportSummary {
   @override
   final int createdEpisodes;
   @override
+  final int? createdOutfitBeats;
+  @override
   final int createdOutfits;
   @override
   final int createdPieces;
+  @override
+  final int? plannedCharacterAssignments;
   @override
   final int plannedSceneShoots;
   @override
@@ -43,8 +47,10 @@ class _$ApplyImportSummary extends ApplyImportSummary {
       required this.createdCharacters,
       required this.createdDays,
       required this.createdEpisodes,
+      this.createdOutfitBeats,
       required this.createdOutfits,
       required this.createdPieces,
+      this.plannedCharacterAssignments,
       required this.plannedSceneShoots,
       this.skippedDayGroups,
       this.unappliedOutfits,
@@ -69,8 +75,10 @@ class _$ApplyImportSummary extends ApplyImportSummary {
         createdCharacters == other.createdCharacters &&
         createdDays == other.createdDays &&
         createdEpisodes == other.createdEpisodes &&
+        createdOutfitBeats == other.createdOutfitBeats &&
         createdOutfits == other.createdOutfits &&
         createdPieces == other.createdPieces &&
+        plannedCharacterAssignments == other.plannedCharacterAssignments &&
         plannedSceneShoots == other.plannedSceneShoots &&
         skippedDayGroups == other.skippedDayGroups &&
         unappliedOutfits == other.unappliedOutfits &&
@@ -86,8 +94,10 @@ class _$ApplyImportSummary extends ApplyImportSummary {
     _$hash = $jc(_$hash, createdCharacters.hashCode);
     _$hash = $jc(_$hash, createdDays.hashCode);
     _$hash = $jc(_$hash, createdEpisodes.hashCode);
+    _$hash = $jc(_$hash, createdOutfitBeats.hashCode);
     _$hash = $jc(_$hash, createdOutfits.hashCode);
     _$hash = $jc(_$hash, createdPieces.hashCode);
+    _$hash = $jc(_$hash, plannedCharacterAssignments.hashCode);
     _$hash = $jc(_$hash, plannedSceneShoots.hashCode);
     _$hash = $jc(_$hash, skippedDayGroups.hashCode);
     _$hash = $jc(_$hash, unappliedOutfits.hashCode);
@@ -105,8 +115,10 @@ class _$ApplyImportSummary extends ApplyImportSummary {
           ..add('createdCharacters', createdCharacters)
           ..add('createdDays', createdDays)
           ..add('createdEpisodes', createdEpisodes)
+          ..add('createdOutfitBeats', createdOutfitBeats)
           ..add('createdOutfits', createdOutfits)
           ..add('createdPieces', createdPieces)
+          ..add('plannedCharacterAssignments', plannedCharacterAssignments)
           ..add('plannedSceneShoots', plannedSceneShoots)
           ..add('skippedDayGroups', skippedDayGroups)
           ..add('unappliedOutfits', unappliedOutfits)
@@ -148,6 +160,11 @@ class ApplyImportSummaryBuilder
   set createdEpisodes(int? createdEpisodes) =>
       _$this._createdEpisodes = createdEpisodes;
 
+  int? _createdOutfitBeats;
+  int? get createdOutfitBeats => _$this._createdOutfitBeats;
+  set createdOutfitBeats(int? createdOutfitBeats) =>
+      _$this._createdOutfitBeats = createdOutfitBeats;
+
   int? _createdOutfits;
   int? get createdOutfits => _$this._createdOutfits;
   set createdOutfits(int? createdOutfits) =>
@@ -157,6 +174,11 @@ class ApplyImportSummaryBuilder
   int? get createdPieces => _$this._createdPieces;
   set createdPieces(int? createdPieces) =>
       _$this._createdPieces = createdPieces;
+
+  int? _plannedCharacterAssignments;
+  int? get plannedCharacterAssignments => _$this._plannedCharacterAssignments;
+  set plannedCharacterAssignments(int? plannedCharacterAssignments) =>
+      _$this._plannedCharacterAssignments = plannedCharacterAssignments;
 
   int? _plannedSceneShoots;
   int? get plannedSceneShoots => _$this._plannedSceneShoots;
@@ -195,8 +217,10 @@ class ApplyImportSummaryBuilder
       _createdCharacters = $v.createdCharacters;
       _createdDays = $v.createdDays;
       _createdEpisodes = $v.createdEpisodes;
+      _createdOutfitBeats = $v.createdOutfitBeats;
       _createdOutfits = $v.createdOutfits;
       _createdPieces = $v.createdPieces;
+      _plannedCharacterAssignments = $v.plannedCharacterAssignments;
       _plannedSceneShoots = $v.plannedSceneShoots;
       _skippedDayGroups = $v.skippedDayGroups?.toBuilder();
       _unappliedOutfits = $v.unappliedOutfits?.toBuilder();
@@ -234,10 +258,12 @@ class ApplyImportSummaryBuilder
                 createdDays, r'ApplyImportSummary', 'createdDays'),
             createdEpisodes: BuiltValueNullFieldError.checkNotNull(
                 createdEpisodes, r'ApplyImportSummary', 'createdEpisodes'),
+            createdOutfitBeats: createdOutfitBeats,
             createdOutfits: BuiltValueNullFieldError.checkNotNull(
                 createdOutfits, r'ApplyImportSummary', 'createdOutfits'),
             createdPieces: BuiltValueNullFieldError.checkNotNull(
                 createdPieces, r'ApplyImportSummary', 'createdPieces'),
+            plannedCharacterAssignments: plannedCharacterAssignments,
             plannedSceneShoots: BuiltValueNullFieldError.checkNotNull(
                 plannedSceneShoots,
                 r'ApplyImportSummary',

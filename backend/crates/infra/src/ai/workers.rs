@@ -3494,6 +3494,9 @@ struct RowApplyOutcome {
     created_pieces: u32,
     created_outfits: u32,
     created_outfit_beats: u32,
+    /// Scene→figure links this row made — see
+    /// [`ScriptApplyResult::planned_character_assignments`].
+    planned_character_assignments: u32,
     created_days: u32,
     planned_scene_shoots: u32,
     unapplied_outfits: Vec<UnappliedOutfit>,
@@ -3592,6 +3595,16 @@ pub struct ScriptApplyResult {
     /// issue #706). A link an earlier attempt already confirmed is not
     /// counted again.
     pub planned_scene_shoots: u32,
+    /// Scene→figure links this apply made (`AssignCharacter` per figure of the
+    /// row, BEFORE any beat). A link an earlier attempt already made is not
+    /// counted again.
+    ///
+    /// The counter exists because `CreateScene` emits its event with an EMPTY
+    /// cast and the assignments are separate commands: a readable scene row does
+    /// NOT prove that its cast links projected, and the read model's
+    /// `assigned_characters` is written by the scene projector in further events
+    /// (CodeRabbit review, PR #1072).
+    pub planned_character_assignments: u32,
     /// Outfits that did not become an `Outfit`, each with its reason. Reported,
     /// never dropped: a silently missing look is the failure mode this change
     /// exists to remove (design D5).
@@ -4190,6 +4203,7 @@ where
             created_pieces: 0,
             created_outfits: 0,
             created_outfit_beats: 0,
+            planned_character_assignments: 0,
             created_episodes: 0,
             created_days: 0,
             planned_scene_shoots: 0,
@@ -4404,6 +4418,7 @@ where
             result.created_pieces += outcome.created_pieces;
             result.created_outfits += outcome.created_outfits;
             result.created_outfit_beats += outcome.created_outfit_beats;
+            result.planned_character_assignments += outcome.planned_character_assignments;
             result.created_days += outcome.created_days;
             result.planned_scene_shoots += outcome.planned_scene_shoots;
             result.unapplied_outfits.extend(outcome.unapplied_outfits);
@@ -4757,7 +4772,7 @@ where
                 // Unavailable figures are reported per costume below.
                 continue;
             };
-            scene_version = self
+            let (reached, appended) = self
                 .assign_figure_to_scene(
                     actor.clone(),
                     project_id,
@@ -4766,6 +4781,10 @@ where
                     scene_version,
                 )
                 .await?;
+            scene_version = reached;
+            if appended {
+                outcome.planned_character_assignments += 1;
+            }
         }
 
         for lane in &lanes {
@@ -5742,6 +5761,9 @@ where
     /// dispatch below still verifies every command against the aggregate, so
     /// the fold can never invent a beat — it can only proceed at the stream's
     /// real version or be refused per costume as `BeatRejected`.
+    /// Assign one figure to one scene, reporting the reached version AND whether
+    /// this call appended (`false` when the figure was already there — the
+    /// idempotent repeat the projector/retry path produces).
     async fn assign_figure_to_scene(
         &self,
         actor: UserId,
@@ -5749,7 +5771,7 @@ where
         scene_id: Uuid,
         character_id: Uuid,
         version: AggregateVersion,
-    ) -> Result<AggregateVersion, DomainError> {
+    ) -> Result<(AggregateVersion, bool), DomainError> {
         let attempt = self
             .scene_commands
             .assign_character(
@@ -5762,12 +5784,28 @@ where
                 },
             )
             .await;
-        match recover_version(attempt) {
-            Ok(reached) => Ok(reached),
+        // Appended iff the scene stream ADVANCED: `AssignCharacter` is state
+        // idempotent, so an already-assigned figure returns its current version
+        // without emitting an event, and counting that as a write would inflate the
+        // counter on every replay (the read-back would then wait for links that are
+        // never coming).
+        match attempt {
+            Ok(reached) => Ok((reached, reached > version)),
             Err(DomainError::Conflict { code, .. })
                 if *code == SCENE_CHARACTER_ALREADY_ASSIGNED =>
             {
-                Ok(version)
+                Ok((version, false))
+            }
+            // A concurrent writer moved the stream: the reached version is
+            // recoverable, but whether THIS call appended is undecidable, and a
+            // counter must not guess (issue #404 doctrine: never claim a write on an
+            // unknown append state).
+            Err(DomainError::VersionConflict { current, .. }) if current != AggregateVersion(0) => {
+                tracing::info!(
+                    current = current.0,
+                    "recovered AI apply scene version from a concurrent assignment"
+                );
+                Ok((current, false))
             }
             Err(error) => Err(error),
         }

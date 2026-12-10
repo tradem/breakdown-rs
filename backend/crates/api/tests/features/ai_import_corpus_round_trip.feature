@@ -18,6 +18,8 @@ Feature: An imported script round-trips through the public API and its completen
     When the document is imported, reviewed and applied
     Then the completeness verdict is clean
     And the vault accepts a token renewal
+    And no projection was dead-lettered
+    And the review acknowledged exactly the blocking ambiguity
     And every scene carries a non-blank synopsis
     And every scene carries its cast and one look per cast member
     And every scene is scheduled on exactly one shooting day

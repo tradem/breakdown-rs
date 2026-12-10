@@ -18,7 +18,7 @@ use redis::aio::MultiplexedConnection;
 use sierradb_client::AsyncTypedCommands;
 use sqlx::{AssertSqlSafe, PgPool, Postgres};
 use thiserror::Error;
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 use crate::event_handler::EventErrorClassify;
 use crate::Event;
@@ -539,8 +539,26 @@ where
         let result = handle_event
             .retry(ExponentialBuilder::new().with_jitter().with_max_times(5))
             .context((&self.pool, &mut self.transaction, &mut self.handler, &event))
-            .notify(|err, _dur| {
-                error!("failed to process event: {err:?}");
+            .notify(|err, dur| {
+                // An INTERMEDIATE attempt, not a failure: the next one runs after
+                // `dur`. Logged at `warn` for exactly that reason — the ERROR that
+                // means "an event was dropped" is the one `dead_letter_event`
+                // emits below, so a retry must not compete with it. This is not a
+                // claim about every ERROR in this module: the flush retry further
+                // down also notifies at `error`, and a flush that fails an attempt
+                // can still succeed on the next one.
+                //
+                // Measured on a real 40-scene broadcast import (issue #1047): 31 of
+                // these per run, every one a 23503 between two INDEPENDENTLY
+                // projected tables — `projection_scene_shoot` referencing
+                // `projection_scene` / `projection_shooting_day`, and
+                // `projection_scene_shooting_day` referencing
+                // `projection_shooting_day`. Three projectors, three checkpoints, so
+                // the child row legitimately arrives before its parent. All 31
+                // recovered on a later attempt and the dead-letter table stayed
+                // empty; logging them at `error` made a healthy retry look like data
+                // loss in every run's log.
+                warn!(retry_in = ?dur, "event handler failed; retrying: {err:?}");
             })
             .await
             .1;

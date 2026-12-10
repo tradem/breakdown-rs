@@ -23,8 +23,10 @@ part 'apply_import_summary.g.dart';
 /// * [createdCharacters] - Figures the script apply created. A figure named by several draft rows is created once, so this is not `applied_count`-related. `0` for a schedule apply, which has no figures.
 /// * [createdDays]
 /// * [createdEpisodes] - Episodes the script apply created for draft episode groups the reviewer mapped to a NEW episode (issue #581). `0` for a schedule apply.
+/// * [createdOutfitBeats] - Outfit BEATS this apply appended to the row scenes' streams (issue #546 §5.8) — counted separately from [`Self::created_outfits`], because a CONTINUATION row (OpenSpec `ai-import-decision-outfit-continuity`, D3) creates no look at all: it appends a beat referencing a look an earlier apply created. Without this counter such an apply looks like a no-op, and a replay that re-appends every continued beat is indistinguishable from a correct idempotent replay (CodeRabbit review, PR #1072).  A settled beat (already present from an earlier apply) is not counted again, so the value is what THIS run wrote. `0` for a schedule apply, which appends no beats.
 /// * [createdOutfits] - Outfits the script apply created — one look per accepted outfit row, bound to its figure and referencing the pieces above.
 /// * [createdPieces] - Fundus pieces the script apply created — the garments of the extracted outfits.
+/// * [plannedCharacterAssignments] - Scene→figure links this apply made — one `AssignCharacter` per figure of every applied row.  Distinct from [`Self::created_characters`], which counts the figures THEMSELVES: a figure named by ten rows is one character and ten links. `CreateScene` emits its event with an EMPTY cast and the assignments are separate commands, so a caller that sees the scene row has no evidence that its cast projected — this count is that evidence (CodeRabbit review, PR #1072). `0` for a schedule apply.
 /// * [plannedSceneShoots]
 /// * [skippedDayGroups] - Day groups the reviewer rejected — their rows applied unscheduled (issue #706). Reported so the reviewer sees the deliberate omission, never a silent one.
 /// * [unappliedOutfits] - Outfit rows that were **not** fully applied, each with the reason. An apply that created a piece but could not assemble the look reports the row here while `created_pieces` still counts the pieces — a partially applied row must never look like a fully applied one.  An **empty** list is not a completeness signal (issue #1045): it only records looks the extraction produced and the apply could not bind, so a figure the extraction never dressed leaves no entry. Read [`Self::unresolved_completeness`] — and [`Self::is_complete`] — for the verdict.
@@ -54,6 +56,10 @@ abstract class ApplyImportSummary
   @BuiltValueField(wireName: r'created_episodes')
   int get createdEpisodes;
 
+  /// Outfit BEATS this apply appended to the row scenes' streams (issue #546 §5.8) — counted separately from [`Self::created_outfits`], because a CONTINUATION row (OpenSpec `ai-import-decision-outfit-continuity`, D3) creates no look at all: it appends a beat referencing a look an earlier apply created. Without this counter such an apply looks like a no-op, and a replay that re-appends every continued beat is indistinguishable from a correct idempotent replay (CodeRabbit review, PR #1072).  A settled beat (already present from an earlier apply) is not counted again, so the value is what THIS run wrote. `0` for a schedule apply, which appends no beats.
+  @BuiltValueField(wireName: r'created_outfit_beats')
+  int? get createdOutfitBeats;
+
   /// Outfits the script apply created — one look per accepted outfit row, bound to its figure and referencing the pieces above.
   @BuiltValueField(wireName: r'created_outfits')
   int get createdOutfits;
@@ -61,6 +67,10 @@ abstract class ApplyImportSummary
   /// Fundus pieces the script apply created — the garments of the extracted outfits.
   @BuiltValueField(wireName: r'created_pieces')
   int get createdPieces;
+
+  /// Scene→figure links this apply made — one `AssignCharacter` per figure of every applied row.  Distinct from [`Self::created_characters`], which counts the figures THEMSELVES: a figure named by ten rows is one character and ten links. `CreateScene` emits its event with an EMPTY cast and the assignments are separate commands, so a caller that sees the scene row has no evidence that its cast projected — this count is that evidence (CodeRabbit review, PR #1072). `0` for a schedule apply.
+  @BuiltValueField(wireName: r'planned_character_assignments')
+  int? get plannedCharacterAssignments;
 
   @BuiltValueField(wireName: r'planned_scene_shoots')
   int get plannedSceneShoots;
@@ -137,6 +147,13 @@ class _$ApplyImportSummarySerializer
       object.createdEpisodes,
       specifiedType: const FullType(int),
     );
+    if (object.createdOutfitBeats != null) {
+      yield r'created_outfit_beats';
+      yield serializers.serialize(
+        object.createdOutfitBeats,
+        specifiedType: const FullType(int),
+      );
+    }
     yield r'created_outfits';
     yield serializers.serialize(
       object.createdOutfits,
@@ -147,6 +164,13 @@ class _$ApplyImportSummarySerializer
       object.createdPieces,
       specifiedType: const FullType(int),
     );
+    if (object.plannedCharacterAssignments != null) {
+      yield r'planned_character_assignments';
+      yield serializers.serialize(
+        object.plannedCharacterAssignments,
+        specifiedType: const FullType(int),
+      );
+    }
     yield r'planned_scene_shoots';
     yield serializers.serialize(
       object.plannedSceneShoots,
@@ -243,6 +267,14 @@ class _$ApplyImportSummarySerializer
           ) as int;
           result.createdEpisodes = valueDes;
           break;
+        case r'created_outfit_beats':
+          final valueDes = serializers.deserialize(
+            value,
+            specifiedType: const FullType.nullable(int),
+          ) as int?;
+          if (valueDes == null) continue;
+          result.createdOutfitBeats = valueDes;
+          break;
         case r'created_outfits':
           final valueDes = serializers.deserialize(
             value,
@@ -256,6 +288,14 @@ class _$ApplyImportSummarySerializer
             specifiedType: const FullType(int),
           ) as int;
           result.createdPieces = valueDes;
+          break;
+        case r'planned_character_assignments':
+          final valueDes = serializers.deserialize(
+            value,
+            specifiedType: const FullType.nullable(int),
+          ) as int?;
+          if (valueDes == null) continue;
+          result.plannedCharacterAssignments = valueDes;
           break;
         case r'planned_scene_shoots':
           final valueDes = serializers.deserialize(
