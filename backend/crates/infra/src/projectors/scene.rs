@@ -35,12 +35,35 @@ impl<'a> EntityEventHandler<SceneAggregate, Transaction<'a, Postgres>> for Scene
 
         match event.data {
             // Issue #770 (dev data reset): the delete removes the projection
-            // row. Child tables hang off it with `ON DELETE CASCADE`, so a
-            // single statement cleans the aggregate's own read-model surface;
-            // no cross-aggregate cascade happens here on purpose (the reset
-            // tool deletes children first, so every removed row is backed by a
-            // real domain event).
+            // row. The child tables whose rows one projector owns still hang
+            // off it with `ON DELETE CASCADE` (`projection_scene_character`,
+            // `projection_scene_outfit_assignment`,
+            // `projection_scene_shooting_day`).
+            //
+            // `projection_scene_shoot` and `projection_continuity_photo` do
+            // NOT: their foreign keys are gone (ADR-042 / issue #1074 — the
+            // scene_shoot and photo projectors write those tables, so this one
+            // cannot guarantee their rows exist and the constraint used to
+            // dead-letter a lagging child). The cascade they provided is
+            // spelled out here instead, children first. A `SceneDeleted` is a
+            // dev-data-reset path, so every removed row is still backed by a
+            // real domain event.
             SceneEvent::SceneDeleted { id, .. } => {
+                sqlx::query(
+                    r#"
+                    DELETE FROM projection_continuity_photo
+                    WHERE scene_shoot_id IN (
+                        SELECT id FROM projection_scene_shoot WHERE scene_id = $1
+                    )
+                    "#,
+                )
+                .bind(id)
+                .execute(&mut **ctx)
+                .await?;
+                sqlx::query("DELETE FROM projection_scene_shoot WHERE scene_id = $1")
+                    .bind(id)
+                    .execute(&mut **ctx)
+                    .await?;
                 sqlx::query("DELETE FROM projection_scene WHERE id = $1")
                     .bind(id)
                     .execute(&mut **ctx)
@@ -198,6 +221,11 @@ impl<'a> EntityEventHandler<SceneAggregate, Transaction<'a, Postgres>> for Scene
                 version,
             } => {
                 let version = version.0 as i64;
+                // ADR-042 (issue #1074): `shooting_day_id` carries no foreign
+                // key, because the shooting_day projector writes the parent
+                // row with its own checkpoint. The link is valid as soon as
+                // that row lands; the read queries join, so a lagging parent
+                // is invisible here rather than an error.
                 sqlx::query(
                     r#"
                     INSERT INTO projection_scene_shooting_day (scene_id, shooting_day_id, version)

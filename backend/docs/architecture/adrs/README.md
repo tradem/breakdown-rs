@@ -72,6 +72,7 @@ and their consequences.
 | [039](ADR-039-target-less-ai-import-declared-season-and-set-once-attach.md) | A Target-Less AI Import — Declared-Season Upload, Set-Once Target Attach, and the Target Season as the Job Scope | Proposed | 2026-11-06 | Tobias Rademacher (@tradem); deepseek-v4.1-flash (opencode-go) |
 | [040](ADR-040-jiff-replaces-chrono.md) | `jiff` replaces `chrono` as the workspace time library (`RUSTSEC-2026-0543`) | Accepted | 2026-11-18 | Tobias Rademacher (@tradem); glm-5.3 (neuralwatt) |
 | [041](ADR-041-pluggable-document-structure-and-zone-aware-vlm-import.md) | Pluggable Document Structure Extraction, Zone-Aware Script Segmentation, and Multimodal Schedule Parsing | Proposed | 2026-11-22 | Tobias Rademacher (@tradem); gemini-4-carbon (google) |
+| [042](ADR-042-projection-foreign-keys-follow-projector-ownership.md) | A Projection Foreign Key May Only Assert a Relation One Projector Owns | Accepted | 2026-12-10 | Tobias Rademacher (@tradem); deepseek-v4.1-flash (opencode-go) |
 
 ## Creating a New ADR
 

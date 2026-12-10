@@ -483,6 +483,50 @@ with `sqlstate`/`constraint_name` NULL, error text from the CBOR decoder) and
 acknowledges the subscription cursor, so a malformed message cannot stall the
 category either.
 
+### The read-model exception: no FK across two projectors (ADR-042, issue #1074)
+
+A 23503 does **not** always mean "unprocessable event". Where two *different*
+projectors write the two tables of a foreign key, the child event can legitimately
+arrive before its parent row exists, and the retry budget only decides how long the
+parent has to catch up — past it the event is dead-lettered and the child row is
+gone. Measured: **76** such violations in one 40-scene import (42 ×
+`projection_scene_shoot_scene_id_fkey`, 26 ×
+`projection_scene_shooting_day_shooting_day_id_fkey`, 8 ×
+`projection_scene_shoot_shooting_day_id_fkey`), all recovered by the backoff, i.e.
+latent loss rather than observed loss.
+
+Since migration `20261128000001_projection_cross_projector_fks` those four
+constraints are **gone**, so this class no longer reaches the DLQ at all. Two
+consequences for operating the read model:
+
+- **A 23503 from a projector is now a real bug**, not lag: everything remaining is
+a relation ONE projector owns both sides of (`projection_scene_character`,
+`projection_scene_outfit_assignment`, `projection_scene_shooting_day.scene_id`,
+the `projection_piece*`/`projection_outfit*` joins,
+`projection_continuity_photo.photo_id`). Treat it exactly as before — the dead
+letter names the constraint.
+- **A missing child row is detected by counting, not by the database.** The
+reference case: `projection_scene_shoot` must equal the apply's own
+`planned_shoots` counter, and every scene must sit on exactly one shooting day —
+what `crates/api/tests/ai_import_corpus_live` asserts after settle. By hand, after
+an import or a suspected drop:
+
+```sql
+-- child rows whose parent is absent (possible lag OR a permanent orphan)
+SELECT count(*) FROM projection_scene_shoot ss
+ WHERE NOT EXISTS (SELECT 1 FROM projection_scene s WHERE s.id = ss.scene_id)
+    OR NOT EXISTS (SELECT 1 FROM projection_shooting_day d WHERE d.id = ss.shooting_day_id);
+
+SELECT count(*) FROM projection_scene_shooting_day l
+ WHERE NOT EXISTS (SELECT 1 FROM projection_shooting_day d WHERE d.id = l.shooting_day_id);
+```
+
+Lag and loss are told apart by the corresponding **projector checkpoints**: if the
+parent projector's checkpoint is still advancing, the count is lag and it drains on
+its own; if every checkpoint is idle and the count is stable and stale, the parent
+does not exist and the row is a permanent orphan (delete it, or re-emit the parent
+event — never "fix" it with a new FK).
+
 The #404 savepoint-skip for the four authoritative uniqueness constraints is
 unchanged and takes precedence (it keeps the authoritative projection row and
 never reaches the retry budget / DLQ).

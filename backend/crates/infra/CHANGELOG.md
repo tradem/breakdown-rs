@@ -17,6 +17,31 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.98.1] - Unreleased
+### Fixed (issue #1074)
+
+- **The read model no longer asserts a relation two projectors write, so a lagging parent can
+  no longer drop a child row.** Three projection tables referenced rows that OTHER projectors
+  write, so a child event could reach its handler before its parent row existed: the insert
+  answered SQLSTATE 23503, `kameo_es` retried it 5× (single-digit seconds), and past that budget
+  the class-23 classification called it PERMANENT — the event was dead-lettered and the child row
+  was silently dropped with one log line as the only evidence. Measured on the Golden Corpus gate
+  (40-scene broadcast import through the real provider, run `48363321738`): **76** such
+  violations in ONE run (42 × `projection_scene_shoot_scene_id_fkey`, 26 ×
+  `projection_scene_shooting_day_shooting_day_id_fkey`, 8 ×
+  `projection_scene_shoot_shooting_day_id_fkey`), every one recovered by the backoff — latent
+  data loss, not observed. Migration `20261128000001_projection_cross_projector_fks` drops those
+  three plus `projection_continuity_photo_scene_shoot_id_fkey` (the same defect class, found
+  during discovery) and asserts none survived; a child row is now valid the moment its own event
+  arrives and the projection converges when the parent lands — no timer, no dead letter. The
+  `ON DELETE CASCADE` they carried moved into the projectors that own the parent rows
+  (`SceneDeleted`, `ShootingDayDeleted`, `SceneShootDeleted`, children first) and into
+  `dev_reset`'s wipe, which now clears the two joins that own no aggregate category. Recorded
+  cost: the database stops refusing a genuinely dangling reference, because no FK can tell it
+  from lag — ADR-042 documents the convention (a projection FK may only span tables ONE projector
+  owns), the four constraints that stay, and that lag-vs-loss is a counting question after settle
+  (`AGENTS.md` §1, runbooks §8). No public Rust API change, no wire change.
+
 ## [0.98.0] - Unreleased
 ### Changed (issue #1066)
 

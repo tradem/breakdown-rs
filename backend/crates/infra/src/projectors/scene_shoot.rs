@@ -38,12 +38,16 @@ impl<'a> EntityEventHandler<SceneShootAggregate, Transaction<'a, Postgres>>
 
         match event.data {
             // Issue #770 (dev data reset): the delete removes the projection
-            // row. Child tables hang off it with `ON DELETE CASCADE`, so a
-            // single statement cleans the aggregate's own read-model surface;
-            // no cross-aggregate cascade happens here on purpose (the reset
-            // tool deletes children first, so every removed row is backed by a
-            // real domain event).
+            // row. `projection_scene_shoot` has no foreign key to the scene or
+            // the shooting day it names (ADR-042 / issue #1074), and its own
+            // child `projection_continuity_photo` lost the cascade with it, so
+            // the binding rows go first — they belong to the photo projector,
+            // which is exactly why the constraint could not be kept.
             SceneShootEvent::SceneShootDeleted { id, .. } => {
+                sqlx::query("DELETE FROM projection_continuity_photo WHERE scene_shoot_id = $1")
+                    .bind(id.0)
+                    .execute(&mut **ctx)
+                    .await?;
                 sqlx::query("DELETE FROM projection_scene_shoot WHERE id = $1")
                     .bind(id.0)
                     .execute(&mut **ctx)
@@ -58,6 +62,13 @@ impl<'a> EntityEventHandler<SceneShootAggregate, Transaction<'a, Postgres>>
                 version,
             } => {
                 let version = version.0 as i64;
+                // ADR-042 (issue #1074): neither `scene_id` nor
+                // `shooting_day_id` carries a foreign key. The scene and
+                // shooting_day rows are written by their own projectors with
+                // their own checkpoints, so this row is legitimately written
+                // first and must become valid when the parent lands — not
+                // after a retry budget that ends in a dead letter.
+                //
                 // #404 projector failure behavior: a permanent 23505 on the
                 // authoritative pair-uniqueness constraint is a poison event
                 // — it would abort the batch transaction, so the insert is

@@ -118,6 +118,22 @@ the duplicate stream sits in the event store unreferenced by the projection and 
 for reports. A physical cleanup of duplicate event streams is optional and belongs with
 the #37 DLQ design (do not ad-hoc delete events).
 
+**Referential integrity across projector boundaries (ADR-042, issue #1074):** a
+projection foreign key may only assert a relation **one projector owns both sides
+of**. Two projectors have independent checkpoints, so no causal order exists between
+their tables: a child event can arrive before its parent row, the insert answers 23503,
+and the #37 classification above then turns a *lagging* parent into a *dropped* child
+row. The fix is not a longer retry budget (still a timer) but the constraint: the four
+cross-projector FKs are dropped (migration `20261128000001`), the reference stays a
+plain `UUID` column, and `ON DELETE CASCADE` is spelled out in the parent projector's
+`*Deleted` handler. The accepted cost: the database no longer refuses a **genuinely**
+dangling reference, because no FK can distinguish it from lag. Detect it by counting
+against the plan after settle (`projection_scene_shoot` == the apply's
+`planned_shoots`, every scene on exactly one shooting day), and read lag vs loss off the
+projector checkpoints — see `docs/operations/runbooks.md` §8. **A 23503 on a projection
+table is therefore a same-projector bug now, never lag.** Do not re-add a FK whose two
+tables two projectors write; ADR-042 lists the ones that stay and why.
+
 **Known non-issues (do not "fix"):** `projection_audit.event_key` dedup
 (`ON CONFLICT (event_key) DO NOTHING` ✓), `dedup_key` job tables (report_ops /
 ai_import — job queues are a Postgres strength, not an ES deficiency),
