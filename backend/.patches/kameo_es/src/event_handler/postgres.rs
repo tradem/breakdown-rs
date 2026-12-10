@@ -541,10 +541,12 @@ where
             .context((&self.pool, &mut self.transaction, &mut self.handler, &event))
             .notify(|err, dur| {
                 // An INTERMEDIATE attempt, not a failure: the next one runs after
-                // `dur`. Logged at `warn` for exactly that reason — the ERROR line
-                // from this module belongs to the dead-letter path below, so an
-                // ERROR here always means "an event was dropped", never "a retry
-                // happened".
+                // `dur`. Logged at `warn` for exactly that reason — the ERROR that
+                // means "an event was dropped" is the one `dead_letter_event`
+                // emits below, so a retry must not compete with it. This is not a
+                // claim about every ERROR in this module: the flush retry further
+                // down also notifies at `error`, and a flush that fails an attempt
+                // can still succeed on the next one.
                 //
                 // Measured on a real 40-scene broadcast import (issue #1047): 31 of
                 // these per run, every one a 23503 between two INDEPENDENTLY
