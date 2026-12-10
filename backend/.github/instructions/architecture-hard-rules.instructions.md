@@ -131,7 +131,12 @@ dangling reference, because no FK can distinguish it from lag. Detect it by coun
 against the plan after settle (`projection_scene_shoot` == the apply's
 `planned_shoots`, every scene on exactly one shooting day), and read lag vs loss off the
 projector checkpoints — see `docs/operations/runbooks.md` §8. **A 23503 on a projection
-table is therefore a same-projector bug now, never lag.** Do not re-add a FK whose two
+table is therefore a same-projector bug now, never lag** — with one named exception that
+stays: the deferred `report_ops.report_job.shooting_day_id → projection_shooting_day`
+(`ON DELETE RESTRICT`, `report_job_shooting_day_fk`) is a **job-queue** row the API writes
+against an existing day, not a projection row a projector writes, so a `ShootingDayDeleted`
+whose day still has a report job attached legitimately answers 23503 on that constraint
+(clean the jobs first — do not drop the FK to silence it). Do not re-add a FK whose two
 tables two projectors write; ADR-042 lists the ones that stay and why.
 
 **Known non-issues (do not "fix"):** `projection_audit.event_key` dedup

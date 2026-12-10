@@ -504,15 +504,37 @@ a relation ONE projector owns both sides of (`projection_scene_character`,
 `projection_scene_outfit_assignment`, `projection_scene_shooting_day.scene_id`,
 the `projection_piece*`/`projection_outfit*` joins,
 `projection_continuity_photo.photo_id`). Treat it exactly as before — the dead
-letter names the constraint.
-- **A missing child row is detected by counting, not by the database.** The
-reference case: `projection_scene_shoot` must equal the apply's own
-`planned_shoots` counter, and every scene must sit on exactly one shooting day —
-what `crates/api/tests/ai_import_corpus_live` asserts after settle. By hand, after
-an import or a suspected drop:
+letter names the constraint. One deliberate exception stays: the deferred
+`report_ops.report_job.shooting_day_id → projection_shooting_day`
+(`ON DELETE RESTRICT`, `report_job_shooting_day_fk`) is a **job-queue** row the
+API writes against an existing day, not a projection row a projector writes, so a
+`ShootingDayDeleted` whose day still has a report job attached answers 23503 on
+that constraint by design. Clean the jobs first, or let the deletion fail closed —
+do not drop the FK to silence it. (A 23503 raised by `dev_reset` or a manual
+`DELETE` is an operator error, not a projector event, either way.)
+- **A missing child row is detected by counting, not by the database.** A child row
+that never reached the projection is in neither table, so no orphan query can see
+it — the expected-versus-actual comparison is the only check that catches it. Count
+all three ways after settle, on the applied episode:
 
 ```sql
--- child rows whose parent is absent (possible lag OR a permanent orphan)
+-- (1) EXPECTED vs ACTUAL — the check that sees a row that was never written.
+-- expected = `planned_scene_shoots` of that apply's own summary document
+-- (the counter `ScheduleApplyResult` reports and
+-- `crates/api/tests/ai_import_corpus_live` asserts against after settle):
+SELECT count(*) AS actual
+  FROM projection_scene_shoot ss
+  JOIN projection_scene s ON s.id = ss.scene_id
+ WHERE s.episode_id = '<episode-id>';
+-- actual < expected ⇒ a planned shoot row is missing from the read model.
+
+-- (2) Every scene on exactly ONE shooting day:
+SELECT count(*) AS scenes_not_on_exactly_one_day
+  FROM projection_scene s
+ WHERE s.episode_id = '<episode-id>'
+   AND (SELECT count(*) FROM projection_scene_shooting_day l WHERE l.scene_id = s.id) <> 1;
+
+-- (3) Child rows whose parent is absent (possible lag OR a permanent orphan):
 SELECT count(*) FROM projection_scene_shoot ss
  WHERE NOT EXISTS (SELECT 1 FROM projection_scene s WHERE s.id = ss.scene_id)
     OR NOT EXISTS (SELECT 1 FROM projection_shooting_day d WHERE d.id = ss.shooting_day_id);
@@ -521,11 +543,32 @@ SELECT count(*) FROM projection_scene_shooting_day l
  WHERE NOT EXISTS (SELECT 1 FROM projection_shooting_day d WHERE d.id = l.shooting_day_id);
 ```
 
-Lag and loss are told apart by the corresponding **projector checkpoints**: if the
-parent projector's checkpoint is still advancing, the count is lag and it drains on
-its own; if every checkpoint is idle and the count is stable and stale, the parent
-does not exist and the row is a permanent orphan (delete it, or re-emit the parent
-event — never "fix" it with a new FK).
+**Checkpoint inactivity alone never authorizes a delete.** A frozen checkpoint is
+ambiguous: it means "caught up" only if the parent projector is still running and
+has nothing left to apply. A supervisor stops a projector once its restart budget
+is exhausted (`projector subscription budget exhausted, stopping` in the log) and
+the checkpoint then freezes *at the poison event* — indistinguishable, from
+`sierradb_event_checkpoints` alone, from a healthy caught-up projector. And an
+*advancing* checkpoint does not prove that this particular missing parent will
+arrive: it only proves that some event was applied for that projection. Before any
+row is deleted, all three conditions must hold:
+
+1. **The parent projector is alive.** Grep the logs for `projector subscription
+   budget exhausted, stopping` and `restarting projector subscription after
+   error`; a stopped projector is the repair target, not the justification for a
+   delete. Restart/fix it and re-check before anything else.
+2. **No parent event is pending or dead-lettered.** Read `projection_dead_letter`
+   filtered to the parent `projection_id` (queries below) and the parent
+   partition's `sierradb_event_checkpoints.sequence` twice, a minute apart —
+   frozen *and* running with no dead letter for that stream means caught up;
+   advancing means lag, which drains on its own.
+3. **The parent event genuinely does not exist.** Only the event store answers
+   that: read the parent stream with `ESCAN` through a plain RESP3 client (see §7 —
+   `redis-cli` cluster tooling does not work against SierraDB). No such event ⇒
+   the reference can never heal by waiting, and the row is a permanent orphan.
+
+Only then may the row be re-emitted (preferred — re-emit the parent event) or
+deleted (last resort), and never "fixed" with a new FK.
 
 The #404 savepoint-skip for the four authoritative uniqueness constraints is
 unchanged and takes precedence (it keeps the authoritative projection row and
