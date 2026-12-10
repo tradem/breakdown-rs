@@ -17,6 +17,7 @@ Feature: An imported script round-trips through the public API and its completen
     Given a composed backend with a "complete" model double
     When the document is imported, reviewed and applied
     Then the completeness verdict is clean
+    And the vault accepts a token renewal
     And no projection was dead-lettered
     And the review acknowledged exactly the blocking ambiguity
     And every scene carries a non-blank synopsis
