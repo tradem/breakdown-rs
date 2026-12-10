@@ -307,6 +307,39 @@ into column cells before merging continuations (see the adapter list below).
   `crates/infra/src/ai/pdf_inspector_tests.rs`; the out-of-tree corpus harness runs
   only with `AI_EVAL_CORPUS_DIR` set and reads its expectations from
   `config/ai_eval_corpus.tsv`.
+- **Two corpus harnesses, two questions (issue #1047).** The INFRA sweep
+  (`crates/infra/tests/ai_document_eval_corpus.rs`, job "Golden Corpus" in
+  `integration-tests.yml`) asks whether the *parser* segments a document as the
+  manifest declares — scene-chunk count, label sequence, cast classification. The
+  ROUND TRIP (`crates/api/tests/ai_import_corpus_live`, workflow
+  `ai-import-corpus-round-trip.yml`) asks whether what the parser produced
+  *reaches the read model*: upload → review → apply → read back → replay through
+  the public HTTP API, against the operator's real provider
+  (`AI_LLM_PROVIDER` / `AI_LLM_MODEL` / `AI_LLM_API_KEY`). Both read the SAME
+  manifest, so the two contracts cannot drift; the PR-gate suite
+  (`crates/api/tests/ai_import_round_trip`) stays on a hand-written PDF plus a
+  local double and never leaves the machine.
+- **The round trip holds every document to its END PARAMETERS (2026-12-10).**
+  Beyond the declared scene count, the declared labels, "every gap names a scene
+  that was written" and an idempotent replay, the corpus gate now asserts the
+  five things a costume department actually works from, on the READ MODEL rather
+  than on the apply's opinion of itself: (a) `SceneView.summary` non-blank,
+  (b) `synopsis_score` present and in `0.0..=1.0` (the star rating), (c) every
+  figure the manifest's `cast=` column declares present **with its declared
+  category** (`CharacterView.category`), (d) every figure a scene casts wears at
+  least one look in that scene (`outfit_beats`), (e) exactly one shooting day per
+  scene (`shooting_day_ids`). These are HARD assertions on a curated corpus: a
+  deliberately tolerated leg of the old design ("only report the gap count") was
+  dropped because a gate that stays green while figures stay undressed is not a
+  gate. (b) is why the live binding also requires the Decision Model slot
+  (`AI_LLM_DECISION_PROVIDER` / `AI_LLM_DECISION_MODEL`, curated ids only — for
+  `neuralwatt` `clef-flash`): without the slot every score is honestly `None`, so
+  the assertion would be about a missing configuration instead of a document. The
+  pass costs one request per script chunk (~double the sweep) and is best-effort
+  by contract, so an unscored chunk is reported by scene number, apart from an
+  out-of-range score (a contract breach). `AI_EVAL_CORPUS_LIMIT` caps the sweep
+  for a cheap local run; a redirect set in `AI_IMPORT_TEST_PROVIDER_BASE_URL` is
+  honoured (so the path is provable without paying) and announced loudly.
 
 #### Zone-aware segmentation (ADR-041 `D3`/`D4`/`D7`, issue #959)
 
@@ -1002,11 +1035,16 @@ Rules that must not drift:
   `validate_continuity_selections` accepts a selection against — so the report can never
   advertise a candidate the apply would refuse. Do not re-derive the offer list at another
   seam.
-- **Report, never enforce.** The verdict rides the terminal result
+- **Report, never enforce — at the API.** The verdict rides the terminal result
   (`ApplyImportSummary.unresolved_completeness` on `apply_result`), it is not a gate. A blank
   synopsis or an unscheduled scene can be a legitimate reviewer decision, and rejecting the
   whole apply for one incomplete row would discard the complete ones and re-charge a paid
   import. `ensure_script_applyable` keeps the pre-review gate (unresolved *uncertainties*).
+  The CORPUS GATE is the deliberate exception (2026-12-10): `tests/features_corpus_live`
+  asserts the same fields on the READ MODEL as blocking conditions, because the corpus is
+  curated and a gate that stays green while 101 of 126 cast links stay undressed is not a
+  gate. The two stances do not conflict — the API keeps accepting an incomplete apply, the
+  acceptance suite refuses to call it good.
 - **Never infer completeness from `unapplied_outfits`.** Branch on
   `ApplyImportSummary::is_complete()` (both lists empty), and let an acceptance test assert
   `unresolved_completeness` is empty *and* that the public API reads agree.

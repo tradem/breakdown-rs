@@ -24,3 +24,12 @@ mod route_coverage;
 
 #[path = "http_error_surface.rs"]
 mod http_error_surface;
+
+// The corpus manifest reader (`ai_import_corpus_live/corpus.rs`) drives the live
+// round-trip runner, which is a `harness = false` cucumber binary and therefore
+// has no libtest. Its parsing is pure, so its contract is tested HERE — in the
+// fast job, without a container, a corpus or a provider (issue #1047).
+#[path = "ai_import_corpus_manifest.rs"]
+mod ai_import_corpus_manifest;
+#[path = "ai_import_projection_floor.rs"]
+mod ai_import_projection_floor;

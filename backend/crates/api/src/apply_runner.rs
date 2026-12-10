@@ -292,6 +292,11 @@ impl<P: Ports> ApplyRunner<P> {
             created_characters: applied.created_characters,
             created_pieces: applied.created_pieces,
             created_outfits: applied.created_outfits,
+            // Beats appended by this run — a CONTINUATION row creates no look,
+            // so without this counter such an apply reads as a no-op
+            // (CodeRabbit review, PR #1072).
+            created_outfit_beats: applied.created_outfit_beats,
+            planned_character_assignments: applied.planned_character_assignments,
             created_episodes: applied.created_episodes,
             // Day groups the reviewer rejected: their rows applied unscheduled
             // — reported, never silent (issue #706). Derived from the persisted
@@ -382,6 +387,10 @@ impl<P: Ports> ApplyRunner<P> {
             created_characters: 0,
             created_pieces: 0,
             created_outfits: 0,
+            // Nor does it append a beat or assign a figure: a schedule merge
+            // only links existing scenes to existing days.
+            created_outfit_beats: 0,
+            planned_character_assignments: 0,
             created_episodes: 0,
             // A schedule apply decides no script day groups.
             skipped_day_groups: Vec::new(),
