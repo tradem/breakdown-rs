@@ -560,11 +560,18 @@ row is deleted, all three conditions must hold:
    budget exhausted, stopping` and `restarting projector subscription after
    error`; a stopped projector is the repair target, not the justification for a
    delete. Restart/fix it and re-check before anything else.
-2. **No parent event is pending or dead-lettered.** Read `projection_dead_letter`
-   filtered to the parent `projection_id` (queries below) and the parent
-   partition's `sierradb_event_checkpoints.sequence` twice, a minute apart —
-   frozen *and* running with no dead letter for that stream means caught up;
-   advancing means lag, which drains on its own.
+2. **Nothing is left to apply or stuck for that partition.** Compare the parent
+   partition's `sierradb_event_checkpoints.sequence` with the event store itself:
+   caught up means the checkpoint sits at the last event that partition's stream
+   carries (read it with `ESCAN`, §7). Reading the checkpoint twice a minute
+   apart is **not** proof — a *running* projector that keeps failing one event
+   holds its checkpoint without a dead letter until its retry budget runs out
+   (5 attempts with jitter, `event handler failed; retrying` in the log), and the
+   supervisor's inter-attempt backoff looks the same from the table
+   (`restarting projector subscription after error`). So require all three: no
+   event beyond the checkpoint, no retry/backoff line for that projector in the
+   window, and no `projection_dead_letter` row for its `projection_id` (a
+   dead-lettered parent event will never become a row without reprocessing).
 3. **The parent event genuinely does not exist.** Only the event store answers
    that: read the parent stream with `ESCAN` through a plain RESP3 client (see §7 —
    `redis-cli` cluster tooling does not work against SierraDB). No such event ⇒
