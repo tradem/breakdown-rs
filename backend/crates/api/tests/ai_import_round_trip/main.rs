@@ -44,7 +44,7 @@ use std::env;
 use cucumber::{World as _, given, then, when};
 use serde_json::Value;
 
-use harness::{FIXTURE_SCENES, Harness, Mode, Outcome, RoundTrip, UNDRESSED};
+use harness::{Binding, FIXTURE_SCENES, Harness, Mode, Outcome, RoundTrip, UNDRESSED};
 
 const REPORT: &str = "[round-trip]";
 
@@ -162,8 +162,8 @@ async fn a_composed_backend(world: &mut World, mode: String) {
     // derived from, and a scenario is one document. The composition itself is
     // process-wide (one `build_app` per process), so this only opens a fresh
     // project → season → block → episode for this scenario's document.
-    let harness = Harness::shared().await;
-    world.trip = Some(harness.begin(mode, &mode_label(mode)).await);
+    let harness = Harness::shared(Binding::Double).await;
+    world.trip = Some(harness.begin(Some(mode), &mode_label(mode)).await);
 }
 
 #[when("the document is imported, reviewed and applied")]
@@ -186,6 +186,68 @@ async fn the_document_is_applied(world: &mut World) {
     );
     world.first = outcome.read_model_fingerprint();
     world.outcome = Some(outcome);
+}
+
+/// The review acknowledged the fixture's blocking ambiguity exactly once, and did
+/// NOT acknowledge the non-blocking `dropped_row` one.
+///
+/// This is the invariant the first live corpus run exposed: the harness derived its
+/// acknowledgement list from a `blocking: bool` the wire type does not have, so any
+/// preview carrying a real uncertainty produced an EMPTY list and the apply
+/// answered `409 ai-import.apply-blocked`. Blocking is `kind` alone
+/// (`field_ambiguity`), which the double now states on every mode (issue #1047).
+#[then("the review acknowledged exactly the blocking ambiguity")]
+async fn the_review_acknowledged_the_blocking_ambiguity(world: &mut World) {
+    let trip = world
+        .trip
+        .as_ref()
+        .expect("the Given step composed the stack");
+    let acknowledged: Vec<Value> = trip
+        .apply_body
+        .get("uncertainty_acknowledgements")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let blocking_field = harness::FIXTURE_BLOCKING_UNCERTAINTY_FIELD;
+    let non_blocking_field = harness::FIXTURE_NON_BLOCKING_UNCERTAINTY_FIELD;
+    // One pair per scene, in scene order, each exactly once (#821: the pair is the
+    // whole payload, so a repeated pair is a no-op and must never be sent).
+    let indices: Vec<i64> = acknowledged
+        .iter()
+        .filter(|entry| entry.get("field").and_then(Value::as_str) == Some(blocking_field))
+        .filter_map(|entry| entry.get("scene_index").and_then(Value::as_i64))
+        .collect();
+    assert_eq!(
+        indices,
+        vec![0, 1, 2],
+        "{REPORT} the review must acknowledge the blocking ({blocking_field}) pair of EVERY \
+         scene exactly once; it sent {acknowledged:?}"
+    );
+    assert_eq!(
+        indices.len(),
+        acknowledged.len(),
+        "{REPORT} a `dropped_row` uncertainty ({non_blocking_field}) does NOT gate the apply and \
+         must not be acknowledged; the review sent {acknowledged:?}"
+    );
+}
+
+/// Nothing was dead-lettered (issue #1047).
+///
+/// The child projections (`projection_scene_shoot`,
+/// `projection_scene_shooting_day`) FK-reference rows that OTHER projectors write, so
+/// their handlers legitimately retry on 23503 while the parent catches up. Past the
+/// processor's retry budget that violation is classified PERMANENT and the event is
+/// dead-lettered — silently dropped, with only an error line as evidence. The fixture
+/// suite is small enough that it should never get there, so it asserts the table is
+/// empty; the corpus sweep repeats the check at broadcast scale.
+#[then("no projection was dead-lettered")]
+async fn no_projection_was_dead_lettered(_world: &mut World) {
+    let dead_letters = harness::dead_letters(harness::Binding::Double).await;
+    assert!(
+        dead_letters.is_empty(),
+        "{REPORT} the suite dead-lettered projector event(s) — those rows were DROPPED, not \
+         projected: {dead_letters:#?}"
+    );
 }
 
 #[then("the completeness verdict is clean")]

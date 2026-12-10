@@ -19,6 +19,37 @@ crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
 ## [0.76.3] - Unreleased
+### Added (issue #1047, live corpus round trip)
+
+- **The Golden Corpus now round-trips through the public HTTP API, so the
+  empty-episode defect has a gate that can see a real script.** The acceptance
+  suite of issue #1045 shipped with a hand-written PDF and a model double; its
+  harness doc-comment claimed a "live/nightly mode reads the manifest instead" that
+  did not exist, and #1047's symptom (three uploaded scripts, three created
+  episodes, zero persisted scenes) was therefore never asserted by anything. The
+  new `ai_import_corpus_live` test target drives the SAME harness with
+  `mode = None`: it uploads each script listed in `config/ai_eval_corpus.tsv` from
+  `AI_EVAL_CORPUS_DIR` through the operator's own provider, and asserts what a real
+  document can be held to — the manifest's declared scene count reaches the review,
+  the review's rows all reach the read model (and not zero), the read model carries
+  the manifest's label sequence, every completeness gap names a scene that was
+  written, and replaying the same review changes nothing. Test-only change; no
+  wire contract, no runtime path. `AI_EVAL_CORPUS_LIMIT` caps the sweep for a
+  cheap local run.
+- **…and it holds every document to its end parameters, not just its row count
+  (2026-12-10).** The five assertions a costume department works from are now on
+  the read model: every scene carries a non-blank synopsis (`SceneView.summary`),
+  every synopsis carries a Decision Model star rating (`synopsis_score` in
+  `0.0..=1.0`), every figure the manifest's `cast=` column declares is present
+  **with its declared category**, every figure a scene casts wears at least one
+  look in that scene (`outfit_beats`), and every scene sits on exactly one
+  shooting day. Hard assertions on a curated corpus: the earlier "only report the
+  gap count" leg is gone, because a gate that stays green while figures stay
+  undressed is not a gate. The star rating is why the live binding now also
+  requires the Decision Model slot (`AI_LLM_DECISION_PROVIDER` /
+  `AI_LLM_DECISION_MODEL`; one request per chunk, ~double the sweep, best-effort
+  by contract — an unscored chunk is reported per scene number, apart from an
+  out-of-range score). Test-only change; no wire contract, no runtime path.
 ### Added (issue #1047)
 
 - **Twelve expected apply-request refusals answer registered, branchable problem codes instead of

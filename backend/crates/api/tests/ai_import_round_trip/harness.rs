@@ -10,7 +10,20 @@
 //! preview seeding."* Everything below therefore talks to
 //! [`api::composition::build_app`]'s router — the same handlers, middleware and
 //! composition the binary serves — and reads its answer back through the public
-//! read routes. The two things it does NOT take from production are deliberate:
+//! read routes. The dead-letter check uses the authorized ops route
+//! (`GET /v1/ops/projector-health`), not its table.
+//!
+//! **The one exception, stated rather than implied** (CodeRabbit review,
+//! PR #1072): [`planned_scene_shoots`] counts `projection_scene_shoot` rows for an
+//! episode with SQL. No public route lists `scene_shoot` rows per episode today —
+//! `SceneView` carries the scene's day LINKS, not its planned shoots — so the
+//! alternative is dropping the check, not replacing it. It is used by the corpus
+//! runner only (`ai_import_corpus_live`), it is bounded by a deadline, and it
+//! compares the read model against the apply's own `planned_scene_shoots`
+//! counter. When the API grows that route, the check moves to HTTP and this
+//! paragraph goes away.
+//!
+//! The two things it does NOT take from production are deliberate:
 //!
 //! | Replaced | Why | Where |
 //! |---|---|---|
@@ -34,6 +47,17 @@
 // `.expect()`/`panic!` with explicit messages so a failure names itself. `stdout`
 // is the per-document report the issue asks for.
 
+// The fixture suite and the live corpus sweep are TWO runner binaries sharing this
+// ONE module (issue #1047): each compiles the entry points it does not call, and a
+// cucumber binary is not a library, so those are dead code to rustc rather than a
+// defect. Naming the reason once here beats four per-item suppressions that would
+// have to flip with whichever target builds — and beats duplicating a 1500-line
+// harness whose two halves would then be free to drift apart.
+#![allow(
+    dead_code,
+    reason = "one module, two runner binaries: each target compiles the entry points it does not call"
+)]
+
 use std::sync::Arc;
 
 use axum::Router;
@@ -52,7 +76,54 @@ use test_support::containers::{
 
 /// Per-document report prefix, so one failing run is actionable from the log
 /// alone (issue #1045 acceptance criterion 10).
+/// The corpus manifest reader lives with its consumer (the live runner) and is
+/// compiled here so both runners and the manifest contract test read ONE parser.
+#[path = "../ai_import_corpus_live/corpus.rs"]
+pub mod corpus;
+
 const REPORT: &str = "[round-trip]";
+
+/// Which binding a live-shaped corpus run uses: `live` (default) or `stub`.
+const CORPUS_BINDING_ENV: &str = "AI_CORPUS_PROVIDER_BINDING";
+
+// "Has the read model caught up with what the apply WROTE?" — a pure predicate
+// with its own tests in the fast harness, because a readable scene row says
+// nothing about the `AssignCharacter` and `AddOutfitBeat` events that follow it
+// (CodeRabbit review, PR #1072).
+#[path = "../ai_import_projection_floor.rs"]
+mod projection_floor;
+
+use projection_floor::{ProjectedRows, ProjectionFloor};
+
+/// The page size the list routes are read with. Above the routes' own defaults, and
+/// small enough that `offset` paging stays cheap on a loaded runner.
+const PAGE_SIZE: usize = 100;
+
+/// The scene count the hand-written fixture PDF states.
+const FIXTURE_SCENE_COUNT: usize = 3;
+
+/// The episode number `begin` creates in the project's block. Named because an
+/// episode group that names the SAME number must target that episode instead of
+/// requesting `create(n)` — the server refuses a duplicate number (issue #404).
+const FIXTURE_EPISODE_NUMBER: i64 = 7;
+
+/// The field the double states a BLOCKING ambiguity for: one pair per scene, so the
+/// review carries three, and every one of them must be acknowledged exactly once.
+///
+/// The double answers one row per chunk and the extraction re-bases a chunk-local
+/// `scene_index` onto the document scene, so a single `scene_index: 0` in the answer
+/// becomes one pair on EACH of the three scenes — which is what makes this a real
+/// test of the `(scene_index, field)` dedupe rather than of a constant.
+pub const FIXTURE_BLOCKING_UNCERTAINTY_FIELD: &str = "characters";
+
+/// The non-blocking kind the double states alongside it: a `dropped_row` is
+/// reported, never applied, and it must NOT be acknowledged (only
+/// [`UncertaintyKind::blocks_apply`]` = field_ambiguity` gates an apply).
+pub const FIXTURE_NON_BLOCKING_UNCERTAINTY_FIELD: &str = "outfits";
+
+/// The model id the local double answers under. A named constant because it is
+/// now only ever a double id: the live corpus run sends the real one.
+const DOUBLE_MODEL: &str = "round-trip-double";
 
 /// Set an environment variable for the composition root.
 ///
@@ -110,6 +181,19 @@ pub enum Mode {
     MissingDay,
 }
 
+/// One imported document, as [`Harness::begin`] resolved it.
+struct DocumentSpec {
+    /// The bytes uploaded to `/v1/ai-import/scripts`.
+    pdf: Vec<u8>,
+    /// The scene count the review MUST carry: the fixture's own three, or the
+    /// corpus manifest's declared count for a real script.
+    scenes: usize,
+    /// The scene numbers the read-back must carry, when the source states them.
+    labels: Option<Vec<u32>>,
+    /// The double's answer mode, `None` for the live provider.
+    mode: Option<Mode>,
+}
+
 /// The named figure each scene's `UndressedCastMember` answer drops the look of —
 /// the LAST speaker line of that scene, which is exactly what `scene_of_chunk`
 /// withholds. The gap report and the read-back are both compared against this, so
@@ -119,12 +203,14 @@ pub const UNDRESSED: &[(u32, &str)] = &[(1, "BEN"), (2, "ANNA"), (3, "BEN")];
 
 /// What one mode's apply is expected to WRITE — the settle condition of
 /// [`RoundTrip::read_back`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Expectation {
-    /// The shooting days the episode is expected to carry.
-    days: usize,
-    /// The characters the season is expected to carry.
-    characters: usize,
+    /// The shooting days the episode is expected to carry, or `None` when the
+    /// document does not state it (a corpus document's day count is derived from
+    /// its own preview, so there is nothing static to compare against).
+    days: Option<usize>,
+    /// The characters the season is expected to carry, `None` when unconstrained.
+    characters: Option<usize>,
     /// Whether every scene is expected to be SCHEDULED on one day.
     scheduled: bool,
     /// The cast size each scene is expected to carry, in list order.
@@ -134,9 +220,18 @@ struct Expectation {
     /// checks `beats >= cast` (or skips the check for an incomplete mode) settles
     /// on two reads of the same unmaterialised state (CodeRabbit review,
     /// PR #1067).
-    cast: &'static [usize],
-    /// The outfit beats each scene is expected to carry, in list order.
-    beats: &'static [usize],
+    ///
+    /// Owned rather than `&'static`: the four double modes know their cast by
+    /// construction. `None` means UNCONSTRAINED, which is the only honest answer
+    /// for a real document: whether a figure keeps a look is the model's and the
+    /// grounding guard's decision, and the apply reports every dropped look as a
+    /// `cast_look` completeness gap. Requiring the preview's outfit count on the
+    /// read model made the corpus run wait 600 s for looks it was never going to
+    /// get (fifth live run, #1047).
+    cast: Option<Box<[usize]>>,
+    /// The outfit beats each scene is expected to carry, in list order, `None` when
+    /// unconstrained.
+    beats: Option<Box<[usize]>>,
 }
 
 impl Mode {
@@ -153,30 +248,64 @@ impl Mode {
             // The document's cast per scene is 2 / 1 / 1 and every figure keeps
             // a look.
             Self::Complete | Self::BlankSynopsis => Expectation {
-                days: 1,
-                characters: 2,
+                days: Some(1),
+                characters: Some(2),
                 scheduled: true,
-                cast: &[2, 1, 1],
-                beats: &[2, 1, 1],
+                cast: Some(vec![2, 1, 1].into_boxed_slice()),
+                beats: Some(vec![2, 1, 1].into_boxed_slice()),
             },
             // The LAST speaker of each scene loses its look (scene 1 keeps ANNA,
             // scenes 2 and 3 keep nobody); the day group is untouched.
             Self::UndressedCastMember => Expectation {
-                days: 1,
-                characters: 2,
+                days: Some(1),
+                characters: Some(2),
                 scheduled: true,
-                cast: &[2, 1, 1],
-                beats: &[1, 0, 0],
+                cast: Some(vec![2, 1, 1].into_boxed_slice()),
+                beats: Some(vec![1, 0, 0].into_boxed_slice()),
             },
             // No row carries a day: nothing is scheduled and no day exists.
             Self::MissingDay => Expectation {
-                days: 0,
-                characters: 2,
+                days: Some(0),
+                characters: Some(2),
                 scheduled: false,
-                cast: &[2, 1, 1],
-                beats: &[2, 1, 1],
+                cast: Some(vec![2, 1, 1].into_boxed_slice()),
+                beats: Some(vec![2, 1, 1].into_boxed_slice()),
             },
         }
+    }
+}
+
+/// What a live corpus document's apply is expected to write, derived from its OWN
+/// preview.
+///
+/// A real script states nothing to this harness beyond its scene count, so the
+/// settle condition cannot be the fixture's static cast table. It does not have to
+/// be: the preview the reviewer is looking at already declares, per row, how many
+/// figures and how many outfits it carries, and the accept payload takes all of
+/// them (`accept_as_is`, every row `Create`, every outfit accepted by default). So
+/// the exact expectation is readable — which is strictly better than settling on
+/// "at least one row", the predicate that would let the empty-episode defect
+/// (#1047) pass.
+fn corpus_expectation(rows: &[Value], day_groups: &[String]) -> Expectation {
+    // Every row carries a day marker ⇒ every scene must be scheduled on exactly
+    // one day. A document that schedules only some rows must not wait for a
+    // scheduling it never asked for.
+    let scheduled = !day_groups.is_empty()
+        && rows
+            .iter()
+            .all(|row| row.get("shooting_day").is_some_and(|day| !day.is_null()));
+    Expectation {
+        days: Some(day_groups.len()),
+        // The season's character list is the model's extraction, not a manifest
+        // fact, so it is reported rather than asserted.
+        characters: None,
+        scheduled,
+        // Unconstrained on purpose: a real document's cast/look outcome is the
+        // model's decision plus the grounding guard's, and every dropped look is
+        // reported as a `cast_look` gap the runner prints. Asserting the preview's
+        // counts here turned a legitimate model outcome into a 600 s timeout.
+        cast: None,
+        beats: None,
     }
 }
 
@@ -266,7 +395,39 @@ fn answer_for_chunk(body: &Value, mode: Mode) -> Value {
         "title": Value::Null,
         "block_number": Value::Null,
         "scenes": scenes,
-        "uncertainties": [],
+        // One BLOCKING `field_ambiguity` on scene 2, in every mode.
+        //
+        // Its absence is what let a harness bug through the PR gate: the
+        // acknowledgement list was derived from a `blocking: bool` that the wire
+        // type does not have, so ANY preview carrying a real uncertainty produced
+        // an empty acknowledgement list and the apply answered
+        // `409 ai-import.apply-blocked`. The double answered `"uncertainties": []`,
+        // so the gate never exercised the path — the first live corpus run did, on
+        // two of the 23 ambiguities a real broadcast script produces (issue #1047).
+        //
+        // Blocking is derived from `kind` alone (`UncertaintyKind::blocks_apply`),
+        // and `dropped_row` deliberately does not block: it is paired here so the
+        // fixture proves BOTH halves of the rule instead of only the blocking one.
+        "uncertainties": [
+            {
+                // `scene_index: 0` is the CHUNK's own scene: the double answers one
+                // row per chunk, and the extraction re-bases a chunk-local index
+                // onto the document's scene. An index of 1 here would name a scene
+                // the chunk does not have and land on the wrong row.
+                "scene_index": 0,
+                "field": "characters",
+                "note": "the fixture double is deliberately unsure who is on set",
+                "suggested_value": Value::Null,
+                "kind": "field_ambiguity",
+            },
+            {
+                "scene_index": 0,
+                "field": "outfits",
+                "note": "a dropped costume is reported, never applied",
+                "suggested_value": Value::Null,
+                "kind": "dropped_row",
+            },
+        ],
         "scenes_detected": 0,
         "scenes_extracted": 0,
         "scenes_synthesized": 0,
@@ -418,8 +579,14 @@ pub const FIXTURE_SCENES: &[(u32, &str, &[&str])] = &[
 ///
 /// Hand-written PDF rather than a corpus file: the corpus is confidential
 /// third-party IP and must never enter Git, and this case must run on every PR.
-/// The live/nightly mode reads the manifest instead — same assertions, real
-/// documents.
+///
+/// The REAL documents are the other runner's job: `tests/ai_import_corpus_live`
+/// drives this same harness with `mode = None`, which uploads a document from
+/// `AI_EVAL_CORPUS_DIR` and takes its scene count and label sequence from
+/// `config/ai_eval_corpus.tsv` (issue #1047 criterion 10). What is asserted there
+/// is what a real document can be held to — the declared scenes reaching the read
+/// model, the declared labels in order, a verdict that names only written scenes,
+/// and an idempotent replay — not the fixture's cast table.
 fn script_pdf(label: &str) -> Vec<u8> {
     // `label` makes each scenario's document BYTE-DIFFERENT on purpose: the
     // upload's dedup key is `(user, kind, format, digest)`, so two scenarios
@@ -537,7 +704,13 @@ impl Stack {
     }
 
     /// Publish this stack to the environment `build_app` reads.
-    fn publish_environment(&self, provider_base_url: &str) {
+    ///
+    /// `double_base_url` is `Some` for the fixture runs and `None` for the live
+    /// corpus run: the override is what redirects every hosted provider call to
+    /// the local double, so leaving it SET in the live run would quietly answer
+    /// the corpus documents from the double — a green sweep that never contacted
+    /// a provider.
+    fn publish_environment(&self, double_base_url: Option<&str>) {
         set_env("DATABASE_URL", &self.database_url);
         set_env("MIGRATOR_DATABASE_URL", &self.database_url);
         set_env("SIERRADB_URL", &self.sierradb_url);
@@ -548,6 +721,13 @@ impl Stack {
         );
         set_env("DEV_AUTH_SUB", "dev-user");
         set_env("DEV_AUTH_EMAIL", "dev@example.com");
+        // `GET /v1/ops/projector-health` is gated by `authorize_ops` (bootstrap
+        // allowlist `OPS_ADMIN_SUBS` or an active `ops_admin` membership). This
+        // fixture user holds no membership row, so the allowlist is what lets the
+        // dead-letter assertion read the deployment's own health route instead of
+        // the `projection_dead_letter` table (issues #37/#409, CodeRabbit review
+        // PR #1072).
+        set_env("OPS_ADMIN_SUBS", "dev-user");
         // ADR-018: `OIDC_ISS` present means "OIDC wins" and `DEV_AUTH_*` is
         // ignored — a developer shell that exports it would boot either a
         // half-configured verifier (no audience/JWKS → startup failure) or a
@@ -566,8 +746,181 @@ impl Stack {
         set_env("AI_PAYLOAD_S3_BUCKET", &self.garage.bucket);
         // Issue #1045 (4a): every hosted provider call goes to the double.
         // Compiled out of release builds; the curated registry is untouched.
-        set_env("AI_IMPORT_TEST_PROVIDER_BASE_URL", provider_base_url);
+        // `None` (the live corpus run) leaves the operator's environment ALONE.
+        // Clearing it would make the one affordable way to exercise this path —
+        // pointing the live binding at a local OpenAI-compatible stub — impossible,
+        // and inheriting it silently would be worse than either: so the live engine
+        // ANNOUNCES an inherited override instead (see `Harness::shared`).
+        if let Some(url) = double_base_url {
+            set_env(infra::ai::transport::TEST_PROVIDER_BASE_URL_ENV, url);
+        }
     }
+}
+
+/// The projector dead-letter table as JSON rows (issue #37).
+///
+/// A 23503 FK violation between two INDEPENDENTLY projected tables (a child row
+/// whose parent another projector has not written yet) is retried by the processor
+/// and, past its budget, classified *permanent* → dead-lettered → the child row is
+/// silently dropped. The read routes cannot show that, so the sweep asks the table
+/// directly: a green corpus run must not have dropped anything (issue #1047).
+///
+/// # Panics
+/// The compose stack always publishes `DATABASE_URL`; a pool that cannot be opened
+/// or a query that fails is a harness failure, never a skip.
+pub async fn dead_letters(binding: Binding) -> Vec<Value> {
+    // Through the PUBLIC ops route (`GET /v1/ops/projector-health`, issues #37/#409),
+    // not a SQL query: that route is the runbook's own surface and it returns the
+    // count NEXT TO the entries, so a read model that somehow hid a dead letter from
+    // the list cannot pass. The `#1045` criterion this file exists for forbids SQL,
+    // repository and event-store reads outright (CodeRabbit review, PR #1072) — the
+    // route was there, it just was not used.
+    let harness = Harness::shared(binding).await;
+    let snapshot = call_ok(
+        &harness.app,
+        "GET",
+        "/v1/ops/projector-health?limit=500",
+        None,
+        None,
+    )
+    .await;
+    let entries = snapshot
+        .get("dead_letters")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let count = snapshot
+        .get("dead_letter_count")
+        .and_then(Value::as_i64)
+        .unwrap_or(-1);
+    assert_eq!(
+        count,
+        i64::try_from(entries.len()).unwrap_or(i64::MAX),
+        "{REPORT} GET /v1/ops/projector-health is inconsistent: it reports {count} dead \
+         letter(s) and lists {} — read the runbook section 'Projector dead-letter health \
+         (issue #37)'",
+        entries.len()
+    );
+    entries
+}
+
+/// The planned costume shoots the read model carries for one episode.
+///
+/// `projection_scene_shoot` is written by the scene_shoot projector, whose rows
+/// FK-reference rows two OTHER projectors write — the exact shape that produced 42
+/// retried 23503s in the first green corpus run. The apply summary's
+/// `planned_scene_shoots` counter says what the worker PLANNED; this says what
+/// actually landed, so a silently dropped plan row fails the sweep instead of
+/// hiding behind a green summary.
+pub async fn planned_scene_shoots(episode_id: &str) -> i64 {
+    let pool = database_pool().await;
+    let count = planned_scene_shoots_with(&pool, episode_id).await;
+    pool.close().await;
+    count
+}
+
+/// The same count on a POOL the caller owns.
+///
+/// The polling wrapper below reuses ONE pool across its polls: a fresh pool per
+/// poll opened up to four connections a second on a two-core CI runner that is
+/// already saturated by ~30 projectors (CodeRabbit review, PR #1072).
+async fn planned_scene_shoots_with(pool: &sqlx::PgPool, episode_id: &str) -> i64 {
+    sqlx::query_scalar(
+        r#"
+        SELECT count(*)
+        FROM projection_scene_shoot AS shoot
+        JOIN projection_scene AS scene ON scene.id = shoot.scene_id
+        WHERE scene.episode_id = $1
+        "#,
+    )
+    .bind(uuid::Uuid::parse_str(episode_id).expect("the episode id is a UUID"))
+    .fetch_one(pool)
+    .await
+    .expect("projection_scene_shoot is readable")
+}
+
+/// Poll the planned-shoot count until it reaches `expected`, or the budget expires.
+///
+/// The first version of the check above queried ONCE, right after the scene read-back,
+/// and reported "the apply reported 40 planned shoot(s), the read model holds 31" — nine
+/// rows short, with an EMPTY dead-letter table. That combination is lag, not loss: the
+/// scene_shoot projector writes in its own partition and needs longer than the scene
+/// read-back to catch up on a 40-scene episode. Every other projection check in this
+/// harness waits; this one must too, or it reports a projection window as data loss.
+pub async fn planned_scene_shoots_settled(
+    episode_id: &str,
+    expected: u64,
+    budget: std::time::Duration,
+) -> i64 {
+    // EVERY database operation is bounded by the same deadline — the pool
+    // connection, each query, and the shutdown — because a budget that only bounds
+    // the loop still lets one slow statement hold the caller past it and report a
+    // harness timeout instead of the count it did read (CodeRabbit review,
+    // PR #1072).
+    let deadline = deadline_in(budget.as_secs());
+    let remaining = || deadline.saturating_duration_since(std::time::Instant::now());
+    let Ok(pool) = tokio::time::timeout(remaining(), database_pool()).await else {
+        panic!(
+            "{REPORT} the planned-shoot check could not open a database connection within {} s",
+            budget.as_secs()
+        );
+    };
+    // The FIRST read has no earlier count to fall back to, so a timeout here is an
+    // error rather than a value: returning 0 would read as "the apply planned
+    // nothing" and pass a sweep that never looked.
+    let first = tokio::time::timeout(remaining(), planned_scene_shoots_with(&pool, episode_id))
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "{REPORT} the planned-shoot check's first query did not answer within {} s",
+                budget.as_secs()
+            )
+        });
+    let mut count = first;
+    loop {
+        if count == i64::try_from(expected).unwrap_or(i64::MAX) {
+            close_within(&pool, deadline).await;
+            return count;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        // Checked AFTER the sleep as well: the sleep alone can cross the deadline,
+        // and the next poll would then start with an expired budget.
+        if std::time::Instant::now() >= deadline {
+            close_within(&pool, deadline).await;
+            return count;
+        }
+        let Ok(next) =
+            tokio::time::timeout(remaining(), planned_scene_shoots_with(&pool, episode_id)).await
+        else {
+            close_within(&pool, deadline).await;
+            return count;
+        };
+        count = next;
+    }
+}
+
+/// Close the pool without overrunning the deadline.
+///
+/// `close()` waits for in-flight statements; on a loaded database it can outlast
+/// the budget on its own, and a harness that hangs in cleanup reports nothing
+/// (CodeRabbit review, PR #1072). Dropping the handle is the fallback: the backend
+/// closes the sockets and the check has already got its answer.
+async fn close_within(pool: &sqlx::PgPool, deadline: std::time::Instant) {
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    if remaining.is_zero() || tokio::time::timeout(remaining, pool.close()).await.is_err() {
+        // Nothing left to do: the process is about to end and the pool is dropped.
+    }
+}
+
+/// A pool on the composed stack's database.
+async fn database_pool() -> sqlx::PgPool {
+    let url = std::env::var("DATABASE_URL")
+        .expect("the compose stack publishes DATABASE_URL before the composition boots");
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .expect("the composed database accepts a pool")
 }
 
 /// A JSON call against the composed router.
@@ -619,9 +972,168 @@ async fn call_ok(
     let (status, value) = call(app, method, uri, block, body).await;
     assert!(
         status.is_success(),
-        "{method} {uri} answered {status}: {value}"
+        "{method} {uri} answered {status}: {}",
+        problem_skeleton(&value)
     );
     value
+}
+
+/// The reason a job recorded, as a STRUCTURED code — never as its message.
+///
+/// `last_error` is a free-form string in the older rows and a problem object with
+/// a `code` in the newer ones. Printing the value itself is exactly the leak this
+/// file must not have: that string quotes extraction rows (a scene heading, an
+/// outfit name), and `.or(Some(error))` as a "code" fallback would republish it
+/// (CodeRabbit review, PR #1072). An unstructured reason is reported by its
+/// LENGTH, which is enough to tell "the server said something" from "nothing was
+/// recorded".
+fn recorded_reason(job: &Value) -> String {
+    let Some(reason) = job.get("last_error").or_else(|| job.get("error")) else {
+        return "no recorded reason".to_owned();
+    };
+    if let Some(code) = reason.get("code").and_then(Value::as_str) {
+        return format!("last_error code {code}");
+    }
+    match reason {
+        Value::String(text) => format!(
+            "an unstructured last_error of {} char(s), withheld (it quotes extraction rows)",
+            text.chars().count()
+        ),
+        other => format!("a last_error of shape {}", body_shape(other)),
+    }
+}
+
+/// A response body as SHAPE, never content: an array's length, or an object's
+/// keys. Enough to tell "an empty list" from "a problem body" from "the wrong
+/// envelope"; nothing that came out of the document.
+fn body_shape(value: &Value) -> String {
+    if let Some(rows) = value.as_array() {
+        return format!("{} row(s)", rows.len());
+    }
+    if let Some(object) = value.as_object() {
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        return format!("key(s) {keys:?}");
+    }
+    format!("a {} scalar", value.to_string().chars().count())
+}
+
+/// An apply summary as COUNTERS only — never its entries.
+///
+/// `unapplied_outfits` carries outfit names and reasons, `unresolved_completeness`
+/// carries figure names, `skipped_day_groups` carries day labels: all of it comes
+/// from the document, and every use of this helper runs in a public workflow log
+/// (CodeRabbit review, PR #1072).
+fn summary_skeleton(summary: &Value) -> String {
+    let inner = summary.get("succeeded").unwrap_or(summary);
+    const COUNTERS: [&str; 9] = [
+        "applied_count",
+        "created_days",
+        "created_characters",
+        "created_pieces",
+        "created_outfits",
+        "created_outfit_beats",
+        "planned_character_assignments",
+        "created_episodes",
+        "planned_scene_shoots",
+    ];
+    let counters: Vec<String> = COUNTERS
+        .iter()
+        .map(|field| format!("{field}={}", counter(inner, field)))
+        .collect();
+    format!(
+        "{}; {} unapplied look(s), {} completeness gap(s)",
+        counters.join(" "),
+        list_len(inner, "unapplied_outfits"),
+        list_len(inner, "unresolved_completeness"),
+    )
+}
+
+/// A problem body WITHOUT the values that can quote the document.
+///
+/// An RFC 9457 refusal carries a stable `code` (what a maintainer branches on),
+/// a localized `detail`, and — for the apply-request codes of #1047 — extension
+/// fields that ECHO what the request said, `draft_ref` included. A `draft_ref` is
+/// a scene heading, i.e. script text, and this assertion runs in a public
+/// workflow log, so the values are replaced by their field names while the code
+/// and the detail stay diagnosable (CodeRabbit review, PR #1072).
+fn problem_skeleton(problem: &Value) -> String {
+    let Some(object) = problem.as_object() else {
+        return format!("a non-object body ({} byte(s))", problem.to_string().len());
+    };
+    let text = |field: &str| {
+        object
+            .get(field)
+            .and_then(Value::as_str)
+            .unwrap_or("<none>")
+            .to_owned()
+    };
+    let extensions = object
+        .get("extensions")
+        .and_then(Value::as_object)
+        .map_or_else(Vec::new, |fields| fields.keys().cloned().collect());
+    format!(
+        "code {}, status {}, detail {:?}, extension field(s) {extensions:?} (values withheld)",
+        text("code"),
+        object
+            .get("status")
+            .and_then(Value::as_u64)
+            .map_or_else(|| "?".to_owned(), |status| status.to_string()),
+        text("detail"),
+    )
+}
+
+/// One integer counter of an apply summary, `?` when the run did not report it.
+fn counter(summary: &Value, field: &str) -> String {
+    summary
+        .get(field)
+        .and_then(Value::as_u64)
+        .map_or_else(|| "?".to_owned(), |value| value.to_string())
+}
+
+/// The length of a summary LIST, without printing its entries.
+fn list_len(summary: &Value, field: &str) -> String {
+    summary
+        .get(field)
+        .and_then(Value::as_array)
+        .map_or_else(|| "?".to_owned(), |rows| rows.len().to_string())
+}
+
+/// Every row a public list route carries, one page at a time.
+///
+/// The list routes answer a bare array and page by `limit`/`offset`; a single page
+/// of 50 was enough for the three-scene fixture and silently short for a real
+/// document, which the read-back then reported as projection lag — and for the
+/// character list, ordered by NAME, a truncated page made the cast check report a
+/// present figure as absent (CodeRabbit review, PR #1072).
+///
+/// `base_uri` must not carry `limit`/`offset`; they are appended here.
+async fn list_all(
+    app: &Router,
+    base_uri: &str,
+    block: Option<&str>,
+    deadline: std::time::Instant,
+) -> Vec<Value> {
+    let separator = if base_uri.contains('?') { '&' } else { '?' };
+    let mut all: Vec<Value> = Vec::new();
+    loop {
+        let offset = all.len();
+        let uri = format!("{base_uri}{separator}limit={PAGE_SIZE}&offset={offset}");
+        let (_, page) = call_until(app, "GET", &uri, block, None, deadline).await;
+        let page = page
+            .as_array()
+            .cloned()
+            .or_else(|| page.get("items").and_then(Value::as_array).cloned())
+            .unwrap_or_default();
+        let short = page.len() < PAGE_SIZE;
+        all.extend(page);
+        // A short page is the last one. The extra guard keeps a route that ignores
+        // `offset` from looping until the deadline: a page that added nothing ends
+        // the walk as well.
+        if short || all.len() == offset {
+            return all;
+        }
+    }
 }
 
 /// [`call`], bounded by an ABSOLUTE deadline.
@@ -691,15 +1203,19 @@ impl Outcome {
                     .and_then(|ok| ok.get("created_days"))
             })
             .unwrap_or_else(|| {
+                // Counters, never the summary (CodeRabbit review, PR #1072): its
+                // `unapplied_outfits` and `unresolved_completeness` entries carry
+                // outfit names, figure names and script-derived `draft_ref` values,
+                // and this runs in a PUBLIC workflow log.
                 panic!(
-                    "{REPORT} the apply summary carries created_days: {}",
-                    self.summary
+                    "{REPORT} the apply summary carries created_days; it reports {}",
+                    summary_skeleton(&self.summary)
                 )
             });
         field.as_u64().unwrap_or_else(|| {
             panic!(
-                "{REPORT} created_days is a number, got {field}: {}",
-                self.summary
+                "{REPORT} created_days is a number, got {field}; the summary reports {}",
+                summary_skeleton(&self.summary)
             )
         })
     }
@@ -786,9 +1302,16 @@ impl Outcome {
     /// the stable-snapshot wait in [`Self::settled`] is the remaining backstop.
     #[must_use]
     pub fn wrote_nothing(&self) -> bool {
-        const APPENDS: [&str; 6] = [
+        // `created_outfit_beats` is the one that closed a hole: a CONTINUATION row
+        // appends a beat to an existing scene and creates neither an outfit nor an
+        // episode entry, so the idempotence check called that apply a no-op — and a
+        // replay that re-appended every continued beat passed as "changed nothing"
+        // unless the projection happened to catch up inside the settle window
+        // (CodeRabbit review, PR #1072).
+        const APPENDS: [&str; 7] = [
             "created_days",
             "created_outfits",
+            "created_outfit_beats",
             "created_characters",
             "created_pieces",
             "created_episodes",
@@ -816,10 +1339,31 @@ impl Outcome {
             self.shooting_days.len()
         );
         for scene in &self.scenes {
+            // NOT the summary itself (CodeRabbit review, PR #1072 — Major, security):
+            // the repository is public, so a scheduled or labeled run publishes its
+            // log to everyone, and a synopsis is CONFIDENTIAL script content. The
+            // gate's own assertions only need to know WHETHER a synopsis exists and
+            // whether it was scored, so the text stays in the read model (which is
+            // access-controlled by the same block membership as the import).
+            let synopsis = if scene
+                .get("summary")
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.trim().is_empty())
+            {
+                "present"
+            } else {
+                "blank"
+            };
             println!(
-                "{REPORT}   scene {:?} summary={:?} cast={} beats={} days={}",
+                "{REPORT}   scene {:?} synopsis={} synopsis_score={:?} cast={} beats={} days={}",
                 scene.get("scene_number"),
-                scene.get("summary"),
+                synopsis,
+                // Reported, not asserted here: `Some(0.0)` means the meta-summary
+                // guard NULLED a summary it found unsafe (the honest zero), while
+                // `None` means the Decision Model pass produced no score at all.
+                // Two different causes of a blank synopsis, indistinguishable
+                // without this field (issue #1047).
+                scene.get("synopsis_score"),
                 scene
                     .get("assigned_characters")
                     .and_then(Value::as_array)
@@ -855,9 +1399,113 @@ impl Outcome {
 /// a fresh project → season → block → episode for its own document.
 pub struct Harness {
     app: Router,
-    mock: MockProvider,
+    engine: Engine,
     _stack: Stack,
     _booted: api::composition::BootedApp,
+}
+
+/// How the composed backend reaches a model.
+///
+/// The choice is the CALLER's, never inferred from the environment: a developer
+/// shell with `AI_LLM_API_KEY` exported must not turn the deterministic fixture
+/// suite into a paid sweep, and the corpus runner must not fall back to the
+/// double when the key is missing (that would be a green sweep that never
+/// contacted a provider).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Binding {
+    /// The local OpenAI-compatible double, redirected through
+    /// `AI_IMPORT_TEST_PROVIDER_BASE_URL` (the PR gate, issue #1045).
+    Double,
+    /// The operator's real provider: `AI_LLM_PROVIDER`, `AI_LLM_MODEL` and
+    /// `AI_LLM_API_KEY` — the same three variables the nightly LLM smoke uses, so
+    /// one operator action configures both (issue #1047).
+    ///
+    /// This binding REFUSES a redirected endpoint outright: the override would
+    /// receive the API key and the script text, so a sweep that inherited one
+    /// proves nothing about the operator's model (CodeRabbit review, PR #1072).
+    /// A deliberate redirect is [`Self::Stub`].
+    Live,
+    /// A live-SHAPED run against an operator-supplied OpenAI-compatible endpoint
+    /// (`AI_IMPORT_TEST_PROVIDER_BASE_URL`), selected explicitly with
+    /// `AI_CORPUS_PROVIDER_BINDING=stub`.
+    ///
+    /// A path of its own rather than a tolerated override on [`Self::Live`]
+    /// (CodeRabbit review, PR #1072): the run is honest about what it proves — it
+    /// asserts the harness and the pipeline against a stub, never that the corpus
+    /// reaches the operator's model — and the announcement says so.
+    Stub,
+}
+
+impl Binding {
+    /// Which binding the process should use, from `AI_CORPUS_PROVIDER_BINDING`.
+    ///
+    /// Unset/`live` is [`Self::Live`]; `stub` is [`Self::Stub`]. Anything else
+    /// fails loudly: a typo must not silently select the cheaper path, and the
+    /// nightly workflow sets nothing at all.
+    #[must_use]
+    pub fn from_env() -> Self {
+        match std::env::var(CORPUS_BINDING_ENV).as_deref() {
+            Ok("stub") => Self::Stub,
+            Ok("live") | Err(_) => Self::Live,
+            Ok(other) => panic!(
+                "{REPORT} {CORPUS_BINDING_ENV}={other:?} is not a binding \
+                 (expected `live` or `stub`)"
+            ),
+        }
+    }
+}
+
+/// How the composed backend reaches a model, once booted.
+enum Engine {
+    /// The local double, with the mode a scenario last selected.
+    Double(MockProvider),
+    /// The real provider the environment named.
+    Live(LiveProvider),
+}
+
+/// The live provider binding.
+struct LiveProvider {
+    /// The curated provider KEY (`infra::ai::resolve_provider` maps it).
+    key: String,
+    /// The model id sent as `assistant_model`.
+    model: String,
+    /// The secret stored in the Vault-backed credential and sent as the bearer.
+    api_key: String,
+    /// The curated provider key of the DECISION slot (issue #722).
+    decision_key: String,
+    /// The curated decision model id sent as `decision_model`.
+    decision_model: String,
+}
+
+impl LiveProvider {
+    /// Resolve `AI_LLM_*` and `AI_LLM_DECISION_*`, or `None` when any is
+    /// missing/blank.
+    ///
+    /// All of them are REQUIRED and none is defaulted: a silent default model would
+    /// spend money on a model the operator did not choose, and a silent default
+    /// provider would send a confidential script to a host they did not name.
+    ///
+    /// The Decision slot is required for the same reason in the other direction: a
+    /// run without it produces no `synopsis_score`, so "every synopsis carries a
+    /// star rating" would assert a field the configuration forbids — a gate that
+    /// passes or fails for a reason unrelated to the corpus.
+    fn from_env() -> Option<Self> {
+        Some(Self {
+            key: env_non_empty("AI_LLM_PROVIDER")?,
+            model: env_non_empty("AI_LLM_MODEL")?,
+            api_key: env_non_empty("AI_LLM_API_KEY")?,
+            decision_key: env_non_empty("AI_LLM_DECISION_PROVIDER")?,
+            decision_model: env_non_empty("AI_LLM_DECISION_MODEL")?,
+        })
+    }
+}
+
+/// A non-blank environment value, or `None`.
+fn env_non_empty(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
 }
 
 /// The process-wide composition. `tokio::sync::OnceCell` because booting is
@@ -866,20 +1514,84 @@ static SHARED: tokio::sync::OnceCell<Arc<Harness>> = tokio::sync::OnceCell::cons
 
 impl Harness {
     /// Boot the stack + the composition, or hand back the one already booted.
-    pub async fn shared() -> Arc<Self> {
+    ///
+    /// One composition per process is the only honest shape (`build_app` reads
+    /// the PROCESS environment and spawns ~30 projectors), which is why the
+    /// fixture suite and the live corpus sweep are separate test targets rather
+    /// than one binary that switches at runtime.
+    pub async fn shared(binding: Binding) -> Arc<Self> {
         let shared = SHARED
-            .get_or_init(|| async {
-                let mock = MockProvider::start(Mode::Complete).await;
-                println!("{REPORT} double at {}", mock.base_url);
+            .get_or_init(|| async move {
                 let stack = Stack::start().await;
-                stack.publish_environment(&mock.base_url);
+                let engine = match binding {
+                    Binding::Double => {
+                        let mock = MockProvider::start(Mode::Complete).await;
+                        println!("{REPORT} double at {}", mock.base_url);
+                        stack.publish_environment(Some(&mock.base_url));
+                        Engine::Double(mock)
+                    }
+                    Binding::Live | Binding::Stub => {
+                        let stub = binding == Binding::Stub;
+                        let override_url = infra::ai::transport::hosted_base_url_override();
+                        if stub {
+                            assert!(
+                                override_url.is_some(),
+                                "{REPORT} {CORPUS_BINDING_ENV}=stub needs {} — without it the \
+                                 bindings are identical and this run would silently be a LIVE \
+                                 sweep",
+                                infra::ai::transport::TEST_PROVIDER_BASE_URL_ENV
+                            );
+                        } else {
+                            // Not "announced and tolerated": a redirected endpoint receives the
+                            // API key and the script text, and a sweep that used one proved
+                            // nothing about the operator's model. The deliberate case is
+                            // `AI_CORPUS_PROVIDER_BINDING=stub` (CodeRabbit review, PR #1072).
+                            assert!(
+                                override_url.is_none(),
+                                "{REPORT} {} is set ({url}), so this LIVE sweep would send the \
+                                 API key and the script text there instead of to the configured \
+                                 provider. Unset it, or run the stub binding \
+                                 ({CORPUS_BINDING_ENV}=stub) if a local endpoint is what you \
+                                 intend to exercise",
+                                infra::ai::transport::TEST_PROVIDER_BASE_URL_ENV,
+                                url = override_url.as_deref().unwrap_or_default()
+                            );
+                        }
+                        let Some(live) = LiveProvider::from_env() else {
+                            panic!(
+                                "{REPORT} the Live binding needs AI_LLM_PROVIDER, \
+                                 AI_LLM_MODEL and AI_LLM_API_KEY (the nightly LLM \
+                                 smoke's variables) — none is defaulted"
+                            );
+                        };
+                        println!(
+                            "{REPORT} {} provider {} model {}, decision {} model {}",
+                            if stub { "stub" } else { "live" },
+                            live.key,
+                            live.model,
+                            live.decision_key,
+                            live.decision_model
+                        );
+                        stack.publish_environment(None);
+                        if let Some(url) = override_url.as_deref() {
+                            println!(
+                                "{REPORT} STUB binding: every provider call goes to {url} ({}), \
+                                 NOT to the operator's model — this run exercises the harness \
+                                 and the pipeline, and proves nothing about the corpus reaching \
+                                 a provider",
+                                infra::ai::transport::TEST_PROVIDER_BASE_URL_ENV
+                            );
+                        }
+                        Engine::Live(live)
+                    }
+                };
                 let booted = api::composition::build_app()
                     .await
                     .expect("the real composition boots against the container stack");
                 let app = booted.router();
                 Arc::new(Self {
                     app,
-                    mock,
+                    engine,
                     _stack: stack,
                     _booted: booted,
                 })
@@ -888,13 +1600,108 @@ impl Harness {
         Arc::clone(shared)
     }
 
-    /// Start one document's import with `mode` as the model's answer.
+    /// The document this round trip drives, resolved from `mode`.
+    ///
+    /// Kept separate from [`Self::begin`] so the report can state what is about to
+    /// be imported BEFORE the hierarchy is written: a corpus document that is
+    /// missing, or a binding that cannot read it, must fail before a single
+    /// season exists.
+    fn document(&self, mode: Option<Mode>, label: &str) -> DocumentSpec {
+        match (mode, &self.engine) {
+            (Some(mode), Engine::Double(mock)) => {
+                mock.set_mode(mode);
+                DocumentSpec {
+                    pdf: script_pdf(label),
+                    scenes: FIXTURE_SCENE_COUNT,
+                    labels: Some((1..=u32::try_from(FIXTURE_SCENE_COUNT).unwrap_or(1)).collect()),
+                    mode: Some(mode),
+                }
+            }
+            (None, Engine::Live(_)) => {
+                let Some(directory) =
+                    std::env::var_os(corpus::CORPUS_ENV).map(std::path::PathBuf::from)
+                else {
+                    panic!(
+                        "{REPORT} [{label}] {} must name the corpus directory",
+                        corpus::CORPUS_ENV
+                    );
+                };
+                let resolved = corpus::resolve(&directory, &corpus::manifest_path(), None)
+                    .unwrap_or_else(|error| panic!("{REPORT} [{label}] {error}"));
+                let Some(document) = resolved.into_iter().find(|document| document.file == label)
+                else {
+                    panic!("{REPORT} [{label}] the manifest lists no such script document");
+                };
+                let pdf = std::fs::read(document.path(&directory)).unwrap_or_else(|error| {
+                    panic!(
+                        "{REPORT} [{label}] could not read {}: {error}",
+                        document.path(&directory).display()
+                    )
+                });
+                DocumentSpec {
+                    pdf,
+                    scenes: document.scenes,
+                    labels: document.labels,
+                    mode: None,
+                }
+            }
+            (Some(_), Engine::Live(_)) => {
+                panic!("{REPORT} [{label}] a fixture document cannot run through the Live binding")
+            }
+            (None, Engine::Double(_)) => panic!(
+                "{REPORT} [{label}] a corpus document cannot run through the Double binding \
+                 — the double answers the fixture PDF, not a real script"
+            ),
+        }
+    }
+
+    /// Start one document's import.
+    ///
+    /// `mode = Some(..)` is the fixture suite: the hand-written PDF, answered by
+    /// the local double. `mode = None` is the live corpus sweep: `label` is the
+    /// document's file name inside `AI_EVAL_CORPUS_DIR`, and its declared scene
+    /// count and label sequence come from `config/ai_eval_corpus.tsv` — the same
+    /// manifest the extraction sweep reads, so the two cannot drift (issue #1047
+    /// criterion 10).
     ///
     /// Everything from the hierarchy down to the derived accept payload happens
     /// here; `apply`/`read_back` are the steps after the reviewer's click.
-    pub async fn begin(self: &Arc<Self>, mode: Mode, label: &str) -> RoundTrip {
-        println!("{REPORT} [{label}] model double mode {mode:?}");
-        self.mock.set_mode(mode);
+    pub async fn begin(self: &Arc<Self>, mode: Option<Mode>, label: &str) -> RoundTrip {
+        let document = self.document(mode, label);
+        println!(
+            "{REPORT} [{label}] {} — {} scene(s) declared, labels {}",
+            match &self.engine {
+                Engine::Double(_) => format!("model double mode {mode:?}"),
+                Engine::Live(live) => format!("live provider {} model {}", live.key, live.model),
+            },
+            document.scenes,
+            document
+                .labels
+                .as_ref()
+                .map_or_else(|| "not asserted".to_owned(), |labels| format!("{labels:?}")),
+        );
+        // A double answer and a real document are mutually exclusive: answering a
+        // corpus document from the double would make the sweep assert the double,
+        // and uploading the fixture to a real provider would bill for it.
+        let (config_provider, assistant_model, credential_provider, credential_secret) =
+            match (&self.engine, &document) {
+                (Engine::Double(_), DocumentSpec { mode: Some(_), .. }) => (
+                    "openai".to_owned(),
+                    DOUBLE_MODEL.to_owned(),
+                    DOUBLE_MODEL.to_owned(),
+                    "test-double-secret".to_owned(),
+                ),
+                (Engine::Live(live), DocumentSpec { mode: None, .. }) => (
+                    live.key.clone(),
+                    live.model.clone(),
+                    live.key.clone(),
+                    live.api_key.clone(),
+                ),
+                _ => panic!(
+                    "{REPORT} [{label}] the document source and the model binding disagree — \
+                     a fixture document needs the Double binding, a corpus document the Live one"
+                ),
+            };
         let app = &self.app;
 
         // --- hierarchy -----------------------------------------------------
@@ -939,7 +1746,7 @@ impl Harness {
             Some(json!({
                 "block_id": block_id,
                 "project_id": project_id,
-                "number": 7,
+                "number": FIXTURE_EPISODE_NUMBER,
                 "name": "Round-trip episode",
             })),
         )
@@ -977,8 +1784,8 @@ impl Harness {
             "/v1/settings/credentials",
             Some(&block_id),
             Some(json!({
-                "provider": "round-trip-double",
-                "secret": "test-double-secret",
+                "provider": credential_provider,
+                "secret": credential_secret,
             })),
         )
         .await;
@@ -1010,19 +1817,43 @@ impl Harness {
             "script": defaults.get("script").cloned().unwrap_or(Value::Null),
             "schedule": defaults.get("schedule").cloned().unwrap_or(Value::Null),
         });
+        // The DECISION slot (issue #722) is what produces `synopsis_score` /
+        // `scene_score`: one decision request per chunk, best-effort by contract —
+        // without the slot every score is honestly `None`, so the corpus sweep's
+        // "every synopsis carries a star rating" would be asserting a field the
+        // configuration forbids. Only the LIVE binding has one: the local double
+        // answers extraction requests for the fixture PDF and has nothing to say
+        // about how good the extraction was.
+        let mut config_body = json!({
+            "provider": config_provider,
+            "assistant_model": assistant_model,
+            "image_model": Value::Null,
+            "prompts": prompts,
+            "vault_key_id": vault_key_id,
+            "cost_display_preference": "token",
+        });
+        if let Engine::Live(live) = &self.engine {
+            // Same-key reuse is the documented shape when the decision provider IS
+            // the extraction provider (`CreateAiConfigRequest`): one credential, one
+            // bill. A split-billing decision provider would need its own credential
+            // and therefore its own configuration path — not modelled here, so say
+            // so instead of sending a key the server would refuse.
+            assert_eq!(
+                live.decision_key, live.key,
+                "{REPORT} [{label}] this harness reuses the extraction credential for the \
+                 decision slot, so AI_LLM_DECISION_PROVIDER must equal AI_LLM_PROVIDER \
+                 (split billing needs its own credential)"
+            );
+            config_body["decision_provider"] = json!(live.decision_key);
+            config_body["decision_model"] = json!(live.decision_model);
+            config_body["decision_vault_key_id"] = json!(vault_key_id);
+        }
         let config = call_ok(
             app,
             "POST",
             "/v1/ai-import/config",
             Some(&block_id),
-            Some(json!({
-                "provider": "openai",
-                "assistant_model": "round-trip-double",
-                "image_model": Value::Null,
-                "prompts": prompts,
-                "vault_key_id": vault_key_id,
-                "cost_display_preference": "token",
-            })),
+            Some(config_body),
         )
         .await;
         let config_id = id_of(&config, "AI config");
@@ -1038,7 +1869,7 @@ impl Harness {
         .await;
 
         // --- upload + bounded polling --------------------------------------
-        let pdf = script_pdf(label);
+        let pdf = document.pdf;
         let upload = post_pdf(app, "/v1/ai-import/scripts", &block_id, &pdf).await;
         let job_id = upload.as_str().map_or_else(
             || panic!("{REPORT} the upload returns a job id: {upload}"),
@@ -1049,11 +1880,38 @@ impl Harness {
             pdf.len()
         );
 
-        let job = poll_job(app, &job_id).await;
+        // A broadcast script is ~40 chunks through a real provider; the fixture is
+        // one page through a double. Measured on the nightly runner: 168 s for the
+        // good case, past 240 s when the provider was slow.
+        // The corpus budget is 30 min, not 15: the Decision Model pass adds one
+        // request per chunk (`decision_scoring.rs`), so a 40-chunk script now needs
+        // roughly twice the wall clock — the first run with the slot configured
+        // reached 900 s exactly and the sweep failed as a "stuck job" (issue #1047).
+        // The elapsed time is reported either way, so a provider slowdown is visible
+        // instead of only ever surfacing as a timeout.
+        let job_budget = match document.mode {
+            Some(_) => std::time::Duration::from_secs(240),
+            None => std::time::Duration::from_mins(30),
+        };
+        let started = std::time::Instant::now();
+        let job = poll_job(app, &job_id, job_budget).await;
+        println!(
+            "{REPORT} [{label}] extraction job {} after {} s",
+            job.get("status").and_then(Value::as_str).unwrap_or("?"),
+            started.elapsed().as_secs()
+        );
         assert_eq!(
             job.get("status").and_then(Value::as_str),
             Some("succeeded"),
-            "{REPORT} [{label}] the import must succeed: {job}"
+            "{REPORT} [{label}] the import must succeed; the job reports state {} and {} — \
+             its reasons are withheld (they quote extraction rows)",
+            job.get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("<none>"),
+            job.get("last_error").and_then(Value::as_str).map_or(
+                "no recorded reason".to_owned(),
+                |error| format!("a {} char(s) long reason", error.chars().count())
+            )
         );
 
         let preview = call_ok(
@@ -1064,9 +1922,17 @@ impl Harness {
             None,
         )
         .await;
-        let payload = preview
-            .get("preview")
-            .unwrap_or_else(|| panic!("{REPORT} the preview response is an envelope: {preview}"));
+        // Keys, never the payload: a preview carries script text, and this panic
+        // runs in a PUBLIC workflow log (CodeRabbit review, PR #1072).
+        let payload = preview.get("preview").unwrap_or_else(|| {
+            panic!(
+                "{REPORT} the preview response is an envelope (keys: {:?}); the preview itself \
+                 is withheld — it carries the document's own text",
+                preview
+                    .as_object()
+                    .map_or_else(Vec::new, |object| object.keys().cloned().collect())
+            )
+        });
         // `AiPreviewPayload` is internally tagged:
         // `{ "kind": "script", "data": ScriptContext }`.
         let context = payload.get("data").unwrap_or(payload);
@@ -1075,11 +1941,21 @@ impl Harness {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        // A preview dump would print the whole document — synopses, dialogue,
+        // cast — into a PUBLIC workflow log, which is exactly what this assertion
+        // is not allowed to do (CodeRabbit review, PR #1072). The row COUNT and the
+        // labels it did carry say everything a maintainer needs, and the preview
+        // itself stays readable over the API with a block membership.
         assert_eq!(
             rows.len(),
-            3,
-            "{REPORT} [{label}] the document states three scenes: {}",
-            serde_json::to_string(context).unwrap_or_default()
+            document.scenes,
+            "{REPORT} [{label}] the document declares {} scene(s), the preview carries {} \
+             (labels: {:?})",
+            document.scenes,
+            rows.len(),
+            rows.iter()
+                .map(|row| row.get("scene_number").cloned().unwrap_or(Value::Null))
+                .collect::<Vec<_>>()
         );
 
         // --- the client-identical accept payload ---------------------------
@@ -1106,24 +1982,56 @@ impl Harness {
                 })
             })
             .collect();
-        let day_groups = distinct_group_keys(&rows, "shooting_day", "day:");
+        let day_groups = distinct_group_keys(&rows, "shooting_day", "day:", "day-l:");
         let shooting_days: Vec<Value> = day_groups
             .iter()
             .map(|group| json!({ "day_ref": group, "accepted": true }))
             .collect();
+        // Episode groups (issue #581): the client sends one decision per preview
+        // group, seeded with "create the episode the heading names". A group whose
+        // heading states no NUMBER has no accept-everything answer — the client
+        // keeps Apply disabled until the reviewer picks a number or an existing
+        // episode (`hasCompleteGroupTargets`), and this harness cannot invent a
+        // reviewer decision.
+        let (episode_groups, unresolved_groups) =
+            episode_group_decisions(&rows, (&episode_id, FIXTURE_EPISODE_NUMBER));
+        assert!(
+            unresolved_groups.is_empty(),
+            "{REPORT} [{label}] the preview carries {} episode group(s) whose heading states no \
+             number ({unresolved_groups:?}); the client keeps Apply disabled until the reviewer \
+             picks a target, so 'accept everything the preview offers' has no answer here",
+            unresolved_groups.len()
+        );
         let acknowledgements = distinct_acknowledgements(context);
+        println!(
+            "{REPORT} [{label}] {} block(s): {} episode group(s) {:?}, {} day group(s) {:?}, \
+             {} acknowledgement(s)",
+            rows.len(),
+            episode_groups.len(),
+            episode_groups
+                .iter()
+                .filter_map(|group| group.get("episode_ref").and_then(Value::as_str))
+                .collect::<Vec<_>>(),
+            shooting_days.len(),
+            day_groups,
+            acknowledgements.len(),
+        );
         let apply_body = json!({
             "episode_id": episode_id,
             "project_id": project_id,
             "mappings": mappings,
             "accept_as_is": true,
             "edit_distance": 0,
-            "episode_groups": [],
+            "episode_groups": episode_groups,
             "shooting_days": shooting_days,
             "uncertainty_acknowledgements": acknowledgements,
             "continuity_selections": [],
         });
 
+        let expectation = match document.mode {
+            Some(mode) => mode.expectation(),
+            None => corpus_expectation(&rows, &day_groups),
+        };
         RoundTrip {
             harness: Arc::clone(self),
             block_id,
@@ -1132,7 +2040,23 @@ impl Harness {
             job_id,
             rows,
             apply_body,
-            expectation: mode.expectation(),
+            expectation,
+            read_back_budget: match document.mode {
+                Some(_) => std::time::Duration::from_secs(120),
+                None => std::time::Duration::from_mins(10),
+            },
+            projection_floor: std::cell::Cell::new(ProjectionFloor::default()),
+            stable_reads_needed: if matches!(self.engine, Engine::Live(_)) {
+                3
+            } else {
+                2
+            },
+            expected_labels: document.labels.map(|labels| {
+                labels
+                    .into_iter()
+                    .map(|label| Some(i64::from(label)))
+                    .collect()
+            }),
         }
     }
 }
@@ -1152,8 +2076,42 @@ pub struct RoundTrip {
     pub rows: Vec<Value>,
     /// The client-identical accept payload built from the preview.
     pub apply_body: Value,
-    /// What this document's apply is expected to write — see [`Mode::expectation`].
+    /// What this document's apply is expected to write — see
+    /// [`Mode::expectation`] (fixture) and [`corpus_expectation`] (corpus).
     expectation: Expectation,
+    /// How long the read-back may take to settle.
+    ///
+    /// The fixture writes three scenes; a broadcast episode writes 40 scenes plus
+    /// ~28 characters, 18 outfits, 26 pieces and 40 day links, and every one of
+    /// those rows is written by a DIFFERENT projector. On a 2-core runner with ~30
+    /// projectors running, three scenes settle in seconds and forty do not — the
+    /// first live run hit exactly this (`GET /v1/scenes` had not caught up after
+    /// 120 s, which is a lag fact the harness has to accommodate, not a defect it
+    /// should report). The value is generous on purpose: a real stall still fails,
+    /// with the number of scenes that DID become readable.
+    read_back_budget: std::time::Duration,
+    /// The exact scene numbers the read-back must carry, `None` when the source
+    /// states none.
+    expected_labels: Option<Vec<Option<i64>>>,
+    /// What the applies run through this round trip say they wrote.
+    ///
+    /// The read-back polls until the read model reflects it — cast links and beats
+    /// summed, figures peaked. `CreateScene` emits an EMPTY cast and every
+    /// `AssignCharacter`/`AddOutfitBeat` is a separate command projected by its own
+    /// handler, so "the scene row is readable" is not evidence for either; and two
+    /// equal reads 250 ms apart can both be the incomplete state. The PREVIEW's
+    /// counts are deliberately not used: the apply and the grounding guard may
+    /// refuse a look, and waiting for a row that never arrives would time out a
+    /// correct apply (CodeRabbit review, PR #1072).
+    projection_floor: std::cell::Cell<ProjectionFloor>,
+    /// How many consecutive identical reads the settle condition requires.
+    ///
+    /// 2 for the double (its projection is deterministic and in-process); 3 for a
+    /// live run, where ~30 projectors share two cores and the pool-acquire latency
+    /// alone reaches seconds. Raising it narrows the stable-but-incomplete window
+    /// that the floors above cannot cover (per-scene cast links have no apply-side
+    /// counter).
+    stable_reads_needed: u32,
 }
 
 /// Manual: the composition handle and the container guards have no `Debug`, and
@@ -1177,18 +2135,41 @@ impl RoundTrip {
     /// `build_app` spawned executes it), so the outcome is polled off the job
     /// read — never asserted right after the 202.
     pub async fn apply(&self) -> Value {
+        self.apply_with(self.apply_body.clone()).await
+    }
+
+    /// POST an explicit review body.
+    ///
+    /// The replay uses it: a second apply cannot re-send `create { number: 292 }`
+    /// once the first one created that episode — the #404 pre-check refuses it with
+    /// `episode.number-already-exists`, which the sixth live corpus run reported.
+    /// That is not a defect: adoption is CLIENT state (`adoptCreatedEpisode`,
+    /// #665), so a retry sends `existing`, exactly as [`Self::replay_body`] builds
+    /// it.
+    pub async fn apply_with(&self, body: Value) -> Value {
         let app = &self.harness.app;
         let accepted = call_ok(
             app,
             "POST",
             &format!("/v1/ai-import/jobs/{}/apply", self.job_id),
             Some(&self.block_id),
-            Some(self.apply_body.clone()),
+            Some(body),
         )
         .await;
+        // The dispatch answer is a run HANDLE (`202 ApplyRunAccepted`): ids and a
+        // state, no script content. Printed whole because a wrong handle is what a
+        // failing case needs to name.
         println!(
-            "{REPORT} apply dispatched: {}",
-            serde_json::to_string(&accepted).unwrap_or_default()
+            "{REPORT} apply dispatched: run {} state {}",
+            accepted
+                .get("run_id")
+                .or_else(|| accepted.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("<unnamed>"),
+            accepted
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("<no state>")
         );
         let result = poll_apply(app, &self.job_id).await;
         // `ApplyRunOutcome` is an enum. A `failed` run carries no summary, and
@@ -1196,14 +2177,44 @@ impl RoundTrip {
         // unchanged rows and call the replay idempotent (CodeRabbit review,
         // PR #1067) — so the failure code is what fails the case.
         let Some(summary) = result.get("succeeded").cloned() else {
+            // NOT the whole outcome: its detail carries extraction text (an outfit
+            // name, a `draft_ref`, a validation message quoting the row), and this
+            // log is published by every scheduled run of a public repository
+            // (CodeRabbit review, PR #1072). The problem CODE is the actionable part.
             panic!(
-                "{REPORT} the apply run failed instead of applying: {}",
-                serde_json::to_string(&result).unwrap_or_default()
+                "{REPORT} the apply run failed instead of applying: state {}, code {}, detail \
+                 withheld (script-derived)",
+                result
+                    .get("failed")
+                    .and_then(|failed| failed.get("state"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("<none>"),
+                result
+                    .get("failed")
+                    .and_then(|failed| failed.get("code"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("<no code>")
             );
         };
+        // Counters only. The summary's `unapplied_outfits` carries outfit NAMES,
+        // `unresolved_completeness` carries FIGURE names and `skipped_day_groups`
+        // carries day labels — all of it script-derived, all of it printed here by
+        // the first version of this line (CodeRabbit review, PR #1072).
         println!(
-            "{REPORT} apply result: {}",
-            serde_json::to_string(&summary).unwrap_or_default()
+            "{REPORT} apply result: {} scene(s), {} day(s), {} character(s), {} piece(s), \
+             {} outfit(s), {} beat(s), {} assignment(s), {} episode(s), {} planned shoot(s), \
+             {} unapplied look(s), {} completeness gap(s)",
+            counter(&summary, "applied_count"),
+            counter(&summary, "created_days"),
+            counter(&summary, "created_characters"),
+            counter(&summary, "created_pieces"),
+            counter(&summary, "created_outfits"),
+            counter(&summary, "created_outfit_beats"),
+            counter(&summary, "planned_character_assignments"),
+            counter(&summary, "created_episodes"),
+            counter(&summary, "planned_scene_shoots"),
+            list_len(&summary, "unapplied_outfits"),
+            list_len(&summary, "unresolved_completeness"),
         );
         summary
     }
@@ -1227,58 +2238,104 @@ impl RoundTrip {
     /// to require it — the previous shape returned its last read unconditionally,
     /// which made a timeout indistinguishable from a settled snapshot (CodeRabbit
     /// review, PR #1067).
-    pub async fn read_back(&self) -> (Vec<Value>, Vec<Value>, Vec<Value>, bool) {
+    pub async fn read_back(
+        &self,
+        applied_episode: &str,
+    ) -> (Vec<Value>, Vec<Value>, Vec<Value>, bool) {
         let app = &self.harness.app;
-        let deadline = deadline_in(120);
-        let list_uri = format!("/v1/scenes?episode_id={}&limit=50", self.episode_id);
-        let listed = loop {
-            let (_, listed_response) =
-                call_until(app, "GET", &list_uri, Some(&self.block_id), None, deadline).await;
-            let listed: Vec<Value> = listed_response
-                .as_array()
-                .cloned()
-                .or_else(|| {
-                    listed_response
-                        .get("items")
-                        .and_then(Value::as_array)
-                        .cloned()
-                })
-                .unwrap_or_default();
-            if listed.len() >= self.rows.len() || std::time::Instant::now() >= deadline {
-                break listed;
+        let deadline = deadline_in(self.read_back_budget.as_secs());
+        let list_uri = format!("/v1/scenes?episode_id={applied_episode}");
+        // The deadline is checked BEFORE each call, never after: a call started with
+        // an already-expired budget aborts as `deadline has elapsed`, which reads
+        // like a hung route instead of the lag it is (the first live corpus run
+        // reported exactly that).
+        //
+        // Paged (CodeRabbit review, PR #1072): one page of 50 silently truncated a
+        // document with more rows, and the count assertion then reported the
+        // truncation as projection lag. `list_all` follows `offset` until a short
+        // page arrives, which is one page for the three-scene fixture.
+        let mut listed: Vec<Value> = Vec::new();
+        while std::time::Instant::now() < deadline {
+            listed = list_all(app, &list_uri, Some(&self.block_id), deadline).await;
+            if listed.len() >= self.rows.len() {
+                break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        };
+        }
+        // The labels are computed BEFORE the count is asserted so a short read
+        // reports WHICH row it lost: `1 of 2` alone cannot distinguish "the second
+        // row is missing" from "the numbering shifted" (CodeRabbit review, PR
+        // #1072; the spec requires the sequence diagnostic independently of the
+        // count).
+        let listed_labels: Vec<Option<i64>> = listed
+            .iter()
+            .map(|scene| scene.get("scene_number").and_then(Value::as_i64))
+            .collect();
         assert_eq!(
             listed.len(),
             self.rows.len(),
-            "{REPORT} {} of {} applied scenes became readable",
+            "{REPORT} {} of {} applied scenes became readable within {} s (readable labels: \
+             {listed_labels:?}, expected: {:?})",
             listed.len(),
-            self.rows.len()
+            self.rows.len(),
+            self.read_back_budget.as_secs(),
+            self.expected_labels
         );
         // The public list is ordered by the document's own scene number. Every
         // per-scene assertion below is a lookup by label, so a list that returned
         // the rows in another order would pass all of them (CodeRabbit review,
         // PR #1067).
-        let labels: Vec<Option<i64>> = listed
-            .iter()
-            .map(|scene| scene.get("scene_number").and_then(Value::as_i64))
-            .collect();
-        let expected: Vec<Option<i64>> = (1..=self.rows.len() as i64).map(Some).collect();
-        assert_eq!(
-            labels,
-            expected,
-            "{REPORT} GET {list_uri} must list scenes 1..={} in order",
-            self.rows.len()
-        );
+        //
+        // A corpus document states its own label sequence in the manifest, so the
+        // expectation is that sequence rather than `1..=n` — an off-by-one that
+        // shifts the whole document is exactly what #1023 found behind a green
+        // count assertion.
+        // `None` means the manifest declared NO label assertion (`labels=-`), and a
+        // document that numbers its scenes 2 and 5 is then not a violation: the old
+        // fallback compared against `1..=n` and failed a valid override (CodeRabbit
+        // review, PR #1072).
+        if let Some(expected) = &self.expected_labels {
+            // Both diagnostics in ONE assertion: comparing the sequence only after
+            // the count matched meant a short read reported "1 of 2" and never said
+            // WHICH label was wrong, although the spec requires the sequence
+            // diagnostic independently of the count (CodeRabbit review, PR #1072).
+            assert_eq!(
+                (listed.len(), listed_labels.clone()),
+                (expected.len(), expected.clone()),
+                "{REPORT} GET {list_uri} must list the document's {} declared scene number(s) \
+                 {:?} in order, in a list of that length; it listed {} row(s) {:?}",
+                expected.len(),
+                expected,
+                listed.len(),
+                listed_labels
+            );
+        }
 
         let listed_ids: Vec<String> = listed.iter().map(|scene| id_of(scene, "scene")).collect();
-        let days_uri = format!("/v1/episodes/{}/shooting-days", self.episode_id);
-        let characters_uri = format!("/v1/characters?season_id={}&limit=50", self.season_id);
-        let mut previous: Option<Vec<String>> = None;
+        let days_uri = format!("/v1/episodes/{applied_episode}/shooting-days");
+        let characters_uri = format!("/v1/characters?season_id={}", self.season_id);
+        // `stable_reads` counts how many reads in a row produced the same snapshot;
+        // the settle condition needs `stable_reads_needed` of them (2 for the
+        // deterministic double, 3 for a loaded live runner).
+        let mut previous: Vec<String> = Vec::new();
+        let mut stable_reads: u32 = 0;
+        // The last COMPLETE read, returned when the budget runs out. Every request
+        // below is bounded by the same absolute deadline, and a request STARTED
+        // with an expired budget aborts as `deadline has elapsed` — which reads like
+        // a hung route instead of the lag it is (the fourth live corpus run reported
+        // exactly that on a single `GET /v1/scenes/{id}`). So the budget is checked
+        // before each request, and expiry RETURNS what was read instead of panicking.
+        let (mut last_scenes, mut last_days, mut last_characters) =
+            (Vec::new(), Vec::new(), Vec::new());
         loop {
+            if std::time::Instant::now() >= deadline {
+                return (last_scenes, last_days, last_characters, false);
+            }
             let mut scenes = Vec::with_capacity(listed_ids.len());
             for id in &listed_ids {
+                if std::time::Instant::now() >= deadline {
+                    return (last_scenes, last_days, last_characters, false);
+                }
                 scenes.push(
                     await_get_ok(
                         app,
@@ -1292,45 +2349,210 @@ impl RoundTrip {
             let (_, days) =
                 call_until(app, "GET", &days_uri, Some(&self.block_id), None, deadline).await;
             let shooting_days = days.as_array().cloned().unwrap_or_default();
-            let (_, characters) = call_until(
-                app,
-                "GET",
-                &characters_uri,
-                Some(&self.block_id),
-                None,
-                deadline,
-            )
-            .await;
-            let characters = characters.as_array().cloned().unwrap_or_default();
+            // Paged: the season list is ordered by NAME, so a season with more
+            // figures than one page silently lost the ones sorting last — and the
+            // cast check then reported a present figure as absent (CodeRabbit
+            // review, PR #1072).
+            let characters = list_all(app, &characters_uri, Some(&self.block_id), deadline).await;
 
-            let expected = self.expectation;
-            let expected_now = shooting_days.len() == expected.days
-                && characters.len() == expected.characters
-                && scenes.len() == expected.cast.len()
-                && scenes.iter().enumerate().all(|(index, scene)| {
-                    array_len(scene, "assigned_characters") == expected.cast[index]
-                        && array_len(scene, "outfit_beats") == expected.beats[index]
-                        && (!expected.scheduled || array_len(scene, "shooting_day_ids") == 1)
-                });
+            // What the APPLY said it wrote, checked against what the read model
+            // carries — the shared predicate, tested in the fast harness.
+            let projections_caught_up =
+                ProjectedRows::of(&scenes, characters.len()).reached(self.projection_floor.get());
+            let expected = &self.expectation;
+            let expected_now =
+                projections_caught_up
+                    && expected.days.is_none_or(|days| shooting_days.len() == days)
+                    && expected
+                        .characters
+                        .is_none_or(|expected_characters| characters.len() == expected_characters)
+                    && expected
+                        .cast
+                        .as_ref()
+                        .is_none_or(|cast| scenes.len() == cast.len())
+                    && scenes.iter().enumerate().all(|(index, scene)| {
+                        expected.cast.as_ref().is_none_or(|cast| {
+                            array_len(scene, "assigned_characters") == cast[index]
+                        }) && expected
+                            .beats
+                            .as_ref()
+                            .is_none_or(|beats| array_len(scene, "outfit_beats") == beats[index])
+                            && (!expected.scheduled || array_len(scene, "shooting_day_ids") == 1)
+                    });
             let snapshot = snapshot_of(&scenes, &shooting_days, &characters);
-            if expected_now && previous.as_deref() == Some(snapshot.as_slice()) {
+            if snapshot == previous {
+                stable_reads += 1;
+            } else {
+                stable_reads = 1;
+                previous = snapshot;
+            }
+            if expected_now && stable_reads >= self.stable_reads_needed {
+                // Post-condition, and the guard the finding asked for: reporting
+                // "settled" is only legitimate through the projection floor. If a
+                // later edit drops the floor from `expected_now` — "the scenes are
+                // there, so we are done" — this trips instead of silently passing a
+                // read that never saw the apply's cast links, beats or figures
+                // (CodeRabbit review, PR #1072).
+                let readable = ProjectedRows::of(&scenes, characters.len());
+                assert!(
+                    readable.reached(self.projection_floor.get()),
+                    "{REPORT} the read-back is about to report a settled read that has NOT \
+                     caught up with the apply: {readable:?} < {:?}",
+                    self.projection_floor.get()
+                );
                 return (scenes, shooting_days, characters, true);
             }
-            previous = Some(snapshot);
-            if std::time::Instant::now() >= deadline {
-                return (scenes, shooting_days, characters, false);
-            }
+            last_scenes = scenes;
+            last_days = shooting_days;
+            last_characters = characters;
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }
     }
 
+    /// The episode the apply actually wrote to.
+    ///
+    /// Not necessarily the one `begin` created: a preview that carries episode
+    /// metadata is applied per GROUP, and the client's seeded default creates the
+    /// episode the group's heading names. The first live corpus run proved the cost
+    /// of assuming otherwise — the 40 rows went to a freshly created episode 292
+    /// while the read-back asked the empty one `begin` had made, and reported
+    /// "0 of 40 applied scenes became readable" (#1047).
+    /// `fallback` is the episode to read when the summary names none — `begin`'s own
+    /// episode for a first apply, and the ADOPTED one for a replay: a no-op replay
+    /// creates nothing, so its `applied_episodes` is empty by design and falling back
+    /// to `begin`'s (empty) episode reported "0 of 40 applied scenes" on the eighth
+    /// live corpus run.
+    fn applied_episode(summary: &Value, fallback: &str) -> String {
+        summary
+            .get("applied_episodes")
+            .and_then(Value::as_array)
+            .and_then(|episodes| episodes.first())
+            .and_then(|episode| episode.get("id"))
+            .and_then(Value::as_str)
+            .map_or_else(|| fallback.to_owned(), str::to_owned)
+    }
+
+    /// The review body a RETRY sends: every episode group that would CREATE an
+    /// episode points at the one the first apply created instead.
+    ///
+    /// This is `adoptCreatedEpisode` (#665) in one line — the client flips the group
+    /// after an in-preview create, because the server cannot guess it. A preview
+    /// without episode metadata produces a body identical to the original, so the
+    /// fixture's replay is unchanged.
+    pub fn replay_body(&self, adopted_episode: &str) -> Value {
+        let mut body = self.apply_body.clone();
+        if let Some(groups) = body.get_mut("episode_groups").and_then(Value::as_array_mut) {
+            for group in groups {
+                let creates = group
+                    .get("target")
+                    .and_then(|target| target.get("kind"))
+                    .and_then(Value::as_str)
+                    == Some("create");
+                if creates {
+                    group["target"] = json!({
+                        "kind": "existing",
+                        "episode_id": adopted_episode,
+                    });
+                }
+            }
+        }
+        body
+    }
+
+    /// The reviewer's CONTINUITY decisions, read off an apply's own gap report.
+    ///
+    /// A wardrobe gap the preview OFFERED candidates for (`offered_candidates`
+    /// non-empty) is resolvable; one without candidates is not ("the server had
+    /// nothing script-grounded to offer", `completeness.rs`). A reviewer who
+    /// accepts everything the preview offers therefore selects the first offered
+    /// candidate of every resolvable gap — the one thing the accept-everything
+    /// payload could not express before, which left 28 of 101 undressed figures on
+    /// the first measured corpus run (`continuity_selections: []`).
+    ///
+    /// The `character_identity` and the candidate come from the server's report,
+    /// so the harness never re-derives the client-side gap pairing (which resolves
+    /// a candidate's `source_draft_ref` back through the preview — see
+    /// `frontend-flutter/lib/features/ai_import/import_jobs/continuity_gap.dart`).
+    /// Only the row INDEX is looked up here, because the wire selection addresses
+    /// a preview row position and the report names a `draft_ref`.
+    #[must_use]
+    pub fn continuity_selections(&self, gap_report: &Outcome) -> Vec<Value> {
+        let mut selections = Vec::new();
+        for gap in gap_report.gaps() {
+            if gap.get("field").and_then(Value::as_str) != Some("cast_look") {
+                continue;
+            }
+            let candidates = gap
+                .get("offered_candidates")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let (Some(candidate), Some(identity)) = (
+                candidates.first().and_then(Value::as_str),
+                gap.get("character")
+                    .and_then(|character| character.get("identity"))
+                    .and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let Some(scene_index) =
+                gap.get("draft_ref")
+                    .and_then(Value::as_str)
+                    .and_then(|draft_ref| {
+                        self.rows.iter().position(|row| {
+                            row.get("draft_ref").and_then(Value::as_str) == Some(draft_ref)
+                        })
+                    })
+            else {
+                continue;
+            };
+            selections.push(json!({
+                "scene_index": scene_index,
+                "character_identity": identity,
+                "candidate": candidate,
+            }));
+        }
+        selections
+    }
+
+    /// [`Self::replay_body`], plus the continuity decisions the FIRST apply's own
+    /// gap report offered.
+    ///
+    /// This is the second review round a real client performs after reading the
+    /// verdict: the episode is adopted (it exists), every other decision is the
+    /// reviewer's original one, and every resolvable wardrobe gap is resolved.
+    #[must_use]
+    pub fn gap_resolving_body(&self, outcome: &Outcome) -> Value {
+        let mut body = self.replay_body(&outcome.episode_id);
+        let selections = self.continuity_selections(outcome);
+        body["continuity_selections"] = Value::Array(selections);
+        body
+    }
+
     /// The whole path: apply once and read back.
     pub async fn run(&self) -> Outcome {
-        let summary = self.apply().await;
-        let (scenes, shooting_days, characters, settled) = self.read_back().await;
+        let read_episode = self.episode_id.clone();
+        self.run_with(self.apply_body.clone(), &read_episode).await
+    }
+
+    /// Apply an explicit review body, then read it back.
+    pub async fn run_with(&self, body: Value, read_episode: &str) -> Outcome {
+        let summary = self.apply_with(body).await;
+        // The apply's own counters become the read-back's floors BEFORE the first
+        // read: "the scenes are readable" is not evidence that their beat and cast
+        // relations projected, because each is a different projector (CodeRabbit
+        // review, PR #1072).
+        // The apply's own counters become the read-back's floor BEFORE the first
+        // read: "the scenes are readable" is not evidence that their cast and beat
+        // relations projected, because each is a different command and projector
+        // (CodeRabbit review, PR #1072).
+        self.projection_floor
+            .set(self.projection_floor.get().extended(&summary));
+        let applied_episode = Self::applied_episode(&summary, read_episode);
+        let (scenes, shooting_days, characters, settled) = self.read_back(&applied_episode).await;
         Outcome {
             job_id: self.job_id.clone(),
-            episode_id: self.episode_id.clone(),
+            episode_id: applied_episode,
             summary,
             scenes,
             shooting_days,
@@ -1341,7 +2563,12 @@ impl RoundTrip {
 }
 
 /// The distinct group keys a preview carries for `field` (`day:` / `ep:`).
-fn distinct_group_keys(rows: &[Value], field: &str, prefix: &str) -> Vec<String> {
+fn distinct_group_keys(
+    rows: &[Value],
+    field: &str,
+    number_prefix: &str,
+    label_prefix: &str,
+) -> Vec<String> {
     let mut keys: Vec<String> = Vec::new();
     for row in rows {
         let Some(group) = row.get(field).filter(|value| !value.is_null()) else {
@@ -1350,12 +2577,18 @@ fn distinct_group_keys(rows: &[Value], field: &str, prefix: &str) -> Vec<String>
         let key = group
             .get("number")
             .and_then(Value::as_i64)
-            .map(|number| format!("{prefix}{number}"))
+            .map(|number| format!("{number_prefix}{number}"))
             .or_else(|| {
+                // `core::ai::DraftEpisode::group_key` falls back to the TITLE
+                // (`ep-t:<title>`); a shooting day falls back to its LABEL
+                // (`day-l:<label>`). Both refs travel verbatim in the apply
+                // request, so the prefixes are not interchangeable.
                 group
                     .get("label")
+                    .or_else(|| group.get("title"))
                     .and_then(Value::as_str)
-                    .map(|label| format!("day-l:{label}"))
+                    .filter(|text| !text.trim().is_empty())
+                    .map(|text| format!("{label_prefix}{}", text.trim()))
             });
         if let Some(key) = key
             && !keys.contains(&key)
@@ -1364,6 +2597,73 @@ fn distinct_group_keys(rows: &[Value], field: &str, prefix: &str) -> Vec<String>
         }
     }
     keys
+}
+
+/// One decision per preview episode group, seeded the way the client seeds it:
+/// create the episode the group's heading names (`Create { number, name }`).
+///
+/// Returns the wire decisions and the refs that have no accept-everything answer —
+/// a group whose heading carries a title but no number. The ref derivation matches
+/// `core::ai::episode_group_refs` (`ep:<n>` / `ep-t:<title>`), because the apply
+/// endpoint validates the request's decisions against exactly that list.
+///
+/// The four double modes produce no episode metadata, so this path is exercised
+/// only by the live corpus run — which is why the decision is built from the
+/// PREVIEW rather than hardcoded to `[]` (issue #1047).
+fn episode_group_decisions(rows: &[Value], bootstrap: (&str, i64)) -> (Vec<Value>, Vec<String>) {
+    let (bootstrap_id, bootstrap_number) = bootstrap;
+    let mut seen: Vec<String> = Vec::new();
+    let mut decisions = Vec::new();
+    let mut unresolved = Vec::new();
+    for row in rows {
+        let Some(episode) = row.get("episode").filter(|value| !value.is_null()) else {
+            continue;
+        };
+        let number = episode.get("number").and_then(Value::as_i64);
+        let title = episode
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|title| !title.trim().is_empty());
+        let reference = number.map_or_else(
+            || title.map(|title| format!("ep-t:{}", title.trim())),
+            |number| Some(format!("ep:{number}")),
+        );
+        let Some(reference) = reference else {
+            continue;
+        };
+        if seen.contains(&reference) {
+            continue;
+        }
+        seen.push(reference.clone());
+        match number {
+            // The number `begin` already created is TAKEN: asking the server to
+            // create it again is refused before dispatch with
+            // `409 episode.number-already-exists` (#404 pre-check + ADR-036
+            // reservation), and the sweep would die on a collision the harness
+            // built itself (CodeRabbit review, PR #1072). A group that names it
+            // targets the episode that exists — which is what `adoptCreatedEpisode`
+            // expresses in the client.
+            Some(number) if number == bootstrap_number => decisions.push(json!({
+                "episode_ref": reference,
+                "target": {
+                    "kind": "existing",
+                    "episode_id": bootstrap_id,
+                },
+            })),
+            Some(number) => decisions.push(json!({
+                "episode_ref": reference,
+                "target": {
+                    "kind": "create",
+                    "number": number,
+                    "name": title,
+                },
+            })),
+            // A title without a number: `EpisodeTarget::Create` requires one, and
+            // pointing it at an existing episode would be inventing a decision.
+            None => unresolved.push(reference),
+        }
+    }
+    (decisions, unresolved)
 }
 
 /// Acknowledge every distinct BLOCKING `field_ambiguity` uncertainty exactly once
@@ -1377,11 +2677,22 @@ fn distinct_acknowledgements(context: &Value) -> Vec<Value> {
         .cloned()
         .unwrap_or_default()
     {
-        if !uncertainty
-            .get("blocking")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
+        // "Blocking" is NOT a wire field: `core::ai::Uncertainty` carries only
+        // `kind`, and `UncertaintyKind::blocks_apply()` decides — `field_ambiguity`
+        // blocks, `dropped_row` does not (the surviving data is not uncertain).
+        // An absent `kind` is the `#[serde(default)]` field ambiguity, which is why
+        // an older stored preview keeps gating exactly as it did.
+        //
+        // This used to read a `blocking: bool` that does not exist, so a preview
+        // carrying ANY real uncertainty produced an EMPTY acknowledgement list and
+        // the apply answered `409 ai-import.apply-blocked`. The PR gate never saw
+        // it because the double answers `"uncertainties": []` — found by the first
+        // live corpus run (issue #1047).
+        let blocking = uncertainty
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_none_or(|kind| kind == "field_ambiguity");
+        if !blocking {
             continue;
         }
         let Some(scene_index) = uncertainty.get("scene_index").and_then(Value::as_i64) else {
@@ -1429,8 +2740,8 @@ async fn poll_apply(app: &Router, job_id: &str) -> Value {
             .to_owned();
         assert!(
             std::time::Instant::now() < deadline,
-            "{REPORT} job {job_id} never recorded an apply result; apply_state {state}: {}",
-            serde_json::to_string(&job).unwrap_or_default()
+            "{REPORT} job {job_id} never recorded an apply result; apply_state {state}, {}",
+            recorded_reason(&job)
         );
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
@@ -1460,7 +2771,9 @@ async fn await_role(app: &Router, block_id: &str, role: &str) {
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "{REPORT} {uri} never showed a {role}; last answer {status}: {value}"
+            "{REPORT} {uri} never showed a {role}; last answer {status} with {} — the body is \
+             withheld (a read route carries the document's own text)",
+            body_shape(&value)
         );
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
@@ -1490,7 +2803,9 @@ async fn await_get_ok(
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "{REPORT} GET {uri} never became readable; last answer {status}: {value}"
+            "{REPORT} GET {uri} never became readable; last answer {status} with {} — the body \
+             is withheld (a read route carries the document's own text)",
+            body_shape(&value)
         );
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
@@ -1562,7 +2877,12 @@ fn normalised(value: &Value) -> String {
 
 fn id_of(value: &Value, what: &str) -> String {
     value.get("id").and_then(Value::as_str).map_or_else(
-        || panic!("{REPORT} the {what} response carries an id: {value}"),
+        || {
+            panic!(
+                "{REPORT} the {what} response carries no id; it has {}",
+                body_shape(value)
+            )
+        },
         str::to_owned,
     )
 }
@@ -1587,15 +2907,27 @@ async fn post_pdf(app: &Router, uri: &str, block_id: &str, pdf: &[u8]) -> Value 
         .await
         .expect("the upload body is readable");
     let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    assert!(status.is_success(), "upload answered {status}: {value}");
+    assert!(
+        status.is_success(),
+        "upload answered {status}: {}",
+        problem_skeleton(&value)
+    );
     value
 }
 
 /// Poll the job read until the import worker finished, bounded in TIME (never a
 /// bare sleep loop): a stuck worker must fail the case, not hang CI.
-async fn poll_job(app: &Router, job_id: &str) -> Value {
-    let deadline = deadline_in(240);
+async fn poll_job(app: &Router, job_id: &str, budget: std::time::Duration) -> Value {
+    let deadline = deadline_in(budget.as_secs());
     loop {
+        // Checked BEFORE the call: a request started with an expired budget aborts
+        // as `deadline has elapsed`, which reads like a hung route instead of the
+        // slow extraction it is (the seventh live corpus run hit exactly that).
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{REPORT} job {job_id} did not finish within {} s",
+            budget.as_secs()
+        );
         let (_, job) = call_until(
             app,
             "GET",
@@ -1621,12 +2953,17 @@ async fn poll_job(app: &Router, job_id: &str) -> Value {
             return job;
         }
         if let Some(error) = job.get("last_error").and_then(Value::as_str) {
-            println!("{REPORT} job {job_id} status {status}: {error}");
+            // The MESSAGE is withheld: it quotes extraction rows (a scene heading,
+            // an outfit name), and this line repeats on every poll of a PUBLIC
+            // workflow log. What a maintainer needs is the state and the fact that
+            // the server recorded a reason — the code comes from the terminal
+            // outcome, where it is structured (CodeRabbit review, PR #1072).
+            println!(
+                "{REPORT} job {job_id} status {status}: a reason is recorded ({} char(s), \
+                 withheld — it quotes extraction rows)",
+                error.chars().count()
+            );
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{REPORT} job {job_id} did not finish within the deadline; last status {status}"
-        );
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
 }
