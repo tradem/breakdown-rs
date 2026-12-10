@@ -978,6 +978,31 @@ async fn call_ok(
     value
 }
 
+/// The reason a job recorded, as a STRUCTURED code — never as its message.
+///
+/// `last_error` is a free-form string in the older rows and a problem object with
+/// a `code` in the newer ones. Printing the value itself is exactly the leak this
+/// file must not have: that string quotes extraction rows (a scene heading, an
+/// outfit name), and `.or(Some(error))` as a "code" fallback would republish it
+/// (CodeRabbit review, PR #1072). An unstructured reason is reported by its
+/// LENGTH, which is enough to tell "the server said something" from "nothing was
+/// recorded".
+fn recorded_reason(job: &Value) -> String {
+    let Some(reason) = job.get("last_error").or_else(|| job.get("error")) else {
+        return "no recorded reason".to_owned();
+    };
+    if let Some(code) = reason.get("code").and_then(Value::as_str) {
+        return format!("last_error code {code}");
+    }
+    match reason {
+        Value::String(text) => format!(
+            "an unstructured last_error of {} char(s), withheld (it quotes extraction rows)",
+            text.chars().count()
+        ),
+        other => format!("a last_error of shape {}", body_shape(other)),
+    }
+}
+
 /// A response body as SHAPE, never content: an array's length, or an object's
 /// keys. Enough to tell "an empty list" from "a problem body" from "the wrong
 /// envelope"; nothing that came out of the document.
@@ -2715,13 +2740,8 @@ async fn poll_apply(app: &Router, job_id: &str) -> Value {
             .to_owned();
         assert!(
             std::time::Instant::now() < deadline,
-            "{REPORT} job {job_id} never recorded an apply result; apply_state {state}, \
-             last_error code {} — the message is withheld (it quotes extraction rows)",
-            job.get("last_error")
-                .or_else(|| job.get("error"))
-                .and_then(|error| error.get("code").or(Some(error)))
-                .and_then(Value::as_str)
-                .unwrap_or("<none>")
+            "{REPORT} job {job_id} never recorded an apply result; apply_state {state}, {}",
+            recorded_reason(&job)
         );
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
