@@ -134,9 +134,13 @@ projector checkpoints — see `docs/operations/runbooks.md` §8. **A 23503 on a 
 table is therefore a same-projector bug now, never lag** — with one named exception that
 stays: the deferred `report_ops.report_job.shooting_day_id → projection_shooting_day`
 (`ON DELETE RESTRICT`, `report_job_shooting_day_fk`) is a **job-queue** row the API writes
-against an existing day, not a projection row a projector writes, so a `ShootingDayDeleted`
-whose day still has a report job attached legitimately answers 23503 on that constraint
-(clean the jobs first — do not drop the FK to silence it). Do not re-add a FK whose two
+against an existing day, not a projection row a projector writes. The `ShootingDayDeleted`
+handler deletes the day's jobs first in the same transaction
+(`crates/infra/src/projectors/shooting_day.rs`), so an attached job does not by itself
+produce 23503 — but the relation still spans owners: a job created for that day between
+that cleanup and the projection-row delete, or a day deleted by hand outside the handler,
+legitimately answers 23503 on that constraint (clean the jobs first — do not drop the FK to
+silence it). Do not re-add a FK whose two
 tables two projectors write; ADR-042 lists the ones that stay and why.
 
 **Known non-issues (do not "fix"):** `projection_audit.event_key` dedup

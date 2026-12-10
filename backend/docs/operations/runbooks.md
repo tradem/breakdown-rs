@@ -507,11 +507,14 @@ the `projection_piece*`/`projection_outfit*` joins,
 letter names the constraint. One deliberate exception stays: the deferred
 `report_ops.report_job.shooting_day_id → projection_shooting_day`
 (`ON DELETE RESTRICT`, `report_job_shooting_day_fk`) is a **job-queue** row the
-API writes against an existing day, not a projection row a projector writes, so a
-`ShootingDayDeleted` whose day still has a report job attached answers 23503 on
-that constraint by design. Clean the jobs first, or let the deletion fail closed —
-do not drop the FK to silence it. (A 23503 raised by `dev_reset` or a manual
-`DELETE` is an operator error, not a projector event, either way.)
+API writes against an existing day, not a projection row a projector writes. The
+`ShootingDayDeleted` handler deletes the day's jobs first, in the same transaction
+(`crates/infra/src/projectors/shooting_day.rs`), so a job that is merely attached
+does **not** produce 23503 — but the relation still spans owners: a job created
+for that day between that cleanup and the day delete, or a day removed by hand
+outside the handler (`dev_reset`, a manual `DELETE`), legitimately answers 23503
+on that constraint. Clean the jobs first, or let the deletion fail closed — do not
+drop the FK to silence it.
 - **A missing child row is detected by counting, not by the database.** A child row
 that never reached the projection is in neither table, so no orphan query can see
 it — the expected-versus-actual comparison is the only check that catches it. Count
