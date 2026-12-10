@@ -17,8 +17,52 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
-## [0.98.0] - Unreleased
+## [0.98.1] - Unreleased
+### Fixed (issue #1074)
+
+- **The read model no longer asserts a relation two projectors write, so a lagging parent can
+  no longer drop a child row.** Three projection tables referenced rows that OTHER projectors
+  write, so a child event could reach its handler before its parent row existed: the insert
+  answered SQLSTATE 23503, `kameo_es` retried it 5× (single-digit seconds), and past that budget
+  the class-23 classification called it PERMANENT — the event was dead-lettered and the child row
+  was silently dropped with one log line as the only evidence. Measured on the Golden Corpus gate
+  (40-scene broadcast import through the real provider, run `48363321738`): **76** such
+  violations in ONE run (42 × `projection_scene_shoot_scene_id_fkey`, 26 ×
+  `projection_scene_shooting_day_shooting_day_id_fkey`, 8 ×
+  `projection_scene_shoot_shooting_day_id_fkey`), every one recovered by the backoff — latent
+  data loss, not observed. Migration `20261128000001_projection_cross_projector_fks` drops those
+  three plus `projection_continuity_photo_scene_shoot_id_fkey` (the same defect class, found
+  during discovery) and asserts none survived; a child row is now valid the moment its own event
+  arrives and the projection converges when the parent lands — no timer, no dead letter. The
+  `ON DELETE CASCADE` they carried moved into the projectors that own the parent rows
+  (`SceneDeleted`, `ShootingDayDeleted`, `SceneShootDeleted`, children first) and into
+  `dev_reset`'s wipe, which now clears the two joins that own no aggregate category. Recorded
+  cost: the database stops refusing a genuinely dangling reference, because no FK can tell it
+  from lag — ADR-042 documents the convention (a projection FK may only span tables ONE projector
+  owns), the four constraints that stay, and that lag-vs-loss is a counting question after settle
+  (`AGENTS.md` §1, runbooks §8). No public Rust API change, no wire change.
+
 ### Fixed (issue #1079)
+
+- **A `200` whose BODY is not JSON is a retryable provider failure, not `domain.validation`.**
+  Both envelope decodes (`request_decoded` for scripts and schedules, `request_vision_decoded` for
+  page images) mapped ANY body that would not decode into `ChatCompletionResponse` — a body cut
+  off mid-stream, a garbled proxy answer, a gateway page served with `200` — to
+  `DomainError::validation`, which is non-retryable AND breaker-neutral. One such body therefore
+  permanently failed a job that had already paid for 39 of its 40 chunks: issue #1079's measured
+  run (`AI_LLM_MODEL=glm-5.3`, `292.pdf`, three chunks, ~40 000 paid output tokens) dead-lettered
+  on attempt 1 with `validation failed: invalid LLM response: error decoding response body`.
+  The two sites now share `client::classify_undecodable_body`, which answers
+  `ai-import.llm-provider-unavailable` (retryable `ServiceUnavailable`, provider-attributed so
+  `workers::is_provider_failure` counts it against the `(provider, model)` breaker) and keeps the
+  provider's own request id in the narrative, so the failed call stays findable in its dashboard.
+  Deliberately NOT merged with the CONTENT parse one layer down (`LLM JSON did not match
+  <schema>`): there the envelope arrived intact and the model's own answer is at fault, which
+  keeps its own bounded-budget recovery and its own classification. No in-attempt budget growth
+  is granted for a decode failure — the retry belongs to the scheduler that already bounds it.
+  No public-API change, so this entry rides the `0.98.1` bump above rather than adding its own.
+
+### Fixed (issue #1079) — the `glm-5.3` reasoning-effort pin
 
 - **`neuralwatt/glm-5.3` is pinned to `ReasoningEffort::Low`, because without the pin EVERY import
   of a real script fails.** The curated table carried a measured pin only for the `-flash`
@@ -39,6 +83,7 @@ commits (ADR-020 D5).
   for this model. Recipe and numbers: `.github/instructions/ai-import.instructions.md`
   §"Reasoning effort: the per-pair pin".
 
+## [0.98.0] - Unreleased
 ### Changed (issue #1066)
 
 - **A projector spawner hands its `Supervisor` back instead of pushing it into a process-global

@@ -47,7 +47,12 @@ pub struct OpenAiCompatibleChatClient {
     /// budget growth, usage summation and the number of billable requests —
     /// instead of only the pure decision function. The curated provider
     /// allowlist is untouched by this.
-    endpoint: String,
+    ///
+    /// `pub(super)` (not private) since issue #1079: the worker-level retry
+    /// tests live in `workers`, a SIBLING module, and they have to drive this
+    /// same client through `retry_chat` to prove that a garbled `200` is
+    /// retried instead of dead-lettered. Crate-internal either way.
+    pub(super) endpoint: String,
     api_key: SecretValue,
     timeout: Duration,
     /// The provider breaker (issue #871, D-C2/2.9b). `None` in tests and in
@@ -327,10 +332,7 @@ impl OpenAiCompatibleChatClient {
                 .json::<ChatCompletionResponse>()
                 .await
                 .map_err(|error| {
-                    with_attempt_usage(
-                        DomainError::validation(format!("invalid LLM response: {error}")),
-                        billed.clone(),
-                    )
+                    with_attempt_usage(classify_undecodable_body(&error, &meta), billed.clone())
                 })?;
             billed.push(envelope.usage());
             let (content, finish_reason) = match step_for_response(
@@ -539,10 +541,7 @@ impl OpenAiCompatibleChatClient {
                 .json::<ChatCompletionResponse>()
                 .await
                 .map_err(|error| {
-                    with_attempt_usage(
-                        DomainError::validation(format!("invalid LLM response: {error}")),
-                        billed.clone(),
-                    )
+                    with_attempt_usage(classify_undecodable_body(&error, &meta), billed.clone())
                 })?;
             billed.push(envelope.usage());
             let (content, finish_reason) = match step_for_response(
@@ -1887,6 +1886,50 @@ pub fn classify_transport_error(error: &reqwest::Error) -> DomainError {
     } else {
         DomainError::validation(format!("LLM provider request failed: {error}"))
     }
+}
+
+/// Classify a `200` whose body could not be decoded into
+/// [`ChatCompletionResponse`] (issue #1079).
+///
+/// A `200` we cannot decode is the **endpoint** failing to deliver a usable
+/// body: a body cut off mid-stream, a garbled proxy answer, a gateway page
+/// served with `200`. Nothing in our request can fix it and the caller cannot act
+/// on it, so — exactly like the empty-completion arm of [`step_for_response`] —
+/// it is a provider condition and carries the provider code.
+///
+/// The pre-fix classification was `DomainError::validation`, which is
+/// non-retryable **and** breaker-neutral: one garbled body permanently failed an
+/// import that had already paid for 39 of its 40 chunks. Issue #1079 recorded
+/// precisely that — `AI_LLM_MODEL=glm-5.3`, three chunks, ~40 000 paid output
+/// tokens, then `validation failed: invalid LLM response: error decoding
+/// response body`. As `llm_provider_unavailable` the attempt is retried by the
+/// bounded retry loop (`workers::retry_bounded`, via
+/// `sagas::is_transient` → `ServiceUnavailable`) and, because the code is the
+/// provider's own, the `(provider, model)` breaker counts it
+/// (`workers::is_provider_failure`).
+///
+/// Deliberately NOT the same condition as the CONTENT parse one layer down
+/// (`LLM JSON did not match <schema>`): there the envelope arrived intact and the
+/// model's own answer is at fault, which has its own recovery (bounded budget
+/// growth) and its own classification. Collapsing the two would either report a
+/// model's bad JSON as an outage or hide an outage behind a validation code.
+fn classify_undecodable_body(error: &reqwest::Error, meta: &ResponseMeta) -> DomainError {
+    // `reqwest`'s decode error names the cause (EOF mid-value, a body that is not
+    // JSON at all, a media type that was never a completion); the provider's own
+    // request id is what makes the failed call findable in its dashboard. Both
+    // travel, bounded — the narrative lands in `ai_import_job.last_error`.
+    let mut parts = vec![error.to_string()];
+    push_detail(&mut parts, "request_id", meta.request_id.as_deref());
+    push_detail(
+        &mut parts,
+        "upstream_ms",
+        meta.upstream_service_time.as_deref(),
+    );
+    push_detail(&mut parts, "server", meta.server.as_deref());
+    DomainError::llm_provider_unavailable(format!(
+        "LLM provider answered HTTP 200 with an undecodable body ({})",
+        truncate_detail(&parts.join(", "))
+    ))
 }
 
 /// Output-token budget for the next truncation retry, or `None` when the
