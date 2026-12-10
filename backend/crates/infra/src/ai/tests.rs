@@ -5546,10 +5546,23 @@ async fn scene_beat_re_apply_adds_no_second_beat() {
     let scene_id = first.applied[0].aggregate_id;
     assert_eq!(first.created_outfit_beats, 1);
 
+    assert_eq!(
+        first.planned_character_assignments, 1,
+        "the first apply assigned the row's figure"
+    );
     let second = fixture.apply(&preview, &[]).await.unwrap();
     assert_eq!(
         second.created_outfit_beats, 0,
         "a re-apply must not add a second beat"
+    );
+    // `AssignCharacter` is state idempotent: the re-apply succeeds WITHOUT
+    // emitting an event, so it must not report a link either. Counting the
+    // dispatch instead of the append made a replay look like a full re-write, and
+    // the corpus read-back then waited for links that never arrived (CodeRabbit
+    // review, PR #1072).
+    assert_eq!(
+        second.planned_character_assignments, 0,
+        "a re-apply must not claim to have re-assigned the figure"
     );
     assert_eq!(
         fixture.scene_beats(scene_id).len(),
