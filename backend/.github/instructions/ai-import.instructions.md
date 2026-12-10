@@ -1035,11 +1035,16 @@ Rules that must not drift:
   `validate_continuity_selections` accepts a selection against — so the report can never
   advertise a candidate the apply would refuse. Do not re-derive the offer list at another
   seam.
-- **Report, never enforce.** The verdict rides the terminal result
+- **Report, never enforce — at the API.** The verdict rides the terminal result
   (`ApplyImportSummary.unresolved_completeness` on `apply_result`), it is not a gate. A blank
   synopsis or an unscheduled scene can be a legitimate reviewer decision, and rejecting the
   whole apply for one incomplete row would discard the complete ones and re-charge a paid
   import. `ensure_script_applyable` keeps the pre-review gate (unresolved *uncertainties*).
+  The CORPUS GATE is the deliberate exception (2026-12-10): `tests/features_corpus_live`
+  asserts the same fields on the READ MODEL as blocking conditions, because the corpus is
+  curated and a gate that stays green while 101 of 126 cast links stay undressed is not a
+  gate. The two stances do not conflict — the API keeps accepting an incomplete apply, the
+  acceptance suite refuses to call it good.
 - **Never infer completeness from `unapplied_outfits`.** Branch on
   `ApplyImportSummary::is_complete()` (both lists empty), and let an acceptance test assert
   `unresolved_completeness` is empty *and* that the public API reads agree.
