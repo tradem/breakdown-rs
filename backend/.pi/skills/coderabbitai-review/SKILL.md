@@ -5,7 +5,7 @@ license: AGPL-3.0
 compatibility: Requires `gh` CLI authenticated with GitHub.
 metadata:
   author: breakdown-rs
-  version: "1.4"
+  version: "1.5"
 ---
 
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
@@ -37,11 +37,33 @@ path". Replying once and declaring victory is the single most common way to
 leave a PR blocked while all threads *look* answered.
 
 The unit of work is therefore the **thread, not the comment**: a thread is
-done when **your status-prefixed reply is its last message** (Step 7). Until
+done when **your status-prefixed reply is its last message** (Step 4/4b). Until
 then you owe it another round — read the follow-up, verify it against the
 current code, fix or rebut it, and reply again with the status word. Expect two
 to four rounds on a large change; treat any round that CodeRabbit answers with
 a new objection as unfinished work, not as noise.
+
+**One sentence, and it is a hierarchy: reply > resolve > approve.** The reply is
+the primary instrument — neither command ever replaces it. `@coderabbitai
+resolve` (Step 8) is the escalation for a thread that will not close by
+argument. `@coderabbitai approve` (Step 9) is the last step, after every thread
+is closed and CI is green. Both commands are *cheating surfaces* in the wrong
+order; the Guardrails blocklist names every shape.
+
+## The command surface — documented, not reinvented
+
+| Scope | Command | Effect |
+|---|---|---|
+| a single thread | `@coderabbitai resolve` **as a reply inside the thread** | resolves **that** thread only |
+| the whole PR | `@coderabbitai resolve` as a new top-level PR comment | resolves **all** active CodeRabbit threads |
+| the whole PR | `@coderabbitai full review` | full re-review — the only re-review that works without delta reviews |
+| the whole PR | `@coderabbitai approve` | the bot evaluates and approves if its conditions are met |
+| the whole PR | `@coderabbitai pause` / `resume` / `ignore` / `configuration` / `help` | operational commands, out of scope here |
+
+Three instruments, one order. The **reply** (Step 4) is what moves a thread and
+what entitles the other two. **Resolve** (Step 8) is the escalation for a thread
+that will not close by argument. **Approve** (Step 9) is the last step, after
+every thread is closed and CI is green.
 
 ## Preventing Findings — the rules that actually reduce the count
 
@@ -115,11 +137,22 @@ the change's `tasks.md`). Never both in one reply.
   burst pauses chat for about a minute). Answering 37 threads within five minutes
   exhausted the budget and stopped the review; the PR then sat silent for ~40
   minutes with no explanation on our side.
-* **A review thread is resolved by the reviewer or a maintainer, never by the
-  author's reply.** Before treating open threads as a merge blocker, check the
-  branch protection: on this repo `required_conversation_resolution` is `false`,
-  so threads are bookkeeping — the real gate is `required_approving_review_count`
-  plus `require_code_owner_reviews`.
+* **Your reply does not resolve a thread — but you are not without an exit.**
+  A thread is resolved by the reviewer (CodeRabbit) or a maintainer, never by the
+  author's reply alone; that is exactly why the bot's thread-scoped `resolve`
+  command exists (Step 8), and why an argued-but-open thread is *not* a dead end.
+  Before treating open threads as a merge blocker, check the branch protection:
+  on this repo `required_conversation_resolution` is `false`, so threads are
+  bookkeeping — the real gate is `required_approving_review_count` plus
+  `require_code_owner_reviews`. That gate is also why a stale
+  `CHANGES_REQUESTED` review blocks even at `offen=0` (Step 9).
+* **The bot's words are not the thread's state.** Its text said "Review thread
+  resolved." while GraphQL reported `isResolved: false` for `r4869705188` — read
+  `isResolved` (Step 4b), never the prose.
+* **The GitHub UI can block a human, not the API.** In that same thread the owner
+  could neither reply nor resolve through the frontend, while
+  `gh api .../comments/{id}/replies -F body=@file` posted immediately. When the
+  web control is missing, use the API — do not conclude the action is forbidden.
 * **Do not claim a test cannot exist before debugging the harness.** A one-shot
   fallback looked "impossible to test end to end"; the actual cause was a provider
   the harness let auto-dispose. That wrong claim was argued on the record for a
@@ -259,6 +292,63 @@ The output must be empty.
 - `NOT_MINE_LAST` — a human or bot answered after you; if it is a human,
   answer them as well (the status vocabulary is for CodeRabbit threads).
 
+**Step 4b — the thread *state* check (GraphQL `isResolved`).** The reply check
+above answers "who had the last word"; it cannot see whether a thread is
+actually closed. Read that from GraphQL — never from the bot's prose, which can
+say "Review thread resolved." while `isResolved` is still `false` (seen on
+`r4869705188` in PR #1072, where a skill trusting the words reports success for
+a blocked PR):
+
+```bash
+me="$(gh api user --jq .login)"
+gh api graphql -F owner={owner} -F repo={repo} -F pr={pr} -f query='
+  query($owner: String!, $repo: String!, $pr: Int!) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $pr) {
+        reviewThreads(first: 100) {
+          totalCount
+          nodes {
+            id
+            isResolved
+            path
+            comments(last: 1) { nodes { author { login } body } }
+          }
+        }
+      }
+    }
+  }' | jq -r --arg me "$me" '
+    .data.repository.pullRequest.reviewThreads as $t
+    | "reviewThreads totalCount=\($t.totalCount) offen=\([$t.nodes[] | select(.isResolved | not)] | length)",
+      ( $t.nodes[] as $n
+        | ($n.comments.nodes[0]) as $last
+        | if ($n.isResolved | not) then
+            "OPEN \($n.id) \($n.path) — last word by \($last.author.login): \($last.body[0:100] | gsub("\n"; " "))"
+          elif ($last.author.login == $me) then
+            ( if ($last.body | test("^(Fixed|Deferred|Not applicable):"))
+              then "RESOLVED \($n.id)"
+              else "RESOLVED_WITHOUT_STATUS_LAST \($n.id) \($n.path) — resolved, but our last reply carried no status word"
+              end )
+          elif ($last.author.login == "coderabbitai[bot]") then
+            "RESOLVED_WHILE_BOT_HAD_LAST_WORD \($n.id) \($n.path) — the objection was never answered"
+          else
+            "RESOLVED_BY_HUMAN \($n.id) \($n.path) — closed by \($last.author.login) (advisory: not our status reply)"
+          end)'
+```
+
+- `RESOLVED_WITHOUT_STATUS_LAST` and `RESOLVED_WHILE_BOT_HAD_LAST_WORD` are the
+  cheating shapes this gate exists to catch: a thread closed while its last
+  message was **not** our status-prefixed reply — a resolve that skipped the
+  argument. Reopen it by arguing it properly (Step 4), and only then escalate
+  (Step 8).
+- `RESOLVED_BY_HUMAN` is **advisory**, not a failure: a maintainer closed a
+  thread themselves (seen on PR #1072). Record it in the summary; there is no
+  need to reopen a thread a human closed.
+- `offen=0` is the precondition that Step 8's blanket form and Step 9 both
+  require; a non-zero count means another reply round (Step 4) or a
+  thread-scoped resolve (Step 8) — never an approval.
+- `reviewThreads(first: 100)` pages at 100; add
+  `pageInfo { hasNextPage endCursor }` on a PR that exceeds it.
+
 Do not delete or silently rewrite history to satisfy the gate: replying again
 with the current status **is** the intended mechanism, and later rounds may
 legitimately flip a status (a thread that was `Deferred` can end `Fixed` once
@@ -290,7 +380,12 @@ git push
 
 ### Step 6: Verify Coverage, Then Request Re-review
 
-1. Re-run the Step 4 coverage check — its output must be empty.
+1. Re-run the Step 4 coverage check **and** the Step 4b state check: no
+   `NO_REPLY` / `CODERABBIT_REPLIED_LAST` / `MISSING_STATUS_WORD` /
+   `NOT_MINE_LAST` line, no `RESOLVED_WITHOUT_STATUS_LAST` and no
+   `RESOLVED_WHILE_BOT_HAD_LAST_WORD` line. `offen` may still be non-zero here —
+   the bot resolves its own threads on the next pass — but a thread closed
+   without a status reply as its last message is not.
 2. Only then post the top-level re-review request (additive, after all
    replies exist):
 
@@ -317,12 +412,25 @@ gh api repos/{owner}/{repo}/pulls/{pr}/reviews \
 
 An acknowledgement that is **not** a review ("I've noted the fixes … I have
 not independently verified them") does not clear (b) — the stale
-`CHANGES_REQUESTED` review is still the blocking review. Two legitimate exits:
+`CHANGES_REQUESTED` review is still the blocking review.
 
-- CodeRabbit submits a fresh review (repeat this step until it does), or
-- the repository owner dismisses the stale review, **or** approves it away.
-  Say explicitly in the PR that the review is stale, which commits answered it,
-  and why the remaining checks are green — never dismiss silently.
+Three legitimate exits, in escalation order, each with its precondition:
+
+| Exit | Command | Precondition |
+|---|---|---|
+| full re-review | `@coderabbitai full review` (top-level comment) | every thread ends on our status reply (Step 4). The delta form `@coderabbitai review` re-reads only the new commits and, on a plan without delta reviews, produces no review at all |
+| bot approval | `@coderabbitai approve` (Step 9) | `reviewThreads` reports `offen=0` **and** CI is green with nothing pending **and** the standing review predates the last fix commit |
+| owner dismissal | `PUT .../reviews/{id}/dismissals` | owner-only, last resort, and **never silent** — the PR comment names the stale review and the commits that answered it |
+
+`dismiss_stale_reviews: true` is the reason a push costs an approval: it discards
+every existing approval on the branch, so "approved → one more push" ends
+`BLOCKED` again with no new objection attached. It is also why `approve` waits
+for the head to settle (Step 9, precondition 3).
+
+Say explicitly in the PR that the review is stale, which commits answered it,
+and why the remaining checks are green — never dismiss silently. Resolving every
+thread does **not** unblock the PR while a `CHANGES_REQUESTED` review stands:
+that is what Step 9 is for.
 
 Re-poll on a timer while the CI run finishes; a review submitted *before* your
 last push reviews the old code and will look unsatisfied for that reason alone.
@@ -333,6 +441,132 @@ last push reviews the old code and will look unsatisfied for that reason alone.
 ```
 
 Only then post the final summary and hand the PR back.
+
+### Step 8: Close a thread that will not close by argument (`resolve`)
+
+A thread the bot keeps re-raising after a correct reply is the only state in
+which a resolve is legitimate — and the reply is what establishes the
+entitlement. `@coderabbitai resolve` posted **as a reply inside the thread**
+closes exactly that thread. The same text as a top-level PR comment closes
+**every** active CodeRabbit thread at once, and is therefore reserved for "all
+threads are genuinely closed".
+
+All four preconditions hold before the command is posted:
+
+1. the thread already ends with a status-prefixed reply from us (Step 4/4b);
+2. the finding is `Deferred:` **with a tracked issue** or `Not applicable:`
+   **with a reason the bot already read**, and the bot keeps re-raising it — a
+   valid in-scope finding is fixed, never resolved away;
+3. the reply names the commit and, for `Deferred:`, the issue number;
+4. it is posted **in that thread**, never as a blanket PR comment.
+
+The command rides as a reply: status word first (so the Step 4 gate still
+recognises it), `@coderabbitai resolve` last.
+
+```bash
+cat >/tmp/cr-resolve.md <<'EOF'
+Deferred: [reason]. Tracked in issue #1083. Answered in COMMIT_SHA.
+
+@coderabbitai resolve
+EOF
+
+gh api repos/{owner}/{repo}/pulls/{pr}/comments/{comment_id}/replies \
+  -F body=@/tmp/cr-resolve.md
+```
+
+`-F`, never `-f`: `-f body=@file` posts the literal path.
+
+**One reply, not two.** Posting `@coderabbitai resolve` as its own second reply
+(the shape PR #1072 actually used) leaves the thread's last message without a
+status word, and the Step 4b gate flags exactly that as
+`RESOLVED_WITHOUT_STATUS_LAST`. Status word first, command last, in the same
+reply body.
+
+**This path works when the web UI refuses.** In PR #1072 the owner could
+neither reply nor resolve in thread `r4869705188` through the frontend; the API
+call above posted immediately and the thread flipped to `isResolved: true`
+within 90 s. A UI that declines to render the control is not a permission
+decision.
+
+The blanket form, only after the Step 4b state check reports `offen=0`:
+
+```bash
+gh pr comment {pr} --body "@coderabbitai resolve
+
+Every review thread is closed; the per-thread status replies are in the threads."
+```
+
+Resolving threads is bookkeeping, not approval: it does not unblock the PR while
+a `CHANGES_REQUESTED` review stands (Step 9).
+
+### Step 9: Unblock the PR (`approve`) — the last step, never the first
+
+Closing every thread leaves the PR `BLOCKED` whenever the bot's last *review* is
+`CHANGES_REQUESTED`. `@coderabbitai approve` is the bot's own exit from that
+state, and the only exit that needs no human.
+
+All three preconditions hold:
+
+1. **every thread is resolved** — the Step 4b state check prints `offen=0`;
+2. **CI is green and nothing is pending** — a red or pending check is a hard no;
+3. **the review being replaced is provably stale** — its `submitted_at` is
+   earlier than the last fix commit, and the accompanying PR comment names the
+   commits that answered it.
+
+```bash
+gh pr view {pr} --json commits --jq '.commits[-1].committedDate'
+gh api repos/{owner}/{repo}/pulls/{pr}/reviews \
+  --jq '[.[] | select(.user.login == "coderabbitai[bot]")] | last | {id, state, submitted_at}'
+gh pr checks {pr}
+
+gh pr comment {pr} --body "@coderabbitai approve
+
+Every review thread is resolved (reviewThreads: 0 open). CI is green as of
+COMMIT_SHA. The standing CHANGES_REQUESTED review was submitted BEFORE the seven
+fix commits abc1234..def5678, so it cannot have seen them."
+```
+
+Do **not** fire it in the same round as your last push: the bot reviews the head
+diff, so an approval requested before the head settles is a claim about code the
+bot has not read.
+
+## Worked example — PR #1072's shape (16 threads, one `Deferred:`)
+
+A dry run over the PR this hierarchy was measured on: 16 CodeRabbit threads,
+three reply rounds.
+
+| Thread | Rounds | Where it ended | What closes it |
+|---|---|---|---|
+| 15 threads | `Fixed:` in rounds 1–3, each naming the commit and the test | our status reply | **nothing further** — the reply already closed the argument |
+| 1 thread (`r4869705188`) | `Fixed:` → bot re-raised → `Deferred: … Tracked in #1083` | our `Deferred:` reply, bot re-raised twice more | **Step 8, thread-scoped** — `Deferred:` + `@coderabbitai resolve` inside that thread only |
+
+Where each command fires:
+
+1. **Rounds 1–3 — replies only** (Step 4). No `resolve`, no `approve`: the
+   threads still carry open objections, so both would be blocklist shapes.
+2. **After round 3 — state check** (Step 4b): `reviewThreads totalCount=16
+   offen=1`, although the bot's own text in that thread said "Review thread
+   resolved." That contradiction is why the count comes from GraphQL.
+3. **Step 8 on that one thread:** a `Deferred:` reply naming `#1083` and the
+   commit, with `@coderabbitai resolve` posted inside it → `offen=0` within
+   90 s. The other 15 threads stay untouched because the command is
+   thread-scoped; the blanket form would have been the wrong instrument. PR
+   #1072 posted the command as its **own** second reply, which left that
+   thread's last message without a status word — the Step 4b gate flags that as
+   `RESOLVED_WITHOUT_STATUS_LAST`, and the single-reply form above is what keeps
+   reply and resolve in one message.
+4. **Still blocked:** the PR reads `BLOCKED review=CHANGES_REQUESTED`, because
+   that review was submitted before the seven fix commits and the bot's later
+   reviews were all `COMMENTED` — resolving threads never clears it.
+5. **Step 9:** `@coderabbitai approve` once CI is green, naming
+   `abc1234..def5678` as the commits the stale review never saw. The delta form
+   (`@coderabbitai review`) produced no review at all on this plan (no delta
+   reviews); only a full re-review, an owner dismissal, or this approval replaces
+   the decision.
+
+The `Deferred:` thread is the reason the hierarchy exists: it could not be
+closed by argument, it could not be fixed in scope, and it must not be resolved
+without the reply that names the issue.
 
 ## Comment Response Templates
 
@@ -386,14 +620,32 @@ Not applicable: [Reason why this doesn't apply].
   "I'm not marking the finding as addressed yet" is open work
 - **The gate is the last message, not a count** — one `Fixed:` does not cover a
   later objection; answer each round with a fresh status reply
+- **The hierarchy is reply > resolve > approve** — the reply is never replaced;
+  `resolve` (Step 8) only for a thread that will not close by argument, in that
+  thread, with all four preconditions; `approve` (Step 9) only after
+  `offen=0`, green CI, and a provably stale review
+- **Read the state, not the words** — `isResolved` / `reviewThreads` from
+  GraphQL (Step 4b), never the bot's "Review thread resolved." prose
+- **Never use either command to skip work.** The blocklist:
+  - resolving a thread before the status-prefixed reply exists;
+  - resolving a thread whose last message is an **unanswered objection**;
+  - resolving a valid **in-scope** finding instead of fixing it;
+  - `Deferred:` without a tracked issue;
+  - `approve` while any check is red or pending;
+  - `approve` in the same round as the last push;
+  - a **silent** dismissal of a stale review (Step 7 — name the commits, always);
+  - `@coderabbitai resolve` at PR level while a single thread still carries an
+    open objection
 - **A stale `CHANGES_REQUESTED` review is not a resolved review** — check the
   bot's newest review state, not only the thread coverage
 - **Use consistent status vocabulary** as the first token of every reply:
   Fixed, Deferred, or Not applicable
 - **Reply to EVERY comment** — including withdrawn ones — before requesting
   re-review
-- **Verify thread coverage** (no `UNREPLIED_OR_DUPLICATE` lines) before
-  posting the re-review request
+- **Verify thread coverage** (no `NO_REPLY` / `CODERABBIT_REPLIED_LAST` /
+  `MISSING_STATUS_WORD` / `NOT_MINE_LAST` line from Step 4, no
+  `RESOLVED_WITHOUT_STATUS_LAST` line from Step 4b) before posting the re-review
+  request
 - **Stage only intended files** — do not use `git add -A`
 - **Verify fixes compile** before committing
 - **Use conventional commit messages**
