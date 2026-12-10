@@ -682,20 +682,62 @@ pub async fn spawn_vault() -> Result<VaultFixture> {
     )
     .await?;
 
+    // Production bootstraps a 24 h PERIODIC token (`-period=24h`) and renews it at
+    // half the period (issue #637). Dev mode instead hands out the ROOT token, and
+    // Vault REFUSES to renew a root token (`auth/token/renew-self` → 400), so every
+    // composed stack logged
+    //
+    //   ERROR infra::vault: failed to renew Vault app token; Vault access will lapse
+    //
+    // once per run — a false alarm (a dev root token has no TTL to lapse) AND a
+    // coverage gap: the renewal path was never actually exercised. Create a periodic
+    // token carrying the `root` POLICY (renewable, same privileges as the root token
+    // the CLI keeps using) and hand THAT to the client (issue #1047).
+    let periodic = vault_exec_stdout(
+        &container,
+        &[
+            "vault",
+            "token",
+            "create",
+            "-period=24h",
+            "-orphan",
+            "-policy=root",
+            "-display-name=breakdown-app-token",
+            "-field=token",
+        ],
+    )
+    .await?;
+    let token = periodic.trim().to_owned();
+    if token.is_empty() {
+        return Err(anyhow!(
+            "Vault created no periodic token; the client would fall back to the \
+             non-renewable root token"
+        ));
+    }
+
     let mut token_file = NamedTempFile::new()?;
     use std::io::Write;
-    token_file.write_all(VAULT_ROOT_TOKEN.as_bytes())?;
+    token_file.write_all(token.as_bytes())?;
     token_file.as_file().sync_all()?;
 
     Ok(VaultFixture {
         address,
-        token: VAULT_ROOT_TOKEN.to_owned(),
+        token,
         token_file,
         _container: container,
     })
 }
 
 async fn vault_exec(container: &ContainerAsync<HashicorpVault>, command: &[&str]) -> Result<()> {
+    vault_exec_stdout(container, command).await.map(|_| ())
+}
+
+/// [`vault_exec`], returning the command's stdout — for the calls whose OUTPUT is
+/// the point (a created token), not just their exit status.
+async fn vault_exec_stdout(
+    container: &ContainerAsync<HashicorpVault>,
+    command: &[&str],
+) -> Result<String> {
     let exec = ExecCommand::new(command.iter().copied()).with_env_vars([
         ("VAULT_ADDR", "http://127.0.0.1:8200"),
         ("VAULT_TOKEN", VAULT_ROOT_TOKEN),
@@ -711,5 +753,5 @@ async fn vault_exec(container: &ContainerAsync<HashicorpVault>, command: &[&str]
             String::from_utf8_lossy(&stderr)
         ));
     }
-    Ok(())
+    Ok(String::from_utf8_lossy(&stdout).into_owned())
 }

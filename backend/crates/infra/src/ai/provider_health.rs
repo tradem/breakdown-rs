@@ -190,23 +190,71 @@ impl PgProviderHealth {
     }
 
     /// Emit the operator log line for one committed transition (D-X2).
+    ///
+    /// The LEVEL follows the outcome, not the call site: a decision that changed
+    /// something (opened, closed a recovery, still open/half-open, or a failure
+    /// counted) is a warning, everything else is debug. Every paid call reports one
+    /// decision, so logging them all at `warn` put 40 lines of
+    /// "paid-call-success, state=closed, consecutive_failures=0" into a single
+    /// 40-scene import — a successful call reported as a problem (issue #1047).
+    /// `RUST_LOG=debug` still shows the whole sequence, and `trigger` keeps the
+    /// reason in the message either way.
+    ///
+    /// `prior` is what keeps a **recovery** distinguishable from steady state:
+    /// [`on_success`] reports `closed = true` unconditionally, so a healthy pair
+    /// and a `half_open → closed` close are the same decision. Logging the former
+    /// at `warn` is the noise this issue is about (CodeRabbit review, PR #1075).
     fn log_transition(
         provider: LlmProvider,
         model: &str,
+        prior: &BreakerCounters,
         decision: &BreakerDecision,
         trigger: &'static str,
     ) {
-        tracing::warn!(
-            provider = provider.as_str(),
-            model = model,
-            state = decision.state.as_str(),
-            consecutive_failures = decision.consecutive_failures,
-            retry_at = ?decision.retry_at,
-            flap_count = decision.flap_count,
-            trigger,
-            "#871 provider breaker"
-        );
+        if decision_warrants_warn(prior, decision) {
+            tracing::warn!(
+                provider = provider.as_str(),
+                model = model,
+                state = decision.state.as_str(),
+                consecutive_failures = decision.consecutive_failures,
+                retry_at = ?decision.retry_at,
+                flap_count = decision.flap_count,
+                trigger,
+                "#871 provider breaker"
+            );
+        } else {
+            tracing::debug!(
+                provider = provider.as_str(),
+                model = model,
+                state = decision.state.as_str(),
+                consecutive_failures = decision.consecutive_failures,
+                retry_at = ?decision.retry_at,
+                flap_count = decision.flap_count,
+                trigger,
+                "#871 provider breaker"
+            );
+        }
     }
+}
+
+/// Whether one committed breaker decision deserves `warn` rather than `debug`
+/// (D-X2, issue #1047).
+///
+/// The LEVEL follows the outcome, not the call site — but `closed = true` alone
+/// cannot express that: [`on_success`] reports it **unconditionally**, so a
+/// healthy pair answering a paid call and a `half_open → closed` recovery are
+/// byte-identical decisions. With `prior` they are not: a close is noteworthy
+/// only when it actually closed something (a non-closed state, or failures that
+/// were being counted). Without this distinction every successful paid call of a
+/// healthy provider logs at `warn`, which is exactly the noise issue #1047 is
+/// about (CodeRabbit review, PR #1075).
+fn decision_warrants_warn(prior: &BreakerCounters, decision: &BreakerDecision) -> bool {
+    let recovered = decision.closed
+        && (prior.state != ProviderBreakerState::Closed || prior.consecutive_failures > 0);
+    decision.opened
+        || recovered
+        || decision.state != ProviderBreakerState::Closed
+        || decision.consecutive_failures > 0
 }
 
 #[async_trait]
@@ -244,7 +292,7 @@ impl ProviderHealth for PgProviderHealth {
                 // Log every committed change, including the plain counter bump:
                 // an operator watching a provider degrade wants the ramp, not
                 // only the opening instant.
-                Self::log_transition(provider, model, &decision, "failure");
+                Self::log_transition(provider, model, &counters, &decision, "failure");
                 return Ok(decision);
             }
             // Lost the race: another worker updated the row between our read and
@@ -271,7 +319,7 @@ impl ProviderHealth for PgProviderHealth {
             };
             let decision = on_success(counters);
             if self.cas(provider, model, counters, decision).await? {
-                Self::log_transition(provider, model, &decision, "paid-call-success");
+                Self::log_transition(provider, model, &counters, &decision, "paid-call-success");
                 return Ok(decision);
             }
         }
@@ -421,22 +469,26 @@ impl ProviderHealth for PgProviderHealth {
                         "provider breaker write lost every compare-and-set attempt",
                     ));
                 }
-                let decision = on_probe_success(
-                    BreakerCounters {
-                        state: ProviderBreakerState::HalfOpen,
-                        consecutive_failures: 0,
-                        // Read, not assumed: the trial window and the escalation
-                        // inherit the pair's flap history.
-                        flap_count: self
-                            .read(lease.provider, &lease.model)
-                            .await
-                            .map_or(0, |(snapshot, _)| snapshot.flap_count),
-                        closed_at: None,
-                        retry_at: None,
-                    },
-                    Timestamp::now(),
+                let counters = BreakerCounters {
+                    state: ProviderBreakerState::HalfOpen,
+                    consecutive_failures: 0,
+                    // Read, not assumed: the trial window and the escalation
+                    // inherit the pair's flap history.
+                    flap_count: self
+                        .read(lease.provider, &lease.model)
+                        .await
+                        .map_or(0, |(snapshot, _)| snapshot.flap_count),
+                    closed_at: None,
+                    retry_at: None,
+                };
+                let decision = on_probe_success(counters, Timestamp::now());
+                Self::log_transition(
+                    lease.provider,
+                    &lease.model,
+                    &counters,
+                    &decision,
+                    "probe-usable",
                 );
-                Self::log_transition(lease.provider, &lease.model, &decision, "probe-usable");
                 Ok(decision)
             }
             ProbeOutcome::NotUsable => {
@@ -485,7 +537,13 @@ impl ProviderHealth for PgProviderHealth {
                         "provider breaker write lost every compare-and-set attempt",
                     ));
                 }
-                Self::log_transition(lease.provider, &lease.model, &decision, "probe-not-usable");
+                Self::log_transition(
+                    lease.provider,
+                    &lease.model,
+                    &counters,
+                    &decision,
+                    "probe-not-usable",
+                );
                 Ok(decision)
             }
         }
@@ -749,6 +807,74 @@ fn map_sqlx_error(error: sqlx::Error) -> DomainError {
         sqlx::Error::RowNotFound => DomainError::not_found("row not found"),
         sqlx::Error::PoolTimedOut => DomainError::service_unavailable("database pool timed out"),
         other => DomainError::service_unavailable(format!("database error: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod log_level_tests {
+    use super::*;
+
+    fn counters(state: ProviderBreakerState, consecutive_failures: u32) -> BreakerCounters {
+        BreakerCounters {
+            state,
+            consecutive_failures,
+            flap_count: 0,
+            closed_at: None,
+            retry_at: None,
+        }
+    }
+
+    fn decision(
+        state: ProviderBreakerState,
+        consecutive_failures: u32,
+        opened: bool,
+        closed: bool,
+    ) -> BreakerDecision {
+        BreakerDecision {
+            state,
+            consecutive_failures,
+            flap_count: 0,
+            retry_at: None,
+            opened,
+            closed,
+            trial_due: false,
+        }
+    }
+
+    /// The matrix the level policy is: (`prior`, `decision`, `warn?`). Rows are
+    /// read from the real transitions, so a change to `on_success` ("always
+    /// closes") cannot silently turn a healthy paid call back into a warning.
+    #[test]
+    fn the_warn_level_marks_changes_not_steady_state() {
+        use ProviderBreakerState::{Closed, HalfOpen, Open};
+        let rows: [(BreakerCounters, BreakerDecision, bool); 7] = [
+            // A healthy paid call: `on_success` closes what was already closed.
+            // THE row this policy exists for — issue #1047's 40 warns per import.
+            (counters(Closed, 0), on_success(counters(Closed, 0)), false),
+            // A recovery from counted failures is a real close: warn.
+            (counters(Closed, 2), on_success(counters(Closed, 2)), true),
+            // `half_open → closed` is the probe that proved the provider is back.
+            (
+                counters(HalfOpen, 0),
+                on_success(counters(HalfOpen, 0)),
+                true,
+            ),
+            // A counted failure below the threshold: the ramp is operator news.
+            (counters(Closed, 0), decision(Closed, 1, false, false), true),
+            // The opening instant.
+            (counters(Closed, 2), decision(Open, 3, true, false), true),
+            // Still open and still failing: the outage continues, warn.
+            (counters(Open, 3), decision(Open, 4, false, false), true),
+            // A failed probe re-opens: also the same outage, but a warn.
+            (counters(HalfOpen, 3), decision(Open, 3, true, false), true),
+        ];
+        for (prior, decision, expected) in rows {
+            assert_eq!(
+                decision_warrants_warn(&prior, &decision),
+                expected,
+                "prior={prior:?} decision={decision:?}"
+            );
+        }
     }
 }
 
