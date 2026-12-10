@@ -978,6 +978,52 @@ async fn call_ok(
     value
 }
 
+/// A response body as SHAPE, never content: an array's length, or an object's
+/// keys. Enough to tell "an empty list" from "a problem body" from "the wrong
+/// envelope"; nothing that came out of the document.
+fn body_shape(value: &Value) -> String {
+    if let Some(rows) = value.as_array() {
+        return format!("{} row(s)", rows.len());
+    }
+    if let Some(object) = value.as_object() {
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        return format!("key(s) {keys:?}");
+    }
+    format!("a {} scalar", value.to_string().chars().count())
+}
+
+/// An apply summary as COUNTERS only — never its entries.
+///
+/// `unapplied_outfits` carries outfit names and reasons, `unresolved_completeness`
+/// carries figure names, `skipped_day_groups` carries day labels: all of it comes
+/// from the document, and every use of this helper runs in a public workflow log
+/// (CodeRabbit review, PR #1072).
+fn summary_skeleton(summary: &Value) -> String {
+    let inner = summary.get("succeeded").unwrap_or(summary);
+    const COUNTERS: [&str; 9] = [
+        "applied_count",
+        "created_days",
+        "created_characters",
+        "created_pieces",
+        "created_outfits",
+        "created_outfit_beats",
+        "planned_character_assignments",
+        "created_episodes",
+        "planned_scene_shoots",
+    ];
+    let counters: Vec<String> = COUNTERS
+        .iter()
+        .map(|field| format!("{field}={}", counter(inner, field)))
+        .collect();
+    format!(
+        "{}; {} unapplied look(s), {} completeness gap(s)",
+        counters.join(" "),
+        list_len(inner, "unapplied_outfits"),
+        list_len(inner, "unresolved_completeness"),
+    )
+}
+
 /// A problem body WITHOUT the values that can quote the document.
 ///
 /// An RFC 9457 refusal carries a stable `code` (what a maintainer branches on),
@@ -1132,15 +1178,19 @@ impl Outcome {
                     .and_then(|ok| ok.get("created_days"))
             })
             .unwrap_or_else(|| {
+                // Counters, never the summary (CodeRabbit review, PR #1072): its
+                // `unapplied_outfits` and `unresolved_completeness` entries carry
+                // outfit names, figure names and script-derived `draft_ref` values,
+                // and this runs in a PUBLIC workflow log.
                 panic!(
-                    "{REPORT} the apply summary carries created_days: {}",
-                    self.summary
+                    "{REPORT} the apply summary carries created_days; it reports {}",
+                    summary_skeleton(&self.summary)
                 )
             });
         field.as_u64().unwrap_or_else(|| {
             panic!(
-                "{REPORT} created_days is a number, got {field}: {}",
-                self.summary
+                "{REPORT} created_days is a number, got {field}; the summary reports {}",
+                summary_skeleton(&self.summary)
             )
         })
     }
@@ -1828,7 +1878,15 @@ impl Harness {
         assert_eq!(
             job.get("status").and_then(Value::as_str),
             Some("succeeded"),
-            "{REPORT} [{label}] the import must succeed: {job}"
+            "{REPORT} [{label}] the import must succeed; the job reports state {} and {} — \
+             its reasons are withheld (they quote extraction rows)",
+            job.get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("<none>"),
+            job.get("last_error").and_then(Value::as_str).map_or(
+                "no recorded reason".to_owned(),
+                |error| format!("a {} char(s) long reason", error.chars().count())
+            )
         );
 
         let preview = call_ok(
@@ -2693,7 +2751,9 @@ async fn await_role(app: &Router, block_id: &str, role: &str) {
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "{REPORT} {uri} never showed a {role}; last answer {status}: {value}"
+            "{REPORT} {uri} never showed a {role}; last answer {status} with {} — the body is \
+             withheld (a read route carries the document's own text)",
+            body_shape(&value)
         );
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
@@ -2723,7 +2783,9 @@ async fn await_get_ok(
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "{REPORT} GET {uri} never became readable; last answer {status}: {value}"
+            "{REPORT} GET {uri} never became readable; last answer {status} with {} — the body \
+             is withheld (a read route carries the document's own text)",
+            body_shape(&value)
         );
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
@@ -2795,7 +2857,12 @@ fn normalised(value: &Value) -> String {
 
 fn id_of(value: &Value, what: &str) -> String {
     value.get("id").and_then(Value::as_str).map_or_else(
-        || panic!("{REPORT} the {what} response carries an id: {value}"),
+        || {
+            panic!(
+                "{REPORT} the {what} response carries no id; it has {}",
+                body_shape(value)
+            )
+        },
         str::to_owned,
     )
 }
@@ -2866,7 +2933,16 @@ async fn poll_job(app: &Router, job_id: &str, budget: std::time::Duration) -> Va
             return job;
         }
         if let Some(error) = job.get("last_error").and_then(Value::as_str) {
-            println!("{REPORT} job {job_id} status {status}: {error}");
+            // The MESSAGE is withheld: it quotes extraction rows (a scene heading,
+            // an outfit name), and this line repeats on every poll of a PUBLIC
+            // workflow log. What a maintainer needs is the state and the fact that
+            // the server recorded a reason — the code comes from the terminal
+            // outcome, where it is structured (CodeRabbit review, PR #1072).
+            println!(
+                "{REPORT} job {job_id} status {status}: a reason is recorded ({} char(s), \
+                 withheld — it quotes extraction rows)",
+                error.chars().count()
+            );
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
