@@ -1804,9 +1804,17 @@ impl Harness {
             None,
         )
         .await;
-        let payload = preview
-            .get("preview")
-            .unwrap_or_else(|| panic!("{REPORT} the preview response is an envelope: {preview}"));
+        // Keys, never the payload: a preview carries script text, and this panic
+        // runs in a PUBLIC workflow log (CodeRabbit review, PR #1072).
+        let payload = preview.get("preview").unwrap_or_else(|| {
+            panic!(
+                "{REPORT} the preview response is an envelope (keys: {:?}); the preview itself \
+                 is withheld — it carries the document's own text",
+                preview
+                    .as_object()
+                    .map_or_else(Vec::new, |object| object.keys().cloned().collect())
+            )
+        });
         // `AiPreviewPayload` is internally tagged:
         // `{ "kind": "script", "data": ScriptContext }`.
         let context = payload.get("data").unwrap_or(payload);
@@ -2614,8 +2622,13 @@ async fn poll_apply(app: &Router, job_id: &str) -> Value {
             .to_owned();
         assert!(
             std::time::Instant::now() < deadline,
-            "{REPORT} job {job_id} never recorded an apply result; apply_state {state}: {}",
-            serde_json::to_string(&job).unwrap_or_default()
+            "{REPORT} job {job_id} never recorded an apply result; apply_state {state}, \
+             last_error code {} — the message is withheld (it quotes extraction rows)",
+            job.get("last_error")
+                .or_else(|| job.get("error"))
+                .and_then(|error| error.get("code").or(Some(error)))
+                .and_then(Value::as_str)
+                .unwrap_or("<none>")
         );
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
