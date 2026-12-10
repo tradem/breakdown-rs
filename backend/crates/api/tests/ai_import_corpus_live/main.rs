@@ -58,6 +58,7 @@ mod harness;
 use std::env;
 use std::path::PathBuf;
 
+use breakdown_core::character::CharacterCategory;
 use cucumber::{World as _, given, then, when};
 use serde_json::Value;
 
@@ -246,7 +247,7 @@ async fn the_live_provider_and_the_corpus(world: &mut World) {
     world.documents = documents;
 }
 
-#[when("every corpus script is imported, reviewed and applied twice")]
+#[when("every corpus script is imported, reviewed, gap-resolved and replayed")]
 async fn every_script_is_applied_twice(world: &mut World) {
     assert!(
         !world.documents.is_empty(),
@@ -271,23 +272,53 @@ async fn every_script_is_applied_twice(world: &mut World) {
             document.file
         );
 
+        // --- the second review round: the wardrobe offers the first apply named ---
+        // A real reviewer reads the gap report and resolves what it offered; the
+        // accept-everything payload cannot express that, so a one-round sweep left
+        // 28 of 101 undressed figures purely because nobody picked the candidate the
+        // server had derived for them (`continuity_selections: []`).
+        //
+        // `first` is therefore the reviewer's FIRST round (everything accepted, no
+        // gap picks) and `second` is the same review plus one pick per resolvable
+        // gap. Both are free of provider calls: the apply replays the stored preview.
+        let resolving = trip.gap_resolving_body(&first);
+        let second = trip.run_with(resolving.clone(), &first.episode_id).await;
+        second.report(&document.file);
+        assert!(
+            second.settled,
+            "{REPORT} {}: the gap-resolving apply's read-back never settled",
+            document.file
+        );
+        println!(
+            "{REPORT} {}: {} completeness gap(s) before the reviewer's wardrobe picks, {} after \
+             ({} offered candidate(s) selected)",
+            document.file,
+            first.gaps().len(),
+            second.gaps().len(),
+            resolving
+                .get("continuity_selections")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len)
+        );
+
         // The review the harness sends is the client's own: every row `Create`,
         // every outfit accepted, every day group accepted, every blocking
-        // uncertainty acknowledged exactly once. So "what the reviewer approved"
-        // is exactly what the preview carried.
+        // uncertainty acknowledged exactly once, every resolvable wardrobe gap
+        // resolved. So "what the reviewer approved" is exactly what the preview
+        // carried plus the gap picks.
         let preview_scenes = trip.rows.len();
-        let applied_scenes = first.scenes.len();
+        let applied_scenes = second.scenes.len();
         // `read_back` builds this list from the public list route, so it is in the
         // document's own scene order — and it asserts that order before returning.
-        let scene_numbers: Vec<Option<i64>> = first
+        let scene_numbers: Vec<Option<i64>> = second
             .scenes
             .iter()
             .map(|scene| scene.get("scene_number").and_then(Value::as_i64))
             .collect();
-        let gaps_naming_a_missing_scene = gaps_naming_a_missing_scene(&document.file, &first);
-        let gaps = first.gaps().len();
-        let verdict_clean = first.is_complete();
-        let gap_fields = first.gap_fields();
+        let gaps_naming_a_missing_scene = gaps_naming_a_missing_scene(&document.file, &second);
+        let gaps = second.gaps().len();
+        let verdict_clean = second.is_complete();
+        let gap_fields = second.gap_fields();
         let created_days = first.created_days();
         let planned_shoots_reported = first
             .summary
@@ -303,23 +334,19 @@ async fn every_script_is_applied_twice(world: &mut World) {
         )
         .await;
 
-        // The second apply replays the same review — with the ONE edit a real client
-        // makes between the two: it ADOPTS the episode the first apply created
-        // (`adoptCreatedEpisode`, #665) instead of asking for another one. Re-sending
-        // `create { number }` is refused by the #404 pre-check
-        // (`409 episode.number-already-exists`), and adoption is client state the
-        // server cannot guess.
-        let second = trip
-            .run_with(trip.replay_body(&first.episode_id), &first.episode_id)
-            .await;
-        second.report(&document.file);
+        // The third apply is the IDEMPOTENCE check: the same second-round review a
+        // second time changes nothing. (The second round itself adopted the episode
+        // the first one created — `adoptCreatedEpisode`, #665, is client state the
+        // server cannot guess, and re-sending `create { number }` is refused by the
+        // #404 pre-check `409 episode.number-already-exists`.)
+        let third = trip.run_with(resolving, &first.episode_id).await;
         assert!(
-            second.settled,
+            third.settled,
             "{REPORT} {}: the replay's read-back never settled",
             document.file
         );
-        let replay_changed = !second.wrote_nothing()
-            || second.read_model_fingerprint() != first.read_model_fingerprint();
+        let replay_changed = !third.wrote_nothing()
+            || third.read_model_fingerprint() != second.read_model_fingerprint();
 
         world.reports.push(DocReport {
             file: document.file.clone(),
@@ -336,9 +363,9 @@ async fn every_script_is_applied_twice(world: &mut World) {
             planned_shoots_in_read_model,
             planned_shoots_reported,
             replay_changed,
-            scenes: scene_facts(&first),
+            scenes: scene_facts(&second),
             declared_cast: document.cast.clone(),
-            season_cast: season_cast(&first),
+            season_cast: season_cast(&second),
         });
     }
     world.dead_letters = harness::dead_letters().await;
@@ -563,6 +590,38 @@ async fn every_synopsis_carries_a_rating(world: &mut World) {
         }));
 }
 
+/// The read model's figures as a CAST DIRECTORY, so the document's declared names
+/// are resolved by the SAME rule the extraction sweep uses (`#961`).
+///
+/// A manifest states `Dr. Leyla Sherbaz`; the read model carries the script's own
+/// wording, `LEYLA SHERBAZ`. Comparing those two strings case-sensitively reported
+/// a figure as absent when she was there — the resolver's documented rule
+/// (normalized identity first, then a unique given-name/surname token match) is
+/// exactly the difference, so it is reused rather than re-implemented.
+fn cast_directory_of(season_cast: &[(String, String)]) -> breakdown_core::ai::CastDirectory {
+    breakdown_core::ai::CastDirectory {
+        entries: season_cast
+            .iter()
+            .map(|(name, category)| breakdown_core::ai::CastDirectoryEntry {
+                canonical_name: name.clone(),
+                normalized_identity: breakdown_core::ai::character_identity(name),
+                declared_category: match category.as_str() {
+                    "main_cast" => CharacterCategory::MainCast,
+                    "guest" => CharacterCategory::Guest,
+                    "extra" => CharacterCategory::Extra,
+                    // `corpus::declared_cast` validated the word against
+                    // `CAST_CATEGORIES` while parsing the manifest, so this arm
+                    // is unreachable for a manifest that parsed — an honest
+                    // default beats a panic in a report helper.
+                    _ => CharacterCategory::MainCast,
+                },
+                raw_section: String::new(),
+                inline_ot: false,
+            })
+            .collect(),
+    }
+}
+
 /// (c) Every figure the DOCUMENT declares is present with the category it declares.
 ///
 /// The expectation is the manifest's `cast=` column — the same statement the
@@ -572,19 +631,33 @@ async fn every_synopsis_carries_a_rating(world: &mut World) {
 async fn every_expected_cast_member_is_present(world: &mut World) {
     let mut offenders = Vec::new();
     for report in &world.reports {
+        let directory = cast_directory_of(&report.season_cast);
         let mut missing = Vec::new();
         for declared in &report.declared_cast {
-            match report
-                .season_cast
-                .iter()
-                .find(|(name, _)| name == &declared.name)
-            {
-                None => missing.push(format!("{} ({}, absent)", declared.name, declared.category)),
-                Some((_, category)) if category != &declared.category => missing.push(format!(
-                    "{} (declared {}, read model says {})",
-                    declared.name, declared.category, category
+            let matches = breakdown_core::ai::cast_directory_matches(&declared.name, &directory);
+            match matches.as_slice() {
+                [] => missing.push(format!("{} ({}, absent)", declared.name, declared.category)),
+                [entry] if entry.declared_category.as_str() != declared.category => {
+                    missing.push(format!(
+                        "{} (declared {}, read model says {})",
+                        declared.name,
+                        declared.category,
+                        entry.declared_category.as_str()
+                    ));
+                }
+                [_] => {}
+                // Two entries the resolver cannot tell apart is a cast-directory
+                // ambiguity, not "present": the same rule the extraction sweep
+                // applies (`#961`) treats a shared token as ambiguous on purpose.
+                ambiguous => missing.push(format!(
+                    "{} (declared {}, ambiguous in the read model: {:?})",
+                    declared.name,
+                    declared.category,
+                    ambiguous
+                        .iter()
+                        .map(|entry| entry.canonical_name.as_str())
+                        .collect::<Vec<_>>()
                 )),
-                Some(_) => {}
             }
         }
         println!(
@@ -849,7 +922,7 @@ async fn nothing_was_dead_lettered(world: &mut World) {
     }
 }
 
-#[then("re-applying a document's review changes nothing")]
+#[then("replaying the gap-resolved review changes nothing")]
 async fn reapply_changes_nothing(world: &mut World) {
     let changed: Vec<&str> = world
         .reports

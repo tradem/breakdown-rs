@@ -1988,6 +1988,76 @@ impl RoundTrip {
         body
     }
 
+    /// The reviewer's CONTINUITY decisions, read off an apply's own gap report.
+    ///
+    /// A wardrobe gap the preview OFFERED candidates for (`offered_candidates`
+    /// non-empty) is resolvable; one without candidates is not ("the server had
+    /// nothing script-grounded to offer", `completeness.rs`). A reviewer who
+    /// accepts everything the preview offers therefore selects the first offered
+    /// candidate of every resolvable gap — the one thing the accept-everything
+    /// payload could not express before, which left 28 of 101 undressed figures on
+    /// the first measured corpus run (`continuity_selections: []`).
+    ///
+    /// The `character_identity` and the candidate come from the server's report,
+    /// so the harness never re-derives the client-side gap pairing (which resolves
+    /// a candidate's `source_draft_ref` back through the preview — see
+    /// `frontend-flutter/lib/features/ai_import/import_jobs/continuity_gap.dart`).
+    /// Only the row INDEX is looked up here, because the wire selection addresses
+    /// a preview row position and the report names a `draft_ref`.
+    #[must_use]
+    pub fn continuity_selections(&self, gap_report: &Outcome) -> Vec<Value> {
+        let mut selections = Vec::new();
+        for gap in gap_report.gaps() {
+            if gap.get("field").and_then(Value::as_str) != Some("cast_look") {
+                continue;
+            }
+            let candidates = gap
+                .get("offered_candidates")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let (Some(candidate), Some(identity)) = (
+                candidates.first().and_then(Value::as_str),
+                gap.get("character")
+                    .and_then(|character| character.get("identity"))
+                    .and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let Some(scene_index) =
+                gap.get("draft_ref")
+                    .and_then(Value::as_str)
+                    .and_then(|draft_ref| {
+                        self.rows.iter().position(|row| {
+                            row.get("draft_ref").and_then(Value::as_str) == Some(draft_ref)
+                        })
+                    })
+            else {
+                continue;
+            };
+            selections.push(json!({
+                "scene_index": scene_index,
+                "character_identity": identity,
+                "candidate": candidate,
+            }));
+        }
+        selections
+    }
+
+    /// [`Self::replay_body`], plus the continuity decisions the FIRST apply's own
+    /// gap report offered.
+    ///
+    /// This is the second review round a real client performs after reading the
+    /// verdict: the episode is adopted (it exists), every other decision is the
+    /// reviewer's original one, and every resolvable wardrobe gap is resolved.
+    #[must_use]
+    pub fn gap_resolving_body(&self, outcome: &Outcome) -> Value {
+        let mut body = self.replay_body(&outcome.episode_id);
+        let selections = self.continuity_selections(outcome);
+        body["continuity_selections"] = Value::Array(selections);
+        body
+    }
+
     /// The whole path: apply once and read back.
     pub async fn run(&self) -> Outcome {
         let read_episode = self.episode_id.clone();

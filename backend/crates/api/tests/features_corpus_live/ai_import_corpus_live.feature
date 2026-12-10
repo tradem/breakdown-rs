@@ -52,7 +52,7 @@ Feature: The Golden Corpus round-trips through the public API
 
   Scenario: Every corpus document persists its declared scenes
     Given the live provider and the golden corpus
-    When every corpus script is imported, reviewed and applied twice
+    When every corpus script is imported, reviewed, gap-resolved and replayed
     Then every document persists exactly its declared scenes
     And every scene carries a non-blank synopsis
     And every scene's synopsis carries a star rating
@@ -62,4 +62,4 @@ Feature: The Golden Corpus round-trips through the public API
     And every end parameter of every document holds
     And every completeness gap names a scene the read-back carries
     And no projection was dead-lettered and every planned shoot landed
-    And re-applying a document's review changes nothing
+    And replaying the gap-resolved review changes nothing
