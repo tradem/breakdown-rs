@@ -66,6 +66,20 @@ const CASCADE_CLEARED_TABLES: &[&str] = &[
     "ai_import.ai_payload_cleanup",
 ];
 
+/// Projection join tables that own no aggregate category AND no longer die by
+/// their parent's cascade (ADR-042 / issue #1074): each one joins two rows that
+/// two *different* projectors write, which is exactly why its foreign key had to
+/// go. Without these statements a wipe would leave their rows behind —
+/// `projection_scene_shooting_day` in particular has no category of its own and
+/// was only ever cleared by the `projection_shooting_day` delete's cascade.
+///
+/// Ordered children first and run *before* the category loop, because the
+/// category statements remove the parent rows these joins name.
+const CASCADE_LESS_JOIN_DELETES: &[&str] = &[
+    "DELETE FROM projection_continuity_photo",
+    "DELETE FROM projection_scene_shooting_day",
+];
+
 /// Operational tables cleared after the projection categories, in this order:
 /// audit/dead-letter/checkpoint state is meaningless once the store is empty.
 const OPERATIONAL_DELETES: &[&str] = &[
@@ -319,12 +333,18 @@ async fn wipe_phase(
     //    RESTRICT — they must go first.
     delete_static(&context.pool, REPORT_JOB_DELETE, &mut report).await;
 
-    // 2. Business projection categories, children first.
+    // 2. The FK-less projection joins no category owns (ADR-042 / issue #1074),
+    //    before the parent rows they name disappear.
+    for statement in CASCADE_LESS_JOIN_DELETES {
+        delete_static(&context.pool, statement, &mut report).await;
+    }
+
+    // 3. Business projection categories, children first.
     for category in WIPE_ORDER {
         delete_static(&context.pool, category.truncate_sql(), &mut report).await;
     }
 
-    // 3. Operational bookkeeping.
+    // 4. Operational bookkeeping.
     for statement in OPERATIONAL_DELETES {
         delete_static(&context.pool, statement, &mut report).await;
     }
@@ -333,7 +353,7 @@ async fn wipe_phase(
         CASCADE_CLEARED_TABLES.join(", ")
     ));
 
-    // 4. Business buckets.
+    // 5. Business buckets.
     purge_photos(&mut report).await;
 
     let pricing = events::export_pricing(&context.pool).await?;
@@ -1012,6 +1032,32 @@ mod tests {
                 .any(|statement| statement.contains(table))
                 || CASCADE_CLEARED_TABLES.contains(table);
             assert!(cleared, "{table} is counted in the plan but never cleared");
+        }
+    }
+
+    /// The joins that lost their foreign key (ADR-042 / issue #1074) have no
+    /// aggregate category and no cascade left, so the wipe must name them
+    /// explicitly. Every statement is a static `DELETE FROM` literal — the
+    /// no-string-interpolated-SQL rule applies to the wipe too.
+    #[test]
+    fn the_fk_less_joins_are_cleared_explicitly() {
+        assert!(
+            CASCADE_LESS_JOIN_DELETES
+                .iter()
+                .any(|statement| statement.contains("projection_scene_shooting_day")),
+            "a wipe that skips projection_scene_shooting_day leaves rows behind — no \
+             category owns it and no parent delete cascades to it any more"
+        );
+        assert!(
+            CASCADE_LESS_JOIN_DELETES
+                .iter()
+                .any(|statement| statement.contains("projection_continuity_photo")),
+        );
+        for statement in CASCADE_LESS_JOIN_DELETES {
+            assert!(
+                statement.starts_with("DELETE FROM "),
+                "unexpected statement {statement}"
+            );
         }
     }
 

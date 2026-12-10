@@ -248,15 +248,17 @@ async fn the_review_acknowledged_the_blocking_ambiguity(world: &mut World) {
     );
 }
 
-/// Nothing was dead-lettered (issue #1047).
+/// Nothing was dead-lettered (issues #1047, #1074).
 ///
-/// The child projections (`projection_scene_shoot`,
-/// `projection_scene_shooting_day`) FK-reference rows that OTHER projectors write, so
-/// their handlers legitimately retry on 23503 while the parent catches up. Past the
-/// processor's retry budget that violation is classified PERMANENT and the event is
-/// dead-lettered — silently dropped, with only an error line as evidence. The fixture
-/// suite is small enough that it should never get there, so it asserts the table is
-/// empty; the corpus sweep repeats the check at broadcast scale.
+/// The child projections (`projection_scene_shoot`, `projection_scene_shooting_day`)
+/// reference rows that OTHER projectors write. Before issue #1074 those references were
+/// foreign keys, so the handlers legitimately retried on 23503 while the parent caught
+/// up — and past the processor's retry budget that violation was classified PERMANENT
+/// and the event was dead-lettered, i.e. silently dropped with only an error line as
+/// evidence. The constraints are gone (ADR-042), so that path cannot happen any more:
+/// a dead letter here now means a genuinely unprocessable event. The fixture suite is
+/// small enough that it should never produce one, so it asserts the table is empty; the
+/// corpus sweep repeats the check at broadcast scale.
 #[then("no projection was dead-lettered")]
 async fn no_projection_was_dead_lettered(_world: &mut World) {
     let dead_letters = harness::dead_letters(harness::Binding::Double).await;

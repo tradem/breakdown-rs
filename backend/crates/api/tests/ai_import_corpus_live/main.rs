@@ -833,14 +833,17 @@ async fn every_gap_names_a_written_scene(world: &mut World) {
 
 /// Nothing the projectors could not write, and every reported plan actually stored.
 ///
-/// This is the answer to the ERROR lines the sweep prints: `projection_scene_shoot`
-/// and `projection_scene_shooting_day` FK-reference rows that OTHER projectors write,
-/// so their handlers retry on 23503 while the parent projector catches up. Retrying
-/// is fine; what must never happen is the processor's escape hatch — past its budget
-/// the violation is classified permanent and the event is DEAD-LETTERED, i.e. the row
-/// is dropped with only an error line as evidence. A corpus sweep therefore asserts
-/// the dead-letter table is empty and that the read model holds exactly the plan the
-/// apply reported (issue #1047).
+/// This is the answer to the ERROR lines the sweep (used to) print: `projection_scene_shoot`
+/// and `projection_scene_shooting_day` reference rows that OTHER projectors write, so
+/// their handlers retried on 23503 while the parent projector caught up — and past the
+/// processor's budget that violation was classified permanent, i.e. the row was
+/// DEAD-LETTERED and dropped with only an error line as evidence. Those cross-projector
+/// foreign keys are gone (issue #1074 / ADR-042), so the case can no longer arise at all
+/// — which is *why* this gate is the one that can tell a missing row from a lagging one:
+/// it compares the read model with the apply's own counters after settle, and a stalled
+/// parent now costs a mismatched count instead of a silent drop. A corpus sweep therefore
+/// asserts the dead-letter table is empty and that the read model holds exactly the plan
+/// the apply reported (issues #1047, #1074).
 #[then("no projection was dead-lettered and every planned shoot landed")]
 async fn nothing_was_dead_lettered(world: &mut World) {
     assert!(

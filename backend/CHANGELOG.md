@@ -79,6 +79,23 @@ generated notes are never used.
 
 ### Fixed
 
+- **The read model no longer dead-letters a child row whose parent projector is merely lagging
+  (issue #1074).** Three projection tables referenced rows that OTHER projectors write
+  (`projection_scene_shoot` → `projection_scene` / `projection_shooting_day`,
+  `projection_scene_shooting_day` → `projection_shooting_day`). Projectors have independent
+  checkpoints, so no order exists between them: the child insert answered 23503, the retry budget
+  ran out in single-digit seconds, and the class-23 classification then dead-lettered the event —
+  the child row was dropped with one log line as the only evidence. The Golden Corpus gate
+  measured **76** such violations in ONE 40-scene import (run `48363321738`), all recovered by the
+  backoff: latent loss, not observed loss. Migration `20261128000001_projection_cross_projector_fks`
+  drops those three constraints plus `projection_continuity_photo_scene_shoot_id_fkey` (same
+  defect class), so a child event is projected the moment it arrives and the read model converges
+  when the parent lands — no timer. The `ON DELETE CASCADE` moved into the parent's `*Deleted`
+  handler (children first) and `dev_reset`'s wipe. Recorded cost: the database no longer refuses a
+  genuinely dangling reference, because no FK can distinguish it from lag — ADR-042 fixes the
+  convention (a projection FK may only span tables ONE projector owns both sides of), and
+  lag-vs-loss is answered by counting against the apply's own counters after settle. No wire
+  change, no public Rust API change (`infra` 0.98.0 → 0.98.1).
 - **AI import: a `200` whose body is not JSON is retried, not dead-lettered (issue #1079).** The
   envelope decode mapped ANY non-JSON body — a body cut off mid-stream, a garbled proxy answer, a
   gateway page served with `200` — to `DomainError::validation`, which is non-retryable AND
@@ -93,9 +110,8 @@ generated notes are never used.
   earns no in-attempt budget growth; the retry is the scheduler's. The CONTENT parse one layer
   down (`LLM JSON did not match <schema>`) keeps its own classification: there the envelope
   arrived intact and the model's answer is at fault. Provider-independent — this fixes every
-  model, not `glm-5.3`. No wire or public-API change (`openapi.yaml` untouched); `infra` stays
-  0.98.0 (unreleased).
-
+  model, not `glm-5.3`. No wire or public-API change (`openapi.yaml` untouched), and no crate
+  version of its own (`infra` ships it inside the `0.98.1` bump recorded above).
 - **AI import: a recovered day creation is no longer counted as a created day (issue #1061).**
   An applied script with ONE shooting-day group reported `created_days: 2` (1, 2 or 3 depending
   on timing) next to exactly one day in `GET /v1/episodes/{id}/shooting-days`. The script apply

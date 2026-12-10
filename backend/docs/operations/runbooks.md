@@ -483,6 +483,103 @@ with `sqlstate`/`constraint_name` NULL, error text from the CBOR decoder) and
 acknowledges the subscription cursor, so a malformed message cannot stall the
 category either.
 
+### The read-model exception: no FK across two projectors (ADR-042, issue #1074)
+
+A 23503 does **not** always mean "unprocessable event". Where two *different*
+projectors write the two tables of a foreign key, the child event can legitimately
+arrive before its parent row exists, and the retry budget only decides how long the
+parent has to catch up — past it the event is dead-lettered and the child row is
+gone. Measured: **76** such violations in one 40-scene import (42 ×
+`projection_scene_shoot_scene_id_fkey`, 26 ×
+`projection_scene_shooting_day_shooting_day_id_fkey`, 8 ×
+`projection_scene_shoot_shooting_day_id_fkey`), all recovered by the backoff, i.e.
+latent loss rather than observed loss.
+
+Since migration `20261128000001_projection_cross_projector_fks` those four
+constraints are **gone**, so this class no longer reaches the DLQ at all. Two
+consequences for operating the read model:
+
+- **A 23503 from a projector is now a real bug**, not lag: everything remaining is
+a relation ONE projector owns both sides of (`projection_scene_character`,
+`projection_scene_outfit_assignment`, `projection_scene_shooting_day.scene_id`,
+the `projection_piece*`/`projection_outfit*` joins,
+`projection_continuity_photo.photo_id`). Treat it exactly as before — the dead
+letter names the constraint. One deliberate exception stays: the deferred
+`report_ops.report_job.shooting_day_id → projection_shooting_day`
+(`ON DELETE RESTRICT`, `report_job_shooting_day_fk`) is a **job-queue** row the
+API writes against an existing day, not a projection row a projector writes. The
+`ShootingDayDeleted` handler deletes the day's jobs first, in the same transaction
+(`crates/infra/src/projectors/shooting_day.rs`), so a job that is merely attached
+does **not** produce 23503 — but the relation still spans owners: a job created
+for that day between that cleanup and the day delete, or a day removed by hand
+outside the handler (`dev_reset`, a manual `DELETE`), legitimately answers 23503
+on that constraint. Clean the jobs first, or let the deletion fail closed — do not
+drop the FK to silence it.
+- **A missing child row is detected by counting, not by the database.** A child row
+that never reached the projection is in neither table, so no orphan query can see
+it — the expected-versus-actual comparison is the only check that catches it. Count
+all three ways after settle, on the applied episode:
+
+```sql
+-- (1) EXPECTED vs ACTUAL — the check that sees a row that was never written.
+-- expected = `planned_scene_shoots` of that apply's own summary document
+-- (the counter `ScheduleApplyResult` reports and
+-- `crates/api/tests/ai_import_corpus_live` asserts against after settle):
+SELECT count(*) AS actual
+  FROM projection_scene_shoot ss
+  JOIN projection_scene s ON s.id = ss.scene_id
+ WHERE s.episode_id = '<episode-id>';
+-- actual < expected ⇒ a planned shoot row is missing from the read model.
+
+-- (2) Every scene on exactly ONE shooting day:
+SELECT count(*) AS scenes_not_on_exactly_one_day
+  FROM projection_scene s
+ WHERE s.episode_id = '<episode-id>'
+   AND (SELECT count(*) FROM projection_scene_shooting_day l WHERE l.scene_id = s.id) <> 1;
+
+-- (3) Child rows whose parent is absent (possible lag OR a permanent orphan):
+SELECT count(*) FROM projection_scene_shoot ss
+ WHERE NOT EXISTS (SELECT 1 FROM projection_scene s WHERE s.id = ss.scene_id)
+    OR NOT EXISTS (SELECT 1 FROM projection_shooting_day d WHERE d.id = ss.shooting_day_id);
+
+SELECT count(*) FROM projection_scene_shooting_day l
+ WHERE NOT EXISTS (SELECT 1 FROM projection_shooting_day d WHERE d.id = l.shooting_day_id);
+```
+
+**Checkpoint inactivity alone never authorizes a delete.** A frozen checkpoint is
+ambiguous: it means "caught up" only if the parent projector is still running and
+has nothing left to apply. A supervisor stops a projector once its restart budget
+is exhausted (`projector subscription budget exhausted, stopping` in the log) and
+the checkpoint then freezes *at the poison event* — indistinguishable, from
+`sierradb_event_checkpoints` alone, from a healthy caught-up projector. And an
+*advancing* checkpoint does not prove that this particular missing parent will
+arrive: it only proves that some event was applied for that projection. Before any
+row is deleted, all three conditions must hold:
+
+1. **The parent projector is alive.** Grep the logs for `projector subscription
+   budget exhausted, stopping` and `restarting projector subscription after
+   error`; a stopped projector is the repair target, not the justification for a
+   delete. Restart/fix it and re-check before anything else.
+2. **Nothing is left to apply or stuck for that partition.** Compare the parent
+   partition's `sierradb_event_checkpoints.sequence` with the event store itself:
+   caught up means the checkpoint sits at the last event that partition's stream
+   carries (read it with `ESCAN`, §7). Reading the checkpoint twice a minute
+   apart is **not** proof — a *running* projector that keeps failing one event
+   holds its checkpoint without a dead letter until its retry budget runs out
+   (5 attempts with jitter, `event handler failed; retrying` in the log), and the
+   supervisor's inter-attempt backoff looks the same from the table
+   (`restarting projector subscription after error`). So require all three: no
+   event beyond the checkpoint, no retry/backoff line for that projector in the
+   window, and no `projection_dead_letter` row for its `projection_id` (a
+   dead-lettered parent event will never become a row without reprocessing).
+3. **The parent event genuinely does not exist.** Only the event store answers
+   that: read the parent stream with `ESCAN` through a plain RESP3 client (see §7 —
+   `redis-cli` cluster tooling does not work against SierraDB). No such event ⇒
+   the reference can never heal by waiting, and the row is a permanent orphan.
+
+Only then may the row be re-emitted (preferred — re-emit the parent event) or
+deleted (last resort), and never "fixed" with a new FK.
+
 The #404 savepoint-skip for the four authoritative uniqueness constraints is
 unchanged and takes precedence (it keeps the authoritative projection row and
 never reaches the retry budget / DLQ).
