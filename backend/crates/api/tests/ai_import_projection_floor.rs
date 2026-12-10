@@ -107,26 +107,28 @@ impl ProjectedRows {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProjectedRows, ProjectionFloor};
-    use serde_json::json;
+    // No `use super::…` here on purpose: this module is ALSO pulled into the two
+    // `harness = false` cucumber targets via `#[path]`, where rustc's unused-import
+    // analysis disagrees about whether the `#[cfg(test)]` block is live. Fully
+    // qualified paths keep the fast harness testable and the cucumber builds clean.
 
     #[test]
     fn a_scene_row_without_its_assignments_has_not_caught_up() {
         // The exact case the finding named: `CreateScene` emits an EMPTY cast, so a
         // readable scene row proves nothing about its `AssignCharacter` events. The
         // apply says it made two links; the read model shows none.
-        let floor = ProjectionFloor {
+        let floor = super::ProjectionFloor {
             cast_links: 2,
-            ..ProjectionFloor::default()
+            ..super::ProjectionFloor::default()
         };
-        let scenes = vec![json!({
+        let scenes = vec![serde_json::json!({
             "scene_number": 1,
             "assigned_characters": [],
             "outfit_beats": [],
             "shooting_day_ids": [],
         })];
         assert!(
-            !ProjectedRows::of(&scenes, 2).reached(floor),
+            !super::ProjectedRows::of(&scenes, 2).reached(floor),
             "an assignment that has not projected must keep the read-back polling"
         );
     }
@@ -136,43 +138,43 @@ mod tests {
         // A document that schedules nothing has no day link to wait for, so the day
         // relation cannot stand in for the cast relation: the floor is the only
         // signal left.
-        let floor = ProjectionFloor {
+        let floor = super::ProjectionFloor {
             cast_links: 1,
             beats: 0,
             figures: 1,
         };
-        let unscheduled = vec![json!({
+        let unscheduled = vec![serde_json::json!({
             "assigned_characters": [],
             "outfit_beats": [],
             "shooting_day_ids": [],
         })];
-        assert!(!ProjectedRows::of(&unscheduled, 1).reached(floor));
-        let with_links = vec![json!({
+        assert!(!super::ProjectedRows::of(&unscheduled, 1).reached(floor));
+        let with_links = vec![serde_json::json!({
             "assigned_characters": ["figure-1"],
             "outfit_beats": [],
             "shooting_day_ids": [],
         })];
-        assert!(ProjectedRows::of(&with_links, 1).reached(floor));
+        assert!(super::ProjectedRows::of(&with_links, 1).reached(floor));
     }
 
     #[test]
     fn every_counter_accumulates_the_way_the_apply_reports_it() {
-        let first = json!({
+        let first = serde_json::json!({
             "planned_character_assignments": 2,
             "created_outfit_beats": 3,
             "created_characters": 4,
         });
-        let second = json!({
+        let second = serde_json::json!({
             "planned_character_assignments": 1,
             "created_outfit_beats": 0,
             "created_characters": 0,
         });
-        let floor = ProjectionFloor::default()
+        let floor = super::ProjectionFloor::default()
             .extended(&first)
             .extended(&second);
         assert_eq!(
             floor,
-            ProjectionFloor {
+            super::ProjectionFloor {
                 cast_links: 3,
                 beats: 3,
                 figures: 4,
@@ -185,19 +187,19 @@ mod tests {
     fn a_legacy_summary_without_the_counters_keeps_the_read_back_moving() {
         // A summary persisted before the counters existed deserializes without
         // them; treating absence as "0 to wait for" is the only honest reading.
-        let floor = ProjectionFloor::default().extended(&json!({}));
-        assert_eq!(floor, ProjectionFloor::default());
-        assert!(ProjectedRows::default().reached(floor));
+        let floor = super::ProjectionFloor::default().extended(&serde_json::json!({}));
+        assert_eq!(floor, super::ProjectionFloor::default());
+        assert!(super::ProjectedRows::default().reached(floor));
     }
 
     #[test]
     fn rows_written_by_an_earlier_apply_still_satisfy_a_later_floor() {
-        let floor = ProjectionFloor {
+        let floor = super::ProjectionFloor {
             cast_links: 2,
             beats: 1,
             figures: 2,
         };
-        let rows = ProjectedRows {
+        let rows = super::ProjectedRows {
             cast_links: 9,
             beats: 9,
             figures: 9,

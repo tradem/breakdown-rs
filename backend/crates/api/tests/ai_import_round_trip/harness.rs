@@ -86,6 +86,15 @@ const REPORT: &str = "[round-trip]";
 /// Which binding a live-shaped corpus run uses: `live` (default) or `stub`.
 const CORPUS_BINDING_ENV: &str = "AI_CORPUS_PROVIDER_BINDING";
 
+// "Has the read model caught up with what the apply WROTE?" — a pure predicate
+// with its own tests in the fast harness, because a readable scene row says
+// nothing about the `AssignCharacter` and `AddOutfitBeat` events that follow it
+// (CodeRabbit review, PR #1072).
+#[path = "../ai_import_projection_floor.rs"]
+mod projection_floor;
+
+use projection_floor::{ProjectedRows, ProjectionFloor};
+
 /// The page size the list routes are read with. Above the routes' own defaults, and
 /// small enough that `offset` paging stays cheap on a loaded runner.
 const PAGE_SIZE: usize = 100;
@@ -1910,8 +1919,7 @@ impl Harness {
                 Some(_) => std::time::Duration::from_secs(120),
                 None => std::time::Duration::from_mins(10),
             },
-            beats_floor: std::cell::Cell::new(0),
-            characters_floor: std::cell::Cell::new(0),
+            projection_floor: std::cell::Cell::new(ProjectionFloor::default()),
             stable_reads_needed: if matches!(self.engine, Engine::Live(_)) {
                 3
             } else {
@@ -1959,20 +1967,17 @@ pub struct RoundTrip {
     /// The exact scene numbers the read-back must carry, `None` when the source
     /// states none.
     expected_labels: Option<Vec<Option<i64>>>,
-    /// How many outfit beats the applies run through this round trip have
-    /// appended, cumulatively.
+    /// What the applies run through this round trip say they wrote.
     ///
-    /// A COUNT the read model can be held to, unlike the preview's (which includes
-    /// looks the apply may legitimately refuse — CodeRabbit review, PR #1072). The
-    /// `projection_scene_outfit_assignment` rows are written by a projector of
-    /// their own, so "the scene rows are readable" says nothing about them, and two
-    /// equal reads 250 ms apart can both be the incomplete state. This floor is the
-    /// apply's own statement of what it wrote.
-    beats_floor: std::cell::Cell<u64>,
-    /// Figures the applies created, cumulatively — the same argument for the
-    /// season's character list, which is ordered by name and written by its own
-    /// projector.
-    characters_floor: std::cell::Cell<u64>,
+    /// The read-back polls until the read model reflects it — cast links and beats
+    /// summed, figures peaked. `CreateScene` emits an EMPTY cast and every
+    /// `AssignCharacter`/`AddOutfitBeat` is a separate command projected by its own
+    /// handler, so "the scene row is readable" is not evidence for either; and two
+    /// equal reads 250 ms apart can both be the incomplete state. The PREVIEW's
+    /// counts are deliberately not used: the apply and the grounding guard may
+    /// refuse a look, and waiting for a row that never arrives would time out a
+    /// correct apply (CodeRabbit review, PR #1072).
+    projection_floor: std::cell::Cell<ProjectionFloor>,
     /// How many consecutive identical reads the settle condition requires.
     ///
     /// 2 for the double (its projection is deterministic and in-process); 3 for a
@@ -2224,15 +2229,10 @@ impl RoundTrip {
             // review, PR #1072).
             let characters = list_all(app, &characters_uri, Some(&self.block_id), deadline).await;
 
-            // What the APPLY said it wrote, as a floor for this read. `>=` because
-            // an earlier apply's rows are still there: the beat count only grows.
-            let beats_projected: u64 = scenes
-                .iter()
-                .map(|scene| u64::try_from(array_len(scene, "outfit_beats")).unwrap_or(u64::MAX))
-                .sum();
-            let projections_caught_up = beats_projected >= self.beats_floor.get()
-                && u64::try_from(characters.len()).unwrap_or(u64::MAX)
-                    >= self.characters_floor.get();
+            // What the APPLY said it wrote, checked against what the read model
+            // carries — the shared predicate, tested in the fast harness.
+            let projections_caught_up =
+                ProjectedRows::of(&scenes, characters.len()).reached(self.projection_floor.get());
             let expected = &self.expectation;
             let expected_now =
                 projections_caught_up
@@ -2261,6 +2261,19 @@ impl RoundTrip {
                 previous = snapshot;
             }
             if expected_now && stable_reads >= self.stable_reads_needed {
+                // Post-condition, and the guard the finding asked for: reporting
+                // "settled" is only legitimate through the projection floor. If a
+                // later edit drops the floor from `expected_now` — "the scenes are
+                // there, so we are done" — this trips instead of silently passing a
+                // read that never saw the apply's cast links, beats or figures
+                // (CodeRabbit review, PR #1072).
+                let readable = ProjectedRows::of(&scenes, characters.len());
+                assert!(
+                    readable.reached(self.projection_floor.get()),
+                    "{REPORT} the read-back is about to report a settled read that has NOT \
+                     caught up with the apply: {readable:?} < {:?}",
+                    self.projection_floor.get()
+                );
                 return (scenes, shooting_days, characters, true);
             }
             last_scenes = scenes;
@@ -2403,18 +2416,12 @@ impl RoundTrip {
         // read: "the scenes are readable" is not evidence that their beat and cast
         // relations projected, because each is a different projector (CodeRabbit
         // review, PR #1072).
-        let beats = summary
-            .get("created_outfit_beats")
-            .and_then(Value::as_u64)
-            .unwrap_or_default();
-        self.beats_floor
-            .set(self.beats_floor.get().saturating_add(beats));
-        let characters = summary
-            .get("created_characters")
-            .and_then(Value::as_u64)
-            .unwrap_or_default();
-        self.characters_floor
-            .set(self.characters_floor.get().max(characters));
+        // The apply's own counters become the read-back's floor BEFORE the first
+        // read: "the scenes are readable" is not evidence that their cast and beat
+        // relations projected, because each is a different command and projector
+        // (CodeRabbit review, PR #1072).
+        self.projection_floor
+            .set(self.projection_floor.get().extended(&summary));
         let applied_episode = Self::applied_episode(&summary, read_episode);
         let (scenes, shooting_days, characters, settled) = self.read_back(&applied_episode).await;
         Outcome {
