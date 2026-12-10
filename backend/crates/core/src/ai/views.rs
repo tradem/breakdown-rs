@@ -1003,6 +1003,17 @@ pub struct ApplyImportSummary {
     /// Outfits the script apply created — one look per accepted outfit row,
     /// bound to its figure and referencing the pieces above.
     pub created_outfits: u32,
+    /// Scene→figure links this apply made — one `AssignCharacter` per figure of
+    /// every applied row.
+    ///
+    /// Distinct from [`Self::created_characters`], which counts the figures
+    /// THEMSELVES: a figure named by ten rows is one character and ten links.
+    /// `CreateScene` emits its event with an EMPTY cast and the assignments are
+    /// separate commands, so a caller that sees the scene row has no evidence that
+    /// its cast projected — this count is that evidence (CodeRabbit review,
+    /// PR #1072). `0` for a schedule apply.
+    #[serde(default)]
+    pub planned_character_assignments: u32,
     /// Outfit BEATS this apply appended to the row scenes' streams (issue #546
     /// §5.8) — counted separately from [`Self::created_outfits`], because a
     /// CONTINUATION row (OpenSpec `ai-import-decision-outfit-continuity`, D3)

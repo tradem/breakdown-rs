@@ -1495,6 +1495,20 @@ components:
           format: int32
           minimum: 0
           type: integer
+        planned_character_assignments:
+          description: |-
+            Scene→figure links this apply made — one `AssignCharacter` per figure of
+            every applied row.
+
+            Distinct from [`Self::created_characters`], which counts the figures
+            THEMSELVES: a figure named by ten rows is one character and ten links.
+            `CreateScene` emits its event with an EMPTY cast and the assignments are
+            separate commands, so a caller that sees the scene row has no evidence that
+            its cast projected — this count is that evidence (CodeRabbit review,
+            PR #1072). `0` for a schedule apply.
+          format: int32
+          minimum: 0
+          type: integer
         planned_scene_shoots:
           format: int32
           minimum: 0

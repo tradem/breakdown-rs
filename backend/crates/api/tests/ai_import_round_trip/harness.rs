@@ -10,7 +10,20 @@
 //! preview seeding."* Everything below therefore talks to
 //! [`api::composition::build_app`]'s router — the same handlers, middleware and
 //! composition the binary serves — and reads its answer back through the public
-//! read routes. The two things it does NOT take from production are deliberate:
+//! read routes. The dead-letter check uses the authorized ops route
+//! (`GET /v1/ops/projector-health`), not its table.
+//!
+//! **The one exception, stated rather than implied** (CodeRabbit review,
+//! PR #1072): [`planned_scene_shoots`] counts `projection_scene_shoot` rows for an
+//! episode with SQL. No public route lists `scene_shoot` rows per episode today —
+//! `SceneView` carries the scene's day LINKS, not its planned shoots — so the
+//! alternative is dropping the check, not replacing it. It is used by the corpus
+//! runner only (`ai_import_corpus_live`), it is bounded by a deadline, and it
+//! compares the read model against the apply's own `planned_scene_shoots`
+//! counter. When the API grows that route, the check moves to HTTP and this
+//! paragraph goes away.
+//!
+//! The two things it does NOT take from production are deliberate:
 //!
 //! | Replaced | Why | Where |
 //! |---|---|---|
@@ -830,29 +843,63 @@ pub async fn planned_scene_shoots_settled(
     expected: u64,
     budget: std::time::Duration,
 ) -> i64 {
+    // EVERY database operation is bounded by the same deadline — the pool
+    // connection, each query, and the shutdown — because a budget that only bounds
+    // the loop still lets one slow statement hold the caller past it and report a
+    // harness timeout instead of the count it did read (CodeRabbit review,
+    // PR #1072).
     let deadline = deadline_in(budget.as_secs());
-    let pool = database_pool().await;
-    let mut count = planned_scene_shoots_with(&pool, episode_id).await;
+    let remaining = || deadline.saturating_duration_since(std::time::Instant::now());
+    let Ok(pool) = tokio::time::timeout(remaining(), database_pool()).await else {
+        panic!(
+            "{REPORT} the planned-shoot check could not open a database connection within {} s",
+            budget.as_secs()
+        );
+    };
+    // The FIRST read has no earlier count to fall back to, so a timeout here is an
+    // error rather than a value: returning 0 would read as "the apply planned
+    // nothing" and pass a sweep that never looked.
+    let first = tokio::time::timeout(remaining(), planned_scene_shoots_with(&pool, episode_id))
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "{REPORT} the planned-shoot check's first query did not answer within {} s",
+                budget.as_secs()
+            )
+        });
+    let mut count = first;
     loop {
-        if count == i64::try_from(expected).unwrap_or(i64::MAX)
-            || std::time::Instant::now() >= deadline
-        {
-            pool.close().await;
+        if count == i64::try_from(expected).unwrap_or(i64::MAX) {
+            close_within(&pool, deadline).await;
             return count;
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        // The deadline bounds the WORK as well as the loop: a query started just
-        // before expiry could otherwise hold the caller past its budget on a loaded
-        // database, and the run would report a harness timeout instead of the last
-        // count it managed to read (CodeRabbit review, PR #1072).
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        // Checked AFTER the sleep as well: the sleep alone can cross the deadline,
+        // and the next poll would then start with an expired budget.
+        if std::time::Instant::now() >= deadline {
+            close_within(&pool, deadline).await;
+            return count;
+        }
         let Ok(next) =
-            tokio::time::timeout(remaining, planned_scene_shoots_with(&pool, episode_id)).await
+            tokio::time::timeout(remaining(), planned_scene_shoots_with(&pool, episode_id)).await
         else {
-            pool.close().await;
+            close_within(&pool, deadline).await;
             return count;
         };
         count = next;
+    }
+}
+
+/// Close the pool without overrunning the deadline.
+///
+/// `close()` waits for in-flight statements; on a loaded database it can outlast
+/// the budget on its own, and a harness that hangs in cleanup reports nothing
+/// (CodeRabbit review, PR #1072). Dropping the handle is the fallback: the backend
+/// closes the sockets and the check has already got its answer.
+async fn close_within(pool: &sqlx::PgPool, deadline: std::time::Instant) {
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    if remaining.is_zero() || tokio::time::timeout(remaining, pool.close()).await.is_err() {
+        // Nothing left to do: the process is about to end and the pool is dropped.
     }
 }
 
@@ -919,6 +966,22 @@ async fn call_ok(
         "{method} {uri} answered {status}: {value}"
     );
     value
+}
+
+/// One integer counter of an apply summary, `?` when the run did not report it.
+fn counter(summary: &Value, field: &str) -> String {
+    summary
+        .get(field)
+        .and_then(Value::as_u64)
+        .map_or_else(|| "?".to_owned(), |value| value.to_string())
+}
+
+/// The length of a summary LIST, without printing its entries.
+fn list_len(summary: &Value, field: &str) -> String {
+    summary
+        .get(field)
+        .and_then(Value::as_array)
+        .map_or_else(|| "?".to_owned(), |rows| rows.len().to_string())
 }
 
 /// Every row a public list route carries, one page at a time.
@@ -1962,9 +2025,20 @@ impl RoundTrip {
             Some(body),
         )
         .await;
+        // The dispatch answer is a run HANDLE (`202 ApplyRunAccepted`): ids and a
+        // state, no script content. Printed whole because a wrong handle is what a
+        // failing case needs to name.
         println!(
-            "{REPORT} apply dispatched: {}",
-            serde_json::to_string(&accepted).unwrap_or_default()
+            "{REPORT} apply dispatched: run {} state {}",
+            accepted
+                .get("run_id")
+                .or_else(|| accepted.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("<unnamed>"),
+            accepted
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("<no state>")
         );
         let result = poll_apply(app, &self.job_id).await;
         // `ApplyRunOutcome` is an enum. A `failed` run carries no summary, and
@@ -1972,14 +2046,44 @@ impl RoundTrip {
         // unchanged rows and call the replay idempotent (CodeRabbit review,
         // PR #1067) — so the failure code is what fails the case.
         let Some(summary) = result.get("succeeded").cloned() else {
+            // NOT the whole outcome: its detail carries extraction text (an outfit
+            // name, a `draft_ref`, a validation message quoting the row), and this
+            // log is published by every scheduled run of a public repository
+            // (CodeRabbit review, PR #1072). The problem CODE is the actionable part.
             panic!(
-                "{REPORT} the apply run failed instead of applying: {}",
-                serde_json::to_string(&result).unwrap_or_default()
+                "{REPORT} the apply run failed instead of applying: state {}, code {}, detail \
+                 withheld (script-derived)",
+                result
+                    .get("failed")
+                    .and_then(|failed| failed.get("state"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("<none>"),
+                result
+                    .get("failed")
+                    .and_then(|failed| failed.get("code"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("<no code>")
             );
         };
+        // Counters only. The summary's `unapplied_outfits` carries outfit NAMES,
+        // `unresolved_completeness` carries FIGURE names and `skipped_day_groups`
+        // carries day labels — all of it script-derived, all of it printed here by
+        // the first version of this line (CodeRabbit review, PR #1072).
         println!(
-            "{REPORT} apply result: {}",
-            serde_json::to_string(&summary).unwrap_or_default()
+            "{REPORT} apply result: {} scene(s), {} day(s), {} character(s), {} piece(s), \
+             {} outfit(s), {} beat(s), {} assignment(s), {} episode(s), {} planned shoot(s), \
+             {} unapplied look(s), {} completeness gap(s)",
+            counter(&summary, "applied_count"),
+            counter(&summary, "created_days"),
+            counter(&summary, "created_characters"),
+            counter(&summary, "created_pieces"),
+            counter(&summary, "created_outfits"),
+            counter(&summary, "created_outfit_beats"),
+            counter(&summary, "planned_character_assignments"),
+            counter(&summary, "created_episodes"),
+            counter(&summary, "planned_scene_shoots"),
+            list_len(&summary, "unapplied_outfits"),
+            list_len(&summary, "unresolved_completeness"),
         );
         summary
     }

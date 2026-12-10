@@ -31,3 +31,5 @@ mod http_error_surface;
 // fast job, without a container, a corpus or a provider (issue #1047).
 #[path = "ai_import_corpus_manifest.rs"]
 mod ai_import_corpus_manifest;
+#[path = "ai_import_projection_floor.rs"]
+mod ai_import_projection_floor;
