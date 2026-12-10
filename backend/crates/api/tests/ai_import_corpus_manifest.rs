@@ -167,7 +167,7 @@ fn a_declared_figure_is_absent_or_wrongly_categorised_in_words() {
 
 #[test]
 fn the_committed_manifest_is_where_the_runner_looks_for_it_and_it_parses() {
-    let path = corpus::manifest_path();
+    let path = corpus::committed_manifest_path();
     assert!(
         path.ends_with("config/ai_eval_corpus.tsv"),
         "the runner resolves the manifest from the api crate; got {}",
@@ -224,28 +224,43 @@ fn a_label_run_and_an_explicit_list_both_parse() {
 
 #[test]
 fn a_dash_or_a_blank_means_no_label_assertion() {
-    assert_eq!(declared_labels("-"), Ok(None));
-    assert_eq!(declared_labels("   "), Ok(None));
-    assert_eq!(declared_labels(""), Ok(None));
+    assert_eq!(declared_labels("-", 40), Ok(None));
+    assert_eq!(declared_labels("   ", 40), Ok(None));
+    assert_eq!(declared_labels("", 40), Ok(None));
 }
 
 #[test]
 fn a_malformed_label_column_is_an_error_not_a_silent_skip() {
     assert!(
-        declared_labels("1..40").is_err(),
+        declared_labels("1..40", 40).is_err(),
         "the column must be prefixed `labels=`"
     );
     assert!(
-        declared_labels("labels=40..1").is_err(),
+        declared_labels("labels=40..1", 40).is_err(),
         "a descending range states nothing"
     );
     assert!(
-        declared_labels("labels=").is_err(),
+        declared_labels("labels=", 40).is_err(),
         "an empty list names no scene"
     );
     assert!(
-        declared_labels("labels=one|two").is_err(),
+        declared_labels("labels=one|two", 40).is_err(),
         "a non-numeric label is a contract violation"
+    );
+
+    assert!(
+        declared_labels("labels=1..2|4", 40).is_err(),
+        "a mixed range/list syntax is a typo, not a shorter list — the extraction \
+         sweep rejects it too, and one manifest must have one reading"
+    );
+    assert!(
+        declared_labels("labels=1..4000000000", 40).is_err(),
+        "a range longer than the row's own scene count is a typo, not an allocation request"
+    );
+    assert_eq!(
+        declared_labels("labels=5A", 40),
+        Ok(Some(vec![5])),
+        "a trailing alphabetic suffix still yields the scene NUMBER"
     );
 }
 

@@ -242,7 +242,7 @@ async fn the_review_acknowledged_the_blocking_ambiguity(world: &mut World) {
 /// empty; the corpus sweep repeats the check at broadcast scale.
 #[then("no projection was dead-lettered")]
 async fn no_projection_was_dead_lettered(_world: &mut World) {
-    let dead_letters = harness::dead_letters().await;
+    let dead_letters = harness::dead_letters(harness::Binding::Double).await;
     assert!(
         dead_letters.is_empty(),
         "{REPORT} the suite dead-lettered projector event(s) — those rows were DROPPED, not \

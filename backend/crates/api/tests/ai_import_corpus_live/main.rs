@@ -367,7 +367,7 @@ async fn every_script_is_applied_twice(world: &mut World) {
             season_cast: season_cast(&second),
         });
     }
-    world.dead_letters = harness::dead_letters().await;
+    world.dead_letters = harness::dead_letters(harness::Binding::Live).await;
 }
 
 /// One value-resolution helper: the season's figures as `id -> name`.

@@ -70,8 +70,23 @@ pub mod corpus;
 
 const REPORT: &str = "[round-trip]";
 
+/// The explicit opt-in a LIVE sweep needs before it may use a redirected provider
+/// endpoint (`AI_IMPORT_TEST_PROVIDER_BASE_URL`). Unset means: refuse to run, because
+/// the redirect would receive the API key and the script text (CodeRabbit review,
+/// PR #1072).
+const ALLOW_OVERRIDE_ENV: &str = "AI_CORPUS_ALLOW_PROVIDER_OVERRIDE";
+
+/// The page size the list routes are read with. Above the routes' own defaults, and
+/// small enough that `offset` paging stays cheap on a loaded runner.
+const PAGE_SIZE: usize = 100;
+
 /// The scene count the hand-written fixture PDF states.
 const FIXTURE_SCENE_COUNT: usize = 3;
+
+/// The episode number `begin` creates in the project's block. Named because an
+/// episode group that names the SAME number must target that episode instead of
+/// requesting `create(n)` — the server refuses a duplicate number (issue #404).
+const FIXTURE_EPISODE_NUMBER: i64 = 7;
 
 /// The field the double states a BLOCKING ambiguity for: one pair per scene, so the
 /// review carries three, and every one of them must be acknowledged exactly once.
@@ -687,6 +702,13 @@ impl Stack {
         );
         set_env("DEV_AUTH_SUB", "dev-user");
         set_env("DEV_AUTH_EMAIL", "dev@example.com");
+        // `GET /v1/ops/projector-health` is gated by `authorize_ops` (bootstrap
+        // allowlist `OPS_ADMIN_SUBS` or an active `ops_admin` membership). This
+        // fixture user holds no membership row, so the allowlist is what lets the
+        // dead-letter assertion read the deployment's own health route instead of
+        // the `projection_dead_letter` table (issues #37/#409, CodeRabbit review
+        // PR #1072).
+        set_env("OPS_ADMIN_SUBS", "dev-user");
         // ADR-018: `OIDC_ISS` present means "OIDC wins" and `DEV_AUTH_*` is
         // ignored — a developer shell that exports it would boot either a
         // half-configured verifier (no audience/JWKS → startup failure) or a
@@ -727,32 +749,40 @@ impl Stack {
 /// # Panics
 /// The compose stack always publishes `DATABASE_URL`; a pool that cannot be opened
 /// or a query that fails is a harness failure, never a skip.
-pub async fn dead_letters() -> Vec<Value> {
-    let pool = database_pool().await;
-    let rows = sqlx::query(
-        r#"
-        SELECT projection_id, stream_id, event_name, sqlstate, constraint_name, error_message
-        FROM projection_dead_letter
-        ORDER BY last_seen_at DESC
-        "#,
+pub async fn dead_letters(binding: Binding) -> Vec<Value> {
+    // Through the PUBLIC ops route (`GET /v1/ops/projector-health`, issues #37/#409),
+    // not a SQL query: that route is the runbook's own surface and it returns the
+    // count NEXT TO the entries, so a read model that somehow hid a dead letter from
+    // the list cannot pass. The `#1045` criterion this file exists for forbids SQL,
+    // repository and event-store reads outright (CodeRabbit review, PR #1072) — the
+    // route was there, it just was not used.
+    let harness = Harness::shared(binding).await;
+    let snapshot = call_ok(
+        &harness.app,
+        "GET",
+        "/v1/ops/projector-health?limit=500",
+        None,
+        None,
     )
-    .fetch_all(&pool)
-    .await
-    .expect("projection_dead_letter is readable");
-    pool.close().await;
-    rows.iter()
-        .map(|row| {
-            use sqlx::Row as _;
-            json!({
-                "projection_id": row.get::<String, _>("projection_id"),
-                "stream_id": row.get::<String, _>("stream_id"),
-                "event_name": row.get::<String, _>("event_name"),
-                "sqlstate": row.get::<Option<String>, _>("sqlstate"),
-                "constraint": row.get::<Option<String>, _>("constraint_name"),
-                "error_message": row.get::<String, _>("error_message"),
-            })
-        })
-        .collect()
+    .await;
+    let entries = snapshot
+        .get("dead_letters")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let count = snapshot
+        .get("dead_letter_count")
+        .and_then(Value::as_i64)
+        .unwrap_or(-1);
+    assert_eq!(
+        count,
+        i64::try_from(entries.len()).unwrap_or(i64::MAX),
+        "{REPORT} GET /v1/ops/projector-health is inconsistent: it reports {count} dead \
+         letter(s) and lists {} — read the runbook section 'Projector dead-letter health \
+         (issue #37)'",
+        entries.len()
+    );
+    entries
 }
 
 /// The planned costume shoots the read model carries for one episode.
@@ -765,7 +795,18 @@ pub async fn dead_letters() -> Vec<Value> {
 /// hiding behind a green summary.
 pub async fn planned_scene_shoots(episode_id: &str) -> i64 {
     let pool = database_pool().await;
-    let count: i64 = sqlx::query_scalar(
+    let count = planned_scene_shoots_with(&pool, episode_id).await;
+    pool.close().await;
+    count
+}
+
+/// The same count on a POOL the caller owns.
+///
+/// The polling wrapper below reuses ONE pool across its polls: a fresh pool per
+/// poll opened up to four connections a second on a two-core CI runner that is
+/// already saturated by ~30 projectors (CodeRabbit review, PR #1072).
+async fn planned_scene_shoots_with(pool: &sqlx::PgPool, episode_id: &str) -> i64 {
+    sqlx::query_scalar(
         r#"
         SELECT count(*)
         FROM projection_scene_shoot AS shoot
@@ -774,11 +815,9 @@ pub async fn planned_scene_shoots(episode_id: &str) -> i64 {
         "#,
     )
     .bind(uuid::Uuid::parse_str(episode_id).expect("the episode id is a UUID"))
-    .fetch_one(&pool)
+    .fetch_one(pool)
     .await
-    .expect("projection_scene_shoot is readable");
-    pool.close().await;
-    count
+    .expect("projection_scene_shoot is readable")
 }
 
 /// Poll the planned-shoot count until it reaches `expected`, or the budget expires.
@@ -795,15 +834,28 @@ pub async fn planned_scene_shoots_settled(
     budget: std::time::Duration,
 ) -> i64 {
     let deadline = deadline_in(budget.as_secs());
-    let mut count = planned_scene_shoots(episode_id).await;
+    let pool = database_pool().await;
+    let mut count = planned_scene_shoots_with(&pool, episode_id).await;
     loop {
         if count == i64::try_from(expected).unwrap_or(i64::MAX)
             || std::time::Instant::now() >= deadline
         {
+            pool.close().await;
             return count;
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        count = planned_scene_shoots(episode_id).await;
+        // The deadline bounds the WORK as well as the loop: a query started just
+        // before expiry could otherwise hold the caller past its budget on a loaded
+        // database, and the run would report a harness timeout instead of the last
+        // count it managed to read (CodeRabbit review, PR #1072).
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let Ok(next) =
+            tokio::time::timeout(remaining, planned_scene_shoots_with(&pool, episode_id)).await
+        else {
+            pool.close().await;
+            return count;
+        };
+        count = next;
     }
 }
 
@@ -870,6 +922,43 @@ async fn call_ok(
         "{method} {uri} answered {status}: {value}"
     );
     value
+}
+
+/// Every row a public list route carries, one page at a time.
+///
+/// The list routes answer a bare array and page by `limit`/`offset`; a single page
+/// of 50 was enough for the three-scene fixture and silently short for a real
+/// document, which the read-back then reported as projection lag — and for the
+/// character list, ordered by NAME, a truncated page made the cast check report a
+/// present figure as absent (CodeRabbit review, PR #1072).
+///
+/// `base_uri` must not carry `limit`/`offset`; they are appended here.
+async fn list_all(
+    app: &Router,
+    base_uri: &str,
+    block: Option<&str>,
+    deadline: std::time::Instant,
+) -> Vec<Value> {
+    let separator = if base_uri.contains('?') { '&' } else { '?' };
+    let mut all: Vec<Value> = Vec::new();
+    loop {
+        let offset = all.len();
+        let uri = format!("{base_uri}{separator}limit={PAGE_SIZE}&offset={offset}");
+        let (_, page) = call_until(app, "GET", &uri, block, None, deadline).await;
+        let page = page
+            .as_array()
+            .cloned()
+            .or_else(|| page.get("items").and_then(Value::as_array).cloned())
+            .unwrap_or_default();
+        let short = page.len() < PAGE_SIZE;
+        all.extend(page);
+        // A short page is the last one. The extra guard keeps a route that ignores
+        // `offset` from looping until the deadline: a page that added nothing ends
+        // the walk as well.
+        if short || all.len() == offset {
+            return all;
+        }
+    }
 }
 
 /// [`call`], bounded by an ABSOLUTE deadline.
@@ -1034,9 +1123,16 @@ impl Outcome {
     /// the stable-snapshot wait in [`Self::settled`] is the remaining backstop.
     #[must_use]
     pub fn wrote_nothing(&self) -> bool {
-        const APPENDS: [&str; 6] = [
+        // `created_outfit_beats` is the one that closed a hole: a CONTINUATION row
+        // appends a beat to an existing scene and creates neither an outfit nor an
+        // episode entry, so the idempotence check called that apply a no-op — and a
+        // replay that re-appended every continued beat passed as "changed nothing"
+        // unless the projection happened to catch up inside the settle window
+        // (CodeRabbit review, PR #1072).
+        const APPENDS: [&str; 7] = [
             "created_days",
             "created_outfits",
+            "created_outfit_beats",
             "created_characters",
             "created_pieces",
             "created_episodes",
@@ -1064,10 +1160,25 @@ impl Outcome {
             self.shooting_days.len()
         );
         for scene in &self.scenes {
+            // NOT the summary itself (CodeRabbit review, PR #1072 — Major, security):
+            // the repository is public, so a scheduled or labeled run publishes its
+            // log to everyone, and a synopsis is CONFIDENTIAL script content. The
+            // gate's own assertions only need to know WHETHER a synopsis exists and
+            // whether it was scored, so the text stays in the read model (which is
+            // access-controlled by the same block membership as the import).
+            let synopsis = if scene
+                .get("summary")
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.trim().is_empty())
+            {
+                "present"
+            } else {
+                "blank"
+            };
             println!(
-                "{REPORT}   scene {:?} summary={:?} synopsis_score={:?} cast={} beats={} days={}",
+                "{REPORT}   scene {:?} synopsis={} synopsis_score={:?} cast={} beats={} days={}",
                 scene.get("scene_number"),
-                scene.get("summary"),
+                synopsis,
                 // Reported, not asserted here: `Some(0.0)` means the meta-summary
                 // guard NULLED a summary it found unsafe (the honest zero), while
                 // `None` means the Decision Model pass produced no score at all.
@@ -1220,16 +1331,33 @@ impl Harness {
                             live.key, live.model, live.decision_key, live.decision_model
                         );
                         stack.publish_environment(None);
-                        // A redirect the OPERATOR set deliberately (a local
-                        // OpenAI-compatible stub) is the one way to exercise this
-                        // path without spending money, so it is honoured — and
-                        // announced, because the alternative is a sweep that
-                        // silently asserted a stub instead of the provider.
+                        // A LIVE run must not inherit a redirected provider endpoint: the
+                        // override sends every hosted call — and the API key with it — to
+                        // whatever URL the environment names, and an announced redirect is
+                        // still a sweep that proved nothing about the operator's model
+                        // (CodeRabbit review, PR #1072 — Major, security).
+                        //
+                        // The affordable local path (point the sweep at your own
+                        // OpenAI-compatible stub) stays available, but only as an explicit
+                        // decision: `AI_CORPUS_ALLOW_PROVIDER_OVERRIDE=true`. The fixture
+                        // (`Binding::Double`) keeps using the override unconditionally — that
+                        // IS its provider.
                         if let Some(url) = infra::ai::transport::hosted_base_url_override() {
+                            let allowed = std::env::var(ALLOW_OVERRIDE_ENV)
+                                .is_ok_and(|value| matches!(value.trim(), "1" | "true" | "yes"));
+                            assert!(
+                                allowed,
+                                "{REPORT} {} is set ({url}), so this live sweep would send the \
+                                 API key and the script text there instead of to the configured \
+                                 provider. Unset it, or set {ALLOW_OVERRIDE_ENV}=true if a \
+                                 local stub is what you intend to test",
+                                infra::ai::transport::TEST_PROVIDER_BASE_URL_ENV
+                            );
                             println!(
                                 "{REPORT} WARNING: provider calls go to {url} ({}), NOT to the \
-                                 real provider — this sweep does not prove the corpus reaches \
-                                 the operator's model",
+                                 real provider — {ALLOW_OVERRIDE_ENV} allowed it explicitly, so \
+                                 this sweep does not prove the corpus reaches the operator's \
+                                 model",
                                 infra::ai::transport::TEST_PROVIDER_BASE_URL_ENV
                             );
                         }
@@ -1397,7 +1525,7 @@ impl Harness {
             Some(json!({
                 "block_id": block_id,
                 "project_id": project_id,
-                "number": 7,
+                "number": FIXTURE_EPISODE_NUMBER,
                 "name": "Round-trip episode",
             })),
         )
@@ -1576,13 +1704,21 @@ impl Harness {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        // A preview dump would print the whole document — synopses, dialogue,
+        // cast — into a PUBLIC workflow log, which is exactly what this assertion
+        // is not allowed to do (CodeRabbit review, PR #1072). The row COUNT and the
+        // labels it did carry say everything a maintainer needs, and the preview
+        // itself stays readable over the API with a block membership.
         assert_eq!(
             rows.len(),
             document.scenes,
-            "{REPORT} [{label}] the document declares {} scene(s), the preview carries {}: {}",
+            "{REPORT} [{label}] the document declares {} scene(s), the preview carries {} \
+             (labels: {:?})",
             document.scenes,
             rows.len(),
-            serde_json::to_string(context).unwrap_or_default()
+            rows.iter()
+                .map(|row| row.get("scene_number").cloned().unwrap_or(Value::Null))
+                .collect::<Vec<_>>()
         );
 
         // --- the client-identical accept payload ---------------------------
@@ -1620,7 +1756,8 @@ impl Harness {
         // keeps Apply disabled until the reviewer picks a number or an existing
         // episode (`hasCompleteGroupTargets`), and this harness cannot invent a
         // reviewer decision.
-        let (episode_groups, unresolved_groups) = episode_group_decisions(&rows);
+        let (episode_groups, unresolved_groups) =
+            episode_group_decisions(&rows, (&episode_id, FIXTURE_EPISODE_NUMBER));
         assert!(
             unresolved_groups.is_empty(),
             "{REPORT} [{label}] the preview carries {} episode group(s) whose heading states no \
@@ -1671,6 +1808,13 @@ impl Harness {
                 Some(_) => std::time::Duration::from_secs(120),
                 None => std::time::Duration::from_mins(10),
             },
+            beats_floor: std::cell::Cell::new(0),
+            characters_floor: std::cell::Cell::new(0),
+            stable_reads_needed: if matches!(self.engine, Engine::Live(_)) {
+                3
+            } else {
+                2
+            },
             expected_labels: document.labels.map(|labels| {
                 labels
                     .into_iter()
@@ -1713,6 +1857,28 @@ pub struct RoundTrip {
     /// The exact scene numbers the read-back must carry, `None` when the source
     /// states none.
     expected_labels: Option<Vec<Option<i64>>>,
+    /// How many outfit beats the applies run through this round trip have
+    /// appended, cumulatively.
+    ///
+    /// A COUNT the read model can be held to, unlike the preview's (which includes
+    /// looks the apply may legitimately refuse — CodeRabbit review, PR #1072). The
+    /// `projection_scene_outfit_assignment` rows are written by a projector of
+    /// their own, so "the scene rows are readable" says nothing about them, and two
+    /// equal reads 250 ms apart can both be the incomplete state. This floor is the
+    /// apply's own statement of what it wrote.
+    beats_floor: std::cell::Cell<u64>,
+    /// Figures the applies created, cumulatively — the same argument for the
+    /// season's character list, which is ordered by name and written by its own
+    /// projector.
+    characters_floor: std::cell::Cell<u64>,
+    /// How many consecutive identical reads the settle condition requires.
+    ///
+    /// 2 for the double (its projection is deterministic and in-process); 3 for a
+    /// live run, where ~30 projectors share two cores and the pool-acquire latency
+    /// alone reaches seconds. Raising it narrows the stable-but-incomplete window
+    /// that the floors above cannot cover (per-scene cast links have no apply-side
+    /// counter).
+    stable_reads_needed: u32,
 }
 
 /// Manual: the composition handle and the container guards have no `Debug`, and
@@ -1804,37 +1970,42 @@ impl RoundTrip {
     ) -> (Vec<Value>, Vec<Value>, Vec<Value>, bool) {
         let app = &self.harness.app;
         let deadline = deadline_in(self.read_back_budget.as_secs());
-        let list_uri = format!("/v1/scenes?episode_id={applied_episode}&limit=50");
+        let list_uri = format!("/v1/scenes?episode_id={applied_episode}");
         // The deadline is checked BEFORE each call, never after: a call started with
         // an already-expired budget aborts as `deadline has elapsed`, which reads
         // like a hung route instead of the lag it is (the first live corpus run
         // reported exactly that).
+        //
+        // Paged (CodeRabbit review, PR #1072): one page of 50 silently truncated a
+        // document with more rows, and the count assertion then reported the
+        // truncation as projection lag. `list_all` follows `offset` until a short
+        // page arrives, which is one page for the three-scene fixture.
         let mut listed: Vec<Value> = Vec::new();
         while std::time::Instant::now() < deadline {
-            let (_, listed_response) =
-                call_until(app, "GET", &list_uri, Some(&self.block_id), None, deadline).await;
-            listed = listed_response
-                .as_array()
-                .cloned()
-                .or_else(|| {
-                    listed_response
-                        .get("items")
-                        .and_then(Value::as_array)
-                        .cloned()
-                })
-                .unwrap_or_default();
+            listed = list_all(app, &list_uri, Some(&self.block_id), deadline).await;
             if listed.len() >= self.rows.len() {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
+        // The labels are computed BEFORE the count is asserted so a short read
+        // reports WHICH row it lost: `1 of 2` alone cannot distinguish "the second
+        // row is missing" from "the numbering shifted" (CodeRabbit review, PR
+        // #1072; the spec requires the sequence diagnostic independently of the
+        // count).
+        let listed_labels: Vec<Option<i64>> = listed
+            .iter()
+            .map(|scene| scene.get("scene_number").and_then(Value::as_i64))
+            .collect();
         assert_eq!(
             listed.len(),
             self.rows.len(),
-            "{REPORT} {} of {} applied scenes became readable within {} s",
+            "{REPORT} {} of {} applied scenes became readable within {} s (readable labels: \
+             {listed_labels:?}, expected: {:?})",
             listed.len(),
             self.rows.len(),
-            self.read_back_budget.as_secs()
+            self.read_back_budget.as_secs(),
+            self.expected_labels
         );
         // The public list is ordered by the document's own scene number. Every
         // per-scene assertion below is a lookup by label, so a list that returned
@@ -1845,27 +2016,35 @@ impl RoundTrip {
         // expectation is that sequence rather than `1..=n` — an off-by-one that
         // shifts the whole document is exactly what #1023 found behind a green
         // count assertion.
-        let listed_labels: Vec<Option<i64>> = listed
-            .iter()
-            .map(|scene| scene.get("scene_number").and_then(Value::as_i64))
-            .collect();
-        match &self.expected_labels {
-            Some(expected) => assert_eq!(
-                listed_labels, *expected,
-                "{REPORT} GET {list_uri} must list the document's declared scene numbers in order"
-            ),
-            None => assert_eq!(
-                listed_labels,
-                (1..=self.rows.len() as i64).map(Some).collect::<Vec<_>>(),
-                "{REPORT} GET {list_uri} must list scenes 1..={} in order",
-                self.rows.len()
-            ),
+        // `None` means the manifest declared NO label assertion (`labels=-`), and a
+        // document that numbers its scenes 2 and 5 is then not a violation: the old
+        // fallback compared against `1..=n` and failed a valid override (CodeRabbit
+        // review, PR #1072).
+        if let Some(expected) = &self.expected_labels {
+            // Both diagnostics in ONE assertion: comparing the sequence only after
+            // the count matched meant a short read reported "1 of 2" and never said
+            // WHICH label was wrong, although the spec requires the sequence
+            // diagnostic independently of the count (CodeRabbit review, PR #1072).
+            assert_eq!(
+                (listed.len(), listed_labels.clone()),
+                (expected.len(), expected.clone()),
+                "{REPORT} GET {list_uri} must list the document's {} declared scene number(s) \
+                 {:?} in order, in a list of that length; it listed {} row(s) {:?}",
+                expected.len(),
+                expected,
+                listed.len(),
+                listed_labels
+            );
         }
 
         let listed_ids: Vec<String> = listed.iter().map(|scene| id_of(scene, "scene")).collect();
         let days_uri = format!("/v1/episodes/{applied_episode}/shooting-days");
-        let characters_uri = format!("/v1/characters?season_id={}&limit=50", self.season_id);
-        let mut previous: Option<Vec<String>> = None;
+        let characters_uri = format!("/v1/characters?season_id={}", self.season_id);
+        // `stable_reads` counts how many reads in a row produced the same snapshot;
+        // the settle condition needs `stable_reads_needed` of them (2 for the
+        // deterministic double, 3 for a loaded live runner).
+        let mut previous: Vec<String> = Vec::new();
+        let mut stable_reads: u32 = 0;
         // The last COMPLETE read, returned when the budget runs out. Every request
         // below is bounded by the same absolute deadline, and a request STARTED
         // with an expired budget aborts as `deadline has elapsed` — which reads like
@@ -1896,20 +2075,25 @@ impl RoundTrip {
             let (_, days) =
                 call_until(app, "GET", &days_uri, Some(&self.block_id), None, deadline).await;
             let shooting_days = days.as_array().cloned().unwrap_or_default();
-            let (_, characters) = call_until(
-                app,
-                "GET",
-                &characters_uri,
-                Some(&self.block_id),
-                None,
-                deadline,
-            )
-            .await;
-            let characters = characters.as_array().cloned().unwrap_or_default();
+            // Paged: the season list is ordered by NAME, so a season with more
+            // figures than one page silently lost the ones sorting last — and the
+            // cast check then reported a present figure as absent (CodeRabbit
+            // review, PR #1072).
+            let characters = list_all(app, &characters_uri, Some(&self.block_id), deadline).await;
 
+            // What the APPLY said it wrote, as a floor for this read. `>=` because
+            // an earlier apply's rows are still there: the beat count only grows.
+            let beats_projected: u64 = scenes
+                .iter()
+                .map(|scene| u64::try_from(array_len(scene, "outfit_beats")).unwrap_or(u64::MAX))
+                .sum();
+            let projections_caught_up = beats_projected >= self.beats_floor.get()
+                && u64::try_from(characters.len()).unwrap_or(u64::MAX)
+                    >= self.characters_floor.get();
             let expected = &self.expectation;
             let expected_now =
-                expected.days.is_none_or(|days| shooting_days.len() == days)
+                projections_caught_up
+                    && expected.days.is_none_or(|days| shooting_days.len() == days)
                     && expected
                         .characters
                         .is_none_or(|expected_characters| characters.len() == expected_characters)
@@ -1927,10 +2111,15 @@ impl RoundTrip {
                             && (!expected.scheduled || array_len(scene, "shooting_day_ids") == 1)
                     });
             let snapshot = snapshot_of(&scenes, &shooting_days, &characters);
-            if expected_now && previous.as_deref() == Some(snapshot.as_slice()) {
+            if snapshot == previous {
+                stable_reads += 1;
+            } else {
+                stable_reads = 1;
+                previous = snapshot;
+            }
+            if expected_now && stable_reads >= self.stable_reads_needed {
                 return (scenes, shooting_days, characters, true);
             }
-            previous = Some(snapshot);
             last_scenes = scenes;
             last_days = shooting_days;
             last_characters = characters;
@@ -2067,6 +2256,22 @@ impl RoundTrip {
     /// Apply an explicit review body, then read it back.
     pub async fn run_with(&self, body: Value, read_episode: &str) -> Outcome {
         let summary = self.apply_with(body).await;
+        // The apply's own counters become the read-back's floors BEFORE the first
+        // read: "the scenes are readable" is not evidence that their beat and cast
+        // relations projected, because each is a different projector (CodeRabbit
+        // review, PR #1072).
+        let beats = summary
+            .get("created_outfit_beats")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        self.beats_floor
+            .set(self.beats_floor.get().saturating_add(beats));
+        let characters = summary
+            .get("created_characters")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        self.characters_floor
+            .set(self.characters_floor.get().max(characters));
         let applied_episode = Self::applied_episode(&summary, read_episode);
         let (scenes, shooting_days, characters, settled) = self.read_back(&applied_episode).await;
         Outcome {
@@ -2129,7 +2334,8 @@ fn distinct_group_keys(
 /// The four double modes produce no episode metadata, so this path is exercised
 /// only by the live corpus run — which is why the decision is built from the
 /// PREVIEW rather than hardcoded to `[]` (issue #1047).
-fn episode_group_decisions(rows: &[Value]) -> (Vec<Value>, Vec<String>) {
+fn episode_group_decisions(rows: &[Value], bootstrap: (&str, i64)) -> (Vec<Value>, Vec<String>) {
+    let (bootstrap_id, bootstrap_number) = bootstrap;
     let mut seen: Vec<String> = Vec::new();
     let mut decisions = Vec::new();
     let mut unresolved = Vec::new();
@@ -2154,6 +2360,20 @@ fn episode_group_decisions(rows: &[Value]) -> (Vec<Value>, Vec<String>) {
         }
         seen.push(reference.clone());
         match number {
+            // The number `begin` already created is TAKEN: asking the server to
+            // create it again is refused before dispatch with
+            // `409 episode.number-already-exists` (#404 pre-check + ADR-036
+            // reservation), and the sweep would die on a collision the harness
+            // built itself (CodeRabbit review, PR #1072). A group that names it
+            // targets the episode that exists — which is what `adoptCreatedEpisode`
+            // expresses in the client.
+            Some(number) if number == bootstrap_number => decisions.push(json!({
+                "episode_ref": reference,
+                "target": {
+                    "kind": "existing",
+                    "episode_id": bootstrap_id,
+                },
+            })),
             Some(number) => decisions.push(json!({
                 "episode_ref": reference,
                 "target": {

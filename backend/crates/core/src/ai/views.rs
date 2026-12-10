@@ -1003,6 +1003,19 @@ pub struct ApplyImportSummary {
     /// Outfits the script apply created — one look per accepted outfit row,
     /// bound to its figure and referencing the pieces above.
     pub created_outfits: u32,
+    /// Outfit BEATS this apply appended to the row scenes' streams (issue #546
+    /// §5.8) — counted separately from [`Self::created_outfits`], because a
+    /// CONTINUATION row (OpenSpec `ai-import-decision-outfit-continuity`, D3)
+    /// creates no look at all: it appends a beat referencing a look an earlier
+    /// apply created. Without this counter such an apply looks like a no-op, and
+    /// a replay that re-appends every continued beat is indistinguishable from a
+    /// correct idempotent replay (CodeRabbit review, PR #1072).
+    ///
+    /// A settled beat (already present from an earlier apply) is not counted
+    /// again, so the value is what THIS run wrote. `0` for a schedule apply,
+    /// which appends no beats.
+    #[serde(default)]
+    pub created_outfit_beats: u32,
     /// Episodes the script apply created for draft episode groups the reviewer
     /// mapped to a NEW episode (issue #581). `0` for a schedule apply.
     pub created_episodes: u32,

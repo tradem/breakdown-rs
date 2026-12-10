@@ -50,15 +50,33 @@ target), drives the **same** harness with `mode = None`:
    off-by-one that a count assertion could not see);
 5. every completeness gap names a scene the read-back carries (a verdict about a
    document that was never written);
-6. replaying the same review changes neither the fingerprint nor the write path
+6. **every end parameter of every document holds**, per document, against its own
+   manifest row: every scene carries a non-blank synopsis; that synopsis carries a
+   star rating; every figure the manifest declares is present in the season with its
+   declared category; every figure a scene casts wears at least one look in that
+   scene; every scene is scheduled on exactly one shooting day (user decision,
+   2026-12-10 — see "Why these five are blocking now");
+7. replaying the same review changes neither the fingerprint nor the write path
    (adopt, never duplicate).
 
 ### Reported, not asserted
 
-The **gap count** and the fields those gaps name. A real script through a real model may
-legitimately leave a blank synopsis or an undressed figure; a gate that went red for the
-provider's honesty would be ignored within a week and would take the six assertions
-above with it.
+The **gap count**, the fields those gaps name, and the per-scene figures behind
+assertion 6 (label, synopsis presence, score, cast, looks, days). The blocking checks
+live in ONE final step (`every end parameter of every document holds`) instead of one
+per parameter: cucumber aborts a scenario at its first failing step, so a per-parameter
+assertion would cost one paid sweep per violated parameter. The tallies are printed
+either way, so a red run names every violation at once.
+
+### Why these five are blocking now
+
+The first four measured live runs answered the question the report-only stance was
+waiting for: 5 of 40 scenes dressed and 32 of 40 with a synopsis are not "the provider
+being honest", they are three defects (#1079, #1080, #1081) that a report-only gate
+polishes out of sight. A curated corpus is a known-good input, so the gate asserts the
+end state; the API keeps accepting an incomplete apply (rejecting one row would discard
+the complete ones and re-charge a paid import), and the two stances do not conflict —
+the API accepts, the acceptance suite refuses to call it good.
 
 ## How the harness was shared without duplicating it
 
@@ -98,7 +116,9 @@ defect pass.
 
 ## Out of scope
 
-- Making the nightly red when a real document is "not clean" (see "Reported").
+- Gating the **runtime** on completeness. The gate is the corpus suite; a real user's
+  import keeps reporting its verdict instead of being refused (see "Why these five are
+  blocking now").
 - Rotating the sweep across documents to fit a smaller budget: `AI_EVAL_CORPUS_LIMIT`
   caps it instead, and the full manifest is one workflow dispatch away.
 - Criteria 1/2 of #1047 remain a human judgement on a real backend; this change is what

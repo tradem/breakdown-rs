@@ -88,7 +88,13 @@ jobs:
     # dominates (measured in the nightly reasoning probe: ~40 calls take 4 min at
     # `low` effort and up to ~17 min at the default), so the budget is generous and
     # the per-document report says where the time went.
-    timeout-minutes: 150
+    #
+    # MUST stay above the paid step's own 180-minute timeout plus setup (checkout,
+    # toolchain, poppler, corpus materialisation): a job that dies at its own limit
+    # is cancelled mid-sweep and reports NOTHING, while a step that hits ITS limit
+    # fails with the corpus log attached — the failure stays attributable to the
+    # sweep (CodeRabbit review, PR #1072).
+    timeout-minutes: 210
     defaults:
       run:
         working-directory: backend

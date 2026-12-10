@@ -183,8 +183,21 @@ impl CorpusDocument {
 pub fn manifest_path() -> PathBuf {
     match std::env::var_os("AI_EVAL_CORPUS_MANIFEST").map(PathBuf::from) {
         Some(path) => path,
-        None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/ai_eval_corpus.tsv"),
+        None => committed_manifest_path(),
     }
+}
+
+/// The manifest COMMITTED to this repository, ignoring `AI_EVAL_CORPUS_MANIFEST`.
+///
+/// The live resolver above honours the override (a developer's own corpus), but a
+/// test that asserts the committed manifest parses must not read whatever the
+/// environment happens to point at — an override pointing at `/tmp/custom.tsv`
+/// would otherwise fail that test for a reason that has nothing to do with the
+/// committed file, and an override that happens to end in the same suffix would
+/// pass it while checking nothing (CodeRabbit review, PR #1072).
+#[must_use]
+pub fn committed_manifest_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/ai_eval_corpus.tsv")
 }
 
 /// The manifest's column count: `file  kind  scenes  note  cast  sched  labels`.
@@ -248,7 +261,7 @@ pub fn read_manifest(path: &Path) -> Result<Vec<CorpusDocument>, String> {
         documents.push(CorpusDocument {
             file: file.to_owned(),
             scenes,
-            labels: declared_labels(labels)
+            labels: declared_labels(labels, scenes)
                 .map_err(|error| format!("{}:{number}: {error}", path.display()))?,
             cast: declared_cast(columns[4])
                 .map_err(|error| format!("{}:{number}: {error}", path.display()))?,
@@ -312,13 +325,27 @@ pub fn declared_cast(raw: &str) -> Result<Vec<CastAssertion>, String> {
 }
 
 /// Parse the manifest's `labels=` column: `labels=1..40` (an ascending inclusive
-/// run), `labels=1|2|5A` (an explicit list; a trailing suffix is dropped because
-/// the scene NUMBER is what the read model carries) or `-` for no assertion.
+/// run), `labels=1|2|5A` (an explicit list; a trailing ALPHABETIC suffix is
+/// dropped because the scene NUMBER is what the read model carries) or `-` for no
+/// assertion.
+///
+/// The grammar is the extraction sweep's (`crates/infra/tests/ai_document_eval_corpus.rs`),
+/// deliberately: one manifest, one reading of it. A number is the entry with its
+/// trailing alphabetic suffix removed and **nothing else** — the earlier
+/// `take_while(ascii_digit)` silently read `2|4` as `2`, so a mixed syntax the
+/// other sweep rejects passed here and a typo became a shorter scene list
+/// (CodeRabbit review, PR #1072).
+///
+/// `declared_scenes` bounds a range: the manifest's own `scenes=` column says how
+/// many rows the document has, so a range longer than that is a typo, not a
+/// corpus. Without the bound `1..4000000000` was a 30 GB allocation attempt in
+/// the manifest reader — before any document cap applied.
 ///
 /// # Errors
-/// A column that is neither `-` nor prefixed `labels=`, a descending range, an
-/// empty list, or an entry whose leading digits are not a number.
-pub fn declared_labels(raw: &str) -> Result<Option<Vec<u32>>, String> {
+/// A column that is neither `-` nor prefixed `labels=`, a descending range, a
+/// range longer than the declared scene count, an empty list, or an entry that is
+/// not a number once its alphabetic suffix is removed.
+pub fn declared_labels(raw: &str, declared_scenes: usize) -> Result<Option<Vec<u32>>, String> {
     let value = raw.trim();
     if value.is_empty() || value == "-" {
         return Ok(None);
@@ -327,19 +354,25 @@ pub fn declared_labels(raw: &str) -> Result<Option<Vec<u32>>, String> {
         return Err(format!("expected `labels=…` or `-`, found {value:?}"));
     };
     let number = |entry: &str| -> Result<u32, String> {
-        let digits: String = entry
-            .trim()
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect();
+        let trimmed = entry.trim();
+        let digits = trimmed.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(format!("scene label {trimmed:?} is not a number"));
+        }
         digits
             .parse()
-            .map_err(|error| format!("scene label {entry:?} is not a number: {error}"))
+            .map_err(|error| format!("scene label {trimmed:?} is not a number: {error}"))
     };
     if let Some((start, end)) = list.split_once("..") {
         let (start, end) = (number(start)?, number(end)?);
         if start > end {
             return Err(format!("label range {list:?} is descending"));
+        }
+        let length = u64::from(end) - u64::from(start) + 1;
+        if length > declared_scenes as u64 {
+            return Err(format!(
+                "label range {list:?} names {length} scene(s), the row declares {declared_scenes}"
+            ));
         }
         return Ok(Some((start..=end).collect()));
     }
