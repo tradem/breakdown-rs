@@ -972,9 +972,44 @@ async fn call_ok(
     let (status, value) = call(app, method, uri, block, body).await;
     assert!(
         status.is_success(),
-        "{method} {uri} answered {status}: {value}"
+        "{method} {uri} answered {status}: {}",
+        problem_skeleton(&value)
     );
     value
+}
+
+/// A problem body WITHOUT the values that can quote the document.
+///
+/// An RFC 9457 refusal carries a stable `code` (what a maintainer branches on),
+/// a localized `detail`, and — for the apply-request codes of #1047 — extension
+/// fields that ECHO what the request said, `draft_ref` included. A `draft_ref` is
+/// a scene heading, i.e. script text, and this assertion runs in a public
+/// workflow log, so the values are replaced by their field names while the code
+/// and the detail stay diagnosable (CodeRabbit review, PR #1072).
+fn problem_skeleton(problem: &Value) -> String {
+    let Some(object) = problem.as_object() else {
+        return format!("a non-object body ({} byte(s))", problem.to_string().len());
+    };
+    let text = |field: &str| {
+        object
+            .get(field)
+            .and_then(Value::as_str)
+            .unwrap_or("<none>")
+            .to_owned()
+    };
+    let extensions = object
+        .get("extensions")
+        .and_then(Value::as_object)
+        .map_or_else(Vec::new, |fields| fields.keys().cloned().collect());
+    format!(
+        "code {}, status {}, detail {:?}, extension field(s) {extensions:?} (values withheld)",
+        text("code"),
+        object
+            .get("status")
+            .and_then(Value::as_u64)
+            .map_or_else(|| "?".to_owned(), |status| status.to_string()),
+        text("detail"),
+    )
 }
 
 /// One integer counter of an apply summary, `?` when the run did not report it.
@@ -2785,7 +2820,11 @@ async fn post_pdf(app: &Router, uri: &str, block_id: &str, pdf: &[u8]) -> Value 
         .await
         .expect("the upload body is readable");
     let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    assert!(status.is_success(), "upload answered {status}: {value}");
+    assert!(
+        status.is_success(),
+        "upload answered {status}: {}",
+        problem_skeleton(&value)
+    );
     value
 }
 
