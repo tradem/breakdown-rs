@@ -5,11 +5,12 @@ license: AGPL-3.0
 compatibility: Requires `gh` CLI authenticated with GitHub.
 metadata:
   author: breakdown-rs
-  version: "1.1"
+  version: "1.2"
 ---
 
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
 <!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
+<!-- Co-authored-by: deepseek-v4.1-flash (opencode-go) -->
 
 # PR Lifecycle Management
 
@@ -107,20 +108,43 @@ gh issue comment {followup} --body "Follow-up to issue #{original}. [Description
 gh pr edit {pr} --add-reviewer {username}
 ```
 
-**Respond to review comments:**
+**Respond to review comments:** full protocol in the `coderabbitai-review`
+skill (Steps 4/4b/7/8/9). The short form of it — and it is an order, not a menu:
+**reply > resolve > approve.**
+
+| Step | Command | Precondition |
+|---|---|---|
+| reply | `gh api repos/{owner}/{repo}/pulls/{pr}/comments/{id}/replies -F body=@file` | one status-prefixed reply (`Fixed:` / `Deferred:` / `Not applicable:`) per thread, every round, status word first. `-F`, never `-f` — `-f` posts the literal path |
+| resolve **that thread** | `@coderabbitai resolve` posted *inside* the thread | the thread's last message is our status reply; the finding is `Deferred:` **with a tracked issue** or `Not applicable:` **with a reason the bot read**; the reply names the commit (and the issue); the bot keeps re-raising it |
+| resolve **all threads** | `@coderabbitai resolve` as a top-level PR comment | `reviewThreads` reports **0 open** — never used to blanket-close a standing objection |
+| full re-review | `@coderabbitai full review` | every thread answered. The delta form `@coderabbitai review` re-reads only the new commits and produces no review on a plan without delta reviews |
+| approve | `@coderabbitai approve` | 0 open threads **and** CI green with nothing pending **and** the standing review predates the last fix commit (name the commits in the comment) |
+| dismiss | `gh api repos/{owner}/{repo}/pulls/{pr}/reviews/{id}/dismissals -X PUT -f message="…" -f event=DISMISS` | owner-only, last resort, and **never silent** — the message names the stale review and the commits that answered it |
+
+`dismiss_stale_reviews: true` is the reason a push costs an approval: it discards
+every existing approval, so "approved → one more push" ends `BLOCKED` again with
+no new objection attached. Settle the head first, then ask for the approval.
+
+Verify the **state**, not the prose — the bot's own text can say "Review thread
+resolved." while GraphQL still reports `isResolved: false`:
 
 ```bash
-# See coderabbitai-review skill for detailed workflow
+gh api graphql -F owner={owner} -F repo={repo} -F pr={pr} -f query='
+  query($owner: String!, $repo: String!, $pr: Int!) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $pr) {
+        reviewThreads(first: 100) { totalCount nodes { id isResolved path } }
+      }
+    }
+  }' --jq '.data.repository.pullRequest.reviewThreads
+    | "totalCount=\(.totalCount) offen=\([.nodes[] | select(.isResolved | not)] | length)"'
 ```
 
-**Dismiss stale reviews (if needed):**
-
-```bash
-gh api repos/{owner}/{repo}/pulls/{pr}/reviews/{review_id}/dismissals \
-  --method PUT \
-  -f message="Changes addressed feedback" \
-  -f event=DISMISS
-```
+Never use either command to skip work: the blocklist of shortcut shapes (resolve
+before the reply, resolve an in-scope finding instead of fixing it, `Deferred:`
+without an issue, `approve` with a red or pending check or in the same round as
+the last push, a silent dismissal, a PR-level resolve with an open objection)
+lives in the `coderabbitai-review` skill's Guardrails.
 
 ### Step 5: Bump Crate Versions & Update Changelogs
 
@@ -201,6 +225,10 @@ gh run view {run-id} --log-failed
 ### Step 7: Merge
 
 ```bash
+# Merge precondition: no stale CHANGES_REQUESTED decision left standing
+gh pr view {pr} --json reviewDecision,mergeStateStatus
+gh pr checks {pr}
+
 # Squash merge (default for feature branches) - also deletes local and remote branch
 gh pr merge {pr} --squash --delete-branch
 
@@ -268,3 +296,11 @@ Use in PR body to auto-close issues:
 - **Track follow-ups** as separate issues
 - **Add co-authored-by** to PR and commits
 - **Respond to all review comments**
+- **Reply > resolve > approve** — the threaded reply is the primary instrument;
+  `@coderabbitai resolve` is the escalation for a thread that will not close by
+  argument, `@coderabbitai approve` is the last step after every thread is
+  closed and CI is green. Neither may skip work (preconditions and blocklist in
+  the `coderabbitai-review` skill)
+- **Never merge on a stale `CHANGES_REQUESTED`** — resolving threads does not
+  clear a review decision; use `@coderabbitai full review`, an owner dismissal
+  (named, never silent), or `@coderabbitai approve`
