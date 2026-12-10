@@ -96,6 +96,11 @@ impl<'a> EntityEventHandler<PhotoAggregate, Transaction<'a, Postgres>> for Photo
                 }
 
                 // Handle continuity binding: populate projection_continuity_photo.
+                // ADR-042 (issue #1074): `scene_shoot_id` carries no foreign
+                // key — the scene_shoot projector owns that row with its own
+                // checkpoint, so the binding is written first and becomes
+                // joinable when the shoot lands. The `photo_id` half keeps its
+                // FK: this projector writes both sides of that relation.
                 if let PhotoBinding::Continuity {
                     scene_shoot_id,
                     piece_id,

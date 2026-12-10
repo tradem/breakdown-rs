@@ -43,9 +43,10 @@ use kameo_es::event_handler::EntityEventHandler;
 use kameo_es::{Apply, Entity, Event, EventType, Metadata, StreamId};
 use uuid::Uuid;
 
-/// Seed a `projection_shooting_day` parent row. The
-/// `projection_scene_shooting_day.shooting_day_id` foreign key requires it
-/// before a scene→day link can exist.
+/// Seed a `projection_shooting_day` parent row. The read queries JOIN it, so the
+/// link is invisible without it — `projection_scene_shooting_day.shooting_day_id`
+/// deliberately carries no foreign key (ADR-042 / issue #1074), because the
+/// shooting_day projector writes the parent with its own checkpoint.
 async fn insert_projection_shooting_day(
     pool: &sqlx::PgPool,
     id: ShootingDayId,

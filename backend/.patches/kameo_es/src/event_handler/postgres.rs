@@ -558,6 +558,12 @@ where
                 // recovered on a later attempt and the dead-letter table stayed
                 // empty; logging them at `error` made a healthy retry look like data
                 // loss in every run's log.
+                //
+                // Issue #1074 / ADR-042 removed those cross-projector foreign keys, so
+                // this particular flood is gone for good and a retried attempt is now
+                // the anomaly it reads as: a relation ONE projector owns both sides of,
+                // a connection blip, or a lock conflict. The log level stays right for
+                // all three — none of them has dropped an event yet.
                 warn!(retry_in = ?dur, "event handler failed; retrying: {err:?}");
             })
             .await

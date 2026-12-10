@@ -307,6 +307,7 @@ jobs:
             --test ai_payload_restart_recovery \
             --test photo_gc_sweep \
             --test photo_storage_tests \
+            --test projector_cross_projector_fks \
             --test projector_scene_test \
             --test repository_scene_test \
             --test role_separation_tests \

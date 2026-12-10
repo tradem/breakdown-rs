@@ -35,17 +35,37 @@ impl<'a> EntityEventHandler<ShootingDayAggregate, Transaction<'a, Postgres>>
 
         match event.data {
             // Issue #770 (dev data reset): the delete removes the projection
-            // row. Child tables hang off it with `ON DELETE CASCADE`, so a
-            // single statement cleans the aggregate's own read-model surface;
-            // no cross-aggregate cascade happens here on purpose (the reset
-            // tool deletes children first, so every removed row is backed by a
-            // real domain event).
+            // row. `projection_scene_shooting_day` and `projection_scene_shoot`
+            // name this day WITHOUT a foreign key (ADR-042 / issue #1074): the
+            // scene and scene_shoot projectors own those rows, so this
+            // projector cannot guarantee them and the constraint used to
+            // dead-letter a link that arrived before the day. Their cascade is
+            // spelled out below, children first.
             ShootingDayEvent::ShootingDayDeleted { id, .. } => {
                 // `report_ops.report_job` references the day with
                 // ON DELETE RESTRICT: a report job for a deleted day can never
                 // render again, so it goes first. Without this the delete would
                 // be a permanent FK failure and dead-letter the projector (#37).
                 sqlx::query("DELETE FROM report_ops.report_job WHERE shooting_day_id = $1")
+                    .bind(id.0)
+                    .execute(&mut **ctx)
+                    .await?;
+                sqlx::query(
+                    r#"
+                    DELETE FROM projection_continuity_photo
+                    WHERE scene_shoot_id IN (
+                        SELECT id FROM projection_scene_shoot WHERE shooting_day_id = $1
+                    )
+                    "#,
+                )
+                .bind(id.0)
+                .execute(&mut **ctx)
+                .await?;
+                sqlx::query("DELETE FROM projection_scene_shoot WHERE shooting_day_id = $1")
+                    .bind(id.0)
+                    .execute(&mut **ctx)
+                    .await?;
+                sqlx::query("DELETE FROM projection_scene_shooting_day WHERE shooting_day_id = $1")
                     .bind(id.0)
                     .execute(&mut **ctx)
                     .await?;
