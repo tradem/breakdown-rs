@@ -1052,6 +1052,140 @@ Rules that must not drift:
   `SceneDetails`, so skipping updates would pass exactly the rows a corpus harness re-reads.
 - **A schedule apply reports `[]`**: a merge writes no scenes of its own.
 
+#### A scene that arrives without a TL;DR (issue #1081, ASD-ST100)
+
+The extraction used to accept a scene with no `summary` in silence: the row reached the preview with
+`summary: null`, `synopsis_score: null`, no uncertainty and no log line. Measured over three runs of
+the same `292.pdf` across **two provider families** (`glm-5.3-flash` 32/40 and 31/40, `deepseek-v4.1-flash`
+27/40 scenes with a synopsis), the affected scene numbers moved from run to run except
+`#10`, `#14`, `#39` — which are affected in all three.
+
+**What it is not** (checked, do not re-investigate): not the #758 heading-rebuild fallback (no
+`chunk produced no scenes` line in any run), not the #668 meta-summary guard (`synopsis_score` was
+`None`, so the guard never ran for those rows), not a lost summary in the #1023 fold
+(`merge_folded_row` fills a `None` summary from the folded row), and not truncation at the output
+budget — `summary` sits BEFORE `characters`/`outfits` in the response schema, so a
+`finish_reason=length` answer would lose the cast, while every affected row carried cast and day.
+
+**The measured split** (two causes, two answers):
+
+| Cause | Share | Answer |
+|---|---|---|
+| the model answered `null` on a block that STATES prose | ~half | ONE bounded re-request of the same chunk, then report |
+| the block states no prose at all — a **cross-cut stub** (`Tag 1`, cast list, `Wechselschnitt mit Bild <n>`, `***`) | ~half | nothing: `null` is the correct answer, and the apply's `CompletenessField::Synopsis` names the row |
+
+The corpus measurement that separates them: over the five corpus scripts (209 scene chunks), with
+the cast-list and cut-reference lines EXCLUDED (see below), the stubs state at most **13** alphabetic
+words of body text, while the SHORTEST real action block states **40** — nothing in the corpus falls
+in between. `SUMMARY_PROSE_MIN_WORDS = 24` (`core::ai::block_body_states_prose`) sits in that gap.
+
+The exclusion is not threshold tuning, it is the fix for a real counterexample: a stub that lists
+**thirty** cast names and states no action passed a naive word count, so the worker paid for a repair
+it could never satisfy and then reported a gap that was not one. `is_cast_or_reference_line` therefore
+skips a day marker (`Tag 1`), a COMPLETE cut/picture reference (every alphabetic word from
+`im/wechselschnitt/mit/szene/bild/foto` plus a number — so an action sentence that merely mentions a
+cut or opens with `Foto …` keeps counting) and a numbered cast entry: at most five words, **no colon**
+and **no sentence terminator** after the ordinal (`1. JULIA: Bleib bitte hier.` is short numbered
+DIALOGUE; `2 Männer betreten den Raum.` is a short numbered ACTION sentence — both count).
+
+**Two gates, two questions** (`block_body_states_prose` vs `block_body_states_action`): the paid
+re-request needs `SUMMARY_PROSE_MIN_WORDS` (24) action words, while the REPORT needs only one action
+SENTENCE. A four-word scene (`Ben prüft die Kostüme.`) is not worth a call but its blank TL;DR is
+still a model gap the reviewer must see — and the note says which of the two happened (a re-request
+that came back empty vs a block below the paid threshold, where no request was bought at all).
+
+The sentence evidence is read ACROSS lines (`Ben prüft die` / `Kostüme.` is one sentence) and case is
+evidence in neither direction (`JULIA RENNT LOS.` is a sentence). Measured on the same corpus: exactly
+the **23** cross-cut stubs state no sentence at all — only names between markers, no terminator — and
+no chunk with an action sentence falls below the paid threshold, so the two gates agree on every
+measured document.
+
+Rules that must not drift:
+
+- **One definition of "the row has a summary"**: `core::ai::has_summary` (whitespace-only is blank,
+  exactly like `CompletenessField::Synopsis`). Do not re-derive it per consumer.
+- **The re-request is bounded and identical.** It sends the SAME `LlmChatRequest`, takes only the
+  missing `summary` from the second answer (every other field of the first answer stays
+  authoritative), is never retried again, and its billed requests go on the job ledger like any
+  other paid call. It fires only for prose blocks — paying for a stub would buy nothing.
+- **Rows are matched by IDENTITY, never by position** (`workers::retry_summary_for`). The two answers
+  are independent model outputs, so a multi-row chunk can answer `[A, B, C]` and then `[A, C, B]`; a
+  positional copy would hand B the TL;DR of C. A wrong summary on the wrong scene is worse than a
+  blank one, because the blank one is reported and the wrong one is silent. Match on the
+  `scene_number` the document states, accept it only when the reply states it exactly once, and
+  otherwise leave the row missing so the gap report names it. Position stands in for identity ONLY
+  when the document's own scene index RECONCILED the cut (`identity_reconciled`: index read and equal
+  to the cut count, no `SceneIndex`-vs-body drift, distinct numbers) AND the first answer is a single
+  row. `one_scene_per_block` alone is not that statement — it only asks whether every chunk carries
+  SOME number, a number can be read out of a body heading, and the flat-text seam declares no index
+  at all. Whenever the condition does not hold, nothing is copied: the row stays blank and the gap is
+  reported. The common case therefore rides the row's own `scene_number`; a document that prints no
+  index whose model also omits the number gets a reported gap instead of a guess
+  (`an_unnumbered_repair_is_not_copied_positionally_into_an_unreconciled_chunk`).
+- **The repair is persisted, and replayed** (`StoredChunk::repair`, migration
+  `20261211000001_ai_import_chunk_summary_repair`). It is a SECOND paid call for the same chunk, so it
+  cannot live in `payload` — that column stays the first paid call's parse, which is what the merge
+  folds. A resume replays the stored repair instead of buying it again, the pair `(payload, repair)`
+  reproduces a repaired preview with no re-run, and `NULL` means "no repair attempted yet" (every
+  older row), which takes the paid path exactly as a fresh chunk does.
+- **A ledger write for a repair is NOT best-effort** (the #970 doctrine). The repair itself may fail
+  without failing the job, but its billed requests must reach the job ledger — a resumed attempt reads
+  its prior calls from there, so a silently missing entry under-reports a chunk that was paid for.
+  The failure fails the attempt, like the primary path's — and the usage is NOT silently dropped:
+  it first gets its own write window (`record_attempt_usage`, the bounded idempotency-keyed route the
+  in-flight-chunk path uses before a hold, i.e. a second set of attempts against a database that may
+  have recovered), and only then does the attempt fail. Continuing silently was round 1's defect;
+  failing with the number unrecorded was round 2's. Both windows take the SAME idempotency key
+  (`append_billed_calls_with_retry(…, key)`): the dangerous shape is not a failed write but a
+  COMMITTED write whose acknowledgement is lost, and a fresh key in the second window would append
+  the same usage twice (test:
+  `a_lost_ledger_acknowledgement_does_not_double_count_the_repair`).
+- **The residual of the two windows is that a call can still go unaccounted, and it is accepted.**
+  When BOTH windows fail before committing — a Postgres outage outlasting six attempts — the number
+  is gone: the attempt fails loudly, but a later retry or reclaim completes without that repair's
+  usage in the cost. The only real fix is a durable store outside the primary database (the job row
+  and its ledger are the same Postgres), or an explicit "accounting incomplete" flag; tracked in
+  #1093. The same shape exists for an in-flight chunk's orphaned usage before a hold (#970).
+- **The reply is folded under the RECONCILED flag** (`identity_reconciled`, not `one_scene_per_block`):
+  folding merges extra rows into the chunk's own row — including their SUMMARIES — so on an
+  unreconciled chunk the fold itself could hand A the summary of B and the identity match would then
+  copy it faithfully. Keeping the reply's rows distinct is what lets the matcher see that A is still
+  blank (`a_second_numbered_row_in_the_retry_does_not_leak_its_summary_into_the_first`).
+- **A stamped row's number is the DOCUMENT's**: the preview overwrites the first row's
+  `scene_number`, so a row the model numbered 13 inside the document's scene 12 becomes scene 12 —
+  and a reply numbered 13 may therefore not match it (review round 7).
+- **The matcher refuses every ambiguous identity** (`workers::retry_summary_for`, review rounds 1–5):
+  the number must be unique among the RETAINED rows as well as in the reply (two rows claiming 12 are
+  not an identity), a positional match needs RAW single-row answers on both sides plus a reconciled
+  cut, and even then the reply must not state a number that contradicts the document's.
+- **The gap is reported, not enforced.** `UNCERTAINTY_FIELD_SUMMARY` (`"summary"`) as a
+  `DroppedRow` uncertainty naming the chunk index and heading: non-blocking, so the apply still
+  runs. The job-level warn line carries `gaps` and `retried_filled`, which is the rate to watch.
+  The previous stopgap — nothing at all — is not an option: a quarter of an episode's cards
+  rendered blank and nothing said why.
+- **A guard-nulled meta-summary is reported too.** `penalize` only explains the blank when a scoring
+  pass actually ran; with no decision model configured the row used to reach the preview as
+  `summary: null` + `synopsis_score: null` + no note — the same silent blank this change removes. So
+  the gap report is not gated on `penalize`; the NOTE names the #668 guard as the cause, and the
+  score stays `None` (unscored) versus `Some(0.0)` (scored and guard-nulled).
+- **`None` and `Some(0.0)` stay distinguishable end to end** (#722 §3.2): `None` = the row has no
+  summary / no scoring pass ran; `Some(0.0)` = the guard nulled a meta-summary, i.e. it WAS scored
+  and found bad. The client renders no stars vs `★☆☆☆☆`. A fix that filled `Some(0.0)` to silence
+  the gap would lie. Regression tests:
+  `decision_scoring::tests::an_unscored_synopsis_stays_none_and_a_sanitized_one_scores_zero`
+  (the scoring branch) and `decision::tests::synopsis_score_degrades_honestly` (the formula).
+- **Forensics: the chunk answers are already durable.** `ai_import.ai_import_job_chunk` stores the
+  raw parse per chunk (`chunk_store`), so a run's affected scene numbers are reproducible from that
+  run's own rows; the `summary` uncertainty and the warn line name the chunk index, which is the
+  join key. A stored answer that predates this fix still lacks its summary, so a resume re-runs the
+  bounded re-request for that chunk — once per affected chunk, not once per attempt: the repair is
+  stored with the chunk (`StoredChunk::repair`) and replayed by the next attempt.
+- **The residual is the stub class, and it is deliberate.** `292.pdf` scenes 10, 14, 27 and 39 (the
+  ones the field report saw in every run) are cross-cut stubs: the corpus gate's
+  "(a) every scene carries a non-blank synopsis" cannot pass for them, and the only way to make it
+  pass would be a fabricated summary — which is a lie the #607/#668 prompt work exists to prevent.
+  The gate's failure for those scenes is the correct, documented outcome.
+
 #### Durable apply run (issue #899)
 
 The **apply** used to be request-scoped: `apply_ai_import` awaited

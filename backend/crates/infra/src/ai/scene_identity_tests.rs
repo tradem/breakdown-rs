@@ -16,7 +16,9 @@
 
 use breakdown_core::ai::DraftScene;
 
-use super::workers::{fold_chunk_rows, restates_chunk_heading, retained_scene_number};
+use super::workers::{
+    fold_chunk_rows, restates_chunk_heading, retained_scene_number, retry_summary_for,
+};
 
 /// A model row carrying `heading` as its `draft_ref` — the field the prompt tells
 /// the model to fill with the block's heading verbatim.
@@ -728,4 +730,240 @@ fn a_meta_summary_rewrite_counts_but_only_a_lost_summary_is_penalised() {
     assert_eq!(summary_signals(true, false, false), (true, true));
     // Nothing rewritten: neither.
     assert_eq!(summary_signals(false, false, true), (false, false));
+}
+
+/// Issue #1081 (CodeRabbit review round 1): the summary a bounded re-request
+/// supplies must land on the scene it was WRITTEN for, never on the row that
+/// happens to share its position.
+///
+/// The two answers are independent model outputs, so the same block can be
+/// answered as `[A, B, C]` and then as `[A, C, B]`. Copying by index would attach
+/// C's TL;DR to B — silent and wrong, where a blank row is loud: the gap report
+/// names it. So the match is made on the `scene_number` the document states, and
+/// anything ambiguous is refused rather than guessed.
+fn numbered(number: u32, summary: &str) -> DraftScene {
+    DraftScene {
+        scene_number: Some(number),
+        summary: Some(summary.to_owned()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_reordered_retry_answer_still_supplies_each_scene_its_own_summary() {
+    let retained = vec![numbered(12, "unchanged"), numbered(13, "unchanged")];
+    let repaired = vec![numbered(13, "summary of 13"), numbered(12, "summary of 12")];
+    let matched = retry_summary_for(&retained[0], &retained, &repaired, None, false, false)
+        .expect("12 is stated once even in a multi-row answer");
+    assert_eq!(
+        matched.summary.as_deref(),
+        Some("summary of 12"),
+        "the match follows the identity, not the position"
+    );
+}
+
+#[test]
+fn a_scene_number_stated_twice_is_ambiguous_and_supplies_nothing() {
+    let retained = vec![numbered(12, "unchanged")];
+    let repaired = vec![numbered(12, "first"), numbered(12, "second")];
+    assert!(
+        retry_summary_for(&retained[0], &retained, &repaired, None, false, false).is_none(),
+        "a number the re-request states twice cannot identify a row"
+    );
+}
+
+#[test]
+fn an_unnumbered_row_is_matched_only_for_a_single_scene_chunk_with_one_row() {
+    let unnumbered = DraftScene::default();
+    let only = vec![DraftScene {
+        summary: Some("the only row".to_owned()),
+        ..Default::default()
+    }];
+    assert_eq!(
+        retry_summary_for(
+            &unnumbered,
+            std::slice::from_ref(&unnumbered),
+            &only,
+            Some(1),
+            true,
+            false
+        )
+        .and_then(|row| row.summary.as_deref()),
+        Some("the only row"),
+        "one scene, one row in, one row out: position IS the identity"
+    );
+    let two = vec![
+        DraftScene {
+            summary: Some("first".to_owned()),
+            ..Default::default()
+        },
+        DraftScene {
+            summary: Some("second".to_owned()),
+            ..Default::default()
+        },
+    ];
+    assert!(
+        retry_summary_for(
+            &unnumbered,
+            std::slice::from_ref(&unnumbered),
+            &two,
+            Some(1),
+            true,
+            false
+        )
+        .is_none(),
+        "two unnumbered rows have no shared identity to match on"
+    );
+}
+
+#[test]
+fn a_row_whose_number_the_retry_does_not_state_is_left_alone() {
+    let retained = vec![numbered(12, "unchanged")];
+    let repaired = vec![numbered(13, "another scene")];
+    assert!(
+        retry_summary_for(&retained[0], &retained, &repaired, None, false, false).is_none(),
+        "a different scene's TL;DR is never copied over"
+    );
+}
+
+/// Issue #1081 (CodeRabbit review round 2): the single-row fallback is only safe
+/// when the CHUNK is a single row, not merely when the reply is.
+///
+/// A chunk that retains two unnumbered rows and gets a one-row reply used to hand
+/// that one summary to BOTH rows — the same class of silent mis-attribution the
+/// identity match exists to prevent. Both sides have to be single-row for position
+/// to stand in for identity.
+#[test]
+fn two_unnumbered_retained_rows_do_not_share_a_single_reply_row() {
+    let retained = vec![DraftScene::default(), DraftScene::default()];
+    let repaired = vec![DraftScene {
+        summary: Some("one summary for one of them".to_owned()),
+        ..Default::default()
+    }];
+    assert!(
+        retry_summary_for(&retained[0], &retained, &repaired, None, false, false).is_none(),
+        "with two retained rows a single unnumbered reply identifies NEITHER"
+    );
+    assert!(
+        retry_summary_for(&retained[1], &retained, &repaired, None, false, false).is_none(),
+        "…and the second row must not receive it either"
+    );
+}
+
+/// Issue #1081 (CodeRabbit review round 3): both answers being a single row is not
+/// enough — the CHUNK has to be one document scene as well.
+///
+/// With `one_scene_per_block == false` the chunker's cut is not a scene contract,
+/// so a single-row answer is already evidence that the model dropped or merged
+/// rows; two single-row answers may then describe two DIFFERENT scenes, and a
+/// positional copy would hand the second scene's TL;DR to the first.
+#[test]
+fn two_single_row_answers_do_not_match_when_the_chunk_may_hold_several_scenes() {
+    let unnumbered = DraftScene::default();
+    let repaired = vec![DraftScene {
+        summary: Some("a summary of a possibly different scene".to_owned()),
+        ..DraftScene::default()
+    }];
+    assert!(
+        retry_summary_for(
+            &unnumbered,
+            std::slice::from_ref(&unnumbered),
+            &repaired,
+            Some(1),
+            false,
+            false
+        )
+        .is_none(),
+        "without a single-scene chunk, one row on each side proves nothing"
+    );
+}
+
+/// Issue #1081 (CodeRabbit review round 5): the identity has to be unique among the
+/// ORIGINAL rows as well.
+///
+/// Two retained rows can both claim the same number (a chunk whose blocks were not
+/// reconciled keeps the model's split), and a reply naming that number once would
+/// then fill BOTH blanks from one summary — which the gap report never sees.
+#[test]
+fn a_number_two_retained_rows_claim_identifies_neither() {
+    let retained = vec![numbered(12, "unchanged"), numbered(12, "unchanged too")];
+    let repaired = vec![numbered(12, "one summary for two claims")];
+    assert!(
+        retry_summary_for(&retained[0], &retained, &repaired, None, false, false).is_none(),
+        "a duplicated identity is not an identity"
+    );
+    // Two DISTINCT retained numbers still match a reordered reply.
+    let distinct = vec![numbered(12, "unchanged"), numbered(13, "unchanged")];
+    let reordered = vec![numbered(13, "thirteen"), numbered(12, "twelve")];
+    assert_eq!(
+        retry_summary_for(&distinct[0], &distinct, &reordered, None, false, false)
+            .and_then(|row| row.summary.as_deref()),
+        Some("twelve"),
+        "distinct identities keep matching through a reorder"
+    );
+}
+
+/// Issue #1081 (CodeRabbit review round 5): even a safe positional match must not
+/// contradict the DOCUMENT's scene number.
+///
+/// An unnumbered primary row over the document's scene 12 and a single reply row
+/// numbered 13 describe different scenes; copying 13's TL;DR onto the row that is
+/// then stamped as scene 12 would be exactly the silent mismatch this matcher
+/// exists to prevent.
+#[test]
+fn a_positional_match_is_refused_when_the_reply_contradicts_the_documents_number() {
+    let unnumbered = DraftScene::default();
+    let repaired = vec![numbered(13, "scene thirteen")];
+    assert!(
+        retry_summary_for(
+            &unnumbered,
+            std::slice::from_ref(&unnumbered),
+            &repaired,
+            Some(12),
+            true,
+            false
+        )
+        .is_none(),
+        "the reply says 13, the document says 12"
+    );
+    // Neither side stating a number is fine: position is the only evidence there is.
+    let unnumbered_reply = vec![DraftScene {
+        summary: Some("unnumbered".to_owned()),
+        ..DraftScene::default()
+    }];
+    assert!(
+        retry_summary_for(
+            &unnumbered,
+            std::slice::from_ref(&unnumbered),
+            &unnumbered_reply,
+            Some(12),
+            true,
+            false
+        )
+        .is_some(),
+        "an unnumbered reply cannot contradict anything"
+    );
+}
+
+/// Issue #1081 (CodeRabbit review round 7): a row that will be STAMPED with the
+/// document's number must not keep a different one.
+///
+/// The preview overwrites the first row's `scene_number` with the document's, so a
+/// row the model numbered 13 inside the document's scene 12 becomes scene 12 in the
+/// preview. Matching a reply numbered 13 to it would move scene 13's TL;DR onto
+/// scene 12 with no gap — hence the refusal when the row is stamped.
+#[test]
+fn a_stamped_row_refuses_a_reply_numbered_differently_from_the_document() {
+    let retained = vec![numbered(13, "unchanged")];
+    let repaired = vec![numbered(13, "scene thirteen's TL;DR")];
+    assert!(
+        retry_summary_for(&retained[0], &retained, &repaired, Some(12), false, true).is_none(),
+        "the preview will call this row scene 12, so scene 13's summary may not land on it"
+    );
+    // The same row when it is NOT stamped (a further row of a multi-scene chunk)
+    // keeps its own identity and matches.
+    assert!(
+        retry_summary_for(&retained[0], &retained, &repaired, Some(12), false, false).is_some(),
+        "a non-stamped row keeps the number the model gave it"
+    );
 }

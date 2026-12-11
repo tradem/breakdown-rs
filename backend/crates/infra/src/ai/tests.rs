@@ -638,6 +638,15 @@ struct FakeQueueState {
     /// write lands (issue #970 round 14 — the bounded retry must survive a
     /// transient error instead of dropping a paid request).
     fail_appends: usize,
+    /// Fault injection of the WORSE shape (issue #1081, review round 3): the write
+    /// COMMITS and the acknowledgement is lost, this many times. The production
+    /// adapter dedupes on the idempotency key stored on the row, so the fake models
+    /// that guard in `partial_usage_key` — otherwise a test could not tell a
+    /// re-used key from a fresh one.
+    lose_acks_after_commit: usize,
+    /// The idempotency key the last successful append stored (the row's
+    /// `progress->>'partial_usage_key'`).
+    partial_usage_key: Option<Uuid>,
     /// How often the append was ATTEMPTED (retries included).
     append_attempts: usize,
     /// The evidence carried by each hold, index-aligned with `holds` (issue
@@ -680,7 +689,7 @@ impl AiImportQueue for FakeQueue {
         _id: breakdown_core::ai::AiImportJobId,
         _worker_id: &str,
         calls: &[breakdown_core::ai::BilledCall],
-        _key: Uuid,
+        key: Uuid,
     ) -> Result<(), DomainError> {
         let mut state = self.state.lock().unwrap();
         state.append_attempts += 1;
@@ -690,10 +699,26 @@ impl AiImportQueue for FakeQueue {
                 "the ledger append failed (test switch)",
             ));
         }
-        state
-            .partial_usage
-            .extend(calls.iter().map(|call| call.usage));
-        state.appended_calls.extend(calls.iter().cloned());
+        // The production adapter's key guard (issue #970 round 12): a repeat with the
+        // key the row already carries appends NOTHING.
+        let already_appended = state.partial_usage_key == Some(key);
+        let lost_ack = state.lose_acks_after_commit > 0;
+        if lost_ack {
+            state.lose_acks_after_commit -= 1;
+        }
+        if !already_appended {
+            state
+                .partial_usage
+                .extend(calls.iter().map(|call| call.usage));
+            state.appended_calls.extend(calls.iter().cloned());
+            state.partial_usage_key = Some(key);
+        }
+        if lost_ack {
+            // Committed, but the caller never learns it.
+            return Err(DomainError::service_unavailable(
+                "the ledger append committed and its acknowledgement was lost (test switch)",
+            ));
+        }
         Ok(())
     }
 
@@ -1529,6 +1554,751 @@ async fn script_worker_records_matching_scene_counters_for_a_healthy_run() {
     assert_eq!(state.telemetry[0].scenes_detected, 2);
     assert_eq!(state.telemetry[0].scenes_extracted, 2);
     assert_eq!(state.telemetry[0].scenes_synthesized, 0);
+}
+
+/// Issue #1081: one scene whose block states prose, so a TL;DR is expected.
+/// The action line is what the measured corpus calls prose — the threshold is
+/// `summary_prose_min_words` alphabetic words over the whole body.
+const PROSE_SCENE_SCRIPT: &str = "1. I/T - KLINIKUM\nTag 1\nMATTEO MOREAU\nJULIA BERGER\nAuf dem Flur rennt Julia an der \nStation vorbei und ruft nach dem Arzt. Der Arzt kommt aus dem OP und sieht sie \nerschrocken an, als die Tür aufschlägt und der Patient auf dem Boden liegt.\n***";
+
+/// Issue #1081: the measured `292.pdf` cross-cut stub — day marker, cast list,
+/// the cross-cut reference and the closing marker. No prose, so no summary can
+/// exist and the worker must not pay for a re-request.
+const CROSS_CUT_STUB_SCRIPT: &str = "1. I/T - KLINIKUM\nTag 1\nMATTEO MOREAU\nJULIA BERGER\nFRIDA BÄUMER\nCHRIS SCHMIDT\nKLINIKPERSONAL (OT)\nBESUCHER (OT)\nWechselschnitt mit Bild 11\n***";
+
+/// Issue #1081 (review round 5): a real scene whose whole body is one short action
+/// sentence — below the PAID threshold, above the REPORTING one.
+const SHORT_ACTION_SCENE_SCRIPT: &str =
+    "1. I/T - K\u{dc}CHE\nTag 1\nBen pr\u{fc}ft die Kost\u{fc}me.";
+
+/// Answers the first request for a chunk without a TL;DR and every later one
+/// with it — the measured failure (the model simply omits `summary` on a block
+/// that states prose) and the repair the bounded re-request is meant to buy.
+#[derive(Clone, Default)]
+struct FakeLlmClientSummarisesOnRetry {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl LlmClient for FakeLlmClientSummarisesOnRetry {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        let summary = (call > 0)
+            .then(|| "Julia sucht den Arzt und findet den Patienten am Boden.".to_owned());
+        Ok(LlmCallOutcome::new(
+            ScriptContext {
+                title: Some("fixture".to_owned()),
+                scenes: vec![DraftScene {
+                    // The document states scene 1 in the heading, so the model
+                    // echoes it: the row has an IDENTITY, which is what the
+                    // summary match uses (the flat seam declares no scene index,
+                    // so position is not available as identity there).
+                    scene_number: Some(1),
+                    summary,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            LlmCallUsage::default(),
+        ))
+    }
+}
+
+/// Never answers a TL;DR, however often it is asked — the case the re-request
+/// cannot repair, which must therefore be REPORTED instead of silently kept.
+#[derive(Clone, Default)]
+struct FakeLlmClientNeverSummarises {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl LlmClient for FakeLlmClientNeverSummarises {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(LlmCallOutcome::new(
+            ScriptContext {
+                title: Some("fixture".to_owned()),
+                scenes: vec![DraftScene {
+                    scene_number: Some(1),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            LlmCallUsage::default(),
+        ))
+    }
+}
+
+/// Issue #1081: the extraction answered without a TL;DR on a block that states
+/// prose. ONE bounded re-request per chunk fixes it, the row reaches the preview
+/// with its summary, and no gap is reported — the reviewer sees a complete card
+/// instead of an empty one.
+#[tokio::test]
+async fn script_worker_retries_a_chunk_that_answered_without_a_summary() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientSummarisesOnRetry::default();
+    let calls = Arc::clone(&client.calls);
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await
+        .expect("a missing summary is repaired, never a job failure");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "one extraction call plus exactly one bounded summary re-request"
+    );
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(preview.scenes.len(), 1);
+    assert_eq!(
+        preview.scenes[0].summary.as_deref(),
+        Some("Julia sucht den Arzt und findet den Patienten am Boden."),
+        "the re-request's summary reaches the row"
+    );
+    assert!(
+        preview.uncertainties.is_empty(),
+        "a repaired row is not a gap: {:?}",
+        preview.uncertainties
+    );
+}
+
+/// Issue #1081: the re-request did not help, so the gap must be VISIBLE — one
+/// non-blocking `DroppedRow` uncertainty under the `summary` field naming the
+/// chunk, and an honestly unscored synopsis (`None`, never a fabricated `0.0`).
+#[tokio::test]
+async fn script_worker_reports_a_summary_gap_the_retry_could_not_fill() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientNeverSummarises::default();
+    let calls = Arc::clone(&client.calls);
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "the retry is bounded: it is never retried again"
+    );
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(preview.scenes[0].summary, None);
+    assert_eq!(
+        preview.scenes[0].synopsis_score, None,
+        "an unscored synopsis stays None — a 0.0 would claim a scored-and-bad summary"
+    );
+    let gap = preview
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.field == "summary")
+        .expect("the missing TL;DR is reported");
+    assert_eq!(gap.scene_index, 0);
+    assert_eq!(gap.kind, UncertaintyKind::DroppedRow);
+    assert!(
+        !gap.kind.blocks_apply(),
+        "the reviewer must still be able to apply the preview"
+    );
+    assert!(
+        gap.note.contains("states action"),
+        "the note says WHY the summary is missing: {}",
+        gap.note
+    );
+}
+
+/// Issue #1081, the other half of the measured rate: the block of a cross-cut
+/// stub states no prose at all, so the empty card is CORRECT. No paid re-request
+/// is spent on it and no gap is claimed — blaming the model for a TL;DR the
+/// script cannot supply would be a false alarm on every one of these rows. The
+/// apply's `CompletenessField::Synopsis` verdict is where such a scene surfaces.
+#[tokio::test]
+async fn script_worker_does_not_retry_a_cross_cut_stub() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientNeverSummarises::default();
+    let calls = Arc::clone(&client.calls);
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(&job, "test-worker", CROSS_CUT_STUB_SCRIPT)
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "a block without prose is not re-requested"
+    );
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(preview.scenes[0].summary, None);
+    assert!(
+        preview
+            .uncertainties
+            .iter()
+            .all(|uncertainty| uncertainty.field != "summary"),
+        "a block the script cannot summarise is not a model gap: {:?}",
+        preview.uncertainties
+    );
+}
+
+/// Issue #1081 (CodeRabbit review round 1): the repair is a paid call of its own,
+/// so it is PERSISTED next to the answer it repairs — otherwise a crash-resume
+/// reloads the first answer, finds the same blank TL;DR and buys the repair again.
+///
+/// The stored unit stays the FIRST paid call (`payload`), because that is what the
+/// merge folds; the repair rides in its own slot.
+#[tokio::test]
+async fn script_worker_persists_the_summary_repair_with_the_chunk() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let store = Arc::new(InMemoryChunkStore::default());
+    let client = FakeLlmClientSummarisesOnRetry::default();
+    let calls = Arc::clone(&client.calls);
+    let worker = repair_worker(
+        Arc::clone(&queue),
+        Arc::clone(&previews),
+        Arc::clone(&store),
+        client,
+    );
+    let job = script_job(AiImportJobId::new());
+
+    worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    let stored = breakdown_core::ai::AiImportChunkStore::load(store.as_ref(), job.id)
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 1, "one chunk in, one chunk row out");
+    let chunk = &stored[0];
+    assert_eq!(
+        chunk.payload.scenes[0].summary, None,
+        "the stored payload stays the first paid call — the merge folds THAT"
+    );
+    assert_eq!(
+        chunk
+            .repair
+            .as_ref()
+            .and_then(|repair| repair.scenes[0].summary.as_deref()),
+        Some("Julia sucht den Arzt und findet den Patienten am Boden."),
+        "the bounded re-request's answer is stored with the chunk"
+    );
+}
+
+/// Issue #1081 (review round 1): the other half of the persistence rule — a
+/// resumed chunk REPLAYS the stored repair instead of buying it a second time, and
+/// the repaired summary still reaches the preview.
+#[tokio::test]
+async fn a_resumed_chunk_replays_the_stored_summary_repair_instead_of_buying_it() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    // A chunk stored by an attempt that already ran the repair: the first answer
+    // carries no TL;DR, the `repair` slot carries one.
+    let store = Arc::new(InMemoryChunkStore::default());
+    {
+        let mut chunks = store.chunks.lock().unwrap();
+        chunks.push(breakdown_core::ai::StoredChunk {
+            chunk_index: 0,
+            payload: ScriptContext {
+                title: Some("fixture".to_owned()),
+                scenes: vec![DraftScene {
+                    // The stored first answer states the number the heading
+                    // declares but no TL;DR; the repair below carries the same
+                    // number with one.
+                    scene_number: Some(1),
+                    summary: None,
+                    ..DraftScene::default()
+                }],
+                ..ScriptContext::default()
+            },
+            usage: LlmCallUsage::default(),
+            repair: Some(ScriptContext {
+                scenes: vec![DraftScene {
+                    // The stored repair identifies its row the same way a live
+                    // answer must: a flat seam declares no index, so position is
+                    // not identity there (review round 4).
+                    scene_number: Some(1),
+                    summary: Some("Aus der gespeicherten Reparatur.".to_owned()),
+                    ..DraftScene::default()
+                }],
+                ..ScriptContext::default()
+            }),
+        });
+    }
+    let client = FakeLlmClientNeverSummarises::default();
+    let calls = Arc::clone(&client.calls);
+    let worker = repair_worker(
+        Arc::clone(&queue),
+        Arc::clone(&previews),
+        Arc::clone(&store),
+        client,
+    );
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "a stored repair is replayed, never re-bought"
+    );
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(
+        preview.scenes[0].summary.as_deref(),
+        Some("Aus der gespeicherten Reparatur.")
+    );
+    assert!(
+        preview
+            .uncertainties
+            .iter()
+            .all(|uncertainty| uncertainty.field != "summary"),
+        "a replayed repair is not a gap: {:?}",
+        preview.uncertainties
+    );
+}
+
+/// Issue #1081 (CodeRabbit review round 1): a TL;DR the #668 guard nulled is still
+/// an EMPTY card, and with no decision model configured nothing scored it either —
+/// so the row would reach the preview as `summary: null` + `synopsis_score: null`
+/// with no explanation at all, which is the silent blank this change removes. The
+/// note names the guard as the cause and the score stays `None` (unscored), while a
+/// SCORED guard-nulled row keeps its honest `Some(0.0)` elsewhere (#722).
+#[derive(Clone, Default)]
+struct FakeLlmClientAnswersMetaSummary {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl LlmClient for FakeLlmClientAnswersMetaSummary {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(LlmCallOutcome::new(
+            ScriptContext {
+                title: Some("fixture".to_owned()),
+                scenes: vec![DraftScene {
+                    scene_number: Some(1),
+                    summary: Some("Dieser Block enthaelt keine Handlung.".to_owned()),
+                    ..DraftScene::default()
+                }],
+                ..ScriptContext::default()
+            },
+            LlmCallUsage::default(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn a_guard_nulled_summary_is_reported_when_no_scoring_pass_explains_it() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientAnswersMetaSummary::default();
+    let calls = Arc::clone(&client.calls);
+    // `repair_worker` composes `decision: None` — the case this test exists for.
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "a guard-nulled summary is a missing summary, so the bounded re-request runs once"
+    );
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(preview.scenes[0].summary, None, "the guard nulled it");
+    assert_eq!(
+        preview.scenes[0].synopsis_score, None,
+        "no scoring pass ran, so the score stays honestly None (never a fabricated 0.0)"
+    );
+    let gap = preview
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.field == "summary")
+        .expect("an unexplained blank synopsis is reported");
+    assert!(
+        gap.note.contains("#668"),
+        "the note names the guard as the cause instead of blaming a dropped summary: {}",
+        gap.note
+    );
+    assert!(!gap.kind.blocks_apply(), "the preview stays appliable");
+}
+
+/// Issue #1081 (CodeRabbit review round 2): when the ledger refuses the write, the
+/// repair's billed usage must still be accounted for before the attempt fails.
+///
+/// The round-1 fix turned the swallowed error into `?`, which stopped the silent
+/// under-report but dropped the numbers on the floor if all three write attempts
+/// failed. The usage now gets its OWN write window — the same bounded,
+/// idempotency-keyed route the in-flight-chunk path uses before a hold or a
+/// terminal failure (issue #970) — and only then the attempt fails.
+///
+/// The ledger here refuses exactly the three attempts of the repair's own append
+/// (the fake's `fail_appends` switch, set by the client on its second call, so the
+/// extraction's append has already committed), and the fourth attempt — the
+/// usage's own — succeeds. Without that second window the row would carry no trace
+/// of the paid repair.
+/// Which ledger fault the repair arms on its second call.
+#[derive(Clone, Copy)]
+enum LedgerFault {
+    /// All three attempts fail before committing.
+    RefuseWrites,
+    /// The write commits and the acknowledgement is lost.
+    LoseAcks,
+}
+
+#[derive(Clone)]
+struct FakeLlmClientFailsRepairWhileTheLedgerRefusesWrites {
+    queue: Arc<FakeQueue>,
+    calls: Arc<AtomicUsize>,
+    arm: LedgerFault,
+}
+
+#[async_trait]
+impl LlmClient for FakeLlmClientFailsRepairWhileTheLedgerRefusesWrites {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call == 0 {
+            return Ok(LlmCallOutcome::new(
+                ScriptContext {
+                    title: Some("fixture".to_owned()),
+                    scenes: vec![DraftScene {
+                        scene_number: Some(1),
+                        ..DraftScene::default()
+                    }],
+                    ..ScriptContext::default()
+                },
+                LlmCallUsage::default(),
+            ));
+        }
+        // The repair is billed even though it fails, and the ledger misbehaves for
+        // exactly the three attempts its own append makes.
+        {
+            let mut state = self.queue.state.lock().unwrap();
+            match self.arm {
+                LedgerFault::RefuseWrites => state.fail_appends = 3,
+                LedgerFault::LoseAcks => state.lose_acks_after_commit = 3,
+            }
+        }
+        Err(
+            DomainError::validation("the provider refused the repair").with_billed_usage(vec![
+                LlmCallUsage {
+                    tokens_in: 77,
+                    ..LlmCallUsage::default()
+                },
+            ]),
+        )
+    }
+}
+
+#[tokio::test]
+async fn a_billed_repair_survives_a_ledger_that_refuses_the_write() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientFailsRepairWhileTheLedgerRefusesWrites {
+        queue: Arc::clone(&queue),
+        calls: Arc::new(AtomicUsize::new(0)),
+        arm: LedgerFault::RefuseWrites,
+    };
+    let calls = Arc::clone(&client.calls);
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let result = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await;
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "extraction plus one repair"
+    );
+    let error =
+        result.expect_err("an unrecordable paid call fails the attempt instead of continuing");
+    // WHICH error matters (review round 5): the worker must fail with the LEDGER's
+    // retryable verdict, not the provider's `Validation` — the finalizer treats a
+    // validation failure as permanent and would never let the job recover.
+    assert_eq!(
+        error.code().code,
+        "domain.service-unavailable",
+        "the ledger's verdict surfaces, not the provider's: {error:?}"
+    );
+    let recorded = queue.partial_usage();
+    assert_eq!(
+        recorded.iter().map(|call| call.tokens_in).sum::<u64>(),
+        77,
+        "the repair's billed usage reaches the row through its own write window: {recorded:?}"
+    );
+}
+
+/// Issue #1081 (CodeRabbit review round 3): the second write window must reuse the
+/// FIRST window's idempotency key.
+///
+/// The dangerous shape is not "the write failed", it is "the write COMMITTED and the
+/// acknowledgement was lost": a fresh key in the second window would append the same
+/// usage again and double-count a paid call. The row's key guard is what makes the
+/// reuse safe, so the fake models that guard and this test arms the lost-ack path for
+/// exactly the three attempts of the repair's own append.
+#[tokio::test]
+async fn a_lost_ledger_acknowledgement_does_not_double_count_the_repair() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientFailsRepairWhileTheLedgerRefusesWrites {
+        queue: Arc::clone(&queue),
+        calls: Arc::new(AtomicUsize::new(0)),
+        arm: LedgerFault::LoseAcks,
+    };
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let result = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await;
+    assert!(
+        result.is_err(),
+        "an unacknowledged write still fails the attempt"
+    );
+    let recorded = queue.partial_usage();
+    assert_eq!(
+        recorded.iter().filter(|call| call.tokens_in == 77).count(),
+        1,
+        "a committed-but-unacknowledged append is not replayed under a new key: {recorded:?}"
+    );
+    assert_eq!(
+        recorded.iter().map(|call| call.tokens_in).sum::<u64>(),
+        77,
+        "the paid repair is counted exactly ONCE across both write windows: {recorded:?}"
+    );
+}
+
+/// Issue #1081 (CodeRabbit review round 4): a numbered chunk is not a RECONCILED
+/// chunk, and position may not stand in for identity without reconciliation.
+///
+/// A flat-text document declares no scene index (`declared_scene_count == None`),
+/// so nothing proves that a chunk holds exactly one scene — the scanner can read a
+/// number out of a body heading while the block still carries two scenes. Two
+/// single-row answers may then describe different scenes, and a positional copy
+/// would attach the second scene's TL;DR to the first with no gap reported.
+///
+/// The repair still works here through the row's own `scene_number`; this fixture
+/// omits it on purpose, so the answer must be: no copy, and the gap is named.
+#[derive(Clone, Default)]
+struct FakeLlmClientSummarisesOnRetryWithoutNumbers {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl LlmClient for FakeLlmClientSummarisesOnRetryWithoutNumbers {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        let summary = (call > 0).then(|| "Could be this scene, could be the other one.".to_owned());
+        Ok(LlmCallOutcome::new(
+            ScriptContext {
+                title: Some("fixture".to_owned()),
+                scenes: vec![DraftScene {
+                    // No number on either answer: nothing identifies the row.
+                    summary,
+                    ..DraftScene::default()
+                }],
+                ..ScriptContext::default()
+            },
+            LlmCallUsage::default(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn an_unnumbered_repair_is_not_copied_positionally_into_an_unreconciled_chunk() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientSummarisesOnRetryWithoutNumbers::default();
+    let calls = Arc::clone(&client.calls);
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "the prose gate still buys the one bounded re-request"
+    );
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(
+        preview.scenes[0].summary, None,
+        "an unnumbered answer over an unreconciled chunk identifies no row, so nothing is copied"
+    );
+    let gap = preview
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.field == "summary")
+        .expect("the unfilled TL;DR is reported instead of silently guessed");
+    assert!(!gap.kind.blocks_apply());
+}
+
+/// Issue #1081 (CodeRabbit review round 5): the PAID threshold is not the gate for
+/// REPORTING a blank TL;DR.
+///
+/// `Ben prüft die Kostüme.` is four words — nowhere near `SUMMARY_PROSE_MIN_WORDS`,
+/// so no re-request is bought — but it states action, so a model that answers `null`
+/// for it left a real gap and the reviewer must see it instead of an empty card.
+#[tokio::test]
+async fn a_short_action_scene_is_reported_even_though_it_is_not_re_requested() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientNeverSummarises::default();
+    let calls = Arc::clone(&client.calls);
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(&job, "test-worker", SHORT_ACTION_SCENE_SCRIPT)
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "a four-word block is below the paid threshold, so nothing is re-requested"
+    );
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(preview.scenes[0].summary, None);
+    let gap = preview
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.field == "summary")
+        .expect("a blank TL;DR on a block that states action is reported");
+    assert!(
+        gap.note.contains("states action"),
+        "the note says why: {}",
+        gap.note
+    );
+    assert!(!gap.kind.blocks_apply());
+}
+
+/// Issue #1081 (CodeRabbit review round 6): the retry answer must be folded under
+/// the RECONCILED flag, not under `one_scene_per_block`.
+///
+/// Folding merges extra rows into the chunk's own row — including their SUMMARIES.
+/// On a numbered but unreconciled chunk that handed A the summary of B inside the
+/// reply, and the identity match then copied it faithfully: no gap, wrong TL;DR.
+///
+/// The fixture is the reviewer's example: the first answer is scene A (number 1, no
+/// summary); the retry answers A again (no summary) plus a second row B (number 2,
+/// with a summary). Nothing may be copied, and the gap must be reported.
+#[derive(Clone, Default)]
+struct FakeLlmClientRetryAddsASecondNumberedRow {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl LlmClient for FakeLlmClientRetryAddsASecondNumberedRow {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        let scenes = if call == 0 {
+            vec![DraftScene {
+                scene_number: Some(1),
+                ..DraftScene::default()
+            }]
+        } else {
+            vec![
+                DraftScene {
+                    // Restates the chunk heading: the fold would merge into this row.
+                    draft_ref: "1. I/T - KLINIKUM".to_owned(),
+                    scene_number: Some(1),
+                    ..DraftScene::default()
+                },
+                DraftScene {
+                    draft_ref: "2. A/T - PARK".to_owned(),
+                    scene_number: Some(2),
+                    summary: Some("the OTHER scene's TL;DR".to_owned()),
+                    ..DraftScene::default()
+                },
+            ]
+        };
+        Ok(LlmCallOutcome::new(
+            ScriptContext {
+                title: Some("fixture".to_owned()),
+                scenes,
+                ..ScriptContext::default()
+            },
+            LlmCallUsage::default(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn a_second_numbered_row_in_the_retry_does_not_leak_its_summary_into_the_first() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientRetryAddsASecondNumberedRow::default();
+    let calls = Arc::clone(&client.calls);
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "extraction plus one repair"
+    );
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(
+        preview.scenes[0].summary, None,
+        "scene 1 keeps its blank TL;DR: scene 2's summary belongs to scene 2"
+    );
+    let gap = preview
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.field == "summary")
+        .expect("the unfilled TL;DR is reported instead of borrowed from another scene");
+    assert!(!gap.kind.blocks_apply());
 }
 
 /// Issue #695 / #961: a document-global cast-section conflict is only visible
@@ -5438,10 +6208,15 @@ async fn extraction_drops_an_ungrounded_costume_and_records_an_uncertainty() {
         preview.scenes[0].outfits[0].notes.as_deref(),
         Some("Ölverschmierter Overall")
     );
-    // The dropped one is visible as missing, and does NOT block the apply.
-    assert_eq!(preview.uncertainties.len(), 1);
-    let uncertainty = &preview.uncertainties[0];
-    assert_eq!(uncertainty.field, "outfits");
+    // The dropped one is visible as missing, and does NOT block the apply. The
+    // row also carries no TL;DR, which is a SECOND (independent) fact and is
+    // reported too since issue #1081 — so the outfit drop is found by field, not
+    // by position.
+    let uncertainty = preview
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.field == "outfits")
+        .expect("the dropped outfit is reported");
     assert_eq!(uncertainty.kind, UncertaintyKind::DroppedRow);
     // The drop belongs to the ONLY scene in this preview, and `scene_index` is a
     // 0-based index into `scenes` — a 1-based value here would address a row that
@@ -7989,6 +8764,7 @@ fn stored_chunk(index: u32, tokens_in: u64) -> breakdown_core::ai::StoredChunk {
             tokens_in,
             ..LlmCallUsage::default()
         },
+        repair: None,
     }
 }
 
@@ -8055,6 +8831,32 @@ fn chunk_source_bytes(script: &str) -> Vec<u64> {
         .iter()
         .map(|chunk| u64::try_from(chunk.heading.len() + 1 + chunk.text.len()).unwrap_or(u64::MAX))
         .collect()
+}
+
+/// Issue #1081: a worker that HAS a chunk store, so the persisted summary repair
+/// (and its replay on resume) can be asserted. Same composition as
+/// [`resume_worker`], with the client under test injected.
+fn repair_worker<C: LlmClient + 'static>(
+    queue: Arc<FakeQueue>,
+    previews: Arc<MemoryAiPreviewStore>,
+    store: Arc<InMemoryChunkStore>,
+    client: C,
+) -> ScriptImportWorker<FakeQueue, C> {
+    ScriptImportWorker {
+        chunks: Some(store as Arc<dyn breakdown_core::ai::AiImportChunkStore>),
+        queue,
+        client: Arc::new(client),
+        previews: previews as Arc<dyn AiPreviewStore>,
+        extractor: PdfInspectorExtractor::default(),
+        provider: LlmProvider::Neuralwatt,
+        model: "deepseek-v4-flash".to_owned(),
+        prompt: "fixture prompt".to_owned(),
+        reasoning_effort: breakdown_core::ai::ReasoningEffortChoice::Auto,
+        bounds: AiImportBounds::default(),
+        pricing: None,
+        decision: None,
+        vision: None,
+    }
 }
 
 fn resume_worker(

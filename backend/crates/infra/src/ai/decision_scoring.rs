@@ -731,6 +731,52 @@ mod tests {
         assert_eq!(usage.calls, 0, "a failed call recorded nothing");
     }
 
+    /// Issue #1081 / #722 §3.2: the two "no summary" cases are NOT the same
+    /// number, and a fix that collapsed them would lie to the reviewer.
+    ///
+    /// - the extraction produced no summary at all (an outline block, or — the
+    ///   issue #1081 field condition — a model that omitted the field): the
+    ///   synopsis is honestly UNSOCRED, `None`, so the client renders no stars;
+    /// - the #668 guard nulled a meta-summary: the summary was SCORED and found
+    ///   to be garbage, so the honest value is `Some(0.0)` — one star's worth of
+    ///   "this was bad", never "nothing was scored".
+    #[tokio::test]
+    async fn an_unscored_synopsis_stays_none_and_a_sanitized_one_scores_zero() {
+        let mut scenes = vec![scene("no-summary"), scene("sanitized-meta-summary")];
+        scenes[0].summary = None;
+        // The guard already ran: it nulled the meta-summary and the row reached
+        // this pass summary-less, which is exactly what `sanitized = true` says.
+        scenes[1].summary = None;
+        let mut usage = UsageAccumulator::default();
+        score_script_chunk(
+            &pass(Arc::new(OkClient)),
+            "1 I/T - OP",
+            "Ben probiert Kostüme an.",
+            Some(1),
+            Some("I/T"),
+            Some(&DraftShootingDay {
+                number: Some(1),
+                label: Some("Tag 1".into()),
+                score: None,
+            }),
+            &mut scenes,
+            &[false, true],
+            &[0, 0],
+            &[0, 0],
+            &mut usage,
+        )
+        .await;
+        assert_eq!(
+            scenes[0].synopsis_score, None,
+            "a row without a summary is unscored, never scored zero"
+        );
+        assert_eq!(
+            scenes[1].synopsis_score,
+            Some(0.0),
+            "the guard DID score this one: its summary was a meta-summary"
+        );
+    }
+
     #[tokio::test]
     async fn a_successful_pass_scores_every_dimension() {
         let mut scenes = vec![scene("s1")];

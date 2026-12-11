@@ -7492,3 +7492,194 @@ fn the_day_column_never_contradicts_a_heading() {
     let findings = scene_index_uncertainties(&index, &[chunk]);
     assert!(findings.is_empty(), "{findings:?}");
 }
+
+#[test]
+fn a_long_cast_list_alone_states_no_prose_to_summarise() {
+    // CodeRabbit review round 1 (PR #1091): a stub that lists thirty figures and
+    // states no action must not pass a naive word count — the cast names are not
+    // prose, so the count skips them. Without the exclusion this block cleared
+    // the threshold, bought a repair the model could never satisfy and then
+    // reported a gap that is not one.
+    let mut stub = String::from("Tag 1\n");
+    for cast in 1..=30 {
+        use std::fmt::Write as _;
+        let _ = writeln!(stub, "{cast}. FIGUR NUMMER {cast}");
+    }
+    stub.push_str("Im Wechselschnitt mit Szene 31\n***");
+    assert!(
+        !block_body_states_prose(&stub),
+        "thirty cast-list entries state no action, so the block is a stub however \
+         long the list is"
+    );
+}
+
+#[test]
+fn an_action_sentence_that_mentions_a_photo_or_a_cut_still_counts() {
+    // CodeRabbit review round 5 (PR #1091): a line beginning with a reference WORD is
+    // not a reference LINE. A body that opens with `Foto und Brief liegen …` is
+    // action, and a sentence that mentions a cross-cut is action too — matching the
+    // whole reference form instead of the word keeps both countable.
+    let body = "Foto und Brief liegen auf dem Tisch, als Julia die Wohnung betritt und \
+                erschrocken erkennt, dass Matteo ihre geheimen Unterlagen gelesen und an \
+                die Polizei weitergegeben hat.\n                Im Wechselschnitt mit Szene 12 sieht man den Brief in ihrer Hand.";
+    assert!(
+        block_body_states_prose(body),
+        "an action sentence is prose however it begins"
+    );
+}
+
+#[test]
+fn a_short_numbered_dialogue_line_keeps_counting() {
+    // The mirror case of the short-cast rule (review round 5): a numbered line with a
+    // colon is a SPEAKER CUE, not a cast entry — ten four-word lines are 40 words of
+    // dialogue and must clear the threshold.
+    let mut body = String::new();
+    for line in 1..=10 {
+        use std::fmt::Write as _;
+        let _ = writeln!(body, "{line}. JULIA: Bleib bitte hier.");
+    }
+    assert!(
+        block_body_states_prose(&body),
+        "short numbered dialogue is prose"
+    );
+    // A numbered CAST entry still does not count.
+    assert!(!block_body_states_prose(
+        &body.replace(": Bleib bitte hier.", " BERGER")
+    ));
+}
+
+#[test]
+fn a_short_action_scene_states_action_but_not_prose() {
+    // Issue #1081 (review round 5): the two gates answer two questions. A four-word
+    // action scene is far below the PAID threshold — no re-request is bought — yet it
+    // states action, so a blank TL;DR for it must still be reported.
+    let short = "3. I/T - KÜCHE\nTag 1\nBen prüft die Kostüme.";
+    assert!(
+        block_body_states_action(short),
+        "a single action sentence is action"
+    );
+    assert!(
+        !block_body_states_prose(short),
+        "but it is nowhere near {SUMMARY_PROSE_MIN_WORDS} words"
+    );
+    // A cross-cut stub states neither: no sentence, only names and markers.
+    let stub = "1. I/T - KLINIKUM\nTag 1\nMATTEO MOREAU\nJULIA BERGER\nFRIDA BÄUMER\n\
+                KLINIKPERSONAL (OT)\nWechselschnitt mit Bild 11\n***";
+    assert!(
+        !block_body_states_action(stub),
+        "a cast list has no action to report"
+    );
+}
+
+#[test]
+fn a_numbered_dialogue_line_keeps_counting() {
+    // The mirror case of the test above: a NUMBERED line is not automatically a
+    // cast entry — a sentence after the number is dialogue, and it counts.
+    let dialogue = "1. JULIA BERGER: Ich kann heute Abend nicht kommen, weil ich\n\
+                    2. MATTEO MOREAU: Dann verschieben wir es auf morgen frueh\n\
+                    3. JULIA BERGER: Gut, aber nur wenn du den Wagen abholst\n\
+                    4. MATTEO MOREAU: Abgemacht, ich hole dich um sieben ab\n\
+                    5. JULIA BERGER: Und bring bitte die Unterlagen mit, ja\n\
+                    6. MATTEO MOREAU: Die liegen schon im Kofferraum, keine Sorge";
+    assert!(
+        block_body_states_prose(dialogue),
+        "numbered dialogue is prose, so it must clear {SUMMARY_PROSE_MIN_WORDS} words"
+    );
+}
+
+#[test]
+fn a_cross_cut_stub_states_no_prose_to_summarise() {
+    // The measured 292.pdf shape (issue #1081): the whole block of the scenes
+    // that lost their TL;DR in EVERY run is a day marker, the cast list and the
+    // cross-cut reference — no action a summary could describe. Word counts are
+    // the corpus measurement the threshold was calibrated against.
+    let stub = "Tag 1\nMATTEO MOREAU\nJULIA BERGER\nFRIDA BÄUMER\nCHRIS SCHMIDT\n\
+                KLINIKPERSONAL (OT)\nBESUCHER (OT)\nWechselschnitt mit Bild 11\n***";
+    assert!(
+        !block_body_states_prose(stub),
+        "a cross-cut stub is below {SUMMARY_PROSE_MIN_WORDS} words"
+    );
+}
+
+#[test]
+fn a_short_action_block_still_states_prose() {
+    // The shortest real action block measured in the corpus (294.pdf scene 28,
+    // 40 alphabetic words): short is not the same as empty, so the retry must
+    // still fire for it.
+    let short_scene = "Tag 2\nPASSANTEN (OT)\nMATTEO MOREAU\n\
+                       Auf dem Boden von der Tram Haltestelle liegt der Teddy von\n\
+                       Jannis. Im Hintergrund hören wir, wie sich die Türen der Tram\n\
+                       schließen und sie losfährt.\nEine Hand hebt den Teddy auf. Es ist Matteo...\n***";
+    assert!(block_body_states_prose(short_scene));
+}
+
+#[test]
+fn an_empty_body_states_no_prose() {
+    assert!(!block_body_states_prose(""));
+    assert!(!block_body_states_prose("  \n\t\n"));
+    assert!(!block_body_states_prose("***"));
+}
+
+#[test]
+fn a_whitespace_only_summary_is_not_a_summary() {
+    // The extraction writes `" "` for a synopsis it could not ground, so a bare
+    // `Some` check would report a blank card as summarised (issue #1081). The
+    // same rule the apply's completeness verdict uses for
+    // `CompletenessField::Synopsis`.
+    let mut scene = DraftScene::default();
+    assert!(!has_summary(&scene));
+    scene.summary = Some("   ".to_owned());
+    assert!(!has_summary(&scene), "whitespace-only is blank");
+    scene.summary = Some("Leyla verbindet Mikko.".to_owned());
+    assert!(has_summary(&scene));
+    assert_eq!(UNCERTAINTY_FIELD_SUMMARY, "summary");
+}
+
+#[test]
+fn a_short_numeric_first_action_sentence_is_not_a_cast_entry() {
+    // CodeRabbit review round 7 (PR #1091): `2 Männer betreten den Raum.` is short
+    // and starts with a number, but it is an action SENTENCE. A cast entry is a name
+    // — it carries neither a colon nor a sentence terminator.
+    let body = "1. I/T - KLINIKUM\nTag 1\n2 Männer betreten den Raum.";
+    assert!(
+        block_body_states_action(body),
+        "an action sentence is action however it starts"
+    );
+    assert!(
+        !block_body_states_prose(body),
+        "…and still far below the paid threshold"
+    );
+}
+
+#[test]
+fn a_wrapped_action_sentence_counts_as_one_sentence() {
+    // Same round: the PDF column wraps `Ben prüft die` / `Kostüme.`, so the full stop
+    // arrives a line later than the sentence started.
+    let wrapped = "1. I/T - KÜCHE\nTag 1\nBen prüft die\nKostüme.";
+    assert!(
+        block_body_states_action(wrapped),
+        "a wrapped sentence is still a sentence"
+    );
+    // An UNwrapped cast list stays excluded either way.
+    let cast = "1. I/T - KLINIKUM\nTag 1\nMATTEO MOREAU\nJULIA BERGER\n\
+                Im Wechselschnitt mit Bild 3\n***";
+    assert!(
+        !block_body_states_action(cast),
+        "names and markers state no sentence"
+    );
+}
+
+#[test]
+fn an_uppercase_action_sentence_counts() {
+    // Same round: case is evidence in neither direction — an all-caps action line is
+    // a sentence, and requiring lowercase suppressed its report entirely.
+    let body = "1. I/T - KLINIKUM\nTag 1\nJULIA RENNT LOS.";
+    assert!(
+        block_body_states_action(body),
+        "uppercase action is still action"
+    );
+    assert!(
+        !block_body_states_action("1. I/T - KLINIKUM\nTag 1\nJULIA BERGER\nMATTEO MOREAU"),
+        "an uppercase cast list is still a cast list"
+    );
+}

@@ -18,6 +18,30 @@ crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
 ## [0.98.1] - Unreleased
+### Fixed (issue #1081)
+
+- **A chunk answer that omits the scene's TL;DR is repaired once and then reported, instead of
+  being accepted in silence.** Measured over three runs of `292.pdf` across two provider families
+  (32/40, 31/40 and 27/40 scenes with a synopsis; the affected scene numbers moved from run to run
+  except `#10`, `#14` and `#39`). Two causes, two answers, both in the script worker:
+  a **prose block** the model answered `null` for now gets exactly ONE bounded re-request of the
+  SAME `LlmChatRequest` — only the missing `summary` is taken from the second answer, its billed
+  requests go on the ledger, and it is never retried again; if that does not supply one, a
+  non-blocking `DroppedRow` uncertainty under `field = "summary"` names the chunk and heading, so
+  the reviewer reads "the model could not summarise this scene" instead of an empty card. A
+  **cross-cut stub** (day marker, cast list, `Wechselschnitt mit Bild <n>`) is neither re-requested
+  nor reported: the script states no action, so `null` is correct and the apply's
+  `CompletenessField::Synopsis` verdict is where such a scene surfaces. Four properties keep that
+  honest, each with its own test: rows are matched on the `scene_number` the document states and
+  never on position (a reordered second answer must not hand one scene another's TL;DR; an ambiguous
+  match leaves the row blank so the gap is reported), the repair is PERSISTED with the chunk
+  (`ai_import.ai_import_job_chunk.repair`, migration `20261211000001`) and replayed on resume instead
+  of being bought again, a ledger write for a repair is not best-effort (the #970 doctrine — the
+  resumed attempt reads its prior calls from that ledger), and a TL;DR the #668 guard nulled is
+  reported too when no scoring pass explains it, with the score left `None` rather than a fabricated
+  `0.0`. The job-level warn line
+  carries `gaps` and `retried_filled`, and `None` (unscored) stays distinguishable from
+  `Some(0.0)` (a guard-nulled meta-summary) end to end.
 ### Fixed (issue #1074)
 
 - **The read model no longer asserts a relation two projectors write, so a lagging parent can
