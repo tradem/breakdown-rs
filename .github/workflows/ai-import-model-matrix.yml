@@ -223,22 +223,16 @@ jobs:
             echo
             echo "### Band verdict"
             echo
+            echo "A model outside the band names each violated metric in the step log"
+            echo "(`reasoning-effort band gap` lines, one per metric). Encoded by"
+            echo "\`ModelParityBand\`; the bounds and their derivation are in"
+            echo "\`backend/docs/ai/model-parity-band.md\`."
+            echo
+            echo "\`\`\`"
+            echo "rows written: $(( $(wc -l < "${MATRIX_FILE}") - 1 ))"
+            echo "run ${GITHUB_RUN_ID}, attempt ${GITHUB_RUN_ATTEMPT}"
+            echo "\`\`\`"
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Collect the band verdicts
-        if: ${{ !cancelled() }}
-        env:
-          MATRIX_FILE: ${{ runner.temp }}/ai_model_parity.tsv
-        run: |
-          # The probe logs one `reasoning-effort band gap` per violated metric and
-          # one `cross-model matrix row appended` per passing row, so the verdict is
-          # derived from the run's own log lines rather than re-computed here.
-          if [ -f "${MATRIX_FILE}" ]; then
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-            echo "models measured: $(( $(wc -l < "${MATRIX_FILE}") - 1 ))" >> "$GITHUB_STEP_SUMMARY"
-            echo "run \`${GITHUB_RUN_ID}\`, attempt \`${GITHUB_RUN_ATTEMPT}\`" >> "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-          fi
 
       - name: Upload the matrix row file
         if: ${{ !cancelled() }}

@@ -133,6 +133,14 @@ struct SceneFacts {
     cast: Vec<String>,
     /// The figures that actually WEAR something in this scene.
     dressed: Vec<String>,
+    /// Looks a scene hands to a figure it does NOT cast.
+    ///
+    /// The read-model mirror of the probe's `outfits_unlisted_character` (issue
+    /// #1089): a beat is the scene-side casting relation, so a beat for a figure
+    /// that is not in `assigned_characters` is an outfit bound to somebody the
+    /// scene does not list — invisible to the cast check, which only asks whether
+    /// the DECLARED figures are present.
+    uncast_figures: Vec<String>,
     /// How many shooting days the scene is scheduled on.
     shooting_days: usize,
 }
@@ -156,6 +164,85 @@ impl SceneFacts {
             .filter(|name| !self.dressed.contains(*name))
             .map(String::as_str)
             .collect()
+    }
+}
+
+/// The extraction pair this sweep measured, straight from the environment.
+///
+/// Not read through `harness::Binding`: the binding answers "live or double",
+/// which is a different question from "which model produced these numbers", and
+/// the row exists precisely to record the latter. Both variables are already
+/// required by [`missing_input`], so a missing value here is reported as
+/// `<unset>` instead of skipping the row — a row that says `model=<unset>` is
+/// more useful than no row at all.
+fn measured_binding() -> (String, String) {
+    let read = |name: &str| {
+        env::var(name)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "<unset>".to_owned())
+    };
+    (read("AI_LLM_PROVIDER"), read("AI_LLM_MODEL"))
+}
+
+/// The `key=value` cells of the gate's matrix row, in ONE order.
+///
+/// The row is a REPORTED artefact, never an assertion (issue #1089, AC6): the
+/// corpus gate already asserts its end parameters, and a metric that is measured
+/// but not yet inside an accepted band must not turn a paid run red — the roadmap
+/// is explicit ("reporting, until the band is in force"). `docs/ai/model-parity-band.md`
+/// reads these cells, so a metric added here belongs in that file too.
+const END_PARAMETER_ROW: &str = "end-parameter row";
+
+impl DocReport {
+    /// The gate's matrix row for this document: WHICH model produced it and the
+    /// read-model counters the band cares about.
+    ///
+    /// AC6 of issue #1089 exists because the band was "rediscovered" from one run
+    /// log per discussion: the paid sweep never said which model it measured in a
+    /// machine-readable shape, so two runs could not be compared without a human
+    /// reading both logs. The shape is deliberately `key=value` cells on ONE line
+    /// (not a table): the workflow greps for [`END_PARAMETER_ROW`] and stores the
+    /// line verbatim, so a new metric cannot silently shift a column.
+    fn end_parameter_row(&self, provider: &str, model: &str) -> String {
+        let scenes = self.scenes.len();
+        let count = |predicate: &dyn Fn(&SceneFacts) -> bool| {
+            self.scenes.iter().filter(|scene| predicate(scene)).count()
+        };
+        let scenes_without_cast = count(&|scene: &SceneFacts| scene.cast.is_empty());
+        let scenes_without_synopsis = count(&|scene: &SceneFacts| scene.synopsis_blank);
+        let scenes_undressed = count(&|scene: &SceneFacts| !scene.every_figure_is_dressed());
+        let scenes_off_single_day = count(&|scene: &SceneFacts| scene.shooting_days != 1);
+        let beats_for_uncast_figures: usize = self
+            .scenes
+            .iter()
+            .map(|scene| scene.uncast_figures.len())
+            .sum();
+        // The declared cast is the manifest's statement, the season cast the read
+        // model's: `declared_cast_missing` counts the figures the DOCUMENT says are
+        // there and the read model does not carry — the one cast number the gate
+        // also asserts, repeated here so a stored row is self-explanatory.
+        let declared_cast_missing = corpus::cast_findings(&self.declared_cast, &self.season_cast)
+            .into_iter()
+            .filter(|(_, finding)| !matches!(finding, corpus::CastFinding::Present))
+            .count();
+        // Cells, then join: a `\`-continued format string would keep the indentation's
+        // spaces inside the row (and a stray space after a tab is invisible in a log
+        // until something parses it).
+        let cells = [
+            format!("provider={provider}"),
+            format!("model={model}"),
+            format!("document={}", self.file),
+            format!("scenes={scenes}"),
+            format!("scenes_without_cast={scenes_without_cast}"),
+            format!("scenes_without_synopsis={scenes_without_synopsis}"),
+            format!("scenes_undressed={scenes_undressed}"),
+            format!("scenes_off_single_day={scenes_off_single_day}"),
+            format!("beats_for_uncast_figures={beats_for_uncast_figures}"),
+            format!("declared_cast={}", self.declared_cast.len()),
+            format!("declared_cast_missing={declared_cast_missing}"),
+        ];
+        format!("{REPORT} {END_PARAMETER_ROW}\t{}", cells.join("\t"))
     }
 }
 
@@ -366,6 +453,17 @@ async fn every_script_is_applied_twice(world: &mut World) {
             declared_cast: document.cast.clone(),
             season_cast: season_cast(&second),
         });
+        // Printed HERE, not in a `Then`: cucumber aborts a scenario at the first
+        // failing step, so a row emitted by a later step would be exactly the row a
+        // RED run does not have — and a red run is the one whose numbers matter.
+        let (provider, model) = measured_binding();
+        if let Some(row) = world
+            .reports
+            .last()
+            .map(|report| report.end_parameter_row(&provider, &model))
+        {
+            println!("{row}");
+        }
     }
     world.dead_letters = harness::dead_letters(harness::Binding::from_env()).await;
 }
@@ -445,6 +543,11 @@ fn scene_facts(outcome: &harness::Outcome) -> Vec<SceneFacts> {
                     dressed.push(name);
                 }
             }
+            let uncast_figures: Vec<String> = dressed
+                .iter()
+                .filter(|name| !cast.contains(*name))
+                .cloned()
+                .collect();
             SceneFacts {
                 label: scene.get("scene_number").and_then(Value::as_i64),
                 synopsis_blank: scene
@@ -455,6 +558,7 @@ fn scene_facts(outcome: &harness::Outcome) -> Vec<SceneFacts> {
                 scene_score: scene.get("scene_score").and_then(Value::as_f64),
                 cast,
                 dressed,
+                uncast_figures,
                 shooting_days: scene
                     .get("shooting_day_ids")
                     .and_then(Value::as_array)

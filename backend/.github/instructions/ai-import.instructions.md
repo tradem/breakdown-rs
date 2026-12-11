@@ -1366,3 +1366,61 @@ per-model budget needs its own measurement and its own decision.
 acceptance criterion 5) and do not let a failing import be the user's only signal: decide it in
 catalogue terms — a capability the client reads — and document the decision next to this table
 (issue #1079 note 6).
+
+#### Extraction model parity: the measured band (issue #1089, ASD-ST100)
+
+**Which curated model an operator picks may decide price and latency, never whether the import
+works or how good the result is.** That is a claim only a measurement can make, so the matrix and
+the band are checked-in artefacts, not prose:
+
+- **`config/ai_model_parity.tsv`** — the cross-model matrix. Its header is `MATRIX_COLUMNS` in
+  `crates/integration-tests/tests/ai_llm_smoke_test.rs`, and the file is **written by the probe**
+  (`AI_LLM_PROBE_MATRIX_OUT=<path>` appends one row per document pass), never typed from a log: a
+  hand-copied row cannot be re-derived, and a transcription error in it is indistinguishable from a
+  measurement. `the_checked_in_matrix_matches_the_probe_columns` refuses a checked-in file whose
+  header or row width drifts from the probe.
+- **`docs/ai/model-parity-band.md`** — what the matrix means, the band per metric with the
+  measurement that justifies each floor/ceiling, the variance rule (`n ≥ 2` per model before any
+  band decision), and the read-model half. Read it before "tightening" a number.
+- **`ModelParityBand` + `band_gaps`** (same probe file) — the numbers and the check. Default is
+  **report**: the one outlier has not been brought inside the band yet, and a nightly red for an
+  already-named gap teaches everyone to ignore it. `AI_LLM_PROBE_ENFORCE_BAND=1` makes a gap fatal,
+  which is what the matrix workflow passes when `enforce_band: true`. The band holds `chunks_failed`,
+  `chunks_with_content`, `scenes_with_content`, `draft_ref_grounding`, `character_grounding` and
+  `outfits_unlisted_character` — and deliberately NOT `scenes_returned == chunks_sent` (the probe
+  counts raw rows before the merge folds them: 39 → 51 rows for the same 40 chunks and the same
+  model) nor `scenes_without_characters` (its run-to-run swing on ONE model, 9 → 13, is wider than
+  the 1 → 15 spread between models). Both were proposed by the issue and rejected by the second
+  run; `band_gaps` has no branch for either, and the refutation is recorded in the band doc.
+- **`.github/workflows/ai-import-model-matrix.yml`** — the dispatchable matrix run (no schedule on
+  purpose: one 3-model pass measured ≈ $1.19, so the cadence is a decision, not a cron). It runs the
+  one-chunk A/B, then one document pass per model, and publishes the probe's own TSV as the summary
+  table plus an artifact. A new matrix row is **copied** from that artifact.
+- **The corpus gate reports its own half.** `crates/api/tests/ai_import_corpus_live` prints one
+  `[corpus-live] end-parameter row` line per document — provider, model and the read-model counters
+  (`scenes_without_cast`, `scenes_without_synopsis`, `scenes_undressed`, `scenes_off_single_day`,
+  `beats_for_uncast_figures`, `declared_cast_missing`) — and `ai-import-corpus-round-trip.yml` stores
+  those lines in the run summary. They are REPORTED, never asserted (the end parameters are already
+  asserted; a metric without an accepted band must not turn a paid run red), and they answer the one
+  question the probe cannot: a synopsis rate or a looks rate is a property of what was PERSISTED.
+  The synopsis row carries a stub bound — 23 of the corpus's 209 scene chunks are cross-cut stubs and
+  can never carry a TL;DR, so blank scenes are legitimate only when the apply's
+  `CompletenessField::Synopsis` verdict names them.
+
+The two halves are deliberately separate harnesses and cannot be merged: the probe costs one paid
+call per chunk and measures the answer, the gate measures the pipeline result. A model inside the
+band on one half and outside on the other is a finding, not a contradiction.
+
+Rules that must not drift:
+
+- **Every row carries `run_id` and `measured_at`.** Sampling is not deterministic — the same model
+  produced 32/40 and 31/40 synopses on the same document in two runs (#1081), and the same model's
+  cast-less scenes swung 9 → 13 and its output tokens 17 488 → 29 196 between the two matrix runs —
+  so `n` is part of the statement and a band decision needs `n >= 2` per model, same effort, same
+  document. **A metric enters the band only if its run-to-run swing is narrower than the gap between
+  models**; that is the test that rejected the two proposed metrics above.
+- **Cost is reported, never capped**, and latency parity is not the goal: the band is about
+  acceptance and completeness (issue #1089 non-goals).
+- **No model is removed from the catalogue** by a band verdict. A pair that still cannot serve this
+  prompt family after the levers becomes a catalogue capability the client reads and a config-save
+  refusal naming the model (#1079 AC5, #1089 lever 5) — never a silent removal.
