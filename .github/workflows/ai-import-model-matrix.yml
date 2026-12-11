@@ -208,10 +208,12 @@ jobs:
                    -- --nocapture --test-threads=1 2>&1 | tee -a "${MATRIX_LOG}"; then
               # A failed probe is not an absent row: the row is appended BEFORE the
               # band is enforced, and a chunk failure only fails the test at the
-              # end, so only a crash or a skip leaves nothing behind. Count instead
-              # of asserting.
+              # end. A row can STILL be missing — a failed probe can fail before
+              # the write (setup, unreadable document, a failed append) — which is
+              # exactly why this counts instead of asserting either way.
               echo "model ${model} FAILED — the probe reported a failure; matrix rows for it:"
-              echo "  $(rows_for_model "${model}") written (a band gap or a failed chunk still writes its row)"
+              echo "  $(rows_for_model "${model}") written (a band gap or a failed chunk still"
+              echo "  writes its row; a failure before the write leaves none)"
               failures=$((failures + 1))
             fi
           done
