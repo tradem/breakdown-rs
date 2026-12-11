@@ -1696,36 +1696,93 @@ pub fn block_body_states_prose(body: &str) -> bool {
     words >= SUMMARY_PROSE_MIN_WORDS
 }
 
-/// Whether one line of a script chunk is a cast-list entry or a cut reference.
+/// The words a bare cut or picture reference is made of.
+const REFERENCE_WORDS: &[&str] = &["im", "wechselschnitt", "mit", "szene", "bild", "foto"];
+
+/// Whether one line of a script chunk is a marker, a cast-list entry or a cut
+/// reference — never action.
 ///
 /// The three shapes come from the corpus' stubs, which sit in their own block
 /// between two scenes (`Tag 1` / `1. JULIA BERGER` … / `Im Wechselschnitt mit
 /// Szene 3` / `***`):
 ///
-/// - a `Wechselschnitt` line, in the `Im Wechselschnitt mit Szene <n>` and
-///   `Wechselschnitt mit Bild <n>` spellings the corpus uses;
-/// - a bare picture reference (`Bild 15`, `Foto 3`);
-/// - a numbered entry of at most five words — a cast name with its role marker
-///   (`12 MATTEO MOREAU (NUR STIMME)`). A numbered line that carries a sentence
-///   is longer than that and keeps counting, so numbered dialogue is never
-///   mistaken for a cast list.
+/// - a day marker (`Tag 1`);
+/// - a cut or picture reference: EVERY alphabetic word belongs to
+///   [`REFERENCE_WORDS`] and the line states a number (`Im Wechselschnitt mit
+///   Szene 34`, `Bild 15`). Matching the whole form, never the word, is what keeps
+///   an action sentence countable when it merely mentions a cut or a photo — a body
+///   opening with `Foto und Brief liegen auf dem Tisch, als Julia …` is action
+///   (review round 5);
+/// - a numbered cast entry — at most five words (`12 MATTEO MOREAU (NUR STIMME)`)
+///   and no colon, because a colon marks a speaker cue: `1. JULIA: Bleib bitte
+///   hier.` is short numbered DIALOGUE and keeps counting.
 fn is_cast_or_reference_line(line: &str) -> bool {
-    let mut words = line.split_whitespace();
-    let Some(first) = words.next() else {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let Some(first) = words.first() else {
         // A blank line states nothing either way.
         return false;
     };
-    if line
-        .split_whitespace()
-        .any(|word| word.eq_ignore_ascii_case("wechselschnitt"))
+    let alphabetic: Vec<String> = words
+        .iter()
+        .map(|word| {
+            word.trim_matches(|c: char| !c.is_alphabetic())
+                .to_lowercase()
+        })
+        .filter(|word| !word.is_empty())
+        .collect();
+    let has_digit = line.chars().any(|c| c.is_ascii_digit());
+    if alphabetic == ["tag"] && has_digit {
+        return true;
+    }
+    if !alphabetic.is_empty()
+        && has_digit
+        && alphabetic
+            .iter()
+            .all(|word| REFERENCE_WORDS.contains(&word.as_str()))
     {
         return true;
     }
-    if first.eq_ignore_ascii_case("bild") || first.eq_ignore_ascii_case("foto") {
-        return true;
-    }
     let ordinal = first.trim_end_matches(['.', ')']);
-    !ordinal.is_empty() && ordinal.chars().all(|c| c.is_ascii_digit()) && words.count() < 5
+    !ordinal.is_empty()
+        && ordinal.chars().all(|c| c.is_ascii_digit())
+        && words.len() <= 5
+        && !line.contains(':')
+}
+
+/// Whether a script block states ACTION at all — the gate for REPORTING a missing
+/// TL;DR (issue #1081, review round 5).
+///
+/// Deliberately weaker than [`block_body_states_prose`], which decides whether a
+/// paid re-request is worth it: a short action scene (`Ben prüft die Kostüme.`) sits
+/// far below that threshold, yet its blank synopsis is a model gap the reviewer must
+/// see. So the two questions have two gates — the money is spent on
+/// [`SUMMARY_PROSE_MIN_WORDS`], the note is written for a single action sentence.
+///
+/// A cast list and a cross-cut stub answer `false` because they state no sentence:
+/// no `.`/`!`/`?`, no mixed case, and only names between the markers. Measured on
+/// the Golden Corpus (209 script chunks): exactly the 23 cross-cut stubs state no
+/// action line, and no chunk with an action sentence falls below the prose
+/// threshold — the two gates agree on every measured document.
+#[must_use]
+pub fn block_body_states_action(body: &str) -> bool {
+    body.lines().any(is_action_line)
+}
+
+/// Whether one line states a sentence rather than a name, a marker or a reference.
+fn is_action_line(line: &str) -> bool {
+    if is_cast_or_reference_line(line) {
+        return false;
+    }
+    if !line.chars().any(|c| matches!(c, '.' | '!' | '?')) {
+        return false;
+    }
+    let words = line
+        .split_whitespace()
+        .filter(|word| word.chars().any(char::is_alphabetic))
+        .count();
+    // A cast entry is written in capitals and carries no sentence punctuation; a
+    // sentence is mixed case.
+    words >= 2 && line.chars().any(char::is_lowercase)
 }
 
 /// Whether a free-text field carries content a reviewer can read.

@@ -751,9 +751,9 @@ fn numbered(number: u32, summary: &str) -> DraftScene {
 
 #[test]
 fn a_reordered_retry_answer_still_supplies_each_scene_its_own_summary() {
-    let row_b = numbered(12, "unchanged");
+    let retained = vec![numbered(12, "unchanged"), numbered(13, "unchanged")];
     let repaired = vec![numbered(13, "summary of 13"), numbered(12, "summary of 12")];
-    let matched = retry_summary_for(&row_b, &repaired, false)
+    let matched = retry_summary_for(&retained[0], &retained, &repaired, None, false)
         .expect("12 is stated once even in a multi-row answer");
     assert_eq!(
         matched.summary.as_deref(),
@@ -764,10 +764,10 @@ fn a_reordered_retry_answer_still_supplies_each_scene_its_own_summary() {
 
 #[test]
 fn a_scene_number_stated_twice_is_ambiguous_and_supplies_nothing() {
-    let row = numbered(12, "unchanged");
+    let retained = vec![numbered(12, "unchanged")];
     let repaired = vec![numbered(12, "first"), numbered(12, "second")];
     assert!(
-        retry_summary_for(&row, &repaired, false).is_none(),
+        retry_summary_for(&retained[0], &retained, &repaired, None, false).is_none(),
         "a number the re-request states twice cannot identify a row"
     );
 }
@@ -780,7 +780,14 @@ fn an_unnumbered_row_is_matched_only_for_a_single_scene_chunk_with_one_row() {
         ..Default::default()
     }];
     assert_eq!(
-        retry_summary_for(&unnumbered, &only, true).and_then(|row| row.summary.as_deref()),
+        retry_summary_for(
+            &unnumbered,
+            std::slice::from_ref(&unnumbered),
+            &only,
+            Some(1),
+            true
+        )
+        .and_then(|row| row.summary.as_deref()),
         Some("the only row"),
         "one scene, one row in, one row out: position IS the identity"
     );
@@ -795,17 +802,24 @@ fn an_unnumbered_row_is_matched_only_for_a_single_scene_chunk_with_one_row() {
         },
     ];
     assert!(
-        retry_summary_for(&unnumbered, &two, true).is_none(),
+        retry_summary_for(
+            &unnumbered,
+            std::slice::from_ref(&unnumbered),
+            &two,
+            Some(1),
+            true
+        )
+        .is_none(),
         "two unnumbered rows have no shared identity to match on"
     );
 }
 
 #[test]
 fn a_row_whose_number_the_retry_does_not_state_is_left_alone() {
-    let row = numbered(12, "unchanged");
+    let retained = vec![numbered(12, "unchanged")];
     let repaired = vec![numbered(13, "another scene")];
     assert!(
-        retry_summary_for(&row, &repaired, false).is_none(),
+        retry_summary_for(&retained[0], &retained, &repaired, None, false).is_none(),
         "a different scene's TL;DR is never copied over"
     );
 }
@@ -819,18 +833,17 @@ fn a_row_whose_number_the_retry_does_not_state_is_left_alone() {
 /// to stand in for identity.
 #[test]
 fn two_unnumbered_retained_rows_do_not_share_a_single_reply_row() {
-    let row_a = DraftScene::default();
-    let row_b = DraftScene::default();
+    let retained = vec![DraftScene::default(), DraftScene::default()];
     let repaired = vec![DraftScene {
         summary: Some("one summary for one of them".to_owned()),
         ..Default::default()
     }];
     assert!(
-        retry_summary_for(&row_a, &repaired, false).is_none(),
+        retry_summary_for(&retained[0], &retained, &repaired, None, false).is_none(),
         "with two retained rows a single unnumbered reply identifies NEITHER"
     );
     assert!(
-        retry_summary_for(&row_b, &repaired, false).is_none(),
+        retry_summary_for(&retained[1], &retained, &repaired, None, false).is_none(),
         "…and the second row must not receive it either"
     );
 }
@@ -850,7 +863,79 @@ fn two_single_row_answers_do_not_match_when_the_chunk_may_hold_several_scenes() 
         ..DraftScene::default()
     }];
     assert!(
-        retry_summary_for(&unnumbered, &repaired, false).is_none(),
+        retry_summary_for(
+            &unnumbered,
+            std::slice::from_ref(&unnumbered),
+            &repaired,
+            Some(1),
+            false
+        )
+        .is_none(),
         "without a single-scene chunk, one row on each side proves nothing"
+    );
+}
+
+/// Issue #1081 (CodeRabbit review round 5): the identity has to be unique among the
+/// ORIGINAL rows as well.
+///
+/// Two retained rows can both claim the same number (a chunk whose blocks were not
+/// reconciled keeps the model's split), and a reply naming that number once would
+/// then fill BOTH blanks from one summary — which the gap report never sees.
+#[test]
+fn a_number_two_retained_rows_claim_identifies_neither() {
+    let retained = vec![numbered(12, "unchanged"), numbered(12, "unchanged too")];
+    let repaired = vec![numbered(12, "one summary for two claims")];
+    assert!(
+        retry_summary_for(&retained[0], &retained, &repaired, None, false).is_none(),
+        "a duplicated identity is not an identity"
+    );
+    // Two DISTINCT retained numbers still match a reordered reply.
+    let distinct = vec![numbered(12, "unchanged"), numbered(13, "unchanged")];
+    let reordered = vec![numbered(13, "thirteen"), numbered(12, "twelve")];
+    assert_eq!(
+        retry_summary_for(&distinct[0], &distinct, &reordered, None, false)
+            .and_then(|row| row.summary.as_deref()),
+        Some("twelve"),
+        "distinct identities keep matching through a reorder"
+    );
+}
+
+/// Issue #1081 (CodeRabbit review round 5): even a safe positional match must not
+/// contradict the DOCUMENT's scene number.
+///
+/// An unnumbered primary row over the document's scene 12 and a single reply row
+/// numbered 13 describe different scenes; copying 13's TL;DR onto the row that is
+/// then stamped as scene 12 would be exactly the silent mismatch this matcher
+/// exists to prevent.
+#[test]
+fn a_positional_match_is_refused_when_the_reply_contradicts_the_documents_number() {
+    let unnumbered = DraftScene::default();
+    let repaired = vec![numbered(13, "scene thirteen")];
+    assert!(
+        retry_summary_for(
+            &unnumbered,
+            std::slice::from_ref(&unnumbered),
+            &repaired,
+            Some(12),
+            true
+        )
+        .is_none(),
+        "the reply says 13, the document says 12"
+    );
+    // Neither side stating a number is fine: position is the only evidence there is.
+    let unnumbered_reply = vec![DraftScene {
+        summary: Some("unnumbered".to_owned()),
+        ..DraftScene::default()
+    }];
+    assert!(
+        retry_summary_for(
+            &unnumbered,
+            std::slice::from_ref(&unnumbered),
+            &unnumbered_reply,
+            Some(12),
+            true
+        )
+        .is_some(),
+        "an unnumbered reply cannot contradict anything"
     );
 }

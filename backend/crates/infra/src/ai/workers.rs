@@ -25,14 +25,15 @@ use breakdown_core::ai::{
     ScriptContext, SegmentedScript, ShootingDayPlan, ShootingSchedule, SourceFormat, StoredChunk,
     Telemetry, TelemetryApplyState, UNCERTAINTY_FIELD_SCENE_NUMBER, UNCERTAINTY_FIELD_SUMMARY,
     UnappliedOutfit, UnappliedOutfitReason, Uncertainty, UncertaintyAcknowledgement,
-    UncertaintyKind, UsageAccumulator, block_body_states_prose, category_conflict_uncertainties,
-    character_mapping_ref, draft_row_ref, ensure_merge_applyable, extract_scenes_with_zones,
-    has_summary, is_scene_heading, mapping_kind, max_rendered_total_bytes_from_env,
-    merge_schedule_to_scenes, neighbor_brackets, normalize_kerning, parse_script_day,
-    plan_scene_apply, render_document_context, render_schedule_carry_over_context,
-    render_schedule_page_spatial_hint, resolve_character_category, sanitize_meta_summary,
-    scene_beat_lanes, scene_completeness, scene_heading_key, stable_draft_ref,
-    verify_draft_outfits_with_normalized, zero_dialogue_generic_roles,
+    UncertaintyKind, UsageAccumulator, block_body_states_action, block_body_states_prose,
+    category_conflict_uncertainties, character_mapping_ref, draft_row_ref, ensure_merge_applyable,
+    extract_scenes_with_zones, has_summary, is_scene_heading, mapping_kind,
+    max_rendered_total_bytes_from_env, merge_schedule_to_scenes, neighbor_brackets,
+    normalize_kerning, parse_script_day, plan_scene_apply, render_document_context,
+    render_schedule_carry_over_context, render_schedule_page_spatial_hint,
+    resolve_character_category, sanitize_meta_summary, scene_beat_lanes, scene_completeness,
+    scene_heading_key, stable_draft_ref, verify_draft_outfits_with_normalized,
+    zero_dialogue_generic_roles,
 };
 use breakdown_core::character::commands::CreateCharacter;
 use breakdown_core::character::ports::CharacterCommands;
@@ -1403,7 +1404,16 @@ where
                     // stub: day marker, cast list, `Wechselschnitt mit Bild n`)
                     // is NOT re-requested: there is nothing to summarise, so the
                     // call would buy nothing and the row is left (correctly) blank.
+                    // Two gates, two questions (review round 5): the paid
+                    // re-request is worth it only for a block that states PROSE
+                    // (`SUMMARY_PROSE_MIN_WORDS`), while a blank TL;DR is REPORTED
+                    // for any block that states an action sentence at all — a short
+                    // scene like `Ben prüft die Kostüme.` is far below the paid
+                    // threshold yet its missing synopsis is still a model gap the
+                    // reviewer must see. A cast list or a cross-cut stub states no
+                    // sentence, so it gets neither.
                     let prose_block = block_body_states_prose(&chunk.text);
+                    let action_block = block_body_states_action(&chunk.text);
                     if prose_block && folded.rows.iter().any(needs_summary) {
                         // Issue #1081 (review round 1): a resumed chunk carries the
                         // repair it ALREADY paid for, so the stored answer is
@@ -1420,6 +1430,23 @@ where
                             );
                             Some(stored_repair)
                         } else {
+                            // The trial snapshot is a fact about the NEXT paid call
+                            // (review round 5, same reasoning as the chunk loop): a
+                            // successful primary call closes the breaker and clears
+                            // the token, so a stale `gate.trial` would run the repair
+                            // with zero retries and a single 503 would leave the
+                            // synopsis blank for no reason.
+                            if gate.trial {
+                                let trial = trial_pending(
+                                    self.queue.as_ref(),
+                                    self.provider,
+                                    &self.model,
+                                    job.id,
+                                    self.bounds.breaker_enabled,
+                                )
+                                .await;
+                                gate = ProviderGate { trial, ..gate };
+                            }
                             ensure_claim_holds(heartbeat.as_ref(), job.id, worker_id)?;
                             match retry_chat(
                                 self.client.as_ref(),
@@ -1430,14 +1457,34 @@ where
                             .await
                             {
                                 Ok((retried, retried_calls)) => {
-                                    append_billed_calls_with_retry(
+                                    // The SUCCESS path needs the same care as the
+                                    // failure path (review round 5): a ledger write
+                                    // that fails here would return before the repair
+                                    // is stored, so a reclaimed attempt would pay for
+                                    // the repair again AND its usage would be missing
+                                    // from the cost. One key, two windows, then fail.
+                                    let ledger_key = Uuid::now_v7();
+                                    if let Err(error) = append_billed_calls_with_retry(
                                         self.queue.as_ref(),
                                         job.id,
                                         worker_id,
                                         &attributed(self.provider, &self.model, &retried_calls),
-                                        Uuid::now_v7(),
+                                        ledger_key,
                                     )
-                                    .await?;
+                                    .await
+                                    {
+                                        record_attempt_usage(
+                                            self.queue.as_ref(),
+                                            job.id,
+                                            worker_id,
+                                            self.provider,
+                                            &self.model,
+                                            Some(retried_calls.clone()),
+                                            ledger_key,
+                                        )
+                                        .await;
+                                        return Err(error);
+                                    }
                                     attempt_calls.extend_from_slice(&retried_calls);
                                     extraction_usage.record_all(&retried_calls);
                                     // Persist the repair with the chunk — the
@@ -1541,6 +1588,12 @@ where
                         };
                         if let Some(repaired) = repaired {
                             let mut filled_here = 0u32;
+                            // RAW reply counts, taken before the fold merges rows
+                            // (review round 5): with `one_scene_per_block` two
+                            // unnumbered rows fold to one, so a post-fold count of
+                            // 1 would call a two-row answer "single-row" and reopen
+                            // the positional guess.
+                            let repaired_model_rows = repaired.scenes.len();
                             let retried_rows = fold_chunk_rows(
                                 repaired.scenes,
                                 &chunk.heading,
@@ -1559,15 +1612,21 @@ where
                             // document's own index RECONCILED the cut (so a chunk
                             // really is one scene — review round 4) and the first
                             // answer agrees by being a single row.
-                            let positional_match_is_safe =
-                                identity_reconciled && folded.rows.len() == 1;
-                            for row in &mut folded.rows {
-                                if !needs_summary(row) {
+                            let positional_match_is_safe = identity_reconciled
+                                && chunk_model_rows == 1
+                                && repaired_model_rows == 1;
+                            // Indexed rather than `iter_mut`: the matcher needs
+                            // the WHOLE retained slice to tell a unique identity
+                            // from a duplicated one (review round 5).
+                            for index_in_chunk in 0..folded.rows.len() {
+                                if !needs_summary(&folded.rows[index_in_chunk]) {
                                     continue;
                                 }
                                 let Some(retried_row) = retry_summary_for(
-                                    row,
+                                    &folded.rows[index_in_chunk],
+                                    &folded.rows,
                                     &retried_rows.rows,
+                                    chunk.scene_number,
                                     positional_match_is_safe,
                                 ) else {
                                     continue;
@@ -1587,7 +1646,7 @@ where
                                 if summary.trim().is_empty() {
                                     continue;
                                 }
-                                row.summary = Some(summary);
+                                folded.rows[index_in_chunk].summary = Some(summary);
                                 filled_here = filled_here.saturating_add(1);
                                 summaries_retried = summaries_retried.saturating_add(1);
                             }
@@ -1802,14 +1861,15 @@ where
                         // model could not summarise this scene" instead of an empty
                         // card that looks like a script without action.
                         //
-                        // Scoped to PROSE blocks on purpose
-                        // ([`block_body_states_prose`]): a cross-cut stub (day
+                        // Scoped to blocks that state ACTION
+                        // ([`block_body_states_action`]): a cross-cut stub (day
                         // marker, cast list, `Wechselschnitt mit Bild <n>`) has no
                         // action to summarise, so its `null` is the CORRECT answer
-                        // and a note would be noise on ~10 % of a corpus pass. Those
-                        // rows surface in the apply's `CompletenessField::Synopsis`
-                        // verdict, which is the surface for "this scene applies
-                        // without a synopsis" — see the ai-import instructions.
+                        // and a note would be noise on ~11 % of a corpus pass (23 of
+                        // 209 chunks). Those rows surface in the apply's
+                        // `CompletenessField::Synopsis` verdict, which is the surface
+                        // for "this scene applies without a synopsis" — see the
+                        // ai-import instructions.
                         //
                         // A GUARD-NULLED meta-summary is reported too (review round
                         // 1): `penalize` only explains the blank when a scoring pass
@@ -1820,7 +1880,7 @@ where
                         // `penalize`; the NOTE says which cause it is, and the score
                         // stays `None` (unscored) versus `Some(0.0)` (scored and
                         // guard-nulled) as #722 requires.
-                        if prose_block && !has_summary(&scene) {
+                        if action_block && !has_summary(&scene) {
                             summary_gaps = summary_gaps.saturating_add(1);
                             let cause = if penalize {
                                 "the model answered with a description of the block instead of the \
@@ -1835,7 +1895,7 @@ where
                                 field: UNCERTAINTY_FIELD_SUMMARY.to_owned(),
                                 note: format!(
                                     "chunk {} answered without a TL;DR for the scene {:?} although its \
-                                     block states prose; {cause}, so the row applies with a blank \
+                                     block states action; {cause}, so the row applies with a blank \
                                      synopsis (issue #1081)",
                                     chunk.index, chunk.heading
                                 ),
@@ -2906,11 +2966,24 @@ fn needs_summary(row: &DraftScene) -> bool {
 ///   summary missing, and the caller's gap report names it.
 pub(super) fn retry_summary_for<'a>(
     row: &DraftScene,
+    retained: &[DraftScene],
     repaired: &'a [DraftScene],
+    chunk_scene_number: Option<u32>,
     positional_match_is_safe: bool,
 ) -> Option<&'a DraftScene> {
     match row.scene_number {
         Some(number) => {
+            // The identity has to be unique on THIS side too (review round 5): two
+            // retained rows can both claim the same number, and a reply naming it
+            // once would then fill both blanks with one summary.
+            if retained
+                .iter()
+                .filter(|candidate| candidate.scene_number == Some(number))
+                .count()
+                > 1
+            {
+                return None;
+            }
             let mut matches = repaired
                 .iter()
                 .filter(|candidate| candidate.scene_number == Some(number));
@@ -2918,7 +2991,15 @@ pub(super) fn retry_summary_for<'a>(
             matches.next().is_none().then_some(only)
         }
         None => match repaired {
-            [only] if positional_match_is_safe => Some(only),
+            [only] if positional_match_is_safe => {
+                // Even then the reply must not CONTRADICT the document: a sole row
+                // numbered 13 says nothing about the document's scene 12 (review
+                // round 5).
+                match (only.scene_number, chunk_scene_number) {
+                    (Some(stated), Some(document)) if stated != document => None,
+                    _ => Some(only),
+                }
+            }
             _ => None,
         },
     }

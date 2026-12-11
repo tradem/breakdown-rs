@@ -1082,9 +1082,18 @@ in between. `SUMMARY_PROSE_MIN_WORDS = 24` (`core::ai::block_body_states_prose`)
 The exclusion is not threshold tuning, it is the fix for a real counterexample: a stub that lists
 **thirty** cast names and states no action passed a naive word count, so the worker paid for a repair
 it could never satisfy and then reported a gap that was not one. `is_cast_or_reference_line` therefore
-skips a `Wechselschnitt` line, a bare `Bild`/`Foto` reference and a numbered entry of at most five
-words (a cast name with its role marker) — a numbered line carrying a sentence is dialogue and keeps
-counting.
+skips a day marker (`Tag 1`), a COMPLETE cut/picture reference (every alphabetic word from
+`im/wechselschnitt/mit/szene/bild/foto` plus a number — so an action sentence that merely mentions a
+cut or opens with `Foto …` keeps counting) and a numbered cast entry of at most five words **without a
+colon** (`1. JULIA: Bleib bitte hier.` is short numbered DIALOGUE and counts).
+
+**Two gates, two questions** (`block_body_states_prose` vs `block_body_states_action`): the paid
+re-request needs `SUMMARY_PROSE_MIN_WORDS` (24) action words, while the REPORT needs only one action
+SENTENCE. A four-word scene (`Ben prüft die Kostüme.`) is not worth a call but its blank TL;DR is
+still a model gap the reviewer must see. Measured on the same corpus: exactly the **23** cross-cut
+stubs state no action line at all (no `.`/`!`/`?`, no mixed case — only names between markers), and
+no chunk with an action sentence falls below the paid threshold, so the two gates agree on every
+measured document.
 
 Rules that must not drift:
 
@@ -1125,6 +1134,10 @@ Rules that must not drift:
   key (`append_billed_calls_with_retry(…, key)`): the dangerous shape is not a failed write but a
   COMMITTED write whose acknowledgement is lost, and a fresh key in the second window would append
   the same usage twice (test: `a_lost_ledger_acknowledgement_does_not_double_count_the_repair`).
+- **The matcher refuses every ambiguous identity** (`workers::retry_summary_for`, review rounds 1–5):
+  the number must be unique among the RETAINED rows as well as in the reply (two rows claiming 12 are
+  not an identity), a positional match needs RAW single-row answers on both sides plus a reconciled
+  cut, and even then the reply must not state a number that contradicts the document's.
 - **The gap is reported, not enforced.** `UNCERTAINTY_FIELD_SUMMARY` (`"summary"`) as a
   `DroppedRow` uncertainty naming the chunk index and heading: non-blocking, so the apply still
   runs. The job-level warn line carries `gaps` and `retried_filled`, which is the rate to watch.

@@ -1566,6 +1566,11 @@ const PROSE_SCENE_SCRIPT: &str = "1. I/T - KLINIKUM\nTag 1\nMATTEO MOREAU\nJULIA
 /// exist and the worker must not pay for a re-request.
 const CROSS_CUT_STUB_SCRIPT: &str = "1. I/T - KLINIKUM\nTag 1\nMATTEO MOREAU\nJULIA BERGER\nFRIDA BÄUMER\nCHRIS SCHMIDT\nKLINIKPERSONAL (OT)\nBESUCHER (OT)\nWechselschnitt mit Bild 11\n***";
 
+/// Issue #1081 (review round 5): a real scene whose whole body is one short action
+/// sentence — below the PAID threshold, above the REPORTING one.
+const SHORT_ACTION_SCENE_SCRIPT: &str =
+    "1. I/T - K\u{dc}CHE\nTag 1\nBen pr\u{fc}ft die Kost\u{fc}me.";
+
 /// Answers the first request for a chunk without a TL;DR and every later one
 /// with it — the measured failure (the model simply omits `summary` on a block
 /// that states prose) and the repair the bounded re-request is meant to buy.
@@ -1709,7 +1714,7 @@ async fn script_worker_reports_a_summary_gap_the_retry_could_not_fill() {
         "the reviewer must still be able to apply the preview"
     );
     assert!(
-        gap.note.contains("states prose"),
+        gap.note.contains("states action"),
         "the note says WHY the summary is missing: {}",
         gap.note
     );
@@ -2038,9 +2043,15 @@ async fn a_billed_repair_survives_a_ledger_that_refuses_the_write() {
         2,
         "extraction plus one repair"
     );
-    assert!(
-        result.is_err(),
-        "an unrecordable paid call fails the attempt instead of continuing"
+    let error =
+        result.expect_err("an unrecordable paid call fails the attempt instead of continuing");
+    // WHICH error matters (review round 5): the worker must fail with the LEDGER's
+    // retryable verdict, not the provider's `Validation` — the finalizer treats a
+    // validation failure as permanent and would never let the job recover.
+    assert_eq!(
+        error.code().code,
+        "domain.service-unavailable",
+        "the ledger's verdict surfaces, not the provider's: {error:?}"
     );
     let recorded = queue.partial_usage();
     assert_eq!(
@@ -2159,6 +2170,47 @@ async fn an_unnumbered_repair_is_not_copied_positionally_into_an_unreconciled_ch
         .iter()
         .find(|uncertainty| uncertainty.field == "summary")
         .expect("the unfilled TL;DR is reported instead of silently guessed");
+    assert!(!gap.kind.blocks_apply());
+}
+
+/// Issue #1081 (CodeRabbit review round 5): the PAID threshold is not the gate for
+/// REPORTING a blank TL;DR.
+///
+/// `Ben prüft die Kostüme.` is four words — nowhere near `SUMMARY_PROSE_MIN_WORDS`,
+/// so no re-request is bought — but it states action, so a model that answers `null`
+/// for it left a real gap and the reviewer must see it instead of an empty card.
+#[tokio::test]
+async fn a_short_action_scene_is_reported_even_though_it_is_not_re_requested() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientNeverSummarises::default();
+    let calls = Arc::clone(&client.calls);
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(&job, "test-worker", SHORT_ACTION_SCENE_SCRIPT)
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "a four-word block is below the paid threshold, so nothing is re-requested"
+    );
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(preview.scenes[0].summary, None);
+    let gap = preview
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.field == "summary")
+        .expect("a blank TL;DR on a block that states action is reported");
+    assert!(
+        gap.note.contains("states action"),
+        "the note says why: {}",
+        gap.note
+    );
     assert!(!gap.kind.blocks_apply());
 }
 
@@ -6069,10 +6121,15 @@ async fn extraction_drops_an_ungrounded_costume_and_records_an_uncertainty() {
         preview.scenes[0].outfits[0].notes.as_deref(),
         Some("Ölverschmierter Overall")
     );
-    // The dropped one is visible as missing, and does NOT block the apply.
-    assert_eq!(preview.uncertainties.len(), 1);
-    let uncertainty = &preview.uncertainties[0];
-    assert_eq!(uncertainty.field, "outfits");
+    // The dropped one is visible as missing, and does NOT block the apply. The
+    // row also carries no TL;DR, which is a SECOND (independent) fact and is
+    // reported too since issue #1081 — so the outfit drop is found by field, not
+    // by position.
+    let uncertainty = preview
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.field == "outfits")
+        .expect("the dropped outfit is reported");
     assert_eq!(uncertainty.kind, UncertaintyKind::DroppedRow);
     // The drop belongs to the ONLY scene in this preview, and `scene_index` is a
     // 0-based index into `scenes` — a 1-based value here would address a row that

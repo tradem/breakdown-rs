@@ -7514,6 +7514,64 @@ fn a_long_cast_list_alone_states_no_prose_to_summarise() {
 }
 
 #[test]
+fn an_action_sentence_that_mentions_a_photo_or_a_cut_still_counts() {
+    // CodeRabbit review round 5 (PR #1091): a line beginning with a reference WORD is
+    // not a reference LINE. A body that opens with `Foto und Brief liegen …` is
+    // action, and a sentence that mentions a cross-cut is action too — matching the
+    // whole reference form instead of the word keeps both countable.
+    let body = "Foto und Brief liegen auf dem Tisch, als Julia die Wohnung betritt und \
+                erschrocken erkennt, dass Matteo ihre geheimen Unterlagen gelesen und an \
+                die Polizei weitergegeben hat.\n                Im Wechselschnitt mit Szene 12 sieht man den Brief in ihrer Hand.";
+    assert!(
+        block_body_states_prose(body),
+        "an action sentence is prose however it begins"
+    );
+}
+
+#[test]
+fn a_short_numbered_dialogue_line_keeps_counting() {
+    // The mirror case of the short-cast rule (review round 5): a numbered line with a
+    // colon is a SPEAKER CUE, not a cast entry — ten four-word lines are 40 words of
+    // dialogue and must clear the threshold.
+    let mut body = String::new();
+    for line in 1..=10 {
+        use std::fmt::Write as _;
+        let _ = writeln!(body, "{line}. JULIA: Bleib bitte hier.");
+    }
+    assert!(
+        block_body_states_prose(&body),
+        "short numbered dialogue is prose"
+    );
+    // A numbered CAST entry still does not count.
+    assert!(!block_body_states_prose(
+        &body.replace(": Bleib bitte hier.", " BERGER")
+    ));
+}
+
+#[test]
+fn a_short_action_scene_states_action_but_not_prose() {
+    // Issue #1081 (review round 5): the two gates answer two questions. A four-word
+    // action scene is far below the PAID threshold — no re-request is bought — yet it
+    // states action, so a blank TL;DR for it must still be reported.
+    let short = "3. I/T - KÜCHE\nTag 1\nBen prüft die Kostüme.";
+    assert!(
+        block_body_states_action(short),
+        "a single action sentence is action"
+    );
+    assert!(
+        !block_body_states_prose(short),
+        "but it is nowhere near {SUMMARY_PROSE_MIN_WORDS} words"
+    );
+    // A cross-cut stub states neither: no sentence, only names and markers.
+    let stub = "1. I/T - KLINIKUM\nTag 1\nMATTEO MOREAU\nJULIA BERGER\nFRIDA BÄUMER\n\
+                KLINIKPERSONAL (OT)\nWechselschnitt mit Bild 11\n***";
+    assert!(
+        !block_body_states_action(stub),
+        "a cast list has no action to report"
+    );
+}
+
+#[test]
 fn a_numbered_dialogue_line_keeps_counting() {
     // The mirror case of the test above: a NUMBERED line is not automatically a
     // cast entry — a sentence after the number is dialogue, and it counts.
