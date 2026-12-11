@@ -93,9 +93,6 @@ jobs:
       MATRIX_PRICE_IN: ${{ inputs.price_in }}
       MATRIX_PRICE_OUT: ${{ inputs.price_out }}
       MATRIX_ENFORCE_BAND: ${{ inputs.enforce_band }}
-      # The one file the whole run accumulates into. `$RUNNER_TEMP` is outside the
-      # working directory on purpose: nothing here may look like a repo change.
-      MATRIX_FILE: ${{ runner.temp }}/ai_model_parity.tsv
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -149,6 +146,7 @@ jobs:
           AI_LLM_PROBE_PRICE_IN_PER_MTOK: ${{ inputs.price_in }}
           AI_LLM_PROBE_PRICE_OUT_PER_MTOK: ${{ inputs.price_out }}
           AI_LLM_PROBE_MATRIX_OUT: ${{ runner.temp }}/ai_model_parity.tsv
+          MATRIX_FILE: ${{ runner.temp }}/ai_model_parity.tsv
           GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
@@ -191,6 +189,11 @@ jobs:
 
       - name: Publish the matrix (run summary)
         if: ${{ !cancelled() }}
+        env:
+          # `runner.temp` resolves in a STEP, not in a job-level `env:` block, and
+          # the location matters: outside the working directory on purpose, so
+          # nothing this job writes can look like a repository change.
+          MATRIX_FILE: ${{ runner.temp }}/ai_model_parity.tsv
         run: |
           {
             echo "## Cross-model extraction matrix"
@@ -224,6 +227,8 @@ jobs:
 
       - name: Collect the band verdicts
         if: ${{ !cancelled() }}
+        env:
+          MATRIX_FILE: ${{ runner.temp }}/ai_model_parity.tsv
         run: |
           # The probe logs one `reasoning-effort band gap` per violated metric and
           # one `cross-model matrix row appended` per passing row, so the verdict is
