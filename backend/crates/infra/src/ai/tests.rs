@@ -1531,6 +1531,194 @@ async fn script_worker_records_matching_scene_counters_for_a_healthy_run() {
     assert_eq!(state.telemetry[0].scenes_synthesized, 0);
 }
 
+/// Issue #1081: one scene whose block states prose, so a TL;DR is expected.
+/// The action line is what the measured corpus calls prose — the threshold is
+/// `summary_prose_min_words` alphabetic words over the whole body.
+const PROSE_SCENE_SCRIPT: &str = "1. I/T - KLINIKUM\nTag 1\nMATTEO MOREAU\nJULIA BERGER\nAuf dem Flur rennt Julia an der \nStation vorbei und ruft nach dem Arzt. Der Arzt kommt aus dem OP und sieht sie \nerschrocken an, als die Tür aufschlägt und der Patient auf dem Boden liegt.\n***";
+
+/// Issue #1081: the measured `292.pdf` cross-cut stub — day marker, cast list,
+/// the cross-cut reference and the closing marker. No prose, so no summary can
+/// exist and the worker must not pay for a re-request.
+const CROSS_CUT_STUB_SCRIPT: &str = "1. I/T - KLINIKUM\nTag 1\nMATTEO MOREAU\nJULIA BERGER\nFRIDA BÄUMER\nCHRIS SCHMIDT\nKLINIKPERSONAL (OT)\nBESUCHER (OT)\nWechselschnitt mit Bild 11\n***";
+
+/// Answers the first request for a chunk without a TL;DR and every later one
+/// with it — the measured failure (the model simply omits `summary` on a block
+/// that states prose) and the repair the bounded re-request is meant to buy.
+#[derive(Clone, Default)]
+struct FakeLlmClientSummarisesOnRetry {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl LlmClient for FakeLlmClientSummarisesOnRetry {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        let summary = (call > 0)
+            .then(|| "Julia sucht den Arzt und findet den Patienten am Boden.".to_owned());
+        Ok(LlmCallOutcome::new(
+            ScriptContext {
+                title: Some("fixture".to_owned()),
+                scenes: vec![DraftScene {
+                    summary,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            LlmCallUsage::default(),
+        ))
+    }
+}
+
+/// Never answers a TL;DR, however often it is asked — the case the re-request
+/// cannot repair, which must therefore be REPORTED instead of silently kept.
+#[derive(Clone, Default)]
+struct FakeLlmClientNeverSummarises {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl LlmClient for FakeLlmClientNeverSummarises {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(LlmCallOutcome::new(
+            ScriptContext {
+                title: Some("fixture".to_owned()),
+                scenes: vec![DraftScene::default()],
+                ..Default::default()
+            },
+            LlmCallUsage::default(),
+        ))
+    }
+}
+
+/// Issue #1081: the extraction answered without a TL;DR on a block that states
+/// prose. ONE bounded re-request per chunk fixes it, the row reaches the preview
+/// with its summary, and no gap is reported — the reviewer sees a complete card
+/// instead of an empty one.
+#[tokio::test]
+async fn script_worker_retries_a_chunk_that_answered_without_a_summary() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientSummarisesOnRetry::default();
+    let calls = Arc::clone(&client.calls);
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await
+        .expect("a missing summary is repaired, never a job failure");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "one extraction call plus exactly one bounded summary re-request"
+    );
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(preview.scenes.len(), 1);
+    assert_eq!(
+        preview.scenes[0].summary.as_deref(),
+        Some("Julia sucht den Arzt und findet den Patienten am Boden."),
+        "the re-request's summary reaches the row"
+    );
+    assert!(
+        preview.uncertainties.is_empty(),
+        "a repaired row is not a gap: {:?}",
+        preview.uncertainties
+    );
+}
+
+/// Issue #1081: the re-request did not help, so the gap must be VISIBLE — one
+/// non-blocking `DroppedRow` uncertainty under the `summary` field naming the
+/// chunk, and an honestly unscored synopsis (`None`, never a fabricated `0.0`).
+#[tokio::test]
+async fn script_worker_reports_a_summary_gap_the_retry_could_not_fill() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientNeverSummarises::default();
+    let calls = Arc::clone(&client.calls);
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "the retry is bounded: it is never retried again"
+    );
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(preview.scenes[0].summary, None);
+    assert_eq!(
+        preview.scenes[0].synopsis_score, None,
+        "an unscored synopsis stays None — a 0.0 would claim a scored-and-bad summary"
+    );
+    let gap = preview
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.field == "summary")
+        .expect("the missing TL;DR is reported");
+    assert_eq!(gap.scene_index, 0);
+    assert_eq!(gap.kind, UncertaintyKind::DroppedRow);
+    assert!(
+        !gap.kind.blocks_apply(),
+        "the reviewer must still be able to apply the preview"
+    );
+    assert!(
+        gap.note.contains("states prose"),
+        "the note says WHY the summary is missing: {}",
+        gap.note
+    );
+}
+
+/// Issue #1081, the other half of the measured rate: the block of a cross-cut
+/// stub states no prose at all, so the empty card is CORRECT. No paid re-request
+/// is spent on it and no gap is claimed — blaming the model for a TL;DR the
+/// script cannot supply would be a false alarm on every one of these rows. The
+/// apply's `CompletenessField::Synopsis` verdict is where such a scene surfaces.
+#[tokio::test]
+async fn script_worker_does_not_retry_a_cross_cut_stub() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientNeverSummarises::default();
+    let calls = Arc::clone(&client.calls);
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(&job, "test-worker", CROSS_CUT_STUB_SCRIPT)
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "a block without prose is not re-requested"
+    );
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(preview.scenes[0].summary, None);
+    assert!(
+        preview
+            .uncertainties
+            .iter()
+            .all(|uncertainty| uncertainty.field != "summary"),
+        "a block the script cannot summarise is not a model gap: {:?}",
+        preview.uncertainties
+    );
+}
+
 /// Issue #695 / #961: a document-global cast-section conflict is only visible
 /// once the whole cast directory has been parsed. The flat seam now carries a
 /// `BEN` listed under both `EPISODENHAUPTROLLEN` and `KOMPARSEN`, and the fake

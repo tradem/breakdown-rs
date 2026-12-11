@@ -114,7 +114,7 @@ pub fn scene_completeness(plan: &ScriptApplyPlan) -> Vec<CompletenessGap> {
     // position (`OfferedContinuityGap::scene_index`).
     for (row_index, row) in plan.scenes.iter().enumerate() {
         let details = scene_details(&row.scene);
-        if !has_text(details.summary.as_deref()) {
+        if !crate::ai::preview::carries_text(details.summary.as_deref()) {
             gaps.push(CompletenessGap {
                 draft_ref: row.draft_ref.clone(),
                 scene_number: details.scene_number,
@@ -185,15 +185,6 @@ fn scene_details(command: &SceneApplyCommand) -> &crate::scene::SceneDetails {
         SceneApplyCommand::Create(command) => &command.details,
         SceneApplyCommand::Update(command) => &command.details,
     }
-}
-
-/// Whether an optional free-text field carries content.
-///
-/// Whitespace-only is blank: the extraction writes `" "` for a synopsis it could
-/// not ground, and a report that treated that as present would hide the very
-/// gap it exists to find.
-fn has_text(value: Option<&str>) -> bool {
-    value.is_some_and(|text| !text.trim().is_empty())
 }
 
 #[cfg(test)]

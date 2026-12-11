@@ -1052,6 +1052,62 @@ Rules that must not drift:
   `SceneDetails`, so skipping updates would pass exactly the rows a corpus harness re-reads.
 - **A schedule apply reports `[]`**: a merge writes no scenes of its own.
 
+#### A scene that arrives without a TL;DR (issue #1081, ASD-ST100)
+
+The extraction used to accept a scene with no `summary` in silence: the row reached the preview with
+`summary: null`, `synopsis_score: null`, no uncertainty and no log line. Measured over three runs of
+the same `292.pdf` across **two provider families** (`glm-5.3-flash` 32/40 and 31/40, `deepseek-v4.1-flash`
+27/40 scenes with a synopsis), the affected scene numbers moved from run to run except
+`#10`, `#14`, `#39` — which are affected in all three.
+
+**What it is not** (checked, do not re-investigate): not the #758 heading-rebuild fallback (no
+`chunk produced no scenes` line in any run), not the #668 meta-summary guard (`synopsis_score` was
+`None`, so the guard never ran for those rows), not a lost summary in the #1023 fold
+(`merge_folded_row` fills a `None` summary from the folded row), and not truncation at the output
+budget — `summary` sits BEFORE `characters`/`outfits` in the response schema, so a
+`finish_reason=length` answer would lose the cast, while every affected row carried cast and day.
+
+**The measured split** (two causes, two answers):
+
+| Cause | Share | Answer |
+|---|---|---|
+| the model answered `null` on a block that STATES prose | ~half | ONE bounded re-request of the same chunk, then report |
+| the block states no prose at all — a **cross-cut stub** (`Tag 1`, cast list, `Wechselschnitt mit Bild <n>`, `***`) | ~half | nothing: `null` is the correct answer, and the apply's `CompletenessField::Synopsis` names the row |
+
+The corpus measurement that separates them: over the five corpus scripts (209 scene chunks) the
+stubs state at most **17** alphabetic words of body text, while the SHORTEST real action block states
+**40**. `SUMMARY_PROSE_MIN_WORDS = 24` (`core::ai::block_body_states_prose`) sits in that gap.
+
+Rules that must not drift:
+
+- **One definition of "the row has a summary"**: `core::ai::has_summary` (whitespace-only is blank,
+  exactly like `CompletenessField::Synopsis`). Do not re-derive it per consumer.
+- **The re-request is bounded and identical.** It sends the SAME `LlmChatRequest`, takes only the
+  missing `summary` from the second answer (every other field of the first answer stays
+  authoritative), is never retried again, and its billed requests go on the job ledger like any
+  other paid call. It fires only for prose blocks — paying for a stub would buy nothing.
+- **The gap is reported, not enforced.** `UNCERTAINTY_FIELD_SUMMARY` (`"summary"`) as a
+  `DroppedRow` uncertainty naming the chunk index and heading: non-blocking, so the apply still
+  runs. The job-level warn line carries `gaps` and `retried_filled`, which is the rate to watch.
+  The previous stopgap — nothing at all — is not an option: a quarter of an episode's cards
+  rendered blank and nothing said why.
+- **`None` and `Some(0.0)` stay distinguishable end to end** (#722 §3.2): `None` = the row has no
+  summary / no scoring pass ran; `Some(0.0)` = the guard nulled a meta-summary, i.e. it WAS scored
+  and found bad. The client renders no stars vs `★☆☆☆☆`. A fix that filled `Some(0.0)` to silence
+  the gap would lie. Regression tests:
+  `decision_scoring::tests::an_unscored_synopsis_stays_none_and_a_sanitized_one_scores_zero`
+  (the scoring branch) and `decision::tests::synopsis_score_degrades_honestly` (the formula).
+- **Forensics: the chunk answers are already durable.** `ai_import.ai_import_job_chunk` stores the
+  raw parse per chunk (`chunk_store`), so a run's affected scene numbers are reproducible from that
+  run's own rows; the `summary` uncertainty and the warn line name the chunk index, which is the
+  join key. A stored answer that predates this fix still lacks its summary, so a resume re-runs the
+  bounded re-request for that chunk — bounded by one call per affected chunk per attempt.
+- **The residual is the stub class, and it is deliberate.** `292.pdf` scenes 10, 14, 27 and 39 (the
+  ones the field report saw in every run) are cross-cut stubs: the corpus gate's
+  "(a) every scene carries a non-blank synopsis" cannot pass for them, and the only way to make it
+  pass would be a fabricated summary — which is a lie the #607/#668 prompt work exists to prevent.
+  The gate's failure for those scenes is the correct, documented outcome.
+
 #### Durable apply run (issue #899)
 
 The **apply** used to be request-scoped: `apply_ai_import` awaited

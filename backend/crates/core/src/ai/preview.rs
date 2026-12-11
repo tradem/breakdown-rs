@@ -1647,6 +1647,62 @@ pub fn sanitize_meta_summary(scene: &mut DraftScene) -> bool {
     }
 }
 
+/// The `Uncertainty.field` a missing TL;DR is reported under (issue #1081).
+///
+/// The reviewer reads this string verbatim and the acknowledgement is keyed on
+/// `(scene_index, field)`, so it must match the name the extraction already uses
+/// for the concept elsewhere — [`CompletenessField::Synopsis`] is the post-apply
+/// half of the same fact (`"summary"` is the extraction-side name of it).
+pub const UNCERTAINTY_FIELD_SUMMARY: &str = "summary";
+
+/// The body length at which a chunk is expected to yield a TL;DR (issue #1081).
+///
+/// Measured on the Golden Corpus (5 scripts, 209 scene chunks, 2026-12): the
+/// documents' cross-cut stubs — a block whose entire body is the day marker, the
+/// cast list and a `Wechselschnitt mit Bild <n>` reference — state at most **17**
+/// alphabetic words, while the SHORTEST block with real action prose states
+/// **40**. This threshold sits inside that measured gap, so it never expects a
+/// summary from a stub and never excuses one from a prose block. Re-measure
+/// before moving it; the number is a corpus measurement, not a judgement.
+pub const SUMMARY_PROSE_MIN_WORDS: usize = 24;
+
+/// Whether a chunk body states prose a TL;DR can summarise (issue #1081).
+///
+/// Counts alphabetic whitespace-split tokens, cast-list names and marker lines
+/// included, because that is exactly the count
+/// [`SUMMARY_PROSE_MIN_WORDS`] was calibrated against — a "prose-only" count
+/// would need its own measurement, and an unmeasured constant is how this defect
+/// stayed invisible.
+#[must_use]
+pub fn block_body_states_prose(body: &str) -> bool {
+    body.split_whitespace()
+        .filter(|word| word.chars().any(char::is_alphabetic))
+        .count()
+        >= SUMMARY_PROSE_MIN_WORDS
+}
+
+/// Whether a free-text field carries content a reviewer can read.
+///
+/// Whitespace-only is blank: the extraction writes `" "` for a synopsis it could
+/// not ground, so a bare `Some` check would treat an empty card as written. This
+/// is the ONE definition of "the field carries text" — [`has_summary`] and the
+/// apply's `CompletenessField::Synopsis` verdict both read it instead of each
+/// re-deriving it (issue #1081).
+#[must_use]
+pub fn carries_text(value: Option<&str>) -> bool {
+    value.is_some_and(|text| !text.trim().is_empty())
+}
+
+/// Whether `scene` carries a TL;DR a reviewer can read (issue #1081).
+///
+/// [`carries_text`] over [`DraftScene::summary`]: the extraction writes `" "` for a
+/// synopsis it could not ground, so a `Some` check alone would treat a blank card
+/// as summarised.
+#[must_use]
+pub fn has_summary(scene: &DraftScene) -> bool {
+    carries_text(scene.summary.as_deref())
+}
+
 impl DraftScene {
     pub fn scene_details(&self) -> SceneDetails {
         SceneDetails {

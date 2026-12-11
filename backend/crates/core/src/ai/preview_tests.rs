@@ -7492,3 +7492,51 @@ fn the_day_column_never_contradicts_a_heading() {
     let findings = scene_index_uncertainties(&index, &[chunk]);
     assert!(findings.is_empty(), "{findings:?}");
 }
+
+#[test]
+fn a_cross_cut_stub_states_no_prose_to_summarise() {
+    // The measured 292.pdf shape (issue #1081): the whole block of the scenes
+    // that lost their TL;DR in EVERY run is a day marker, the cast list and the
+    // cross-cut reference — no action a summary could describe. Word counts are
+    // the corpus measurement the threshold was calibrated against.
+    let stub = "Tag 1\nMATTEO MOREAU\nJULIA BERGER\nFRIDA BÄUMER\nCHRIS SCHMIDT\n\
+                KLINIKPERSONAL (OT)\nBESUCHER (OT)\nWechselschnitt mit Bild 11\n***";
+    assert!(
+        !block_body_states_prose(stub),
+        "a cross-cut stub is below {SUMMARY_PROSE_MIN_WORDS} words"
+    );
+}
+
+#[test]
+fn a_short_action_block_still_states_prose() {
+    // The shortest real action block measured in the corpus (294.pdf scene 28,
+    // 40 alphabetic words): short is not the same as empty, so the retry must
+    // still fire for it.
+    let short_scene = "Tag 2\nPASSANTEN (OT)\nMATTEO MOREAU\n\
+                       Auf dem Boden von der Tram Haltestelle liegt der Teddy von\n\
+                       Jannis. Im Hintergrund hören wir, wie sich die Türen der Tram\n\
+                       schließen und sie losfährt.\nEine Hand hebt den Teddy auf. Es ist Matteo...\n***";
+    assert!(block_body_states_prose(short_scene));
+}
+
+#[test]
+fn an_empty_body_states_no_prose() {
+    assert!(!block_body_states_prose(""));
+    assert!(!block_body_states_prose("  \n\t\n"));
+    assert!(!block_body_states_prose("***"));
+}
+
+#[test]
+fn a_whitespace_only_summary_is_not_a_summary() {
+    // The extraction writes `" "` for a synopsis it could not ground, so a bare
+    // `Some` check would report a blank card as summarised (issue #1081). The
+    // same rule the apply's completeness verdict uses for
+    // `CompletenessField::Synopsis`.
+    let mut scene = DraftScene::default();
+    assert!(!has_summary(&scene));
+    scene.summary = Some("   ".to_owned());
+    assert!(!has_summary(&scene), "whitespace-only is blank");
+    scene.summary = Some("Leyla verbindet Mikko.".to_owned());
+    assert!(has_summary(&scene));
+    assert_eq!(UNCERTAINTY_FIELD_SUMMARY, "summary");
+}

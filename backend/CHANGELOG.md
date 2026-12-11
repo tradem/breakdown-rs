@@ -79,6 +79,20 @@ generated notes are never used.
 
 ### Fixed
 
+- **AI import: a scene that arrives without a TL;DR is repaired once, then reported (issue #1081).**
+  Roughly one scene in four or five reached the preview with `summary: null`, `synopsis_score: null`
+  and nothing else — no uncertainty, no log line — and the affected scene numbers moved from run to
+  run (three runs of `292.pdf`: 32/40, 31/40 and 27/40 scenes with a synopsis across two provider
+  families). Measured against the corpus: about half of those blocks are **cross-cut stubs** (day
+  marker, cast list, `Wechselschnitt mit Bild <n>`) whose `null` is CORRECT — they state at most 17
+  alphabetic words of body text, the shortest real action block states 40 — and the other half are
+  prose blocks the model simply answered `null` for. A prose block now gets ONE bounded re-request
+  of the same chunk (only the missing `summary` is taken from the second answer, the billed call
+  goes on the ledger, it is never retried again); if that does not supply one, a non-blocking
+  `DroppedRow` uncertainty under `field = "summary"` names the chunk and heading, and the job-level
+  warn line carries `gaps` and `retried_filled`. Stubs are neither re-requested nor reported. The
+  `None` (unscored) vs `Some(0.0)` (guard-nulled meta-summary) distinction is unchanged and now has
+  a regression test on the scoring branch.
 - **AI import: `neuralwatt/glm-5.3` imports a real script again (issue #1079).** Selecting that
   curated model made EVERY import fail: the pair had no measured reasoning-effort pin, so the
   provider's own (high) default applied, the model reasoned through its whole output budget, and

@@ -23,16 +23,16 @@ use breakdown_core::ai::{
     PlannedShootingDay, ProviderBreakerSnapshot, ProviderBreakerState, ProviderHold, RenderOptions,
     ReviewerDecisions, SceneApplyCommand, SceneApplyPlan, SceneNeighbors, ScheduleCarryOver,
     ScriptContext, SegmentedScript, ShootingDayPlan, ShootingSchedule, SourceFormat, StoredChunk,
-    Telemetry, TelemetryApplyState, UNCERTAINTY_FIELD_SCENE_NUMBER, UnappliedOutfit,
-    UnappliedOutfitReason, Uncertainty, UncertaintyAcknowledgement, UncertaintyKind,
-    UsageAccumulator, category_conflict_uncertainties, character_mapping_ref, draft_row_ref,
-    ensure_merge_applyable, extract_scenes_with_zones, is_scene_heading, mapping_kind,
-    max_rendered_total_bytes_from_env, merge_schedule_to_scenes, neighbor_brackets,
-    normalize_kerning, parse_script_day, plan_scene_apply, render_document_context,
-    render_schedule_carry_over_context, render_schedule_page_spatial_hint,
-    resolve_character_category, sanitize_meta_summary, scene_beat_lanes, scene_completeness,
-    scene_heading_key, stable_draft_ref, verify_draft_outfits_with_normalized,
-    zero_dialogue_generic_roles,
+    Telemetry, TelemetryApplyState, UNCERTAINTY_FIELD_SCENE_NUMBER, UNCERTAINTY_FIELD_SUMMARY,
+    UnappliedOutfit, UnappliedOutfitReason, Uncertainty, UncertaintyAcknowledgement,
+    UncertaintyKind, UsageAccumulator, block_body_states_prose, category_conflict_uncertainties,
+    character_mapping_ref, draft_row_ref, ensure_merge_applyable, extract_scenes_with_zones,
+    has_summary, is_scene_heading, mapping_kind, max_rendered_total_bytes_from_env,
+    merge_schedule_to_scenes, neighbor_brackets, normalize_kerning, parse_script_day,
+    plan_scene_apply, render_document_context, render_schedule_carry_over_context,
+    render_schedule_page_spatial_hint, resolve_character_category, sanitize_meta_summary,
+    scene_beat_lanes, scene_completeness, scene_heading_key, stable_draft_ref,
+    verify_draft_outfits_with_normalized, zero_dialogue_generic_roles,
 };
 use breakdown_core::character::commands::CreateCharacter;
 use breakdown_core::character::ports::CharacterCommands;
@@ -1025,6 +1025,13 @@ where
         // rewrote to `null` across the whole job — the prompt/model
         // regression signal logged before the job succeeds.
         let mut meta_rewrites = 0usize;
+        // Issue #1081 (TL;DR gaps): `summaries_retried` counts the rows the
+        // bounded re-request filled in, `summary_gaps` the rows that still reach
+        // the preview without a summary. Both are job-level signals: the gap
+        // count is the rate the field report measured at 20-30 % of scenes, and
+        // the retry count is what one extra call per affected chunk bought.
+        let mut summaries_retried = 0u32;
+        let mut summary_gaps = 0u32;
         // Per-chunk scoring signals (issue #722): sanitized-summary flags
         // and dropped-costume counts, aligned with the scenes each chunk
         // pushes into `context.scenes`.
@@ -1202,6 +1209,11 @@ where
                 )
                 .map(|effort| effort.as_str().to_owned()),
             };
+            // Issue #1081: the bounded summary re-request sends the SAME request
+            // the extraction got, so the clone has to be taken before the paid
+            // call moves it. A retry that changed the prompt would be a second
+            // experiment, not a repair.
+            let summary_retry_request = request.clone();
             // Stop before the next paid call: another worker owns the job.
             ensure_claim_holds(heartbeat.as_ref(), job.id, worker_id)?;
             let index = u32::try_from(chunk_index).map_err(|error| {
@@ -1331,12 +1343,134 @@ where
                     // the row indices the model's uncertainties name still exist,
                     // and one document scene never reaches the preview as two own
                     // identities.
-                    let folded = fold_chunk_rows(
+                    let mut folded = fold_chunk_rows(
                         partial.scenes,
                         &chunk.heading,
                         (&raw_scene_text, &normalized_scene_text),
                         one_scene_per_block,
                     );
+                    // Issue #1081: a chunk that answered without a TL;DR for a
+                    // block that STATES prose gets exactly ONE bounded re-request
+                    // before anything downstream sees the row. Measured live
+                    // (292.pdf, three runs, two provider families): roughly half
+                    // the scenes that arrived blank were prose blocks the model
+                    // simply answered `null` for, and the omission was silent —
+                    // the preview carried `summary: null`, no uncertainty and no
+                    // log line, so a quarter of the episode's cards rendered
+                    // without a synopsis and nothing said why.
+                    //
+                    // Bounded on purpose: one extra call per affected chunk, no
+                    // retry of the retry. The re-request is the SAME request
+                    // (`summary_retry_request`), so it is a repair and not a
+                    // second experiment, and only the MISSING summary is taken
+                    // from the answer — every other field of the first answer
+                    // stays authoritative. A block with no prose (a cross-cut
+                    // stub: day marker, cast list, `Wechselschnitt mit Bild n`)
+                    // is NOT re-requested: there is nothing to summarise, so the
+                    // call would buy nothing and the row is left (correctly) blank.
+                    let prose_block = block_body_states_prose(&chunk.text);
+                    if prose_block && folded.rows.iter().any(needs_summary) {
+                        ensure_claim_holds(heartbeat.as_ref(), job.id, worker_id)?;
+                        match retry_chat(
+                            self.client.as_ref(),
+                            summary_retry_request,
+                            self.bounds.max_attempt_retries as usize,
+                            &gate,
+                        )
+                        .await
+                        {
+                            Ok((retried, retried_calls)) => {
+                                append_billed_calls_with_retry(
+                                    self.queue.as_ref(),
+                                    job.id,
+                                    worker_id,
+                                    &attributed(self.provider, &self.model, &retried_calls),
+                                )
+                                .await?;
+                                attempt_calls.extend_from_slice(&retried_calls);
+                                extraction_usage.record_all(&retried_calls);
+                                let mut filled_here = 0u32;
+                                let retried_rows = fold_chunk_rows(
+                                    retried.scenes,
+                                    &chunk.heading,
+                                    (&raw_scene_text, &normalized_scene_text),
+                                    one_scene_per_block,
+                                );
+                                for (retained_index, row) in folded.rows.iter_mut().enumerate() {
+                                    if !needs_summary(row) {
+                                        continue;
+                                    }
+                                    // Positional: both folds run over the same
+                                    // request, so the retained rows line up. The
+                                    // #668 guard runs on the candidate too — a
+                                    // re-request that answers with a meta-summary
+                                    // must not slip one into the preview, and its
+                                    // rewrite still counts as the prompt
+                                    // regression it is.
+                                    let (candidate, rewritten) = retried_rows
+                                        .rows
+                                        .get(retained_index)
+                                        .map_or((None, false), |retried_row| {
+                                            sanitized_summary(retried_row.summary.clone())
+                                        });
+                                    if rewritten {
+                                        meta_rewrites = meta_rewrites.saturating_add(1);
+                                    }
+                                    let Some(summary) = candidate else {
+                                        continue;
+                                    };
+                                    if summary.trim().is_empty() {
+                                        continue;
+                                    }
+                                    row.summary = Some(summary);
+                                    filled_here = filled_here.saturating_add(1);
+                                    summaries_retried = summaries_retried.saturating_add(1);
+                                }
+                                tracing::info!(
+                                    job_id = %job.id.as_uuid(),
+                                    chunk_index = chunk.index,
+                                    heading = %chunk.heading,
+                                    filled = filled_here,
+                                    "ai-extraction: the bounded summary re-request answered where the extraction had not (issue #1081)"
+                                );
+                            }
+                            Err(failure) => {
+                                // A best-effort repair never fails the job: the
+                                // first answer is complete enough to preview, and
+                                // the per-row report below names the gap either
+                                // way. Its billed requests still go on the ledger
+                                // — the provider charged for them — but a ledger
+                                // write failure is not worth the import.
+                                let billed = failure.usage.unwrap_or_default();
+                                if !billed.is_empty() {
+                                    if let Err(error) = append_billed_calls_with_retry(
+                                        self.queue.as_ref(),
+                                        job.id,
+                                        worker_id,
+                                        &attributed(self.provider, &self.model, &billed),
+                                    )
+                                    .await
+                                    {
+                                        tracing::warn!(
+                                            worker_id,
+                                            job_id = %job.id.as_uuid(),
+                                            %error,
+                                            "ai-import: the summary re-request's billed usage could not be persisted (issue #1081)"
+                                        );
+                                    }
+                                    attempt_calls.extend_from_slice(&billed);
+                                    extraction_usage.record_all(&billed);
+                                }
+                                tracing::warn!(
+                                    job_id = %job.id.as_uuid(),
+                                    chunk_index = chunk.index,
+                                    heading = %chunk.heading,
+                                    error = %failure.error,
+                                    "ai-extraction: the bounded summary re-request failed; the row keeps its blank synopsis (issue #1081)"
+                                );
+                            }
+                        }
+                    }
                     scenes_folded = scenes_folded
                         .saturating_add(u32::try_from(folded.folded).unwrap_or(u32::MAX));
                     for extra in &folded.unreconciled {
@@ -1532,6 +1666,44 @@ where
                             );
                         }
                         sanitized_flags.push(penalize);
+                        // Issue #1081: a prose block whose TL;DR the model dropped —
+                        // and the bounded re-request above could not recover — is
+                        // never silent. The gap becomes a non-blocking `DroppedRow`
+                        // uncertainty naming the chunk, so the reviewer reads "the
+                        // model could not summarise this scene" instead of an empty
+                        // card that looks like a script without action.
+                        //
+                        // Scoped to PROSE blocks on purpose
+                        // ([`block_body_states_prose`]): a cross-cut stub (day
+                        // marker, cast list, `Wechselschnitt mit Bild <n>`) has no
+                        // action to summarise, so its `null` is the CORRECT answer
+                        // and a note would be noise on ~10 % of a corpus pass. Those
+                        // rows surface in the apply's `CompletenessField::Synopsis`
+                        // verdict, which is the surface for "this scene applies
+                        // without a synopsis" — see the ai-import instructions.
+                        //
+                        // `penalize` excludes the #668 meta-summary case, which has
+                        // its own signal (the rewrite counter, the warn above and an
+                        // honest `synopsis_score` of `Some(0.0)`): reporting that as a
+                        // dropped summary would blame the model twice for one
+                        // violation and blur the `None`/`Some(0.0)` distinction (#722).
+                        if prose_block && !has_summary(&scene) && !penalize {
+                            summary_gaps = summary_gaps.saturating_add(1);
+                            context.uncertainties.push(Uncertainty {
+                                // 0-based index of the row pushed just below.
+                                scene_index: context.scenes.len(),
+                                field: UNCERTAINTY_FIELD_SUMMARY.to_owned(),
+                                note: format!(
+                                    "chunk {} answered without a TL;DR for the scene {:?} although its \
+                                     block states prose; the bounded re-request did not supply one either, \
+                                     so the row applies with a blank synopsis (issue #1081)",
+                                    chunk.index, chunk.heading
+                                ),
+                                suggested_value: None,
+                                kind: UncertaintyKind::DroppedRow,
+                                candidates: Vec::new(),
+                            });
+                        }
                         // Server-side truth beats the prompt too (design D5): a
                         // prompt forbids inventing an outfit, but a prompt is an
                         // instruction, not a guarantee. Everything the check drops
@@ -1866,6 +2038,22 @@ where
                 chunks = chunk_count,
                 "ai-extraction: meta-summary guard rewrote {} scene summaries to null (issue #668)",
                 meta_rewrites
+            );
+        }
+        // Issue #1081: the job-level TL;DR rate. A nonzero gap count is the
+        // measured field condition (20-30 % of scenes arrived without a synopsis),
+        // so it is logged with the retry count next to it — the pair answers
+        // "how many rows lost their TL;DR, and how many of those one bounded
+        // re-request recovered?" without a second investigation.
+        if summary_gaps > 0 {
+            tracing::warn!(
+                job_id = %job.id.as_uuid(),
+                gaps = summary_gaps,
+                retried_filled = summaries_retried,
+                scenes = context.scenes.len(),
+                "ai-extraction: {} scenes reach the preview without a TL;DR ({} recovered by the bounded re-request, issue #1081)",
+                summary_gaps,
+                summaries_retried
             );
         }
         // Pass-2 telemetry: the counters a prompt/model regression would move.
@@ -2539,6 +2727,18 @@ fn sanitized_summary(summary: Option<String>) -> (Option<String>, bool) {
     };
     let rewritten = sanitize_meta_summary(&mut probe);
     (probe.summary, rewritten)
+}
+
+/// Whether this row still needs a TL;DR (issue #1081).
+///
+/// Deliberately asked AFTER the #668 meta-summary guard: a summary the guard
+/// nulls is not a summary, and re-requesting one for it would pay for a value the
+/// guard throws away again — the guard's own signal (rewrite counter, warn,
+/// `synopsis_score = Some(0.0)`) is the report for that case.
+fn needs_summary(row: &DraftScene) -> bool {
+    sanitized_summary(row.summary.clone())
+        .0
+        .is_none_or(|text| text.trim().is_empty())
 }
 
 /// Fill `retained` from `extra`, or record the disagreement when both sides state

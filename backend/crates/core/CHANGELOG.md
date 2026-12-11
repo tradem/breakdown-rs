@@ -19,6 +19,18 @@ crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
 ## [0.86.0] - Unreleased
+### Added (issue #1081)
+
+- **The extraction-side vocabulary and the measurement for a scene that arrives without a TL;DR.**
+  A quarter of the scenes of a 40-scene corpus import reached the preview with `summary: null` and
+  nothing said why. Four additive items make that answerable in one place instead of per consumer:
+  `UNCERTAINTY_FIELD_SUMMARY` (`"summary"`, the `Uncertainty.field` a dropped synopsis is reported
+  under — the extraction-side twin of `CompletenessField::Synopsis`), `SUMMARY_PROSE_MIN_WORDS`
+  (24, calibrated on the Golden Corpus: the documents' cross-cut stubs state at most 17 alphabetic
+  words of body text, the shortest real action block 40), `block_body_states_prose` (whether a
+  chunk body states prose a TL;DR can summarise) and `has_summary` (the ONE definition of "the row
+  carries a TL;DR"; whitespace-only is blank, matching the completeness contract). No wire shape
+  changes: the field is a `String` on an existing DTO and the row schema is untouched.
 ### Added (issue #1047)
 
 - **Twelve registered problem codes for the expected AI-import apply-request refusals.** The apply
