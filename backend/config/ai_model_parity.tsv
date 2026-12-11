@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+#
+# The cross-model extraction matrix (issue #1089, acceptance criterion 1).
+#
+# THIS FILE IS PRODUCED, NOT TYPED. A probe run with `AI_LLM_PROBE_MATRIX_OUT`
+# set writes exactly these columns (the header below is `MATRIX_COLUMNS` in
+# `crates/integration-tests/tests/ai_llm_smoke_test.rs`); a new measurement is a
+# copied row, never a hand-transcribed table. The band these rows are held to,
+# and the meaning of every column, live in `docs/ai/model-parity-band.md`.
+#
+# `chunks_sent` counts ATTEMPTS, `chunks_failed` the rejected ones (the two were
+# the same number only while every request succeeded, which is why these six rows
+# needed no re-measurement when the counter moved).
+#
+# An EMPTY cell means "no denominator / not measured", never zero: `0 %` grounding
+# and "no character was extracted at all" are different statements.
+run_id	measured_at	provider	model	effort	document	chunks_sent	chunks_failed	chunks_with_content	scenes_returned	scenes_with_content	draft_ref_grounding_pct	scenes_without_characters	characters_total	characters_ungrounded	character_grounding_pct	outfits_total	outfits_ungrounded_quote	outfits_unlisted_character	tokens_in	tokens_out	wall_secs	cost_micro_usd
+48618473618	2026-12-10T18:45:55Z	neuralwatt	glm-5.3	low	292.pdf	40	0	40	40	40	97	9	115	2	98	29	3	3	148651	15987	145	287485
+48618473618	2026-12-10T18:48:14Z	neuralwatt	glm-5.3-flash	low	292.pdf	40	0	39	39	39	97	4	141	0	100	20	3	0	148651	17488	132	294239
+48618473618	2026-12-10T18:54:00Z	neuralwatt	deepseek-v4.1-flash	low	292.pdf	40	0	40	40	39	92	14	70	9	87	23	4	7	168335	77770	339	594050
+48822388215	2026-12-11T16:18:57.222056093Z	neuralwatt	glm-5.3	low	292.pdf	40	0	40	41	41	97	13	96	4	95	27	3	1	148651	15629	107	285874
+48822388215	2026-12-11T16:22:52.522856899Z	neuralwatt	glm-5.3-flash	low	292.pdf	40	0	39	51	51	98	1	178	0	100	21	2	0	151758	29196	229	351431
+48822388215	2026-12-11T16:28:33.277641042Z	neuralwatt	deepseek-v4.1-flash	low	292.pdf	40	0	39	40	40	92	15	68	7	89	25	2	9	164575	82513	334	609942

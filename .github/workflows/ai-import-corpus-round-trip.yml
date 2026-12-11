@@ -231,4 +231,28 @@ jobs:
           # (`error: unexpected argument '--nocapture' found`, first real run of this
           # workflow). The runner prints its report unconditionally — the same rule
           # `integration-tests.yml` documents for the fixture runner.
-          cargo test -p api --test ai_import_corpus_live
+          #
+          # Teed, because issue #1089 AC6 needs the run's own `end-parameter row`
+          # lines afterwards: a band that is rediscovered from a log per discussion
+          # is not tracked over time. The exit code is captured instead of raised so
+          # a RED sweep still stores its rows — those are the interesting ones.
+          CORPUS_LOG="${RUNNER_TEMP}/corpus-live.log"
+          status=0
+          cargo test -p api --test ai_import_corpus_live 2>&1 | tee "${CORPUS_LOG}" || status=$?
+          # Store WHICH model was measured plus its read-model counters, verbatim.
+          # The cells come from `DocReport::end_parameter_row`; nothing here renames
+          # or reorders them, so the summary cannot disagree with the log.
+          {
+            echo "## Golden Corpus gate — read-model row"
+            echo
+            # No backticks in this script: a literal backtick is command
+            # substitution in double quotes (shellcheck SC2006) and looks like a
+            # failed expansion in single quotes (SC2016).
+            printf 'Extraction pair %s/%s, decision model %s, run %s.\n' \
+              "${AI_LLM_PROVIDER:-<unset>}" "${AI_LLM_MODEL:-<unset>}" \
+              "${AI_LLM_DECISION_MODEL:-<unset>}" "${GITHUB_RUN_ID}"
+            echo 'Band and column meanings: backend/docs/ai/model-parity-band.md'
+            echo
+            grep -F 'end-parameter row' "${CORPUS_LOG}" || echo "no end-parameter row was printed"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "${status}"

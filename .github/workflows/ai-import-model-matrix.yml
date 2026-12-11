@@ -1,0 +1,294 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# AI Import Model Matrix — the cross-model extraction measurement (issue #1089,
+# acceptance criterion 1).
+#
+# WHY this is its own workflow and NOT a nightly step: one pass is a paid call per
+# chunk and per model — 3 models x 40 chunks on `292.pdf` measured $1.19
+# ($0.287 + $0.294 + $0.594, run 48618473618). Running it every night would
+# tripple the corpus cost for numbers that move only when the prompt, the schema
+# or the catalogue changes, so the cadence is deliberate: a human dispatches it
+# when a lever landed or a model was added. The band it is compared against lives
+# in `ModelParityBand` (`crates/integration-tests/tests/ai_llm_smoke_test.rs`) and
+# is explained in `backend/docs/ai/model-parity-band.md`.
+#
+# The run that produced the published baseline existed only on a throw-away branch
+# (`chore/1089-xmodel-matrix`, sha a08bd12d) and was therefore not reproducible;
+# this file is that job, committed.
+#
+# Outputs, in this order:
+#   1. a TSV (`ai_model_parity.tsv`) written by the probe itself — the artefact the
+#      checked-in matrix is copied from, so no row is ever typed from a log,
+#   2. the same rows as a markdown table in the run summary (where the band verdict
+#      per model is readable without opening the log),
+#   3. the TSV as an artifact, so a run can be re-read after the log ages out.
+
+name: AI Import Model Matrix
+
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "Comma-separated curated extraction models to measure"
+        required: false
+        default: "glm-5.3,glm-5.3-flash,deepseek-v4.1-flash"
+      document:
+        description: "Fixture document in GDRIVE_ROOT"
+        required: false
+        default: "292.pdf"
+      effort:
+        description: "Reasoning effort sent to every model (`default` sends no field)"
+        required: false
+        default: "low"
+      chunks:
+        description: "`all` (production shape) or a count (a cheap manual run)"
+        required: false
+        default: "all"
+      price_in:
+        description: "USD per million input tokens (blank = report tokens without money)"
+        required: false
+        default: "1.45"
+      price_out:
+        description: "USD per million output tokens (blank = report tokens without money)"
+        required: false
+        default: "4.50"
+      enforce_band:
+        description: "Fail the job when a model is outside the acceptance band"
+        required: false
+        type: boolean
+        default: false
+
+# A measurement is read-only work: it writes no repository state.
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-import-model-matrix
+  cancel-in-progress: false
+
+jobs:
+  model-matrix:
+    name: Cross-model extraction matrix (issue #1089 AC1/AC2)
+    runs-on: ubuntu-latest
+    # 3 models x 40 sequential paid calls at `low` measured 145 + 132 + 339 s of
+    # provider time (run 48618473618); the budget covers the Rust build, the
+    # one-chunk pass and a slow-provider day without looking like a hang.
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      # The probe's OWN credential, exactly as the nightly probe step uses it: a
+      # provider outage must not silence two unrelated checks (#950).
+      AI_LLM_PROBE_PROVIDER: neuralwatt
+      AI_LLM_PROBE_API_KEY: ${{ secrets.AI_LLM_PROBE_API_KEY }}
+      # Every input arrives through the environment, never interpolated into a
+      # `run:` body (`.github/instructions/workflow-hardening.instructions.md`).
+      MATRIX_MODELS: ${{ inputs.models }}
+      MATRIX_DOCUMENT: ${{ inputs.document }}
+      MATRIX_EFFORT: ${{ inputs.effort }}
+      MATRIX_CHUNKS: ${{ inputs.chunks }}
+      MATRIX_PRICE_IN: ${{ inputs.price_in }}
+      MATRIX_PRICE_OUT: ${{ inputs.price_out }}
+      MATRIX_ENFORCE_BAND: ${{ inputs.enforce_band }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          workspaces: "backend"
+
+      # The schedule path still shells out to `pdftotext` for its page scan;
+      # ubuntu-latest does not ship poppler-utils. The probe's own document path is
+      # pure Rust (issue #1024), so this is insurance, not the measurement.
+      - name: Install poppler-utils
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils
+
+      # The A/B half: ONE identical chunk through every model at the same effort,
+      # which is what separates "this model is chatty" from "this document is
+      # hard". Cheap (one call per model) and it keeps the per-model numbers in the
+      # same run as the document pass.
+      - name: One identical chunk, every model, same effort
+        timeout-minutes: 15
+        env:
+          AI_LLM_PROBE_MODELS: ${{ inputs.models }}
+          AI_LLM_PROBE_EFFORTS: ${{ inputs.effort }}
+          # The chunk comes OUT of a document, so this half needs the corpus and the
+          # document input as much as the pass below does. Without them the probe
+          # logs "SKIPPED (asserted nothing)" and the step is green having measured
+          # nothing — the failure mode this workflow exists to avoid.
+          AI_LLM_PROBE_DOCUMENT: ${{ inputs.document }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          GDRIVE_ROOT: ${{ secrets.GDRIVE_ROOT }}
+        run: |
+          if [ -z "${AI_LLM_PROBE_API_KEY}" ]; then
+            echo "AI_LLM_PROBE_API_KEY not configured — the probe SKIPPED (asserted nothing)."
+            exit 0
+          fi
+          if [ -z "${GDRIVE_CLIENT_ID}" ]; then
+            echo "GDRIVE_CLIENT_ID not configured — the chunk probe SKIPPED (the corpus is confidential IP)."
+            exit 0
+          fi
+          echo "chunk probe: models=${AI_LLM_PROBE_MODELS} effort=${AI_LLM_PROBE_EFFORTS} document=${AI_LLM_PROBE_DOCUMENT}"
+          # `--test-threads=1`: two probes against one provider in parallel would
+          # distort exactly what they measure (wall clock and rate limiting).
+          cargo test -p integration-tests --test ai_llm_smoke_test \
+            reasoning_effort_trades_output_tokens_for_wall_clock \
+            -- --nocapture --test-threads=1
+
+      # The matrix itself. One model per invocation on purpose: the probe reads
+      # `AI_LLM_PROBE_DOC_MODEL` as the single model under test, so a loop is what
+      # keeps one model's failure from aborting the other two rows.
+      - name: Whole document, one model at a time
+        timeout-minutes: 45
+        env:
+          AI_LLM_PROBE_DOCUMENT: ${{ inputs.document }}
+          AI_LLM_PROBE_DOC_VARIANTS: ${{ inputs.effort }}
+          AI_LLM_PROBE_DOC_CHUNKS: ${{ inputs.chunks }}
+          AI_LLM_PROBE_PRICE_IN_PER_MTOK: ${{ inputs.price_in }}
+          AI_LLM_PROBE_PRICE_OUT_PER_MTOK: ${{ inputs.price_out }}
+          AI_LLM_PROBE_MATRIX_OUT: ${{ runner.temp }}/ai_model_parity.tsv
+          MATRIX_FILE: ${{ runner.temp }}/ai_model_parity.tsv
+          # One log for all three passes: the summary step greps the probe's own
+          # verdict lines out of it, so the table and the verdict come from the
+          # same run and the bounds stay in `ModelParityBand`.
+          MATRIX_LOG: ${{ runner.temp }}/matrix_probe.log
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          GDRIVE_ROOT: ${{ secrets.GDRIVE_ROOT }}
+        run: |
+          # `cmd | tee` reports tee's status, not the probe's: without pipefail a
+          # failed model would look green while its verdict landed in the log.
+          set -o pipefail
+          if [ -z "${AI_LLM_PROBE_API_KEY}" ]; then
+            echo "AI_LLM_PROBE_API_KEY not configured — the matrix SKIPPED (asserted nothing)."
+            exit 0
+          fi
+          if [ -z "${GDRIVE_CLIENT_ID}" ]; then
+            echo "GDRIVE_CLIENT_ID not configured — the matrix SKIPPED (the corpus is confidential IP)."
+            exit 0
+          fi
+          if [ "${MATRIX_ENFORCE_BAND}" = "true" ]; then
+            export AI_LLM_PROBE_ENFORCE_BAND=1
+            echo "band gaps are FATAL for this run"
+          else
+            echo "band gaps are REPORTED for this run (enforce_band=false)"
+          fi
+          failures=0
+          # How many rows this model already owns — column 4 is `model`
+          # (MATRIX_COLUMNS), so the failure message reports the file instead of
+          # guessing about it.
+          rows_for_model() {
+            if [ -f "${MATRIX_FILE}" ]; then
+              awk -F'\t' -v model="$1" 'NR > 1 && $4 == model' "${MATRIX_FILE}" | wc -l
+            else
+              echo 0
+            fi
+          }
+          # A failed model must not cost the other two rows: the loop records the
+          # failure, finishes the matrix and then fails the step.
+          for model in $(echo "${MATRIX_MODELS}" | tr ',' ' '); do
+            echo "=== document pass: model=${model} effort=${MATRIX_EFFORT} chunks=${MATRIX_CHUNKS} ==="
+            if ! AI_LLM_PROBE_MODELS="${model}" \
+                 AI_LLM_PROBE_DOC_MODEL="${model}" \
+                 cargo test -p integration-tests --test ai_llm_smoke_test \
+                   reasoning_effort_document_quality_and_cost \
+                   -- --nocapture --test-threads=1 2>&1 | tee -a "${MATRIX_LOG}"; then
+              # A failed probe is not an absent row: the row is appended BEFORE the
+              # band is enforced, and a chunk failure only fails the test at the
+              # end. A row can STILL be missing — a failed probe can fail before
+              # the write (setup, unreadable document, a failed append) — which is
+              # exactly why this counts instead of asserting either way.
+              echo "model ${model} FAILED — the probe reported a failure; matrix rows for it:"
+              echo "  $(rows_for_model "${model}") written (a band gap or a failed chunk still"
+              echo "  writes its row; a failure before the write leaves none)"
+              failures=$((failures + 1))
+            fi
+          done
+          if [ -f "${MATRIX_FILE}" ]; then
+            echo "matrix rows written: $(( $(wc -l < "${MATRIX_FILE}") - 1 ))"
+          else
+            echo "no matrix file was written"
+          fi
+          exit "${failures}"
+
+      - name: Publish the matrix (run summary)
+        if: ${{ !cancelled() }}
+        env:
+          # `runner.temp` resolves in a STEP, not in a job-level `env:` block, and
+          # the location matters: outside the working directory on purpose, so
+          # nothing this job writes can look like a repository change.
+          MATRIX_FILE: ${{ runner.temp }}/ai_model_parity.tsv
+          MATRIX_LOG: ${{ runner.temp }}/matrix_probe.log
+        run: |
+          {
+            echo "## Cross-model extraction matrix"
+            echo
+            # No backticks anywhere in this script: a literal backtick is either
+            # command substitution (double quotes, shellcheck SC2006) or looks like
+            # a failed expansion (single quotes, SC2016). Markdown renders without
+            # them, and the file paths stay greppable.
+            printf 'Document %s, effort %s, chunks %s,\n' \
+              "${MATRIX_DOCUMENT}" "${MATRIX_EFFORT}" "${MATRIX_CHUNKS}"
+            printf 'prices %s in / %s out USD per Mtok.\n' \
+              "${MATRIX_PRICE_IN:-?}" "${MATRIX_PRICE_OUT:-?}"
+            echo 'The band these rows are held to: backend/docs/ai/model-parity-band.md'
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ ! -f "${MATRIX_FILE}" ]; then
+            echo "_No matrix row was written — the probe skipped or every model failed; read the step log._" \
+              >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # The TSV the probe wrote becomes the table verbatim: no column is
+          # renamed or reordered here, so the summary cannot disagree with the
+          # artefact a future matrix is copied from.
+          awk -F'\t' '
+            NR == 1 {
+              printf "|"; for (i = 1; i <= NF; i++) printf " %s |", $i; printf "\n"
+              printf "|"; for (i = 1; i <= NF; i++) printf " --- |"; printf "\n"
+              next
+            }
+            { printf "|"; for (i = 1; i <= NF; i++) printf " %s |", $i; printf "\n" }
+          ' "${MATRIX_FILE}" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo
+            echo '### Band verdict'
+            echo
+            # The probe's own verdict lines, stripped of the tracing prefix: the
+            # reader gets the verdict here even on a green report-only run, and the
+            # bounds stay in `ModelParityBand` instead of being restated in YAML.
+            if [ -f "${MATRIX_LOG}" ] && grep -qF 'band verdict' "${MATRIX_LOG}"; then
+              grep -F 'band verdict' "${MATRIX_LOG}" | sed -e 's/.*band verdict /- /'
+            else
+              echo '_No verdict line was printed — read the step log._'
+            fi
+            echo
+            echo 'A gap means the row is outside the band, not that the run is red:'
+            echo 'report-only is the default and enforce_band=true makes it fatal.'
+            echo 'The bounds and their derivation: backend/docs/ai/model-parity-band.md'
+            echo
+            printf 'rows written: %s\n' "$(( $(wc -l < "${MATRIX_FILE}") - 1 ))"
+            printf 'run %s, attempt %s\n' "${GITHUB_RUN_ID}" "${GITHUB_RUN_ATTEMPT}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the matrix row file
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ai-model-parity-${{ github.run_id }}
+          path: ${{ runner.temp }}/ai_model_parity.tsv
+          if-no-files-found: warn
+          retention-days: 90

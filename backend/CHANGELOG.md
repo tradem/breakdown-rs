@@ -32,6 +32,38 @@ generated notes are never used.
 
 ## [Unreleased]
 
+### Changed
+
+- **AI import: the cross-model extraction matrix is produced, not transcribed (issue #1089,
+  ASD-ST100).** The published matrix came from a job that existed only on a throw-away branch
+  (`chore/1089-xmodel-matrix`, sha a08bd12d): the numbers survived in one run log, the job did not,
+  so no later run could reproduce it. Three things replace it. (1) The probe writes its own row —
+  `AI_LLM_PROBE_MATRIX_OUT=<path>` appends one TSV line per document pass in `MATRIX_COLUMNS` order,
+  with an EMPTY cell where a denominator is absent so `0 %` can never impersonate "nothing
+  extracted"; `config/ai_model_parity.tsv` is copied from that file and
+  `the_checked_in_matrix_matches_the_probe_columns` fails on a header or row-width drift. (2)
+  `ModelParityBand` states the acceptance band with the measurement behind each floor and ceiling,
+  and `band_gaps` names every violated metric; it is REPORTED by default and fatal under
+  `AI_LLM_PROBE_ENFORCE_BAND=1`, because the levers that bring the one outlier (deepseek-v4.1-flash
+  on `292.pdf`) inside it are the next package of this issue. The band was measured over **two runs
+  per model** for exactly this reason: the second run (48822388215) rejected two of the metrics the
+  issue proposed — `scenes_returned == chunks_sent` compares rows against chunks (39 → 51 raw rows
+  for the same 40 chunks and the same model, because the probe counts before the merge folds) and
+  `scenes_without_characters` — whose run-to-run swing on ONE model (9 → 13) is wider than the 1 → 15
+  spread between models. Both are reported in the matrix and carried by no band branch. (3)
+  `.github/workflows/ai-import-model-matrix.yml` is the dispatchable matrix run — one-chunk A/B, then
+  one document pass per model, probe TSV as summary + artifact — deliberately NOT a nightly step
+  (one 3-model pass measured ≈ $1.19). The corpus gate gains the other half of the band: each
+  document prints one `[corpus-live] end-parameter row` (provider, model and the read-model counters
+  `scenes_without_cast`, `scenes_without_synopsis`, `scenes_undressed`, `scenes_off_single_day`,
+  `beats_for_uncast_figures`, `declared_cast_missing`), and `ai-import-corpus-round-trip.yml` stores
+  those lines in the run summary — so the band is tracked over time instead of rediscovered from a
+  log per discussion. Reported, never asserted: the end parameters are already asserted and a metric
+  without an accepted band must not turn a paid run red. Band, column meanings and the variance rule
+  (`n ≥ 2` per model): `backend/docs/ai/model-parity-band.md`. Test/CI/docs only — **no crate version
+  bump**: no public `core`/`infra`/`api` API moved and `openapi.yaml` is unchanged (the counter is a
+  test-binary log line, not a DTO field).
+
 ### Fixed
 
 - **AI import: LLM debris no longer becomes a character of the season (issue #1080, ASD-ST100).**
