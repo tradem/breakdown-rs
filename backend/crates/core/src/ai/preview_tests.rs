@@ -7634,3 +7634,52 @@ fn a_whitespace_only_summary_is_not_a_summary() {
     assert!(has_summary(&scene));
     assert_eq!(UNCERTAINTY_FIELD_SUMMARY, "summary");
 }
+
+#[test]
+fn a_short_numeric_first_action_sentence_is_not_a_cast_entry() {
+    // CodeRabbit review round 7 (PR #1091): `2 Männer betreten den Raum.` is short
+    // and starts with a number, but it is an action SENTENCE. A cast entry is a name
+    // — it carries neither a colon nor a sentence terminator.
+    let body = "1. I/T - KLINIKUM\nTag 1\n2 Männer betreten den Raum.";
+    assert!(
+        block_body_states_action(body),
+        "an action sentence is action however it starts"
+    );
+    assert!(
+        !block_body_states_prose(body),
+        "…and still far below the paid threshold"
+    );
+}
+
+#[test]
+fn a_wrapped_action_sentence_counts_as_one_sentence() {
+    // Same round: the PDF column wraps `Ben prüft die` / `Kostüme.`, so the full stop
+    // arrives a line later than the sentence started.
+    let wrapped = "1. I/T - KÜCHE\nTag 1\nBen prüft die\nKostüme.";
+    assert!(
+        block_body_states_action(wrapped),
+        "a wrapped sentence is still a sentence"
+    );
+    // An UNwrapped cast list stays excluded either way.
+    let cast = "1. I/T - KLINIKUM\nTag 1\nMATTEO MOREAU\nJULIA BERGER\n\
+                Im Wechselschnitt mit Bild 3\n***";
+    assert!(
+        !block_body_states_action(cast),
+        "names and markers state no sentence"
+    );
+}
+
+#[test]
+fn an_uppercase_action_sentence_counts() {
+    // Same round: case is evidence in neither direction — an all-caps action line is
+    // a sentence, and requiring lowercase suppressed its report entirely.
+    let body = "1. I/T - KLINIKUM\nTag 1\nJULIA RENNT LOS.";
+    assert!(
+        block_body_states_action(body),
+        "uppercase action is still action"
+    );
+    assert!(
+        !block_body_states_action("1. I/T - KLINIKUM\nTag 1\nJULIA BERGER\nMATTEO MOREAU"),
+        "an uppercase cast list is still a cast list"
+    );
+}

@@ -1414,6 +1414,13 @@ where
                     // sentence, so it gets neither.
                     let prose_block = block_body_states_prose(&chunk.text);
                     let action_block = block_body_states_action(&chunk.text);
+                    // Per retained row: did the REPAIR answer a meta-summary that the
+                    // #668 guard discarded? That rewrite is a scoring signal on the row
+                    // even when it left the synopsis blank (review round 7), exactly like
+                    // the fold's own rewrite flag — without it a scored preview would say
+                    // `None` (nothing scored) about a summary that WAS scored and found to
+                    // be junk.
+                    let mut repair_rewritten: Vec<bool> = Vec::new();
                     if prose_block && folded.rows.iter().any(needs_summary) {
                         // Issue #1081 (review round 1): a resumed chunk carries the
                         // repair it ALREADY paid for, so the stored answer is
@@ -1588,6 +1595,7 @@ where
                         };
                         if let Some(repaired) = repaired {
                             let mut filled_here = 0u32;
+                            repair_rewritten = vec![false; folded.rows.len()];
                             // RAW reply counts, taken before the fold merges rows
                             // (review round 5): with `one_scene_per_block` two
                             // unnumbered rows fold to one, so a post-fold count of
@@ -1636,6 +1644,7 @@ where
                                     &retried_rows.rows,
                                     chunk.scene_number,
                                     positional_match_is_safe,
+                                    index_in_chunk == 0,
                                 ) else {
                                     continue;
                                 };
@@ -1647,6 +1656,7 @@ where
                                     sanitized_summary(retried_row.summary.clone());
                                 if rewritten {
                                     meta_rewrites = meta_rewrites.saturating_add(1);
+                                    repair_rewritten[index_in_chunk] = true;
                                 }
                                 let Some(summary) = candidate else {
                                     continue;
@@ -1848,9 +1858,17 @@ where
                         // VALID summary is still a prompt regression worth counting, but the
                         // surviving summary must not be scored `0.0` like a lost one.
                         let just_rewritten = sanitize_meta_summary(&mut scene);
+                        // The repair's own rewrite is a third source of the same signal
+                        // (review round 7): a candidate the guard discarded left the row
+                        // blank, and a scored preview must say `Some(0.0)` about it, not
+                        // `None`.
+                        let repaired_rewrite = repair_rewritten
+                            .get(index_in_chunk)
+                            .copied()
+                            .unwrap_or(false);
                         let (rewritten, penalize) = summary_signals(
                             just_rewritten,
-                            index_in_chunk == 0 && summary_rewritten,
+                            (index_in_chunk == 0 && summary_rewritten) || repaired_rewrite,
                             scene.summary.is_some(),
                         );
                         if rewritten {
@@ -1890,12 +1908,21 @@ where
                         // guard-nulled) as #722 requires.
                         if action_block && !has_summary(&scene) {
                             summary_gaps = summary_gaps.saturating_add(1);
-                            let cause = if penalize {
-                                "the model answered with a description of the block instead of the \
-                                 scene, which the #668 guard discarded, and the bounded re-request did \
-                                 not supply a usable TL;DR either"
-                            } else {
-                                "the bounded re-request did not supply one either"
+                            // The note describes what ACTUALLY happened (review round 7): a short
+                            // action block never bought a re-request, so claiming one was made and
+                            // came back empty would put a lie in the stored preview.
+                            let attempted = prose_block;
+                            let cause = match (penalize, attempted) {
+                                (true, _) => {
+                                    "the model answered with a description of the block \
+                                              instead of the scene, which the #668 guard discarded, \
+                                              and no usable TL;DR replaced it"
+                                }
+                                (false, true) => "the bounded re-request did not supply one either",
+                                (false, false) => {
+                                    "the block is below the paid-repair threshold, so \
+                                                   no re-request was bought for it"
+                                }
                             };
                             context.uncertainties.push(Uncertainty {
                                 // 0-based index of the row pushed just below.
@@ -2978,9 +3005,19 @@ pub(super) fn retry_summary_for<'a>(
     repaired: &'a [DraftScene],
     chunk_scene_number: Option<u32>,
     positional_match_is_safe: bool,
+    stamps_document_number: bool,
 ) -> Option<&'a DraftScene> {
     match row.scene_number {
         Some(number) => {
+            // A row that will be STAMPED with the document's number must not carry a
+            // different one (review round 7): the pipeline overrides the model here,
+            // so a reply numbered 13 matched against a row the document calls scene
+            // 12 would move scene 13's TL;DR onto scene 12.
+            if stamps_document_number
+                && chunk_scene_number.is_some_and(|document| document != number)
+            {
+                return None;
+            }
             // The identity has to be unique on THIS side too (review round 5): two
             // retained rows can both claim the same number, and a reply naming it
             // once would then fill both blanks with one summary.

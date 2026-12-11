@@ -1743,10 +1743,16 @@ fn is_cast_or_reference_line(line: &str) -> bool {
         return true;
     }
     let ordinal = first.trim_end_matches(['.', ')']);
+    // The ordinal's own period is part of the number, not a sentence terminator.
+    let rest = line.trim_start().strip_prefix(first).unwrap_or_default();
     !ordinal.is_empty()
         && ordinal.chars().all(|c| c.is_ascii_digit())
         && words.len() <= 5
-        && !line.contains(':')
+        // A cast entry is a NAME, so it carries neither a speaker cue nor a
+        // sentence: `2 Männer betreten den Raum.` is short and numeric-first but
+        // states a whole action sentence (review round 7).
+        && !rest.contains(':')
+        && !rest.chars().any(|c| matches!(c, '.' | '!' | '?'))
 }
 
 /// Whether a script block states ACTION at all — the gate for REPORTING a missing
@@ -1765,24 +1771,30 @@ fn is_cast_or_reference_line(line: &str) -> bool {
 /// threshold — the two gates agree on every measured document.
 #[must_use]
 pub fn block_body_states_action(body: &str) -> bool {
-    body.lines().any(is_action_line)
-}
-
-/// Whether one line states a sentence rather than a name, a marker or a reference.
-fn is_action_line(line: &str) -> bool {
-    if is_cast_or_reference_line(line) {
-        return false;
+    // Sentence evidence is read ACROSS lines (review round 7): a PDF column wraps
+    // `Ben prüft die` / `Kostüme.`, and the full stop that makes it a sentence
+    // arrives one line later. Case is deliberate evidence in neither direction — an
+    // uppercase `JULIA RENNT LOS.` is a sentence too — so the only discriminator
+    // left is the sentence terminator, which names, markers and references never
+    // carry.
+    let mut words_since_terminator = 0usize;
+    for line in body.lines() {
+        if is_cast_or_reference_line(line) {
+            continue;
+        }
+        words_since_terminator = words_since_terminator.saturating_add(
+            line.split_whitespace()
+                .filter(|word| word.chars().any(char::is_alphabetic))
+                .count(),
+        );
+        if line.chars().any(|c| matches!(c, '.' | '!' | '?')) && words_since_terminator >= 2 {
+            return true;
+        }
+        if line.chars().any(|c| matches!(c, '.' | '!' | '?')) {
+            words_since_terminator = 0;
+        }
     }
-    if !line.chars().any(|c| matches!(c, '.' | '!' | '?')) {
-        return false;
-    }
-    let words = line
-        .split_whitespace()
-        .filter(|word| word.chars().any(char::is_alphabetic))
-        .count();
-    // A cast entry is written in capitals and carries no sentence punctuation; a
-    // sentence is mixed case.
-    words >= 2 && line.chars().any(char::is_lowercase)
+    false
 }
 
 /// Whether a free-text field carries content a reviewer can read.

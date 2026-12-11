@@ -1084,14 +1084,19 @@ The exclusion is not threshold tuning, it is the fix for a real counterexample: 
 it could never satisfy and then reported a gap that was not one. `is_cast_or_reference_line` therefore
 skips a day marker (`Tag 1`), a COMPLETE cut/picture reference (every alphabetic word from
 `im/wechselschnitt/mit/szene/bild/foto` plus a number — so an action sentence that merely mentions a
-cut or opens with `Foto …` keeps counting) and a numbered cast entry of at most five words **without a
-colon** (`1. JULIA: Bleib bitte hier.` is short numbered DIALOGUE and counts).
+cut or opens with `Foto …` keeps counting) and a numbered cast entry: at most five words, **no colon**
+and **no sentence terminator** after the ordinal (`1. JULIA: Bleib bitte hier.` is short numbered
+DIALOGUE; `2 Männer betreten den Raum.` is a short numbered ACTION sentence — both count).
 
 **Two gates, two questions** (`block_body_states_prose` vs `block_body_states_action`): the paid
 re-request needs `SUMMARY_PROSE_MIN_WORDS` (24) action words, while the REPORT needs only one action
 SENTENCE. A four-word scene (`Ben prüft die Kostüme.`) is not worth a call but its blank TL;DR is
-still a model gap the reviewer must see. Measured on the same corpus: exactly the **23** cross-cut
-stubs state no action line at all (no `.`/`!`/`?`, no mixed case — only names between markers), and
+still a model gap the reviewer must see — and the note says which of the two happened (a re-request
+that came back empty vs a block below the paid threshold, where no request was bought at all).
+
+The sentence evidence is read ACROSS lines (`Ben prüft die` / `Kostüme.` is one sentence) and case is
+evidence in neither direction (`JULIA RENNT LOS.` is a sentence). Measured on the same corpus: exactly
+the **23** cross-cut stubs state no sentence at all — only names between markers, no terminator — and
 no chunk with an action sentence falls below the paid threshold, so the two gates agree on every
 measured document.
 
@@ -1126,19 +1131,29 @@ Rules that must not drift:
 - **A ledger write for a repair is NOT best-effort** (the #970 doctrine). The repair itself may fail
   without failing the job, but its billed requests must reach the job ledger — a resumed attempt reads
   its prior calls from there, so a silently missing entry under-reports a chunk that was paid for.
-  The failure fails the attempt, like the primary path's — and the usage is NOT dropped on the way
-  out: it first gets its own write window (`record_attempt_usage`, the bounded idempotency-keyed
-  route the in-flight-chunk path uses before a hold, i.e. a second set of attempts against a database
-  that may have recovered), and only then does the attempt fail. Continuing silently was round 1's
-  defect; failing with the number unrecorded was round 2's. Both windows take the SAME idempotency
-  key (`append_billed_calls_with_retry(…, key)`): the dangerous shape is not a failed write but a
+  The failure fails the attempt, like the primary path's — and the usage is NOT silently dropped:
+  it first gets its own write window (`record_attempt_usage`, the bounded idempotency-keyed route the
+  in-flight-chunk path uses before a hold, i.e. a second set of attempts against a database that may
+  have recovered), and only then does the attempt fail. Continuing silently was round 1's defect;
+  failing with the number unrecorded was round 2's. Both windows take the SAME idempotency key
+  (`append_billed_calls_with_retry(…, key)`): the dangerous shape is not a failed write but a
   COMMITTED write whose acknowledgement is lost, and a fresh key in the second window would append
-  the same usage twice (test: `a_lost_ledger_acknowledgement_does_not_double_count_the_repair`).
+  the same usage twice (test:
+  `a_lost_ledger_acknowledgement_does_not_double_count_the_repair`).
+- **The residual of the two windows is that a call can still go unaccounted, and it is accepted.**
+  When BOTH windows fail before committing — a Postgres outage outlasting six attempts — the number
+  is gone: the attempt fails loudly, but a later retry or reclaim completes without that repair's
+  usage in the cost. The only real fix is a durable store outside the primary database (the job row
+  and its ledger are the same Postgres), or an explicit "accounting incomplete" flag; tracked in
+  #1093. The same shape exists for an in-flight chunk's orphaned usage before a hold (#970).
 - **The reply is folded under the RECONCILED flag** (`identity_reconciled`, not `one_scene_per_block`):
   folding merges extra rows into the chunk's own row — including their SUMMARIES — so on an
   unreconciled chunk the fold itself could hand A the summary of B and the identity match would then
   copy it faithfully. Keeping the reply's rows distinct is what lets the matcher see that A is still
   blank (`a_second_numbered_row_in_the_retry_does_not_leak_its_summary_into_the_first`).
+- **A stamped row's number is the DOCUMENT's**: the preview overwrites the first row's
+  `scene_number`, so a row the model numbered 13 inside the document's scene 12 becomes scene 12 —
+  and a reply numbered 13 may therefore not match it (review round 7).
 - **The matcher refuses every ambiguous identity** (`workers::retry_summary_for`, review rounds 1–5):
   the number must be unique among the RETAINED rows as well as in the reply (two rows claiming 12 are
   not an identity), a positional match needs RAW single-row answers on both sides plus a reconciled
