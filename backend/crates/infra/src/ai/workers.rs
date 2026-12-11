@@ -965,6 +965,27 @@ where
         // model split may be the only evidence of a scene it merged.
         let one_scene_per_block =
             !chunks.is_empty() && chunks.iter().all(|chunk| chunk.scene_number.is_some());
+        // Whether the chunker's cut and the document's own scene index AGREE — the
+        // statement the corpus gate itself makes (issue #1023/#959): the index was
+        // read (`declared_scene_count`), it declares exactly as many scenes as the
+        // cut produced, no `SceneIndex`-vs-body drift was reported, and the numbers
+        // are distinct. `one_scene_per_block` alone is NOT that statement (review
+        // round 4): it only asks whether every chunk carries SOME number, and a
+        // number can be read out of a body heading — so a numbered but
+        // unreconciled chunk may still hold two scenes, and the flat-text seam
+        // declares no index at all (`declared_scene_count == None`).
+        let identity_reconciled = one_scene_per_block
+            && segmented.uncertainties.is_empty()
+            && segmented.declared_scene_count == Some(chunks.len())
+            && {
+                let mut numbers: Vec<u32> = chunks
+                    .iter()
+                    .filter_map(|chunk| chunk.scene_number)
+                    .collect();
+                numbers.sort_unstable();
+                numbers.dedup();
+                numbers.len() == chunks.len()
+            };
         if let Err(error) = validate_chunk_count(chunks.len(), self.bounds.max_chunks_per_script) {
             self.fail(job.id, worker_id, &error).await?;
             return Err(error);
@@ -1535,10 +1556,11 @@ where
                             // is worse than a blank one, because a blank one is
                             // reported and a wrong one is not.
                             // Position may stand in for identity only when the
-                            // chunk IS one document scene (`one_scene_per_block`)
-                            // and the first answer agrees by being one row.
+                            // document's own index RECONCILED the cut (so a chunk
+                            // really is one scene — review round 4) and the first
+                            // answer agrees by being a single row.
                             let positional_match_is_safe =
-                                one_scene_per_block && folded.rows.len() == 1;
+                                identity_reconciled && folded.rows.len() == 1;
                             for row in &mut folded.rows {
                                 if !needs_summary(row) {
                                     continue;

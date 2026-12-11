@@ -1100,11 +1100,14 @@ Rules that must not drift:
   blank one, because the blank one is reported and the wrong one is silent. Match on the
   `scene_number` the document states, accept it only when the reply states it exactly once, and
   otherwise leave the row missing so the gap report names it. Position stands in for identity ONLY
-  when the CHUNK is one document scene (`one_scene_per_block`) AND both sides are a single row: a
-  one-row reply to a two-row chunk identifies neither of them, and with
-  `one_scene_per_block == false` the chunker's cut is not a scene contract, so two single-row answers
-  may describe two different scenes. Neither case copies anything — both rows stay blank and are
-  reported.
+  when the document's own scene index RECONCILED the cut (`identity_reconciled`: index read and equal
+  to the cut count, no `SceneIndex`-vs-body drift, distinct numbers) AND the first answer is a single
+  row. `one_scene_per_block` alone is not that statement — it only asks whether every chunk carries
+  SOME number, a number can be read out of a body heading, and the flat-text seam declares no index
+  at all. Whenever the condition does not hold, nothing is copied: the row stays blank and the gap is
+  reported. The common case therefore rides the row's own `scene_number`; a document that prints no
+  index whose model also omits the number gets a reported gap instead of a guess
+  (`an_unnumbered_repair_is_not_copied_positionally_into_an_unreconciled_chunk`).
 - **The repair is persisted, and replayed** (`StoredChunk::repair`, migration
   `20261211000001_ai_import_chunk_summary_repair`). It is a SECOND paid call for the same chunk, so it
   cannot live in `payload` — that column stays the first paid call's parse, which is what the merge

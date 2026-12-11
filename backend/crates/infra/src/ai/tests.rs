@@ -1587,6 +1587,11 @@ impl LlmClient for FakeLlmClientSummarisesOnRetry {
             ScriptContext {
                 title: Some("fixture".to_owned()),
                 scenes: vec![DraftScene {
+                    // The document states scene 1 in the heading, so the model
+                    // echoes it: the row has an IDENTITY, which is what the
+                    // summary match uses (the flat seam declares no scene index,
+                    // so position is not available as identity there).
+                    scene_number: Some(1),
                     summary,
                     ..Default::default()
                 }],
@@ -1614,7 +1619,10 @@ impl LlmClient for FakeLlmClientNeverSummarises {
         Ok(LlmCallOutcome::new(
             ScriptContext {
                 title: Some("fixture".to_owned()),
-                scenes: vec![DraftScene::default()],
+                scenes: vec![DraftScene {
+                    scene_number: Some(1),
+                    ..Default::default()
+                }],
                 ..Default::default()
             },
             LlmCallUsage::default(),
@@ -1807,6 +1815,10 @@ async fn a_resumed_chunk_replays_the_stored_summary_repair_instead_of_buying_it(
             payload: ScriptContext {
                 title: Some("fixture".to_owned()),
                 scenes: vec![DraftScene {
+                    // The stored first answer states the number the heading
+                    // declares but no TL;DR; the repair below carries the same
+                    // number with one.
+                    scene_number: Some(1),
                     summary: None,
                     ..DraftScene::default()
                 }],
@@ -1815,6 +1827,10 @@ async fn a_resumed_chunk_replays_the_stored_summary_repair_instead_of_buying_it(
             usage: LlmCallUsage::default(),
             repair: Some(ScriptContext {
                 scenes: vec![DraftScene {
+                    // The stored repair identifies its row the same way a live
+                    // answer must: a flat seam declares no index, so position is
+                    // not identity there (review round 4).
+                    scene_number: Some(1),
                     summary: Some("Aus der gespeicherten Reparatur.".to_owned()),
                     ..DraftScene::default()
                 }],
@@ -1880,6 +1896,7 @@ impl LlmClient for FakeLlmClientAnswersMetaSummary {
             ScriptContext {
                 title: Some("fixture".to_owned()),
                 scenes: vec![DraftScene {
+                    scene_number: Some(1),
                     summary: Some("Dieser Block enthaelt keine Handlung.".to_owned()),
                     ..DraftScene::default()
                 }],
@@ -1971,7 +1988,10 @@ impl LlmClient for FakeLlmClientFailsRepairWhileTheLedgerRefusesWrites {
             return Ok(LlmCallOutcome::new(
                 ScriptContext {
                     title: Some("fixture".to_owned()),
-                    scenes: vec![DraftScene::default()],
+                    scenes: vec![DraftScene {
+                        scene_number: Some(1),
+                        ..DraftScene::default()
+                    }],
                     ..ScriptContext::default()
                 },
                 LlmCallUsage::default(),
@@ -2068,6 +2088,78 @@ async fn a_lost_ledger_acknowledgement_does_not_double_count_the_repair() {
         77,
         "the paid repair is counted exactly ONCE across both write windows: {recorded:?}"
     );
+}
+
+/// Issue #1081 (CodeRabbit review round 4): a numbered chunk is not a RECONCILED
+/// chunk, and position may not stand in for identity without reconciliation.
+///
+/// A flat-text document declares no scene index (`declared_scene_count == None`),
+/// so nothing proves that a chunk holds exactly one scene — the scanner can read a
+/// number out of a body heading while the block still carries two scenes. Two
+/// single-row answers may then describe different scenes, and a positional copy
+/// would attach the second scene's TL;DR to the first with no gap reported.
+///
+/// The repair still works here through the row's own `scene_number`; this fixture
+/// omits it on purpose, so the answer must be: no copy, and the gap is named.
+#[derive(Clone, Default)]
+struct FakeLlmClientSummarisesOnRetryWithoutNumbers {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl LlmClient for FakeLlmClientSummarisesOnRetryWithoutNumbers {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        let summary = (call > 0).then(|| "Could be this scene, could be the other one.".to_owned());
+        Ok(LlmCallOutcome::new(
+            ScriptContext {
+                title: Some("fixture".to_owned()),
+                scenes: vec![DraftScene {
+                    // No number on either answer: nothing identifies the row.
+                    summary,
+                    ..DraftScene::default()
+                }],
+                ..ScriptContext::default()
+            },
+            LlmCallUsage::default(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn an_unnumbered_repair_is_not_copied_positionally_into_an_unreconciled_chunk() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientSummarisesOnRetryWithoutNumbers::default();
+    let calls = Arc::clone(&client.calls);
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "the prose gate still buys the one bounded re-request"
+    );
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(
+        preview.scenes[0].summary, None,
+        "an unnumbered answer over an unreconciled chunk identifies no row, so nothing is copied"
+    );
+    let gap = preview
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.field == "summary")
+        .expect("the unfilled TL;DR is reported instead of silently guessed");
+    assert!(!gap.kind.blocks_apply());
 }
 
 /// Issue #695 / #961: a document-global cast-section conflict is only visible
