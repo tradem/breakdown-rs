@@ -18,7 +18,7 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
-## [0.86.0] - Unreleased
+## [0.87.0] - Unreleased
 ### Added (issue #1080)
 
 - **`names_a_figure` and `verify_draft_characters`: a value that cannot name a figure is not a cast
@@ -37,6 +37,7 @@ commits (ADR-020 D5).
   STORED before the guard existed cannot create the debris `Character` on a re-apply either. No wire
   shape changes: the predicate and the filter are new public functions, the DTOs are untouched.
 
+## [0.86.0] - Unreleased
 ### Added (issue #1081)
 
 - **The extraction-side vocabulary and the measurement for a scene that arrives without a TL;DR.**

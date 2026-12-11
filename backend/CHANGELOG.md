@@ -48,6 +48,14 @@ generated notes are never used.
   figure, its category and its looks. `plan_scene_apply` keeps the same predicate as a backstop for
   previews stored before the guard existed. The prompt is unchanged — the rule is enforced in the
   pipeline, where it is testable.
+- **Crate versions (issue #1080):** `core` 0.86.0 → 0.87.0 (MINOR: two new public functions,
+  `names_a_figure` and `verify_draft_characters`), `infra` 0.98.1 → 0.98.2 (PATCH: the extraction
+  worker drops and reports the debris; no public `infra` API change), `api` 0.76.3 → 0.76.4 (PATCH:
+  dependency pins only). `integration-tests`, `test_support` and `fuzz-targets` re-pin `core`/`infra`
+  accordingly. The wire CONTRACT did not move — no route, DTO field, problem code or status code —
+  but the `DraftCharacter.name` DESCRIPTION did (the contract of the guard is documented where the
+  field is), so `openapi.yaml` was regenerated together with the Flutter client
+  (`frontend-flutter/vendor/breakdown_api`, client 1.14.0 → 1.14.1).
 
 ### Security
 

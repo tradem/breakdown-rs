@@ -15,7 +15,7 @@ part 'draft_character.g.dart';
 ///
 /// Properties:
 /// * [category] - `serde(default)` so a preview (or a model response) without the field keeps the grounded default — old stored previews load unchanged.
-/// * [name] - The name **verbatim** from the script (the same contract as the pre-#677 plain string entries).
+/// * [name] - The name **verbatim** from the script (the same contract as the pre-#677 plain string entries).  It must be able to identify a figure (issue #1080): the pipeline drops a value that names no figure and reports it as a dropped row instead of creating a `Character` from it, so punctuation debris (`:`), the answer's own JSON syntax (`}]}],`) and the extraction's field vocabulary (`draft_ref`) never reach the cast list. A prompt change may not relax that: the guard (`names_a_figure`) is enforced in the pipeline, where it is testable.
 @BuiltValue()
 abstract class DraftCharacter
     implements Built<DraftCharacter, DraftCharacterBuilder> {
@@ -24,7 +24,7 @@ abstract class DraftCharacter
   CharacterCategory? get category;
   // enum categoryEnum {  main_cast,  guest,  extra,  };
 
-  /// The name **verbatim** from the script (the same contract as the pre-#677 plain string entries).
+  /// The name **verbatim** from the script (the same contract as the pre-#677 plain string entries).  It must be able to identify a figure (issue #1080): the pipeline drops a value that names no figure and reports it as a dropped row instead of creating a `Character` from it, so punctuation debris (`:`), the answer's own JSON syntax (`}]}],`) and the extraction's field vocabulary (`draft_ref`) never reach the cast list. A prompt change may not relax that: the guard (`names_a_figure`) is enforced in the pipeline, where it is testable.
   @BuiltValueField(wireName: r'name')
   String get name;
 

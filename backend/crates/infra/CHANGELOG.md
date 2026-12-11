@@ -17,7 +17,7 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
-## [0.98.1] - Unreleased
+## [0.98.2] - Unreleased
 ### Fixed (issue #1080)
 
 - **LLM debris no longer becomes a character of the season.** The script worker applies
@@ -31,6 +31,7 @@ commits (ADR-020 D5).
   carries the job's `dropped` count — the prompt/model regression signal. Measured failure: nine such
   values in one `292.pdf` import, each a `projection_character` row and a `cast_look` gap.
 
+## [0.98.1] - Unreleased
 ### Fixed (issue #1081)
 
 - **A chunk answer that omits the scene's TL;DR is repaired once and then reported, instead of
