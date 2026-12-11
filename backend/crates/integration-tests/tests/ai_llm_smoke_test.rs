@@ -938,6 +938,12 @@ async fn reasoning_effort_trades_output_tokens_for_wall_clock() -> Result<()> {
 struct DocumentPass {
     model: String,
     variant: String,
+    /// Every chunk the pass ATTEMPTED, counted before the request.
+    ///
+    /// Attempts, not successes: a rejected request still consumed a paid round
+    /// trip, and this is the denominator [`ModelParityBand`] divides
+    /// `chunks_with_content` by — counting only successes would let a model that
+    /// loses a chunk per batch report 100 % content on the chunks it kept.
     chunks_sent: usize,
     chunks_failed: usize,
     /// Chunks whose answer carried at least one content-bearing scene.
@@ -971,7 +977,18 @@ struct DocumentPass {
 }
 
 impl DocumentPass {
+    /// Count one attempt, once, BEFORE the request goes out.
+    ///
+    /// Separate from [`Self::absorb_chunk`] on purpose: that one folds a
+    /// *successful* answer, and the two counts differ exactly when a chunk fails.
+    fn attempt_chunk(&mut self) {
+        self.chunks_sent += 1;
+    }
+
     /// Fold one decoded chunk answer into the aggregate.
+    ///
+    /// The attempt itself is counted by [`Self::attempt_chunk`] before the call,
+    /// so a failed chunk is in `chunks_sent` and in `chunks_failed`.
     fn absorb_chunk(
         &mut self,
         heading: &str,
@@ -981,7 +998,6 @@ impl DocumentPass {
         tokens_out: u64,
         wall_ms: u64,
     ) {
-        self.chunks_sent += 1;
         self.tokens_in = self.tokens_in.saturating_add(tokens_in);
         self.tokens_out = self.tokens_out.saturating_add(tokens_out);
         self.wall_ms = self.wall_ms.saturating_add(wall_ms);
@@ -1291,6 +1307,26 @@ fn band_gaps(pass: &DocumentPass) -> Vec<String> {
     gaps
 }
 
+/// One-line verdict per pass, in the exact shape the run summary greps.
+///
+/// The summary must STATE the verdict, not point at a log (issue #1089 AC2):
+/// report-only is the default, so an outside-the-band model keeps the job green,
+/// which is precisely the state a reader needs to see. The bounds come from
+/// [`ModelParityBand`] through `gaps`, so the workflow never restates a threshold.
+fn band_verdict(pass: &DocumentPass, gaps: &[String]) -> String {
+    format!(
+        "band verdict model={} effort={} gaps={} — {}",
+        pass.model,
+        pass.variant,
+        gaps.len(),
+        if gaps.is_empty() {
+            "inside".to_owned()
+        } else {
+            gaps.join("; ")
+        }
+    )
+}
+
 /// Whether a band gap is fatal (`AI_LLM_PROBE_ENFORCE_BAND=1`) or reported.
 ///
 /// Default REPORT: the band is the acceptance criterion (issue #1089, AC2), but the
@@ -1491,6 +1527,9 @@ async fn reasoning_effort_document_quality_and_cost() -> Result<()> {
             };
             let source_text = source_text_of(chunk);
             let started = std::time::Instant::now();
+            // One attempt, counted before the request: `chunks_sent` is what the
+            // content ratio divides by, so a failed chunk must be in it too.
+            pass.attempt_chunk();
             let result = client
                 .chat_constrained(LlmChatRequest {
                     provider: live.provider,
@@ -1580,6 +1619,7 @@ async fn reasoning_effort_document_quality_and_cost() -> Result<()> {
         // The checked-in matrix (issue #1089, AC1) is WRITTEN by the probe, never
         // typed from a log: a hand-copied row cannot be re-derived and a
         // transcription error in it is indistinguishable from a measurement.
+        let gaps = band_gaps(&pass);
         if let Some(path) = env_non_empty(MATRIX_OUT_ENV) {
             let row = MatrixRow {
                 run_id: env_non_empty("GITHUB_RUN_ID").unwrap_or_else(|| "local".to_owned()),
@@ -1594,11 +1634,18 @@ async fn reasoning_effort_document_quality_and_cost() -> Result<()> {
                 path = %path,
                 model = %pass.model,
                 variant = %pass.variant,
-                band_gaps = ?band_gaps(&pass),
+                band_gaps = ?gaps,
                 "cross-model matrix row appended"
             );
         }
-        for gap in band_gaps(&pass) {
+        // The verdict, on its own line and in one shape (issue #1089 review):
+        // report-only is the default, so an outside-the-band model keeps the job
+        // GREEN — which is exactly why the run summary has to state the verdict
+        // instead of pointing at a log nobody opens. The bounds are read from
+        // `ModelParityBand`, so the workflow that greps this line never
+        // re-implements a threshold.
+        tracing::info!("{}", band_verdict(&pass, &gaps));
+        for gap in gaps {
             let message = format!(
                 "{} / {}: the measured row is outside the acceptance band on {gap}",
                 pass.model, pass.variant
@@ -1787,7 +1834,9 @@ fn a_pass_counts_content_per_chunk_not_per_scene() {
         ..ScriptContext::default()
     };
 
+    pass.attempt_chunk();
     pass.absorb_chunk("1", "Anna am Fenster", &two_with_content, 10, 20, 1_000);
+    pass.attempt_chunk();
     pass.absorb_chunk("2", "Regen, Nacht", &one_without_content, 10, 20, 1_000);
 
     assert_eq!(pass.chunks_sent, 2);
@@ -1803,12 +1852,73 @@ fn a_pass_counts_content_per_chunk_not_per_scene() {
     );
 
     let mut complete = DocumentPass::default();
+    complete.attempt_chunk();
     complete.absorb_chunk("1", "Anna am Fenster", &two_with_content, 10, 20, 1_000);
+    complete.attempt_chunk();
     complete.absorb_chunk("2", "Regen, Nacht", &two_with_content, 10, 20, 1_000);
     assert_eq!(
         complete.chunks_with_content, complete.chunks_sent,
         "every chunk answered content — the state the probe asks for"
     );
+}
+
+/// A failed request is an attempt the aggregate KNEW about (issue #1089 review):
+/// the content ratio must divide by the chunks we paid for, not by the ones that
+/// happened to answer, or a model losing a chunk per batch reports 100 %.
+#[test]
+fn a_failed_chunk_is_counted_as_sent_and_as_failed() {
+    let mut pass = DocumentPass::default();
+    let one_with_content = ScriptContext {
+        scenes: vec![probe_scene("1", Some("Anna am Fenster"))],
+        ..ScriptContext::default()
+    };
+    pass.attempt_chunk();
+    pass.absorb_chunk("1", "Anna am Fenster", &one_with_content, 10, 20, 1_000);
+    // The second attempt answered an error: only the attempt and the failure show.
+    pass.attempt_chunk();
+    pass.chunks_failed += 1;
+
+    assert_eq!(pass.chunks_sent, 2, "both paid requests appear as sent");
+    assert_eq!(pass.chunks_failed, 1);
+    assert_eq!(
+        percent(pass.chunks_with_content, pass.chunks_sent),
+        Some(50),
+        "one of two attempts answered content — not one of one"
+    );
+    assert!(band_gaps(&pass).iter().any(|gap| gap == "chunks_failed=1"));
+}
+
+/// The verdict line is the run summary's only verdict (issue #1089 review): it
+/// must name the model, its effort and EVERY violated metric, in one shape the
+/// workflow can grep — include the inside-the-band case, which prints no gaps.
+#[test]
+fn a_band_verdict_names_the_model_and_every_gap() {
+    let inside = DocumentPass {
+        model: "glm-5.3".to_owned(),
+        variant: "low".to_owned(),
+        ..DocumentPass::default()
+    };
+    assert_eq!(
+        band_verdict(&inside, &band_gaps(&inside)),
+        "band verdict model=glm-5.3 effort=low gaps=0 — inside"
+    );
+
+    let outside = DocumentPass {
+        model: "deepseek-v4.1-flash".to_owned(),
+        variant: "low".to_owned(),
+        chunks_sent: 40,
+        chunks_failed: 2,
+        ..DocumentPass::default()
+    };
+    let gaps = band_gaps(&outside);
+    let line = band_verdict(&outside, &gaps);
+    assert!(
+        line.starts_with("band verdict model=deepseek-v4.1-flash effort=low gaps=2 — "),
+        "{line}"
+    );
+    for gap in &gaps {
+        assert!(line.contains(gap.as_str()), "{line} must carry {gap}");
+    }
 }
 
 #[test]
@@ -2064,6 +2174,16 @@ fn the_checked_in_matrix_matches_the_probe_columns() -> Result<()> {
     );
     let mut rows = 0;
     for (position, row) in data.enumerate() {
+        // A second header is not a measurement: it has the right width, a
+        // non-empty `run_id` ("run_id") and a non-empty `model` ("model"), so it
+        // passes every other check here. Appending a whole generated artefact to
+        // the file is the concrete way that happens.
+        assert_ne!(
+            row,
+            header,
+            "row {} is a duplicated header — an appended artefact carries one, and it is not a measurement",
+            position + 1
+        );
         let cells: Vec<&str> = row.split('\t').collect();
         assert_eq!(
             cells.len(),

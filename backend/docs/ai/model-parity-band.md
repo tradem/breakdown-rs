@@ -20,7 +20,7 @@ ADR-041 `D1`/`D2`/`D4`.
 
 | Question | Harness | Artefact |
 |---|---|---|
-| What does the **extraction** emit? (scenes, cast groundings, outfits, tokens, money) | the reasoning-effort probe's document pass, `crates/integration-tests/tests/ai_llm_smoke_test.rs` | [`config/ai_model_parity.tsv`](../config/ai_model_parity.tsv) — written by the probe, never typed |
+| What does the **extraction** emit? (scenes, cast groundings, outfits, tokens, money) | the reasoning-effort probe's document pass, `crates/integration-tests/tests/ai_llm_smoke_test.rs` | [`config/ai_model_parity.tsv`](../../config/ai_model_parity.tsv) — written by the probe, never typed |
 | What does the **read model** carry? (synopsis rate, looks rate, days) | the nightly corpus gate, `crates/api/tests/ai_import_corpus_live` | the run's `end-parameter row` lines, stored verbatim in the run summary (issue #1089 AC6) |
 
 They are not interchangeable and neither can replace the other. The probe measures
@@ -33,7 +33,7 @@ one half and outside it on the other is a real finding, not a contradiction.
 
 ## The matrix
 
-The authoritative matrix is [`config/ai_model_parity.tsv`](../config/ai_model_parity.tsv);
+The authoritative matrix is [`config/ai_model_parity.tsv`](../../config/ai_model_parity.tsv);
 its header is `MATRIX_COLUMNS` in the probe, and
 `the_checked_in_matrix_matches_the_probe_columns` refuses a checked-in file whose
 header or row width drifts from it.
@@ -175,7 +175,10 @@ It runs the one-chunk A/B first, then one document pass per model, and produces:
 
 1. `ai_model_parity.tsv` — the probe's own rows (artifact, and the file a new matrix
    row is copied from),
-2. the same rows as a table in the run summary,
+2. the same rows as a table in the run summary, followed by the probe's own
+   **`band verdict`** line per pass (`model=… effort=… gaps=N — …`, thresholds read
+   from `ModelParityBand`, never restated in the workflow), so a report-only run
+   still shows an outlier in the summary instead of only in a log,
 3. one `reasoning-effort band gap` log line per violated metric, or none.
 
 `enforce_band: true` turns a gap into a red run. The default is `false` on purpose:

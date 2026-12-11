@@ -10,6 +10,10 @@
 # copied row, never a hand-transcribed table. The band these rows are held to,
 # and the meaning of every column, live in `docs/ai/model-parity-band.md`.
 #
+# `chunks_sent` counts ATTEMPTS, `chunks_failed` the rejected ones (the two were
+# the same number only while every request succeeded, which is why these six rows
+# needed no re-measurement when the counter moved).
+#
 # An EMPTY cell means "no denominator / not measured", never zero: `0 %` grounding
 # and "no character was extracted at all" are different statements.
 run_id	measured_at	provider	model	effort	document	chunks_sent	chunks_failed	chunks_with_content	scenes_returned	scenes_with_content	draft_ref_grounding_pct	scenes_without_characters	characters_total	characters_ungrounded	character_grounding_pct	outfits_total	outfits_ungrounded_quote	outfits_unlisted_character	tokens_in	tokens_out	wall_secs	cost_micro_usd

@@ -122,12 +122,25 @@ jobs:
         env:
           AI_LLM_PROBE_MODELS: ${{ inputs.models }}
           AI_LLM_PROBE_EFFORTS: ${{ inputs.effort }}
+          # The chunk comes OUT of a document, so this half needs the corpus and the
+          # document input as much as the pass below does. Without them the probe
+          # logs "SKIPPED (asserted nothing)" and the step is green having measured
+          # nothing — the failure mode this workflow exists to avoid.
+          AI_LLM_PROBE_DOCUMENT: ${{ inputs.document }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          GDRIVE_ROOT: ${{ secrets.GDRIVE_ROOT }}
         run: |
           if [ -z "${AI_LLM_PROBE_API_KEY}" ]; then
             echo "AI_LLM_PROBE_API_KEY not configured — the probe SKIPPED (asserted nothing)."
             exit 0
           fi
-          echo "chunk probe: models=${AI_LLM_PROBE_MODELS} effort=${AI_LLM_PROBE_EFFORTS}"
+          if [ -z "${GDRIVE_CLIENT_ID}" ]; then
+            echo "GDRIVE_CLIENT_ID not configured — the chunk probe SKIPPED (the corpus is confidential IP)."
+            exit 0
+          fi
+          echo "chunk probe: models=${AI_LLM_PROBE_MODELS} effort=${AI_LLM_PROBE_EFFORTS} document=${AI_LLM_PROBE_DOCUMENT}"
           # `--test-threads=1`: two probes against one provider in parallel would
           # distort exactly what they measure (wall clock and rate limiting).
           cargo test -p integration-tests --test ai_llm_smoke_test \
@@ -147,11 +160,18 @@ jobs:
           AI_LLM_PROBE_PRICE_OUT_PER_MTOK: ${{ inputs.price_out }}
           AI_LLM_PROBE_MATRIX_OUT: ${{ runner.temp }}/ai_model_parity.tsv
           MATRIX_FILE: ${{ runner.temp }}/ai_model_parity.tsv
+          # One log for all three passes: the summary step greps the probe's own
+          # verdict lines out of it, so the table and the verdict come from the
+          # same run and the bounds stay in `ModelParityBand`.
+          MATRIX_LOG: ${{ runner.temp }}/matrix_probe.log
           GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           GDRIVE_ROOT: ${{ secrets.GDRIVE_ROOT }}
         run: |
+          # `cmd | tee` reports tee's status, not the probe's: without pipefail a
+          # failed model would look green while its verdict landed in the log.
+          set -o pipefail
           if [ -z "${AI_LLM_PROBE_API_KEY}" ]; then
             echo "AI_LLM_PROBE_API_KEY not configured — the matrix SKIPPED (asserted nothing)."
             exit 0
@@ -167,6 +187,16 @@ jobs:
             echo "band gaps are REPORTED for this run (enforce_band=false)"
           fi
           failures=0
+          # How many rows this model already owns — column 4 is `model`
+          # (MATRIX_COLUMNS), so the failure message reports the file instead of
+          # guessing about it.
+          rows_for_model() {
+            if [ -f "${MATRIX_FILE}" ]; then
+              awk -F'\t' -v model="$1" 'NR > 1 && $4 == model' "${MATRIX_FILE}" | wc -l
+            else
+              echo 0
+            fi
+          }
           # A failed model must not cost the other two rows: the loop records the
           # failure, finishes the matrix and then fails the step.
           for model in $(echo "${MATRIX_MODELS}" | tr ',' ' '); do
@@ -175,8 +205,13 @@ jobs:
                  AI_LLM_PROBE_DOC_MODEL="${model}" \
                  cargo test -p integration-tests --test ai_llm_smoke_test \
                    reasoning_effort_document_quality_and_cost \
-                   -- --nocapture --test-threads=1; then
-              echo "model ${model} FAILED — its rows are missing from the matrix"
+                   -- --nocapture --test-threads=1 2>&1 | tee -a "${MATRIX_LOG}"; then
+              # A failed probe is not an absent row: the row is appended BEFORE the
+              # band is enforced, and a chunk failure only fails the test at the
+              # end, so only a crash or a skip leaves nothing behind. Count instead
+              # of asserting.
+              echo "model ${model} FAILED — the probe reported a failure; matrix rows for it:"
+              echo "  $(rows_for_model "${model}") written (a band gap or a failed chunk still writes its row)"
               failures=$((failures + 1))
             fi
           done
@@ -194,6 +229,7 @@ jobs:
           # the location matters: outside the working directory on purpose, so
           # nothing this job writes can look like a repository change.
           MATRIX_FILE: ${{ runner.temp }}/ai_model_parity.tsv
+          MATRIX_LOG: ${{ runner.temp }}/matrix_probe.log
         run: |
           {
             echo "## Cross-model extraction matrix"
@@ -229,9 +265,18 @@ jobs:
             echo
             echo '### Band verdict'
             echo
-            echo 'A model outside the band names each violated metric in the step log'
-            echo '(one reasoning-effort band gap line per metric). The bounds and their'
-            echo 'derivation: backend/docs/ai/model-parity-band.md'
+            # The probe's own verdict lines, stripped of the tracing prefix: the
+            # reader gets the verdict here even on a green report-only run, and the
+            # bounds stay in `ModelParityBand` instead of being restated in YAML.
+            if [ -f "${MATRIX_LOG}" ] && grep -qF 'band verdict' "${MATRIX_LOG}"; then
+              grep -F 'band verdict' "${MATRIX_LOG}" | sed -e 's/.*band verdict /- /'
+            else
+              echo '_No verdict line was printed — read the step log._'
+            fi
+            echo
+            echo 'A gap means the row is outside the band, not that the run is red:'
+            echo 'report-only is the default and enforce_band=true makes it fatal.'
+            echo 'The bounds and their derivation: backend/docs/ai/model-parity-band.md'
             echo
             printf 'rows written: %s\n' "$(( $(wc -l < "${MATRIX_FILE}") - 1 ))"
             printf 'run %s, attempt %s\n' "${GITHUB_RUN_ID}" "${GITHUB_RUN_ATTEMPT}"
