@@ -939,6 +939,15 @@ struct DocumentPass {
     variant: String,
     chunks_sent: usize,
     chunks_failed: usize,
+    /// Chunks whose answer carried at least one content-bearing scene.
+    ///
+    /// This is the per-chunk success criterion the docs assert, and it is not
+    /// interchangeable with [`Self::scenes_with_content`]: that one is a SUM over
+    /// all chunks, so a chunk answering two scenes and a chunk answering none
+    /// ties with "one scene per chunk" and the empty chunk stays invisible. A
+    /// pin that is cheap because it truncates must fail the probe, so the pass
+    /// reports a count a surplus elsewhere cannot satisfy.
+    chunks_with_content: usize,
     /// Rows the model returned across all chunks.
     scenes_returned: usize,
     /// Rows whose `draft_ref` equals the heading they were given — the identity
@@ -980,6 +989,7 @@ impl DocumentPass {
             .saturating_add(source_text.chars().count());
         let folded_source = fold_chunk(source_text);
         let expected = heading.trim();
+        let mut chunk_has_content = false;
         for scene in &context.scenes {
             self.scenes_returned += 1;
             if scene.draft_ref.trim() == expected {
@@ -987,6 +997,7 @@ impl DocumentPass {
             }
             if scene_has_content(scene) {
                 self.scenes_with_content += 1;
+                chunk_has_content = true;
             }
             if scene.characters.is_empty() {
                 self.scenes_without_characters += 1;
@@ -1010,6 +1021,9 @@ impl DocumentPass {
                     }
                 }
             }
+        }
+        if chunk_has_content {
+            self.chunks_with_content += 1;
         }
     }
 }
@@ -1265,6 +1279,7 @@ async fn reasoning_effort_document_quality_and_cost() -> Result<()> {
             variant = %pass.variant,
             chunks_sent = pass.chunks_sent,
             chunks_failed = pass.chunks_failed,
+            chunks_with_content = pass.chunks_with_content,
             scenes_returned = pass.scenes_returned,
             draft_ref_exact = pass.draft_ref_exact,
             draft_ref_grounding_pct,
@@ -1423,6 +1438,59 @@ fn document_chunks_defaults_to_every_chunk() {
     assert_eq!(document_chunks(3, Some("0")), vec![0, 1, 2]);
     assert_eq!(document_chunks(3, Some("zwei")), vec![0, 1, 2]);
     assert_eq!(document_chunks(0, None), Vec::<usize>::new());
+}
+
+/// A probe row for [`DocumentPass`] with only the fields the counters read.
+fn probe_scene(draft_ref: &str, summary: Option<&str>) -> DraftScene {
+    DraftScene {
+        draft_ref: draft_ref.to_owned(),
+        summary: summary.map(str::to_owned),
+        ..DraftScene::default()
+    }
+}
+
+/// The criterion the docs assert is per CHUNK, and the aggregate it used to be
+/// spelled with cannot express it: two chunks where the first answers two
+/// content-bearing rows and the second answers a row with no content tie on
+/// `scenes_with_content == chunks_sent`, while the empty chunk stays invisible.
+/// `chunks_with_content` is the counter a surplus elsewhere cannot satisfy.
+#[test]
+fn a_pass_counts_content_per_chunk_not_per_scene() {
+    let mut pass = DocumentPass::default();
+    let two_with_content = ScriptContext {
+        scenes: vec![
+            probe_scene("1", Some("Anna am Fenster")),
+            probe_scene("1", Some("Anna am Fenster, Fortsetzung")),
+        ],
+        ..ScriptContext::default()
+    };
+    let one_without_content = ScriptContext {
+        scenes: vec![probe_scene("2", None)],
+        ..ScriptContext::default()
+    };
+
+    pass.absorb_chunk("1", "Anna am Fenster", &two_with_content, 10, 20, 1_000);
+    pass.absorb_chunk("2", "Regen, Nacht", &one_without_content, 10, 20, 1_000);
+
+    assert_eq!(pass.chunks_sent, 2);
+    assert_eq!(pass.chunks_failed, 0);
+    assert_eq!(pass.scenes_with_content, 2);
+    assert_eq!(
+        pass.scenes_with_content, pass.chunks_sent,
+        "the aggregate the criterion used to compare ties here — that is the gap"
+    );
+    assert_eq!(
+        pass.chunks_with_content, 1,
+        "chunk 2 answered a row without content and must not count"
+    );
+
+    let mut complete = DocumentPass::default();
+    complete.absorb_chunk("1", "Anna am Fenster", &two_with_content, 10, 20, 1_000);
+    complete.absorb_chunk("2", "Regen, Nacht", &two_with_content, 10, 20, 1_000);
+    assert_eq!(
+        complete.chunks_with_content, complete.chunks_sent,
+        "every chunk answered content — the state the probe asks for"
+    );
 }
 
 #[test]

@@ -73,8 +73,10 @@ commits (ADR-020 D5).
   paid for again, and finally dead-lettered. Measured 2026-12-10 (issue #1079, probe runs
   48590758853 and 48592612916, fixture `292.pdf`): the same chunk at `low` costs **870** output
   tokens and 5.1 s against 22 890 tokens and 113.8 s at the provider default (−96 % / −95 %), and
-  the whole **40-chunk document** then completes for 15 258 output tokens and 119 s with content
-  on every chunk and 0 failed chunks. `minimal` was measured too (765 tokens / 4.7 s) and rejected
+  the whole **40-chunk document** then completes for 15 258 output tokens and 119 s with no failed
+  chunk and a content-bearing answer on every chunk of the aggregate (the probe now reports that
+  per chunk as `chunks_with_content`, because a sum over scenes cannot prove it). `minimal` was
+  measured too (765 tokens / 4.7 s) and rejected
   as inside run-to-run noise of `low` (a repeat `low` call of the same chunk returned 540 tokens);
   the level the model family is already pinned at wins on the smaller evidence base. The pin test
   covers the pair and its `-flex` routing variant (still unmeasured, therefore still `None`).

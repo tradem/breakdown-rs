@@ -87,7 +87,9 @@ generated notes are never used.
   `-flash` sibling. Measured 2026-12-10 on the fixture `292.pdf` (issue #1079, probe runs
   48590758853 and 48592612916): one scene chunk drops from 22 890 to 870 output tokens and from
   113.8 s to 5.1 s (−96 % / −95 %), and the whole 40-chunk document completes for 15 258 output
-  tokens and 119 s with content on every chunk (0 failed chunks). `minimal` measured 765 tokens /
+  tokens and 119 s with no failed chunk and a content-bearing answer on every chunk of the aggregate
+  (the probe now reports that per chunk as `chunks_with_content`: a sum over scenes cannot prove per
+  chunk content, and the documented criterion said it did). `minimal` measured 765 tokens /
   4.7 s — inside run-to-run noise, so the level the model family already uses wins. The measurement
   recipe (and the two pinned rows, with their numbers) is in
   `.github/instructions/ai-import.instructions.md` §"Reasoning effort: the per-pair pin", so the

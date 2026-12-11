@@ -1148,8 +1148,12 @@ Notes that matter when re-reading those numbers:
 2. Read the log lines `reasoning-effort row` (per model × variant) and `reasoning-effort comparison`
    (cheapest vs provider default) — the table above is a transcription of those lines.
 3. Confirm the full document, not just the first chunk: `AI_LLM_PROBE_DOC_CHUNKS=all` must report
-   `chunks_failed=0` and `scenes_with_content` equal to `chunks_sent`. A pin that is cheap and
-   truncates is worse than no pin.
+   `chunks_failed=0` **and** `chunks_with_content` equal to `chunks_sent`. A pin that is cheap and
+   truncates is worse than no pin. Read the pass line's `chunks_with_content`, never
+   `scenes_with_content`: the latter is a SUM over all chunks, so one chunk answering two
+   content-bearing scenes and another answering none ties with "one scene per chunk" and the empty
+   chunk stays invisible in the aggregate. A chunk that returns no usable row is a chunk that will
+   need a paid re-request in production, which is exactly what the pin is supposed to avoid.
 4. Pin the winner in `default_reasoning_effort`, extend
    `pinned_reasoning_efforts_name_curated_models_only` (it refuses ids that are not curated), and
    record the numbers in the doc comment above the match — the row without its numbers is not
