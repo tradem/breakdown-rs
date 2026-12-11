@@ -1100,8 +1100,11 @@ Rules that must not drift:
   blank one, because the blank one is reported and the wrong one is silent. Match on the
   `scene_number` the document states, accept it only when the reply states it exactly once, and
   otherwise leave the row missing so the gap report names it. Position stands in for identity ONLY
-  when BOTH sides are a single row (`chunk_is_single_row` and a one-row reply): a one-row reply to a
-  two-row chunk identifies neither of them, so both rows stay blank and are reported.
+  when the CHUNK is one document scene (`one_scene_per_block`) AND both sides are a single row: a
+  one-row reply to a two-row chunk identifies neither of them, and with
+  `one_scene_per_block == false` the chunker's cut is not a scene contract, so two single-row answers
+  may describe two different scenes. Neither case copies anything — both rows stay blank and are
+  reported.
 - **The repair is persisted, and replayed** (`StoredChunk::repair`, migration
   `20261211000001_ai_import_chunk_summary_repair`). It is a SECOND paid call for the same chunk, so it
   cannot live in `payload` — that column stays the first paid call's parse, which is what the merge
@@ -1115,7 +1118,10 @@ Rules that must not drift:
   out: it first gets its own write window (`record_attempt_usage`, the bounded idempotency-keyed
   route the in-flight-chunk path uses before a hold, i.e. a second set of attempts against a database
   that may have recovered), and only then does the attempt fail. Continuing silently was round 1's
-  defect; failing with the number unrecorded was round 2's.
+  defect; failing with the number unrecorded was round 2's. Both windows take the SAME idempotency
+  key (`append_billed_calls_with_retry(…, key)`): the dangerous shape is not a failed write but a
+  COMMITTED write whose acknowledgement is lost, and a fresh key in the second window would append
+  the same usage twice (test: `a_lost_ledger_acknowledgement_does_not_double_count_the_repair`).
 - **The gap is reported, not enforced.** `UNCERTAINTY_FIELD_SUMMARY` (`"summary"`) as a
   `DroppedRow` uncertainty naming the chunk index and heading: non-blocking, so the apply still
   runs. The job-level warn line carries `gaps` and `retried_filled`, which is the rate to watch.

@@ -773,7 +773,7 @@ fn a_scene_number_stated_twice_is_ambiguous_and_supplies_nothing() {
 }
 
 #[test]
-fn an_unnumbered_row_is_matched_only_when_the_reply_has_a_single_row() {
+fn an_unnumbered_row_is_matched_only_for_a_single_scene_chunk_with_one_row() {
     let unnumbered = DraftScene::default();
     let only = vec![DraftScene {
         summary: Some("the only row".to_owned()),
@@ -782,7 +782,7 @@ fn an_unnumbered_row_is_matched_only_when_the_reply_has_a_single_row() {
     assert_eq!(
         retry_summary_for(&unnumbered, &only, true).and_then(|row| row.summary.as_deref()),
         Some("the only row"),
-        "with one row there is nothing to mix up, so position IS the identity"
+        "one scene, one row in, one row out: position IS the identity"
     );
     let two = vec![
         DraftScene {
@@ -832,5 +832,25 @@ fn two_unnumbered_retained_rows_do_not_share_a_single_reply_row() {
     assert!(
         retry_summary_for(&row_b, &repaired, false).is_none(),
         "…and the second row must not receive it either"
+    );
+}
+
+/// Issue #1081 (CodeRabbit review round 3): both answers being a single row is not
+/// enough — the CHUNK has to be one document scene as well.
+///
+/// With `one_scene_per_block == false` the chunker's cut is not a scene contract,
+/// so a single-row answer is already evidence that the model dropped or merged
+/// rows; two single-row answers may then describe two DIFFERENT scenes, and a
+/// positional copy would hand the second scene's TL;DR to the first.
+#[test]
+fn two_single_row_answers_do_not_match_when_the_chunk_may_hold_several_scenes() {
+    let unnumbered = DraftScene::default();
+    let repaired = vec![DraftScene {
+        summary: Some("a summary of a possibly different scene".to_owned()),
+        ..DraftScene::default()
+    }];
+    assert!(
+        retry_summary_for(&unnumbered, &repaired, false).is_none(),
+        "without a single-scene chunk, one row on each side proves nothing"
     );
 }

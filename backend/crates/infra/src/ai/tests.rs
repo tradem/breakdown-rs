@@ -638,6 +638,15 @@ struct FakeQueueState {
     /// write lands (issue #970 round 14 — the bounded retry must survive a
     /// transient error instead of dropping a paid request).
     fail_appends: usize,
+    /// Fault injection of the WORSE shape (issue #1081, review round 3): the write
+    /// COMMITS and the acknowledgement is lost, this many times. The production
+    /// adapter dedupes on the idempotency key stored on the row, so the fake models
+    /// that guard in `partial_usage_key` — otherwise a test could not tell a
+    /// re-used key from a fresh one.
+    lose_acks_after_commit: usize,
+    /// The idempotency key the last successful append stored (the row's
+    /// `progress->>'partial_usage_key'`).
+    partial_usage_key: Option<Uuid>,
     /// How often the append was ATTEMPTED (retries included).
     append_attempts: usize,
     /// The evidence carried by each hold, index-aligned with `holds` (issue
@@ -680,7 +689,7 @@ impl AiImportQueue for FakeQueue {
         _id: breakdown_core::ai::AiImportJobId,
         _worker_id: &str,
         calls: &[breakdown_core::ai::BilledCall],
-        _key: Uuid,
+        key: Uuid,
     ) -> Result<(), DomainError> {
         let mut state = self.state.lock().unwrap();
         state.append_attempts += 1;
@@ -690,10 +699,26 @@ impl AiImportQueue for FakeQueue {
                 "the ledger append failed (test switch)",
             ));
         }
-        state
-            .partial_usage
-            .extend(calls.iter().map(|call| call.usage));
-        state.appended_calls.extend(calls.iter().cloned());
+        // The production adapter's key guard (issue #970 round 12): a repeat with the
+        // key the row already carries appends NOTHING.
+        let already_appended = state.partial_usage_key == Some(key);
+        let lost_ack = state.lose_acks_after_commit > 0;
+        if lost_ack {
+            state.lose_acks_after_commit -= 1;
+        }
+        if !already_appended {
+            state
+                .partial_usage
+                .extend(calls.iter().map(|call| call.usage));
+            state.appended_calls.extend(calls.iter().cloned());
+            state.partial_usage_key = Some(key);
+        }
+        if lost_ack {
+            // Committed, but the caller never learns it.
+            return Err(DomainError::service_unavailable(
+                "the ledger append committed and its acknowledgement was lost (test switch)",
+            ));
+        }
         Ok(())
     }
 
@@ -1919,10 +1944,20 @@ async fn a_guard_nulled_summary_is_reported_when_no_scoring_pass_explains_it() {
 /// extraction's append has already committed), and the fourth attempt — the
 /// usage's own — succeeds. Without that second window the row would carry no trace
 /// of the paid repair.
+/// Which ledger fault the repair arms on its second call.
+#[derive(Clone, Copy)]
+enum LedgerFault {
+    /// All three attempts fail before committing.
+    RefuseWrites,
+    /// The write commits and the acknowledgement is lost.
+    LoseAcks,
+}
+
 #[derive(Clone)]
 struct FakeLlmClientFailsRepairWhileTheLedgerRefusesWrites {
     queue: Arc<FakeQueue>,
     calls: Arc<AtomicUsize>,
+    arm: LedgerFault,
 }
 
 #[async_trait]
@@ -1942,9 +1977,15 @@ impl LlmClient for FakeLlmClientFailsRepairWhileTheLedgerRefusesWrites {
                 LlmCallUsage::default(),
             ));
         }
-        // The repair is billed even though it fails, and the ledger goes down for
+        // The repair is billed even though it fails, and the ledger misbehaves for
         // exactly the three attempts its own append makes.
-        self.queue.state.lock().unwrap().fail_appends = 3;
+        {
+            let mut state = self.queue.state.lock().unwrap();
+            match self.arm {
+                LedgerFault::RefuseWrites => state.fail_appends = 3,
+                LedgerFault::LoseAcks => state.lose_acks_after_commit = 3,
+            }
+        }
         Err(
             DomainError::validation("the provider refused the repair").with_billed_usage(vec![
                 LlmCallUsage {
@@ -1963,6 +2004,7 @@ async fn a_billed_repair_survives_a_ledger_that_refuses_the_write() {
     let client = FakeLlmClientFailsRepairWhileTheLedgerRefusesWrites {
         queue: Arc::clone(&queue),
         calls: Arc::new(AtomicUsize::new(0)),
+        arm: LedgerFault::RefuseWrites,
     };
     let calls = Arc::clone(&client.calls);
     let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
@@ -1985,6 +2027,46 @@ async fn a_billed_repair_survives_a_ledger_that_refuses_the_write() {
         recorded.iter().map(|call| call.tokens_in).sum::<u64>(),
         77,
         "the repair's billed usage reaches the row through its own write window: {recorded:?}"
+    );
+}
+
+/// Issue #1081 (CodeRabbit review round 3): the second write window must reuse the
+/// FIRST window's idempotency key.
+///
+/// The dangerous shape is not "the write failed", it is "the write COMMITTED and the
+/// acknowledgement was lost": a fresh key in the second window would append the same
+/// usage again and double-count a paid call. The row's key guard is what makes the
+/// reuse safe, so the fake models that guard and this test arms the lost-ack path for
+/// exactly the three attempts of the repair's own append.
+#[tokio::test]
+async fn a_lost_ledger_acknowledgement_does_not_double_count_the_repair() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientFailsRepairWhileTheLedgerRefusesWrites {
+        queue: Arc::clone(&queue),
+        calls: Arc::new(AtomicUsize::new(0)),
+        arm: LedgerFault::LoseAcks,
+    };
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let result = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await;
+    assert!(
+        result.is_err(),
+        "an unacknowledged write still fails the attempt"
+    );
+    let recorded = queue.partial_usage();
+    assert_eq!(
+        recorded.iter().filter(|call| call.tokens_in == 77).count(),
+        1,
+        "a committed-but-unacknowledged append is not replayed under a new key: {recorded:?}"
+    );
+    assert_eq!(
+        recorded.iter().map(|call| call.tokens_in).sum::<u64>(),
+        77,
+        "the paid repair is counted exactly ONCE across both write windows: {recorded:?}"
     );
 }
 

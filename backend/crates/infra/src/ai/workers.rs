@@ -1271,6 +1271,7 @@ where
                         job.id,
                         worker_id,
                         &attributed(self.provider, &self.model, &call_calls),
+                        Uuid::now_v7(),
                     )
                     .await?;
                     // Issue #871 (D-B3): store the freshly paid result BEFORE the
@@ -1413,6 +1414,7 @@ where
                                         job.id,
                                         worker_id,
                                         &attributed(self.provider, &self.model, &retried_calls),
+                                        Uuid::now_v7(),
                                     )
                                     .await?;
                                     attempt_calls.extend_from_slice(&retried_calls);
@@ -1462,11 +1464,20 @@ where
                                     // above, which is the #970 doctrine.
                                     let billed = failure.usage.unwrap_or_default();
                                     if !billed.is_empty() {
+                                        // ONE idempotency key for BOTH write windows
+                                        // (review round 3): if the first window's write
+                                        // COMMITS but its acknowledgement is lost, the
+                                        // storage-side guard sees this key again and
+                                        // appends nothing, so the usage cannot be
+                                        // counted twice. A fresh key in the second
+                                        // window was exactly that double count.
+                                        let ledger_key = Uuid::now_v7();
                                         if let Err(error) = append_billed_calls_with_retry(
                                             self.queue.as_ref(),
                                             job.id,
                                             worker_id,
                                             &attributed(self.provider, &self.model, &billed),
+                                            ledger_key,
                                         )
                                         .await
                                         {
@@ -1488,6 +1499,7 @@ where
                                                 self.provider,
                                                 &self.model,
                                                 Some(billed.clone()),
+                                                ledger_key,
                                             )
                                             .await;
                                             return Err(error);
@@ -1522,14 +1534,20 @@ where
                             // summary of C, and a wrong TL;DR on the wrong scene
                             // is worse than a blank one, because a blank one is
                             // reported and a wrong one is not.
-                            let chunk_is_single_row = folded.rows.len() == 1;
+                            // Position may stand in for identity only when the
+                            // chunk IS one document scene (`one_scene_per_block`)
+                            // and the first answer agrees by being one row.
+                            let positional_match_is_safe =
+                                one_scene_per_block && folded.rows.len() == 1;
                             for row in &mut folded.rows {
                                 if !needs_summary(row) {
                                     continue;
                                 }
-                                let Some(retried_row) =
-                                    retry_summary_for(row, &retried_rows.rows, chunk_is_single_row)
-                                else {
+                                let Some(retried_row) = retry_summary_for(
+                                    row,
+                                    &retried_rows.rows,
+                                    positional_match_is_safe,
+                                ) else {
                                     continue;
                                 };
                                 // The #668 guard runs on the candidate too — a
@@ -1993,6 +2011,7 @@ where
                             self.provider,
                             &self.model,
                             failure.usage.take(),
+                            Uuid::now_v7(),
                         )
                         .await;
                         hold_job(
@@ -2018,6 +2037,7 @@ where
                         self.provider,
                         &self.model,
                         failure.usage.take(),
+                        Uuid::now_v7(),
                     )
                     .await;
                     self.fail(job.id, worker_id, &failure.error).await?;
@@ -2854,16 +2874,18 @@ fn needs_summary(row: &DraftScene) -> bool {
 ///
 /// - the row carries a `scene_number` and the re-request states exactly that
 ///   number once — that is the match;
-/// - the row carries none, and BOTH sides are a single row — position is then the
-///   identity, because there is nothing to mix up (review round 2: a one-row reply
-///   to a two-row chunk identifies neither row, so `chunk_is_single_row` — the
-///   first answer's row count — has to hold as well);
+/// - the row carries none, and the CHUNK is known to be a single document scene
+///   while BOTH answers are one row — position is then the identity, because there
+///   is nothing to mix up. Two conditions, both learned from review rounds 2 and 3:
+///   a one-row reply to a two-row chunk identifies neither row, and with
+///   `one_scene_per_block == false` the chunker's cut is not a scene contract, so
+///   two single-row answers may legitimately be two DIFFERENT scenes;
 /// - everything else (a number stated twice, two unnumbered rows) leaves the
 ///   summary missing, and the caller's gap report names it.
 pub(super) fn retry_summary_for<'a>(
     row: &DraftScene,
     repaired: &'a [DraftScene],
-    chunk_is_single_row: bool,
+    positional_match_is_safe: bool,
 ) -> Option<&'a DraftScene> {
     match row.scene_number {
         Some(number) => {
@@ -2874,7 +2896,7 @@ pub(super) fn retry_summary_for<'a>(
             matches.next().is_none().then_some(only)
         }
         None => match repaired {
-            [only] if chunk_is_single_row => Some(only),
+            [only] if positional_match_is_safe => Some(only),
             _ => None,
         },
     }
@@ -2939,6 +2961,7 @@ async fn append_zoning_usage<Q: AiImportQueue + ?Sized>(
         job.id,
         worker_id,
         &attributed(provider, model, calls),
+        Uuid::now_v7(),
     )
     .await
     {
@@ -3250,6 +3273,7 @@ where
                             extraction_provider,
                             extraction_model,
                             failure.usage.take(),
+                            Uuid::now_v7(),
                         )
                         .await;
                         hold_job(
@@ -3277,6 +3301,7 @@ where
                             extraction_provider,
                             extraction_model,
                             failure.usage.take(),
+                            Uuid::now_v7(),
                         )
                         .await;
                         return Err(failure.error);
@@ -3359,6 +3384,7 @@ where
                             self.provider,
                             &self.model,
                             failure.usage.take(),
+                            Uuid::now_v7(),
                         )
                         .await;
                         hold_job(
@@ -3383,6 +3409,7 @@ where
                             self.provider,
                             &self.model,
                             failure.usage.take(),
+                            Uuid::now_v7(),
                         )
                         .await;
                         return Err(failure.error);
@@ -3394,6 +3421,7 @@ where
                     job.id,
                     worker_id,
                     &attributed(self.provider, &self.model, &call_calls),
+                    Uuid::now_v7(),
                 )
                 .await?;
                 attempt_calls.extend_from_slice(&call_calls);
@@ -3679,6 +3707,7 @@ where
                 // Issue #1013: the page's requests belong to the pair that
                 // billed them, so the ledger prices them with the right row.
                 &attributed(gate.provider, gate.model, &call_calls),
+                Uuid::now_v7(),
             )
             .await
             .map_err(CallFailure::from)?;
@@ -6757,11 +6786,11 @@ async fn append_billed_calls_with_retry<Q: AiImportQueue + ?Sized>(
     id: AiImportJobId,
     worker_id: &str,
     calls: &[BilledCall],
+    key: Uuid,
 ) -> Result<(), DomainError> {
     if calls.is_empty() {
         return Ok(());
     }
-    let key = Uuid::now_v7();
     let mut last_error = None;
     for attempt in 0..=2 {
         match queue.append_billed_calls(id, worker_id, calls, key).await {
@@ -6797,6 +6826,7 @@ async fn record_attempt_usage<Q: AiImportQueue + ?Sized>(
     provider: LlmProvider,
     model: &str,
     calls: Option<Vec<LlmCallUsage>>,
+    key: Uuid,
 ) {
     let Some(calls) = calls else {
         return;
@@ -6819,9 +6849,17 @@ async fn record_attempt_usage<Q: AiImportQueue + ?Sized>(
     // retries (issue #970, CodeRabbit review PR #967 round 12): a lost
     // acknowledgement after commit cannot double-add the additive counters —
     // the storage-side guard keys on it.
-    if let Err(error) =
-        append_billed_calls_with_retry(queue, id, worker_id, &attributed(provider, model, &calls))
-            .await
+    // The KEY is a parameter (review round 3): the caller may already have tried
+    // this exact write under it, and a second window with a FRESH key would append
+    // the same usage twice if the first commit's acknowledgement was lost.
+    if let Err(error) = append_billed_calls_with_retry(
+        queue,
+        id,
+        worker_id,
+        &attributed(provider, model, &calls),
+        key,
+    )
+    .await
     {
         tracing::warn!(
             job_id = %id.as_uuid(),
