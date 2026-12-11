@@ -198,9 +198,15 @@ jobs:
           {
             echo "## Cross-model extraction matrix"
             echo
-            echo "Document \`${MATRIX_DOCUMENT}\`, effort \`${MATRIX_EFFORT}\`, chunks \`${MATRIX_CHUNKS}\`,"
-            echo "prices ${MATRIX_PRICE_IN:-?} in / ${MATRIX_PRICE_OUT:-?} out USD per Mtok."
-            echo "The band these rows are held to: \`backend/docs/ai/model-parity-band.md\`."
+            # No backticks anywhere in this script: a literal backtick is either
+            # command substitution (double quotes, shellcheck SC2006) or looks like
+            # a failed expansion (single quotes, SC2016). Markdown renders without
+            # them, and the file paths stay greppable.
+            printf 'Document %s, effort %s, chunks %s,\n' \
+              "${MATRIX_DOCUMENT}" "${MATRIX_EFFORT}" "${MATRIX_CHUNKS}"
+            printf 'prices %s in / %s out USD per Mtok.\n' \
+              "${MATRIX_PRICE_IN:-?}" "${MATRIX_PRICE_OUT:-?}"
+            echo 'The band these rows are held to: backend/docs/ai/model-parity-band.md'
             echo
           } >> "$GITHUB_STEP_SUMMARY"
           if [ ! -f "${MATRIX_FILE}" ]; then
@@ -221,17 +227,14 @@ jobs:
           ' "${MATRIX_FILE}" >> "$GITHUB_STEP_SUMMARY"
           {
             echo
-            echo "### Band verdict"
+            echo '### Band verdict'
             echo
-            echo "A model outside the band names each violated metric in the step log"
-            echo "(`reasoning-effort band gap` lines, one per metric). Encoded by"
-            echo "\`ModelParityBand\`; the bounds and their derivation are in"
-            echo "\`backend/docs/ai/model-parity-band.md\`."
+            echo 'A model outside the band names each violated metric in the step log'
+            echo '(one reasoning-effort band gap line per metric). The bounds and their'
+            echo 'derivation: backend/docs/ai/model-parity-band.md'
             echo
-            echo "\`\`\`"
-            echo "rows written: $(( $(wc -l < "${MATRIX_FILE}") - 1 ))"
-            echo "run ${GITHUB_RUN_ID}, attempt ${GITHUB_RUN_ATTEMPT}"
-            echo "\`\`\`"
+            printf 'rows written: %s\n' "$(( $(wc -l < "${MATRIX_FILE}") - 1 ))"
+            printf 'run %s, attempt %s\n' "${GITHUB_RUN_ID}" "${GITHUB_RUN_ATTEMPT}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the matrix row file

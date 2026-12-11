@@ -245,12 +245,14 @@ jobs:
           {
             echo "## Golden Corpus gate — read-model row"
             echo
-            echo "Extraction pair \`${AI_LLM_PROVIDER:-<unset>}/${AI_LLM_MODEL:-<unset>}\`,"
-            echo "decision model \`${AI_LLM_DECISION_MODEL:-<unset>}\`, run \`${GITHUB_RUN_ID}\`."
-            echo "Band and column meanings: \`backend/docs/ai/model-parity-band.md\`."
+            # No backticks in this script: a literal backtick is command
+            # substitution in double quotes (shellcheck SC2006) and looks like a
+            # failed expansion in single quotes (SC2016).
+            printf 'Extraction pair %s/%s, decision model %s, run %s.\n' \
+              "${AI_LLM_PROVIDER:-<unset>}" "${AI_LLM_MODEL:-<unset>}" \
+              "${AI_LLM_DECISION_MODEL:-<unset>}" "${GITHUB_RUN_ID}"
+            echo 'Band and column meanings: backend/docs/ai/model-parity-band.md'
             echo
-            echo '```'
             grep -F 'end-parameter row' "${CORPUS_LOG}" || echo "no end-parameter row was printed"
-            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "${status}"
