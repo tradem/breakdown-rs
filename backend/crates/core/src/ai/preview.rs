@@ -1287,6 +1287,32 @@ fn identity_tokens(name: &str) -> Vec<String> {
         .collect()
 }
 
+/// The alphanumeric runs of `name`, with case preserved (issue #1080).
+///
+/// Deliberately NOT [`identity_tokens`]: that helper folds case away and drops
+/// one-letter tokens, because an initial must never bind an outfit to a figure.
+/// The question [`names_a_figure`] asks is weaker — can this value name anybody
+/// at all — so a one-letter role (`M`, `K`) IS an identity, and the case is
+/// evidence in its own right ([`is_extraction_vocabulary`]).
+fn alphanumeric_runs(name: &str) -> Vec<&str> {
+    let mut runs = Vec::new();
+    let mut start = None;
+    for (index, character) in name.char_indices() {
+        match (character.is_alphanumeric(), start) {
+            (true, None) => start = Some(index),
+            (false, Some(begin)) => {
+                runs.push(&name[begin..index]);
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(begin) = start {
+        runs.push(&name[begin..]);
+    }
+    runs
+}
+
 /// The answer's own structural delimiters, which a document never prints around
 /// a figure's name (issue #1080).
 ///
@@ -1306,9 +1332,12 @@ const JSON_DEBRIS: &[char] = &['{', '}', '[', ']', '<', '>'];
 /// extraction prompt asks for, and the placeholder-shaped words it describes
 /// them with (issue #1080).
 ///
-/// A token from this list is never a figure's name: it is the server's own
-/// field vocabulary arriving in the `name` slot of an answer (`draft_ref`,
-/// `category_name` were measured live on the same document, one run apart).
+/// A lowercase word from this list is never a figure's name: it is the server's
+/// own field vocabulary arriving in the `name` slot of an answer (`draft_ref`,
+/// `category_name` were measured live on the same document, one run apart). The
+/// list is matched CASE-SENSITIVELY on purpose — see
+/// [`is_extraction_vocabulary`] for why `kind` is vocabulary while the German
+/// child role `KIND` is a figure.
 const EXTRACTION_VOCABULARY: &[&str] = &[
     "category",
     "character",
@@ -1345,14 +1374,17 @@ const EXTRACTION_VOCABULARY: &[&str] = &[
     "value",
 ];
 
-/// Whether `token` belongs to the extension's vocabulary rather than to a
-/// printed name (issue #1080).
-fn is_extraction_vocabulary(token: &str) -> bool {
-    // A printed name carries no underscore, so every snake_case value is a
-    // field of the answer schema (`draft_ref`, `category_name`) or a
-    // placeholder the prompt used (`name_placeholder`) — the two shapes the
-    // field report measured.
-    token.contains('_') || EXTRACTION_VOCABULARY.contains(&token)
+/// Whether `word` is one of the extraction's own field names rather than a word
+/// of a printed name (issue #1080).
+fn is_extraction_vocabulary(word: &str) -> bool {
+    // A figure's name carries a capital letter: a cast list prints a role as
+    // `LEYLA`, `Ben` or `KIND 1`, while the answer's own field names are
+    // lowercase (`kind`, `draft`, `ref`). That capital is the whole difference,
+    // and it is what keeps the German child role `KIND` — a real figure — out of
+    // the rejection while the schema's `kind` stays in it. Getting this wrong is
+    // a silent loss of a cast member, the direction the predicate must never
+    // err in (CodeRabbit finding r4888650348).
+    word.chars().all(|character| !character.is_uppercase()) && EXTRACTION_VOCABULARY.contains(&word)
 }
 
 /// Whether `name` can identify a figure at all (issue #1080).
@@ -1368,22 +1400,32 @@ fn is_extraction_vocabulary(token: &str) -> bool {
 /// is one junk cast row, a false positive silently loses a real figure:
 ///
 /// 1. no [`JSON_DEBRIS`] character (a printed name never carries one);
-/// 2. at least one identity token — an alphanumeric run of two or more
-///    characters, so `.`, `:` and `}]}],` identify nothing;
-/// 3. at least one token that is not [`EXTRACTION_VOCABULARY`].
+/// 2. no underscore (a printed name never carries one, so every snake_case value
+///    is a field of the answer schema — `draft_ref`, `category_name` — or a
+///    placeholder the prompt used, `name_placeholder`, both measured live);
+/// 3. at least one alphanumeric run of ANY length that is not the answer's own
+///    lowercase vocabulary. Any length, because `M` and `K` are roles a script
+///    prints and the weaker question here — does this name anybody — must not
+///    inherit the two-character rule of [`identity_tokens`], where an initial
+///    would be a false match (CodeRabbit finding r4888650356).
 ///
 /// `>LEYLA SHERBAZ` fails (1) on the JSON delimiter it carries; `LEYLA SHERBAZ`
 /// answers `true`, so dropping the fragment never takes the real name with it.
+/// `:` and `.` carry no run at all and fail (3).
 #[must_use]
 pub fn names_a_figure(name: &str) -> bool {
+    if name.contains('_') {
+        return false;
+    }
     if name
         .chars()
         .any(|character| JSON_DEBRIS.contains(&character))
     {
         return false;
     }
-    let tokens = identity_tokens(name);
-    !tokens.is_empty() && tokens.iter().any(|token| !is_extraction_vocabulary(token))
+    alphanumeric_runs(name)
+        .into_iter()
+        .any(|run| !is_extraction_vocabulary(run))
 }
 
 /// Keep only the draft characters of `scene` that can identify a figure and

@@ -7727,6 +7727,18 @@ const REAL_FIGURE_NAMES: &[&str] = &[
     "PFLEGER 2",
     "MATTEO MOREAU (NUR STIMME)",
     "Ben Ahlbeck",
+    // A role word a German cast list prints — and the reason the vocabulary
+    // match is case-sensitive (CodeRabbit finding r4888650348): `KIND 1` is a
+    // child in the script, `kind` is the answer's own schema field.
+    "KIND",
+    "KIND 1",
+    "KIND 10",
+    "Kind 2",
+    // One-letter roles. The guard asks "can this name anybody at all", which is
+    // weaker than `identity_tokens`' two-character rule for outfit binding
+    // (CodeRabbit finding r4888650356).
+    "M",
+    "K",
 ];
 
 #[test]
@@ -7753,6 +7765,43 @@ fn every_printable_name_survives_the_predicate() {
 fn a_blank_name_names_no_figure() {
     for blank in ["", "   ", "\t\n"] {
         assert!(!names_a_figure(blank));
+    }
+}
+
+#[test]
+fn the_case_of_a_word_separates_a_role_from_the_answers_field_name() {
+    // The capital is the whole difference: a cast list prints a role capitalised
+    // (`KIND 1`), while the extraction's own field names are lowercase. Rejecting
+    // `kind` case-insensitively dropped the child role `KIND` — and with it a real
+    // figure and her look (CodeRabbit finding r4888650348).
+    for role in ["KIND", "KIND 1", "Kind", "Kind 2", "KIND (Statist)"] {
+        assert!(
+            names_a_figure(role),
+            "{role:?} is a role a German cast list prints"
+        );
+    }
+    for field in ["kind", "draft", "name", "outfit", "scene"] {
+        assert!(
+            !names_a_figure(field),
+            "{field:?} is the answer's own field name, not a figure"
+        );
+    }
+}
+
+#[test]
+fn a_one_letter_role_still_names_a_figure() {
+    // `identity_tokens` drops one-letter tokens on purpose — an initial must never
+    // bind an outfit to a figure — but "does this value name anybody" must not
+    // inherit that rule, or `M` and `K` silently lose their cast rows
+    // (CodeRabbit finding r4888650356). Punctuation-only values stay rejected.
+    for role in ["M", "K", "Q 1"] {
+        assert!(names_a_figure(role), "{role:?} is a role a script prints");
+    }
+    for debris in [":", ".", "-", " , ", "::", "- -"] {
+        assert!(
+            !names_a_figure(debris),
+            "{debris:?} carries no alphanumeric run and identifies nobody"
+        );
     }
 }
 
@@ -7843,7 +7892,14 @@ fn a_stored_preview_fragment_plans_no_character() {
             characters: vec![
                 DraftCharacter::from("."),
                 DraftCharacter::from("},"),
+                DraftCharacter::from("draft_ref"),
                 DraftCharacter::from("LEYLA SHERBAZ"),
+                // Neither of these may be caught by the backstop: a one-letter
+                // role and a capitalised child role are figures the extraction
+                // legitimately wrote (CodeRabbit findings r4888650348/
+                // r4888650356).
+                DraftCharacter::from("KIND 1"),
+                DraftCharacter::from("M"),
             ],
             ..DraftScene::default()
         }],
@@ -7866,11 +7922,12 @@ fn a_stored_preview_fragment_plans_no_character() {
         .collect();
     assert_eq!(
         names,
-        vec!["LEYLA SHERBAZ"],
-        "only the real figure is planned"
+        vec!["LEYLA SHERBAZ", "KIND 1", "M"],
+        "only the debris is left out of the plan"
     );
-    // The one planned figure has no look, so exactly one gap is reported — for
-    // HER, never for the fragments the stored preview still carries.
+    // None of the planned figures has a look, so exactly one gap is reported per
+    // FIGURE — for the three real ones, never for the debris the stored preview
+    // still carries.
     let gaps = crate::ai::completeness::scene_completeness(&plan);
     let cast_looks: Vec<String> = gaps
         .iter()
@@ -7881,5 +7938,12 @@ fn a_stored_preview_fragment_plans_no_character() {
                 .map(|character| character.name.clone())
         })
         .collect();
-    assert_eq!(cast_looks, vec!["LEYLA SHERBAZ".to_owned()]);
+    assert_eq!(
+        cast_looks,
+        vec![
+            "LEYLA SHERBAZ".to_owned(),
+            "KIND 1".to_owned(),
+            "M".to_owned()
+        ]
+    );
 }

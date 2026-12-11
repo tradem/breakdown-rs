@@ -1209,15 +1209,21 @@ preview boundary and again in `plan_scene_apply`). A value names a figure only w
 1. it carries no `JSON_DEBRIS` character (`{ } [ ] < >`). The comma, the colon and the quote are
    deliberately NOT in that set — a cast list prints `Müller, Hans`, a cue prints `ANNA:`, and a
    model echoing a value can wrap a REAL name in quotes (`"LEYLA"`);
-2. at least one identity token survives — an alphanumeric run of two or more characters;
-3. at least one token is not the extraction's own vocabulary (`EXTRACTION_VOCABULARY`, or anything
-   with an underscore: a printed name carries none, so every snake_case value is a schema field or a
-   prompt placeholder).
+2. it carries no underscore — a printed name carries none, so every snake_case value is a schema
+   field (`draft_ref`, `category_name`) or a prompt placeholder (`name_placeholder`);
+3. at least one alphanumeric run of **any** length is not the extraction's own vocabulary
+   (`EXTRACTION_VOCABULARY`). Any length, and **case-sensitively**: `M` and `K` are roles a script
+   prints, and a cast list capitalises a role (`KIND 1`, `Kind 2`) while the answer's own field names
+   are lowercase (`kind`, `draft`, `ref`). Reusing `identity_tokens` here would drop the one-letter
+   role, and matching the vocabulary case-insensitively would drop the German child role `KIND` —
+   both are the false positive this predicate must never produce (CodeRabbit findings
+   r4888650348/r4888650356).
 
 The predicate errs towards keeping the value: a false negative is one junk cast row, a false positive
 silently loses a real figure. `Dr. Leyla Sherbaz (8, OT)`, `O'Brien`,
-`Anna-Katharina`, `Müller, Hans`, `ANNA:` and `PFLEGER 2` all answer `true`; `LEYLA SHERBAZ` still
-applies normally while `>LEYLA SHERBAZ` is dropped, so the debris never takes the real name with it.
+`Anna-Katharina`, `Müller, Hans`, `ANNA:`, `PFLEGER 2`, `KIND 1`, `Kind 2` and `M` all answer `true`;
+`LEYLA SHERBAZ` still applies normally while `>LEYLA SHERBAZ` is dropped, so the debris never takes
+the real name with it.
 
 Rules that must not drift:
 
@@ -1237,8 +1243,11 @@ Rules that must not drift:
   applies cast-free and the completeness verdict reports a `Cast` gap for it (contract item 3), which
   is the honest reading — do not paper over it with a placeholder character.
 - **Fixtures**: the observed values are pinned in
-  `preview_tests::{every_observed_debris_value_names_no_figure, every_printable_name_survives_the_predicate}`
-  and the preview-boundary behaviour in
+  `preview_tests::{every_observed_debris_value_names_no_figure, every_printable_name_survives_the_predicate}`,
+  the two asymmetries in
+  `preview_tests::{the_case_of_a_word_separates_a_role_from_the_answers_field_name, a_one_letter_role_still_names_a_figure}`,
+  the stored-preview backstop in `preview_tests::a_stored_preview_fragment_plans_no_character` and the
+  preview-boundary behaviour in
   `infra::ai::tests::script_worker_drops_a_cast_value_that_names_nobody`, so a future prompt or schema
   change cannot reintroduce the class unnoticed.
 

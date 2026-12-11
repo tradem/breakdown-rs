@@ -46,8 +46,11 @@ generated notes are never used.
   value — the reviewer sees "this named nobody" instead of finding a fragment in the cast list
   afterwards. The drop is per character: a row naming both `LEYLA SHERBAZ` and `:` keeps the real
   figure, its category and its looks. `plan_scene_apply` keeps the same predicate as a backstop for
-  previews stored before the guard existed. The prompt is unchanged — the rule is enforced in the
-  pipeline, where it is testable.
+  previews stored before the guard existed. The predicate errs on the side that keeps a name: the
+  alphanumeric run may be of any length and the schema vocabulary matches case-sensitively, so a
+  one-letter role (`M`) and a capitalised child role (`KIND 1`) stay in the cast while the answer's own
+  `kind`/`draft_ref` do not. The prompt is unchanged — the rule is enforced in the pipeline, where it
+  is testable.
 - **Crate versions (issue #1080):** `core` 0.86.0 → 0.87.0 (MINOR: two new public functions,
   `names_a_figure` and `verify_draft_characters`), `infra` 0.98.1 → 0.98.2 (PATCH: the extraction
   worker drops and reports the debris; no public `infra` API change), `api` 0.76.3 → 0.76.4 (PATCH:
