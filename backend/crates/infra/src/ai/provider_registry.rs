@@ -419,12 +419,28 @@ pub fn curated_models(provider: LlmProvider) -> Vec<ModelInfo> {
 /// Curated reasoning-effort default for one `(provider, model)` pair, or `None`
 /// to send no `reasoning_effort` field at all (the provider's own default).
 ///
-/// **Only pairs with a MEASURED saving belong here.** The 2026-11-20 nightly
-/// measured `glm-5.3-flash` dropping from 7 370 to 1 089 output tokens (25.3 s →
-/// 4.4 s, −85 %/−82 %) when pinned to `low`; `deepseek-v4.1-flash` moved only
-/// −15 %, because its provider default is already `high`. Anything unmeasured
-/// stays `None`, i.e. exactly the behaviour every call had before this table
-/// existed.
+/// **Only pairs with a MEASURED saving belong here.** Two measurements so far,
+/// both on Neuralwatt and both on the same fixture document (`292.pdf`, the
+/// 40-scene broadcast script of the Golden Corpus):
+/// - `glm-5.3-flash`, 2026-11-20 (nightly run 44700866404): 7 370 → 1 089 output
+///   tokens and 25.3 s → 4.4 s at `low` (−85 % / −82 %).
+/// - `glm-5.3`, 2026-12-10 (issue #1079; probe runs 48590758853 and
+///   48592612916): ONE scene chunk went 22 890 → 870 output tokens and
+///   113.8 s → 5.1 s (−96 % / −95 %). `minimal` measured 765 tokens / 4.7 s in
+///   the same run, i.e. inside the run-to-run noise of `low` (a repeat `low`
+///   call of the same chunk came back at 540 tokens), so the level the model
+///   FAMILY is already pinned at wins on the smaller evidence base. The whole
+///   40-chunk document then cost 15 258 output tokens and 119 s at `low`, with
+///   content on every chunk (0 failed chunks) — against 22 890 output tokens
+///   for ONE chunk at the provider default. That ratio is the entire defect:
+///   22 890 is 2.8× the production output ceiling
+///   (`AI_IMPORT_MAX_TOKENS_PER_REQ` = 8 192), so the answer was cut off
+///   (`finish_reason=length`) with `content: null` on every chunk, every import,
+///   for as long as the pair resolved to `None`.
+///
+/// `deepseek-v4.1-flash` moved only −15 %, because its provider default is
+/// already `high`. Anything unmeasured stays `None`, i.e. exactly the behaviour
+/// every call had before this table existed.
 ///
 /// A **new** curated model therefore inherits "provider default" automatically —
 /// the safe answer — and pinning an effort is a deliberate, evidence-backed edit
@@ -453,8 +469,17 @@ pub fn curated_models(provider: LlmProvider) -> Vec<ModelInfo> {
 pub fn default_reasoning_effort(provider: LlmProvider, model: &str) -> Option<ReasoningEffort> {
     match (provider, model) {
         // Measured 2026-11-20 (nightly run 44700866404): −85 % output tokens,
-        // −82 % wall clock. The only pair whose saving is proven.
+        // −82 % wall clock.
         (LlmProvider::Neuralwatt, "glm-5.3-flash") => Some(ReasoningEffort::Low),
+        // Measured 2026-12-10 (issue #1079, runs 48590758853 + 48592612916):
+        // −96 % output tokens, −95 % wall clock on one scene chunk, and the
+        // whole 40-chunk document for 15 258 output tokens (see the doc comment
+        // above for the per-row numbers). Without the pin this pair sends NO
+        // `reasoning_effort`, the provider default applies, the model reasons
+        // through 22 890 output tokens for one 4 KB chunk — 2.8× the production
+        // ceiling — and every chunk comes back `finish_reason=length` with no
+        // content, i.e. EVERY import fails.
+        (LlmProvider::Neuralwatt, "glm-5.3") => Some(ReasoningEffort::Low),
         _ => None,
     }
 }
@@ -553,6 +578,26 @@ mod tests {
         assert!(
             curated_model_ids(LlmProvider::Neuralwatt).contains(&"glm-5.3-flash"),
             "the pinned model must be curated"
+        );
+        // Issue #1079: the non-flash sibling of the measured pair. It carried no
+        // pin, so the provider default applied and EVERY import of a real script
+        // dead-lettered — one 4 KB chunk needed 22 890 output tokens (2.8× the
+        // production ceiling) and answered with `finish_reason=length` and no
+        // content. The level matches the flash sibling deliberately: `minimal`
+        // measured 765 vs 870 output tokens, inside run-to-run noise.
+        assert_eq!(
+            default_reasoning_effort(LlmProvider::Neuralwatt, "glm-5.3"),
+            Some(ReasoningEffort::Low)
+        );
+        assert!(
+            curated_model_ids(LlmProvider::Neuralwatt).contains(&"glm-5.3"),
+            "the pinned model must be curated"
+        );
+        // The pin is per exact id: the `-flex` routing variant of the same model
+        // is curated but UNMEASURED, so it keeps the provider default.
+        assert_eq!(
+            default_reasoning_effort(LlmProvider::Neuralwatt, "glm-5.3-flex"),
+            None
         );
         // `eurouter/mistral-large-3` does NOT advertise `reasoning_effort` in its
         // `supported_parameters` (that is `mistral-large-4`), so pinning it would

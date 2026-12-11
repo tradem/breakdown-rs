@@ -62,6 +62,29 @@ commits (ADR-020 D5).
   is granted for a decode failure — the retry belongs to the scheduler that already bounds it.
   No public-API change, so this entry rides the `0.98.1` bump above rather than adding its own.
 
+### Fixed (issue #1079) — the `glm-5.3` reasoning-effort pin
+
+- **`neuralwatt/glm-5.3` is pinned to `ReasoningEffort::Low`, because without the pin EVERY import
+  of a real script fails.** The curated table carried a measured pin only for the `-flash`
+  sibling, so this pair resolved to `None`, the wire body carried no `reasoning_effort` field, and
+  the provider's own (high) default applied: one 4 KB scene chunk needed **22 890** output tokens
+  — 2.8× the production ceiling `AI_IMPORT_MAX_TOKENS_PER_REQ` (8 192) — and answered
+  `finish_reason=length` with `content: null`, so the chunk was retried with a doubled budget,
+  paid for again, and finally dead-lettered. Measured 2026-12-10 (issue #1079, probe runs
+  48590758853 and 48592612916, fixture `292.pdf`): the same chunk at `low` costs **870** output
+  tokens and 5.1 s against 22 890 tokens and 113.8 s at the provider default (−96 % / −95 %), and
+  the whole **40-chunk document** then completes for 15 258 output tokens and 119 s with no failed
+  chunk and a content-bearing answer on every chunk of the aggregate (the probe now reports that
+  per chunk as `chunks_with_content`, because a sum over scenes cannot prove it). `minimal` was
+  measured too (765 tokens / 4.7 s) and rejected
+  as inside run-to-run noise of `low` (a repeat `low` call of the same chunk returned 540 tokens);
+  the level the model family is already pinned at wins on the smaller evidence base. The pin test
+  covers the pair and its `-flex` routing variant (still unmeasured, therefore still `None`).
+  No wire or public-API change: `default_reasoning_effort` is an internal profile read by
+  `workers::resolved_reasoning_effort`, and `curated_models` already published all four efforts
+  for this model. Recipe and numbers: `.github/instructions/ai-import.instructions.md`
+  §"Reasoning effort: the per-pair pin".
+
 ## [0.98.0] - Unreleased
 ### Changed (issue #1066)
 
