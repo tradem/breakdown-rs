@@ -1099,7 +1099,9 @@ Rules that must not drift:
   positional copy would hand B the TL;DR of C. A wrong summary on the wrong scene is worse than a
   blank one, because the blank one is reported and the wrong one is silent. Match on the
   `scene_number` the document states, accept it only when the reply states it exactly once, and
-  otherwise leave the row missing so the gap report names it.
+  otherwise leave the row missing so the gap report names it. Position stands in for identity ONLY
+  when BOTH sides are a single row (`chunk_is_single_row` and a one-row reply): a one-row reply to a
+  two-row chunk identifies neither of them, so both rows stay blank and are reported.
 - **The repair is persisted, and replayed** (`StoredChunk::repair`, migration
   `20261211000001_ai_import_chunk_summary_repair`). It is a SECOND paid call for the same chunk, so it
   cannot live in `payload` — that column stays the first paid call's parse, which is what the merge
@@ -1109,7 +1111,11 @@ Rules that must not drift:
 - **A ledger write for a repair is NOT best-effort** (the #970 doctrine). The repair itself may fail
   without failing the job, but its billed requests must reach the job ledger — a resumed attempt reads
   its prior calls from there, so a silently missing entry under-reports a chunk that was paid for.
-  The failure propagates with `?`, like the primary path's.
+  The failure fails the attempt, like the primary path's — and the usage is NOT dropped on the way
+  out: it first gets its own write window (`record_attempt_usage`, the bounded idempotency-keyed
+  route the in-flight-chunk path uses before a hold, i.e. a second set of attempts against a database
+  that may have recovered), and only then does the attempt fail. Continuing silently was round 1's
+  defect; failing with the number unrecorded was round 2's.
 - **The gap is reported, not enforced.** `UNCERTAINTY_FIELD_SUMMARY` (`"summary"`) as a
   `DroppedRow` uncertainty naming the chunk index and heading: non-blocking, so the apply still
   runs. The job-level warn line carries `gaps` and `retried_filled`, which is the rate to watch.

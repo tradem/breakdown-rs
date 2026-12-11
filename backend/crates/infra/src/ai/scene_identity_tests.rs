@@ -753,7 +753,8 @@ fn numbered(number: u32, summary: &str) -> DraftScene {
 fn a_reordered_retry_answer_still_supplies_each_scene_its_own_summary() {
     let row_b = numbered(12, "unchanged");
     let repaired = vec![numbered(13, "summary of 13"), numbered(12, "summary of 12")];
-    let matched = retry_summary_for(&row_b, &repaired).expect("12 is stated once");
+    let matched = retry_summary_for(&row_b, &repaired, false)
+        .expect("12 is stated once even in a multi-row answer");
     assert_eq!(
         matched.summary.as_deref(),
         Some("summary of 12"),
@@ -766,7 +767,7 @@ fn a_scene_number_stated_twice_is_ambiguous_and_supplies_nothing() {
     let row = numbered(12, "unchanged");
     let repaired = vec![numbered(12, "first"), numbered(12, "second")];
     assert!(
-        retry_summary_for(&row, &repaired).is_none(),
+        retry_summary_for(&row, &repaired, false).is_none(),
         "a number the re-request states twice cannot identify a row"
     );
 }
@@ -779,7 +780,7 @@ fn an_unnumbered_row_is_matched_only_when_the_reply_has_a_single_row() {
         ..Default::default()
     }];
     assert_eq!(
-        retry_summary_for(&unnumbered, &only).and_then(|row| row.summary.as_deref()),
+        retry_summary_for(&unnumbered, &only, true).and_then(|row| row.summary.as_deref()),
         Some("the only row"),
         "with one row there is nothing to mix up, so position IS the identity"
     );
@@ -794,7 +795,7 @@ fn an_unnumbered_row_is_matched_only_when_the_reply_has_a_single_row() {
         },
     ];
     assert!(
-        retry_summary_for(&unnumbered, &two).is_none(),
+        retry_summary_for(&unnumbered, &two, true).is_none(),
         "two unnumbered rows have no shared identity to match on"
     );
 }
@@ -804,7 +805,32 @@ fn a_row_whose_number_the_retry_does_not_state_is_left_alone() {
     let row = numbered(12, "unchanged");
     let repaired = vec![numbered(13, "another scene")];
     assert!(
-        retry_summary_for(&row, &repaired).is_none(),
+        retry_summary_for(&row, &repaired, false).is_none(),
         "a different scene's TL;DR is never copied over"
+    );
+}
+
+/// Issue #1081 (CodeRabbit review round 2): the single-row fallback is only safe
+/// when the CHUNK is a single row, not merely when the reply is.
+///
+/// A chunk that retains two unnumbered rows and gets a one-row reply used to hand
+/// that one summary to BOTH rows — the same class of silent mis-attribution the
+/// identity match exists to prevent. Both sides have to be single-row for position
+/// to stand in for identity.
+#[test]
+fn two_unnumbered_retained_rows_do_not_share_a_single_reply_row() {
+    let row_a = DraftScene::default();
+    let row_b = DraftScene::default();
+    let repaired = vec![DraftScene {
+        summary: Some("one summary for one of them".to_owned()),
+        ..Default::default()
+    }];
+    assert!(
+        retry_summary_for(&row_a, &repaired, false).is_none(),
+        "with two retained rows a single unnumbered reply identifies NEITHER"
+    );
+    assert!(
+        retry_summary_for(&row_b, &repaired, false).is_none(),
+        "…and the second row must not receive it either"
     );
 }

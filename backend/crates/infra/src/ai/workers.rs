@@ -1462,13 +1462,36 @@ where
                                     // above, which is the #970 doctrine.
                                     let billed = failure.usage.unwrap_or_default();
                                     if !billed.is_empty() {
-                                        append_billed_calls_with_retry(
+                                        if let Err(error) = append_billed_calls_with_retry(
                                             self.queue.as_ref(),
                                             job.id,
                                             worker_id,
                                             &attributed(self.provider, &self.model, &billed),
                                         )
-                                        .await?;
+                                        .await
+                                        {
+                                            // Review round 2: `?` alone dropped the
+                                            // numbers on the floor. Give the usage its
+                                            // own write window first — the same
+                                            // bounded, idempotency-keyed route the
+                                            // in-flight-chunk path uses before a hold or
+                                            // a terminal failure (issue #970), i.e. a
+                                            // SECOND set of attempts against a database
+                                            // that may have recovered — and only then
+                                            // fail the attempt. Continuing silently was
+                                            // the round-1 defect; failing with the
+                                            // number unrecorded was this one.
+                                            record_attempt_usage(
+                                                self.queue.as_ref(),
+                                                job.id,
+                                                worker_id,
+                                                self.provider,
+                                                &self.model,
+                                                Some(billed.clone()),
+                                            )
+                                            .await;
+                                            return Err(error);
+                                        }
                                         attempt_calls.extend_from_slice(&billed);
                                         extraction_usage.record_all(&billed);
                                     }
@@ -1499,11 +1522,13 @@ where
                             // summary of C, and a wrong TL;DR on the wrong scene
                             // is worse than a blank one, because a blank one is
                             // reported and a wrong one is not.
+                            let chunk_is_single_row = folded.rows.len() == 1;
                             for row in &mut folded.rows {
                                 if !needs_summary(row) {
                                     continue;
                                 }
-                                let Some(retried_row) = retry_summary_for(row, &retried_rows.rows)
+                                let Some(retried_row) =
+                                    retry_summary_for(row, &retried_rows.rows, chunk_is_single_row)
                                 else {
                                     continue;
                                 };
@@ -2829,13 +2854,16 @@ fn needs_summary(row: &DraftScene) -> bool {
 ///
 /// - the row carries a `scene_number` and the re-request states exactly that
 ///   number once — that is the match;
-/// - the row carries none, and the re-request has a SINGLE row — position is then
-///   the identity, because there is nothing to mix up;
+/// - the row carries none, and BOTH sides are a single row — position is then the
+///   identity, because there is nothing to mix up (review round 2: a one-row reply
+///   to a two-row chunk identifies neither row, so `chunk_is_single_row` — the
+///   first answer's row count — has to hold as well);
 /// - everything else (a number stated twice, two unnumbered rows) leaves the
 ///   summary missing, and the caller's gap report names it.
 pub(super) fn retry_summary_for<'a>(
     row: &DraftScene,
     repaired: &'a [DraftScene],
+    chunk_is_single_row: bool,
 ) -> Option<&'a DraftScene> {
     match row.scene_number {
         Some(number) => {
@@ -2846,7 +2874,7 @@ pub(super) fn retry_summary_for<'a>(
             matches.next().is_none().then_some(only)
         }
         None => match repaired {
-            [only] => Some(only),
+            [only] if chunk_is_single_row => Some(only),
             _ => None,
         },
     }

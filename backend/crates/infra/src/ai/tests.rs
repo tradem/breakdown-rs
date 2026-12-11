@@ -1905,6 +1905,89 @@ async fn a_guard_nulled_summary_is_reported_when_no_scoring_pass_explains_it() {
     assert!(!gap.kind.blocks_apply(), "the preview stays appliable");
 }
 
+/// Issue #1081 (CodeRabbit review round 2): when the ledger refuses the write, the
+/// repair's billed usage must still be accounted for before the attempt fails.
+///
+/// The round-1 fix turned the swallowed error into `?`, which stopped the silent
+/// under-report but dropped the numbers on the floor if all three write attempts
+/// failed. The usage now gets its OWN write window — the same bounded,
+/// idempotency-keyed route the in-flight-chunk path uses before a hold or a
+/// terminal failure (issue #970) — and only then the attempt fails.
+///
+/// The ledger here refuses exactly the three attempts of the repair's own append
+/// (the fake's `fail_appends` switch, set by the client on its second call, so the
+/// extraction's append has already committed), and the fourth attempt — the
+/// usage's own — succeeds. Without that second window the row would carry no trace
+/// of the paid repair.
+#[derive(Clone)]
+struct FakeLlmClientFailsRepairWhileTheLedgerRefusesWrites {
+    queue: Arc<FakeQueue>,
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl LlmClient for FakeLlmClientFailsRepairWhileTheLedgerRefusesWrites {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call == 0 {
+            return Ok(LlmCallOutcome::new(
+                ScriptContext {
+                    title: Some("fixture".to_owned()),
+                    scenes: vec![DraftScene::default()],
+                    ..ScriptContext::default()
+                },
+                LlmCallUsage::default(),
+            ));
+        }
+        // The repair is billed even though it fails, and the ledger goes down for
+        // exactly the three attempts its own append makes.
+        self.queue.state.lock().unwrap().fail_appends = 3;
+        Err(
+            DomainError::validation("the provider refused the repair").with_billed_usage(vec![
+                LlmCallUsage {
+                    tokens_in: 77,
+                    ..LlmCallUsage::default()
+                },
+            ]),
+        )
+    }
+}
+
+#[tokio::test]
+async fn a_billed_repair_survives_a_ledger_that_refuses_the_write() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientFailsRepairWhileTheLedgerRefusesWrites {
+        queue: Arc::clone(&queue),
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let calls = Arc::clone(&client.calls);
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let result = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await;
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "extraction plus one repair"
+    );
+    assert!(
+        result.is_err(),
+        "an unrecordable paid call fails the attempt instead of continuing"
+    );
+    let recorded = queue.partial_usage();
+    assert_eq!(
+        recorded.iter().map(|call| call.tokens_in).sum::<u64>(),
+        77,
+        "the repair's billed usage reaches the row through its own write window: {recorded:?}"
+    );
+}
+
 /// Issue #695 / #961: a document-global cast-section conflict is only visible
 /// once the whole cast directory has been parsed. The flat seam now carries a
 /// `BEN` listed under both `EPISODENHAUPTROLLEN` and `KOMPARSEN`, and the fake
