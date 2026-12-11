@@ -1290,10 +1290,12 @@ fn identity_tokens(name: &str) -> Vec<String> {
 /// The alphanumeric runs of `name`, with case preserved (issue #1080).
 ///
 /// Deliberately NOT [`identity_tokens`]: that helper folds case away and drops
-/// one-letter tokens, because an initial must never bind an outfit to a figure.
-/// The question [`names_a_figure`] asks is weaker — can this value name anybody
-/// at all — so a one-letter role (`M`, `K`) IS an identity, and the case is
-/// evidence in its own right ([`is_extraction_vocabulary`]).
+/// one-letter tokens, because it feeds the FUZZY cast-directory lookup
+/// ([`cast_directory_matches`]) and [`is_generic_role`], where a one-letter token
+/// would match half the cast. The question [`names_a_figure`] asks is weaker —
+/// can this value name anybody at all — so a one-letter role (`M`, `K`) IS an
+/// identity, and the case is evidence in its own right
+/// ([`is_extraction_vocabulary`]).
 fn alphanumeric_runs(name: &str) -> Vec<&str> {
     let mut runs = Vec::new();
     let mut start = None;
@@ -1406,8 +1408,9 @@ fn is_extraction_vocabulary(word: &str) -> bool {
 /// 3. at least one alphanumeric run of ANY length that is not the answer's own
 ///    lowercase vocabulary. Any length, because `M` and `K` are roles a script
 ///    prints and the weaker question here — does this name anybody — must not
-///    inherit the two-character rule of [`identity_tokens`], where an initial
-///    would be a false match (CodeRabbit finding r4888650356).
+///    inherit the two-character rule of [`identity_tokens`], which keeps the
+///    fuzzy cast-directory lookup conservative and has nothing to say about
+///    validity (CodeRabbit finding r4888650356).
 ///
 /// `>LEYLA SHERBAZ` fails (1) on the JSON delimiter it carries; `LEYLA SHERBAZ`
 /// answers `true`, so dropping the fragment never takes the real name with it.

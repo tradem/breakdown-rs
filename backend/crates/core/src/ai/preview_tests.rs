@@ -7790,10 +7790,11 @@ fn the_case_of_a_word_separates_a_role_from_the_answers_field_name() {
 
 #[test]
 fn a_one_letter_role_still_names_a_figure() {
-    // `identity_tokens` drops one-letter tokens on purpose — an initial must never
-    // bind an outfit to a figure — but "does this value name anybody" must not
-    // inherit that rule, or `M` and `K` silently lose their cast rows
-    // (CodeRabbit finding r4888650356). Punctuation-only values stay rejected.
+    // `identity_tokens` drops one-letter tokens on purpose — it feeds the FUZZY
+    // cast-directory lookup, where a one-letter token would match half the cast —
+    // but "does this value name anybody" must not inherit that rule, or `M` and
+    // `K` silently lose their cast rows (CodeRabbit finding r4888650356).
+    // Punctuation-only values stay rejected.
     for role in ["M", "K", "Q 1"] {
         assert!(names_a_figure(role), "{role:?} is a role a script prints");
     }
@@ -7803,6 +7804,62 @@ fn a_one_letter_role_still_names_a_figure() {
             "{debris:?} carries no alphanumeric run and identifies nobody"
         );
     }
+}
+
+#[test]
+fn a_one_letter_role_survives_the_preview_boundary() {
+    // The finding's own path: not the predicate in isolation but the boundary the
+    // worker calls (`verify_draft_characters`), which is where a one-letter role
+    // used to disappear together with its look (CodeRabbit finding
+    // r4888650356, round 2).
+    let mut scene = DraftScene {
+        characters: vec![
+            DraftCharacter::from("M"),
+            DraftCharacter::from("KIND 1"),
+            DraftCharacter::from("LEYLA SHERBAZ"),
+            DraftCharacter::from(":"),
+            DraftCharacter::from("draft_ref"),
+        ],
+        // Both quotes are verbatim in [`CHUNK`], so neither look is rejected for
+        // its grounding — only the fragment's look loses its figure.
+        outfits: vec![
+            outfit_with_pieces("M", "aus dem Auto", &["OP-Kasack"]),
+            outfit_with_pieces("KIND 1", "im Mantel", &["Kittel"]),
+            outfit_with_pieces(":", "aus dem Auto", &["OP-Kasack"]),
+        ],
+        ..DraftScene::default()
+    };
+
+    let dropped = verify_draft_characters(&mut scene);
+
+    assert_eq!(
+        dropped,
+        vec![":".to_owned(), "draft_ref".to_owned()],
+        "only the debris is dropped, never a role"
+    );
+    let names: Vec<&str> = scene
+        .characters
+        .iter()
+        .map(|character| character.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["M", "KIND 1", "LEYLA SHERBAZ"]);
+
+    let rejected = verify_draft_outfits(&mut scene, CHUNK);
+    let kept: Vec<&str> = scene
+        .outfits
+        .iter()
+        .map(|outfit| outfit.character_name.as_str())
+        .collect();
+    assert_eq!(
+        kept,
+        vec!["M", "KIND 1"],
+        "a one-letter role and a child role keep their looks"
+    );
+    assert_eq!(rejected.len(), 1);
+    assert!(matches!(
+        rejected[0].reason,
+        RejectedOutfitReason::UnlistedCharacter
+    ));
 }
 
 #[test]
