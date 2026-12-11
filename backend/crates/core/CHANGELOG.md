@@ -19,6 +19,24 @@ crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
 ## [0.86.0] - Unreleased
+### Added (issue #1080)
+
+- **`names_a_figure` and `verify_draft_characters`: a value that cannot name a figure is not a cast
+  member.** A live import of `292.pdf` put nine non-names into the season's cast list — punctuation
+  (`:`, `:{`, `,`, `.`), truncated JSON (`}]}],`) and the extraction's own field vocabulary
+  (`draft_ref`, `name_placeholder`) — and each became a `Character`, was cast in scenes and was
+  counted by the completeness verdict like a real figure. `names_a_figure` is the ONE predicate for
+  "this value can identify somebody": no JSON structural character, at least one identity token
+  (an alphanumeric run of two or more characters), and at least one token that is not the
+  extraction's vocabulary (`EXTRACTION_VOCABULARY`, plus "carries an underscore"). It is deliberately
+  conservative — `Dr. Leyla Sherbaz (8, OT)`, `O'Brien`, `Müller, Hans`, `ANNA:` and `PFLEGER 2` all
+  answer `true`, `LEYLA SHERBAZ` still applies while `>LEYLA SHERBAZ` is dropped — because a false
+  positive silently loses a real figure. `verify_draft_characters` applies it per CHARACTER and
+  returns the dropped values so the caller can report them; `DraftCharacter::name` now states the
+  contract where the field is documented. `plan_scene_apply` consults the same predicate, so a preview
+  STORED before the guard existed cannot create the debris `Character` on a re-apply either. No wire
+  shape changes: the predicate and the filter are new public functions, the DTOs are untouched.
+
 ### Added (issue #1081)
 
 - **The extraction-side vocabulary and the measurement for a scene that arrives without a TL;DR.**

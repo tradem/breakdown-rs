@@ -32,6 +32,23 @@ generated notes are never used.
 
 ## [Unreleased]
 
+### Fixed
+
+- **AI import: LLM debris no longer becomes a character of the season (issue #1080, ASD-ST100).**
+  A live import of `292.pdf` wrote nine "characters" into the season that are not names — punctuation
+  (`:`, `:{`, `,`, `.`), truncated JSON (`}]}],`) and the extraction's own field vocabulary
+  (`draft_ref`, `name_placeholder`) — and each one became a `projection_character` row, was cast in
+  scenes and was reported by the apply's completeness verdict as a `cast_look` gap like a real
+  figure. The pipeline already owned the signal (`identity_tokens` drops every token shorter than two
+  characters, so punctuation yields an EMPTY token list) and never consulted it. `core::ai::
+  names_a_figure` now decides, `core::ai::verify_draft_characters` applies it at the preview boundary,
+  and the drop is reported as a non-blocking `DroppedRow` uncertainty under `characters` naming the
+  value — the reviewer sees "this named nobody" instead of finding a fragment in the cast list
+  afterwards. The drop is per character: a row naming both `LEYLA SHERBAZ` and `:` keeps the real
+  figure, its category and its looks. `plan_scene_apply` keeps the same predicate as a backstop for
+  previews stored before the guard existed. The prompt is unchanged — the rule is enforced in the
+  pipeline, where it is testable.
+
 ### Security
 
 - **`pin-project-lite` 0.2.17 → 0.2.19: the locked version was yanked upstream.** The

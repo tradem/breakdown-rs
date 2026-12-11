@@ -108,13 +108,14 @@ pub use preview::{
     extract_scenes_with_zones, extract_schedule_from_structured,
     extract_schedule_page_from_structured, has_summary, is_drehfrei_banner, is_meta_summary,
     is_scene_heading, is_shooting_day_banner, merge_from_input, merge_schedule_to_scenes,
-    neighbor_brackets, neighbor_state, normalize_day_banner_label, normalize_schedule_legend_entry,
-    parse_date_from_day_banner, parse_mood_from_heading, parse_schedule_date,
-    parse_schedule_scene_ref, parse_script_day, plan_scene_apply, render_document_context,
-    render_schedule_carry_over_context, render_schedule_page_spatial_hint,
+    names_a_figure, neighbor_brackets, neighbor_state, normalize_day_banner_label,
+    normalize_schedule_legend_entry, parse_date_from_day_banner, parse_mood_from_heading,
+    parse_schedule_date, parse_schedule_scene_ref, parse_script_day, plan_scene_apply,
+    render_document_context, render_schedule_carry_over_context, render_schedule_page_spatial_hint,
     resolve_character_category, resolve_schedule_cast_refs, sanitize_meta_summary,
     scene_beat_lanes, scene_heading_key, shooting_day_group_refs, stable_draft_ref,
-    verify_draft_outfits, verify_draft_outfits_with_normalized, zero_dialogue_generic_roles,
+    verify_draft_characters, verify_draft_outfits, verify_draft_outfits_with_normalized,
+    zero_dialogue_generic_roles,
 };
 pub use provider_health::{BreakerCounters, BreakerDecision, ProviderOutcome};
 pub use reasoning::{

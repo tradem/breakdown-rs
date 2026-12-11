@@ -15,12 +15,13 @@ use breakdown_core::ai::{
     AiImportBounds, AiImportEnqueueRequest, AiImportEnqueueResult, AiImportJob, AiImportJobId,
     AiImportMapping, AiImportMappingRepository, AiImportQueue, ApplyMapping, CompletenessField,
     DecisionAnswer, DecisionCallOutcome, DecisionClient, DecisionRequest, DocumentKind,
-    DraftCharacter, DraftEpisode, DraftOutfit, DraftScene, DraftShootingDay, EpisodeGroupPlan,
-    EpisodeTarget, JobStatus, JobTelemetrySummary, LlmCallOutcome, LlmCallUsage, LlmChatRequest,
-    LlmClient, LlmProvider, OutfitDecision, PRIMARY_ORDINAL, ScriptContext, ShootingDayPlan,
-    ShootingSchedule, ShootingScheduleRow, SourceFormat, Telemetry, TelemetryApplyState,
-    UNCERTAINTY_FIELD_CHARACTERS, UnappliedOutfitReason, UncertaintyKind, character_identity,
-    character_mapping_ref, mapping_kind, merge_schedule_to_scenes, question_keys,
+    DraftCharacter, DraftEpisode, DraftOutfit, DraftOutfitOrigin, DraftScene, DraftShootingDay,
+    EpisodeGroupPlan, EpisodeTarget, JobStatus, JobTelemetrySummary, LlmCallOutcome, LlmCallUsage,
+    LlmChatRequest, LlmClient, LlmProvider, OutfitDecision, PRIMARY_ORDINAL, ScriptContext,
+    ShootingDayPlan, ShootingSchedule, ShootingScheduleRow, SourceFormat, Telemetry,
+    TelemetryApplyState, UNCERTAINTY_FIELD_CHARACTERS, UnappliedOutfitReason, Uncertainty,
+    UncertaintyKind, character_identity, character_mapping_ref, mapping_kind,
+    merge_schedule_to_scenes, question_keys,
 };
 use breakdown_core::character::category::CharacterCategory;
 use breakdown_core::error::DomainError;
@@ -11836,5 +11837,159 @@ async fn a_day_appended_under_a_sibling_reservation_is_counted_once() {
         days.created.lock().unwrap().len(),
         1,
         "one day group is one aggregate, however many rows drove the create"
+    );
+}
+
+// ===========================================================================
+// Character-list hygiene (issue #1080, ASD-ST100)
+// ===========================================================================
+
+/// A model answer whose `characters` list carries a real figure plus four
+/// values observed live on `292.pdf`: punctuation, truncated JSON and the
+/// extraction's own field vocabulary.
+#[derive(Clone, Default)]
+struct FakeLlmClientWithDebrisCast;
+
+#[async_trait]
+impl LlmClient for FakeLlmClientWithDebrisCast {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        Ok(LlmCallOutcome::new(
+            ScriptContext {
+                title: Some("fixture".to_owned()),
+                scenes: vec![DraftScene {
+                    draft_ref: "1. I/T - KLINIKUM".to_owned(),
+                    scene_number: Some(1),
+                    summary: Some("LEYLA prüft die OP-Kleidung.".to_owned()),
+                    characters: vec![
+                        // The `(OT)` marker makes the DETERMINISTIC ladder answer
+                        // `extra`, so the assertion below proves the surviving
+                        // figure is still classified after the drop.
+                        DraftCharacter {
+                            name: "LEYLA SHERBAZ (OT)".to_owned(),
+                            category: CharacterCategory::Guest,
+                        },
+                        DraftCharacter::from(":"),
+                        DraftCharacter::from("draft_ref"),
+                        DraftCharacter::from("}]}],"),
+                        DraftCharacter::from(">LEYLA SHERBAZ"),
+                    ],
+                    // Both quotes are verbatim in the chunk, so the outfit check
+                    // rejects the debris look for its missing FIGURE, not for its
+                    // grounding.
+                    outfits: vec![
+                        DraftOutfit {
+                            character_name: "LEYLA SHERBAZ (OT)".to_owned(),
+                            name: "OP-Kleidung".to_owned(),
+                            notes: None,
+                            source_quote: "OP-Kleidung".to_owned(),
+                            origin: DraftOutfitOrigin::ExplicitQuote,
+                            provenance: None,
+                            pieces: Vec::new(),
+                        },
+                        DraftOutfit {
+                            character_name: ":".to_owned(),
+                            name: "Kittel".to_owned(),
+                            notes: None,
+                            source_quote: "Kittel".to_owned(),
+                            origin: DraftOutfitOrigin::ExplicitQuote,
+                            provenance: None,
+                            pieces: Vec::new(),
+                        },
+                    ],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            LlmCallUsage::default(),
+        ))
+    }
+}
+
+/// Issue #1080: a value that cannot identify a figure never reaches the preview
+/// as a cast member — and the reviewer is told it was dropped instead of finding
+/// it in the season's cast list after the apply.
+#[tokio::test]
+async fn script_worker_drops_a_cast_value_that_names_nobody() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let worker = script_worker_with_client(
+        Arc::clone(&queue),
+        Arc::clone(&previews),
+        FakeLlmClientWithDebrisCast,
+    );
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(
+            &job,
+            "test-worker",
+            "1. I/T - KLINIKUM\nLEYLA SHERBAZ trägt OP-Kleidung. Der Kittel liegt bereit.",
+        )
+        .await
+        .expect("debris in the cast list must not fail the job");
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    let row = &preview.scenes[0];
+
+    // Per-CHARACTER, not per-row: the real figure keeps its place and its
+    // extracted category, only the four fragments are gone.
+    let names: Vec<&str> = row
+        .characters
+        .iter()
+        .map(|character| character.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["LEYLA SHERBAZ (OT)"]);
+    assert_eq!(
+        row.characters[0].category,
+        CharacterCategory::Extra,
+        "the surviving figure is still classified by the deterministic ladder"
+    );
+    // The real figure keeps her look; the fragment's look has no figure left, so
+    // the outfit guard removes it and reports it under `outfits`.
+    let looks: Vec<&str> = row
+        .outfits
+        .iter()
+        .map(|outfit| outfit.name.as_str())
+        .collect();
+    assert_eq!(looks, vec!["OP-Kleidung"]);
+
+    // Each dropped value is a non-blocking `DroppedRow` naming it, so the
+    // reviewer sees the extraction named something unusable.
+    let drops: Vec<&Uncertainty> = preview
+        .uncertainties
+        .iter()
+        .filter(|uncertainty| uncertainty.field == UNCERTAINTY_FIELD_CHARACTERS)
+        .collect();
+    let dropped: Vec<&str> = drops
+        .iter()
+        .filter_map(|uncertainty| uncertainty.suggested_value.as_deref())
+        .collect();
+    assert_eq!(dropped, vec![":", "draft_ref", "}]}],", ">LEYLA SHERBAZ"]);
+    for uncertainty in &drops {
+        assert_eq!(uncertainty.scene_index, 0);
+        assert_eq!(uncertainty.kind, UncertaintyKind::DroppedRow);
+        assert!(
+            !uncertainty.kind.blocks_apply(),
+            "a dropped fragment must not make the preview unappliable"
+        );
+        let value = uncertainty.suggested_value.as_deref().unwrap_or_default();
+        assert!(
+            uncertainty.note.contains(value),
+            "the note must name the offending value, got: {}",
+            uncertainty.note
+        );
+    }
+
+    // The job still succeeds and the outfit drop of the fragment is reported too.
+    assert_eq!(queue.state.lock().unwrap().succeeded, vec![job.id]);
+    assert!(
+        preview.uncertainties.iter().any(
+            |uncertainty| uncertainty.field == "outfits" && uncertainty.note.contains("Kittel")
+        ),
+        "the fragment's look is reported as dropped, not silently lost"
     );
 }

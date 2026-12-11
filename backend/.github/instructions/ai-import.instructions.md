@@ -10,6 +10,7 @@ applyTo:
 <!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
 <!-- Co-authored-by: glm-5.3 (neuralwatt) -->
 <!-- Co-authored-by: space-bunny-free (opencode-go) -->
+<!-- Co-authored-by: deepseek-v4.1-flash (opencode-go) -->
 
 # AI import (`add-ai-script-and-schedule-import`)
 
@@ -1185,6 +1186,61 @@ Rules that must not drift:
   "(a) every scene carries a non-blank synopsis" cannot pass for them, and the only way to make it
   pass would be a fabricated summary — which is a lie the #607/#668 prompt work exists to prevent.
   The gate's failure for those scenes is the correct, documented outcome.
+
+#### LLM debris in the character list (issue #1080, ASD-ST100)
+
+A live import of `292.pdf` (`deepseek-v4.1-flash`, Golden Corpus run
+[48496466766](https://github.com/tradem/breakdown-rs/actions/runs/48496466766)) wrote **nine "characters"
+into the season that are not names**: punctuation (`:`, `:{`, `,`, `.`), truncated JSON (`}]}],`,
+` }`), the extraction's own field vocabulary (`draft_ref`, `name_placeholder` — and `category_name` in
+an earlier run of the same document) and a name with a JSON delimiter (`>LEYLA SHERBAZ`). Each became a
+`projection_character` row, was cast in scenes, and took part in the completeness verdict as a
+`cast_look` gap like a real figure.
+
+**Root cause**: `DraftCharacter.name` is documented as "the name verbatim from the script" and nothing
+refused a value that cannot name a person. The pipeline already owned the signal —
+`core::ai::preview::identity_tokens` drops every token shorter than two characters, so `:`, `:{`, `.`
+and `}]}],` produce an **empty** token list — but only `character_identity` (the case/whitespace fold)
+was consulted, and it happily keys a fragment.
+
+**The guard** (`core::ai::names_a_figure`, applied by `core::ai::verify_draft_characters` at the
+preview boundary and again in `plan_scene_apply`). A value names a figure only when:
+
+1. it carries no `JSON_DEBRIS` character (`{ } [ ] < >`). The comma, the colon and the quote are
+   deliberately NOT in that set — a cast list prints `Müller, Hans`, a cue prints `ANNA:`, and a
+   model echoing a value can wrap a REAL name in quotes (`"LEYLA"`);
+2. at least one identity token survives — an alphanumeric run of two or more characters;
+3. at least one token is not the extraction's own vocabulary (`EXTRACTION_VOCABULARY`, or anything
+   with an underscore: a printed name carries none, so every snake_case value is a schema field or a
+   prompt placeholder).
+
+The predicate errs towards keeping the value: a false negative is one junk cast row, a false positive
+silently loses a real figure. `Dr. Leyla Sherbaz (8, OT)`, `O'Brien`,
+`Anna-Katharina`, `Müller, Hans`, `ANNA:` and `PFLEGER 2` all answer `true`; `LEYLA SHERBAZ` still
+applies normally while `>LEYLA SHERBAZ` is dropped, so the debris never takes the real name with it.
+
+Rules that must not drift:
+
+- **Drop, do not fail** — one unusable character must not reject the row or the job. The drop is
+  reported as the existing non-blocking `DroppedRow` uncertainty under `field = "characters"`, naming
+  the offending value (capped at 40 characters, `workers::bounded_dropped_name`), so the reviewer sees
+  that the extraction named something unusable instead of finding it in the cast list afterwards. The
+  job-level warn line carries `dropped`, which is the prompt/model regression signal.
+- **Per CHARACTER, not per row**: a row that names `LEYLA SHERBAZ` and `:` keeps the figure, its
+  category and its looks and loses only the fragment. An outfit of a dropped value is removed by
+  `verify_draft_outfits` right after — its figure is no longer listed — and reported under `outfits`.
+- **The guard sits in the pipeline, never in the prompt.** A prompt rule ("never list a fragment as a
+  name") is an instruction, not a guarantee, and would be untestable; the prompt is unchanged.
+- **`plan_scene_apply` keeps a backstop**, because a preview STORED before this fix is immutable and
+  re-appliable: it plans no figure for a value that names nobody, so an old preview cannot create the
+  debris `Character` either. Second-order effect, by design: a scene whose only "figure" was debris
+  applies cast-free and the completeness verdict reports a `Cast` gap for it (contract item 3), which
+  is the honest reading — do not paper over it with a placeholder character.
+- **Fixtures**: the observed values are pinned in
+  `preview_tests::{every_observed_debris_value_names_no_figure, every_printable_name_survives_the_predicate}`
+  and the preview-boundary behaviour in
+  `infra::ai::tests::script_worker_drops_a_cast_value_that_names_nobody`, so a future prompt or schema
+  change cannot reintroduce the class unnoticed.
 
 #### Durable apply run (issue #899)
 

@@ -1070,6 +1070,14 @@ pub struct DraftOutfit {
 pub struct DraftCharacter {
     /// The name **verbatim** from the script (the same contract as the
     /// pre-#677 plain string entries).
+    ///
+    /// It must be able to identify a figure (issue #1080): the pipeline drops a
+    /// value that names no figure and reports it as a dropped row instead of
+    /// creating a `Character` from it, so punctuation debris (`:`), the answer's
+    /// own JSON syntax (`}]}],`) and the extraction's field vocabulary
+    /// (`draft_ref`) never reach the cast list. A prompt change may not relax
+    /// that: the guard (`names_a_figure`) is enforced in the pipeline, where it
+    /// is testable.
     pub name: String,
     /// `serde(default)` so a preview (or a model response) without the field
     /// keeps the grounded default — old stored previews load unchanged.
@@ -1277,6 +1285,126 @@ fn identity_tokens(name: &str) -> Vec<String> {
         })
         .filter(|token| token.chars().count() >= 2)
         .collect()
+}
+
+/// The answer's own structural delimiters, which a document never prints around
+/// a figure's name (issue #1080).
+///
+/// A screenplay names a figure with letters, digits and at most the punctuation
+/// of a printed name (`Dr.`, `Anna-Katharina`, `O'Brien`, `Müller, Hans`,
+/// `ANNA:`), so a brace, a bracket or an angle bracket in the value means the
+/// model wrote a fragment of its own answer rather than a name — measured live on
+/// `292.pdf`: `}]}],`, `:{`, ` }` and `>LEYLA SHERBAZ`. Three characters are
+/// deliberately NOT in this set: the comma and the colon, because a cast list
+/// prints `Müller, Hans` and a cue prints `ANNA:`, and the quote, because a model
+/// echoing a value can wrap a REAL name in one (`"LEYLA"`) — and losing that
+/// figure is worse than keeping its quotes, since a quoted fragment still fails
+/// on a brace or on its missing identity token.
+const JSON_DEBRIS: &[char] = &['{', '}', '[', ']', '<', '>'];
+
+/// The extraction's own vocabulary — the field names of the answer schema the
+/// extraction prompt asks for, and the placeholder-shaped words it describes
+/// them with (issue #1080).
+///
+/// A token from this list is never a figure's name: it is the server's own
+/// field vocabulary arriving in the `name` slot of an answer (`draft_ref`,
+/// `category_name` were measured live on the same document, one run apart).
+const EXTRACTION_VOCABULARY: &[&str] = &[
+    "category",
+    "character",
+    "characters",
+    "description",
+    "draft",
+    "episode",
+    "field",
+    "json",
+    "kind",
+    "location",
+    "mood",
+    "name",
+    "note",
+    "notes",
+    "null",
+    "number",
+    "origin",
+    "outfit",
+    "outfits",
+    "piece",
+    "pieces",
+    "provenance",
+    "quote",
+    "ref",
+    "scene",
+    "score",
+    "script",
+    "shooting",
+    "summary",
+    "title",
+    "uncertainties",
+    "uncertainty",
+    "value",
+];
+
+/// Whether `token` belongs to the extension's vocabulary rather than to a
+/// printed name (issue #1080).
+fn is_extraction_vocabulary(token: &str) -> bool {
+    // A printed name carries no underscore, so every snake_case value is a
+    // field of the answer schema (`draft_ref`, `category_name`) or a
+    // placeholder the prompt used (`name_placeholder`) — the two shapes the
+    // field report measured.
+    token.contains('_') || EXTRACTION_VOCABULARY.contains(&token)
+}
+
+/// Whether `name` can identify a figure at all (issue #1080).
+///
+/// [`DraftCharacter::name`] is documented as the script's verbatim wording, but
+/// a malformed model answer writes its own debris into the field: punctuation
+/// that identifies nobody (`.`), a truncated JSON fragment (`}]}],`), or the
+/// extraction's field vocabulary (`draft_ref`). A live run of `292.pdf` put nine
+/// such values into the season's cast list, where each took part in the
+/// completeness verdict like a real figure.
+///
+/// The predicate is three-fold and deliberately conservative — a false negative
+/// is one junk cast row, a false positive silently loses a real figure:
+///
+/// 1. no [`JSON_DEBRIS`] character (a printed name never carries one);
+/// 2. at least one identity token — an alphanumeric run of two or more
+///    characters, so `.`, `:` and `}]}],` identify nothing;
+/// 3. at least one token that is not [`EXTRACTION_VOCABULARY`].
+///
+/// `>LEYLA SHERBAZ` fails (1) on the JSON delimiter it carries; `LEYLA SHERBAZ`
+/// answers `true`, so dropping the fragment never takes the real name with it.
+#[must_use]
+pub fn names_a_figure(name: &str) -> bool {
+    if name
+        .chars()
+        .any(|character| JSON_DEBRIS.contains(&character))
+    {
+        return false;
+    }
+    let tokens = identity_tokens(name);
+    !tokens.is_empty() && tokens.iter().any(|token| !is_extraction_vocabulary(token))
+}
+
+/// Keep only the draft characters of `scene` that can identify a figure and
+/// return the dropped values so the caller can report them (issue #1080).
+///
+/// Server-side on purpose, exactly like [`verify_draft_outfits`]: the prompt asks
+/// the model for a verbatim name, but a prompt is an instruction, not a
+/// guarantee. The drop is per CHARACTER, never per row — a scene that names
+/// `LEYLA SHERBAZ` and `:` keeps the figure, its category and its looks and
+/// loses only the fragment. An outfit of a dropped value is dropped by
+/// [`verify_draft_outfits`] afterwards, because its figure is no longer listed.
+pub fn verify_draft_characters(scene: &mut DraftScene) -> Vec<String> {
+    let mut dropped = Vec::new();
+    scene.characters.retain(|character| {
+        if names_a_figure(&character.name) {
+            return true;
+        }
+        dropped.push(character.name.clone());
+        false
+    });
+    dropped
 }
 
 fn has_background_marker(name: &str) -> bool {
@@ -4062,10 +4190,16 @@ pub fn plan_scene_apply(
         let mut characters: Vec<CharacterApplyPlan> = Vec::with_capacity(draft.characters.len());
         for (ordinal, character) in draft.characters.iter().enumerate() {
             let name = &character.name;
-            let identity = character_identity(name);
-            if identity.is_empty() {
+            // A value that cannot identify a figure plans no figure (issue
+            // #1080). The preview boundary already dropped it and reported it as
+            // a `DroppedRow` uncertainty, so this is the backstop for a preview
+            // STORED before that guard existed: a stored preview is immutable
+            // and re-appliable, and the debris must not become a `Character`
+            // either way.
+            if !names_a_figure(name) {
                 continue;
             }
+            let identity = character_identity(name);
             // The same figure is often named by several rows. A later
             // non-default classification corrects an earlier grounded
             // default: the cast section is document-global evidence the

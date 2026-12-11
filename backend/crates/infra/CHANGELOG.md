@@ -18,6 +18,19 @@ crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
 ## [0.98.1] - Unreleased
+### Fixed (issue #1080)
+
+- **LLM debris no longer becomes a character of the season.** The script worker applies
+  `core::ai::verify_draft_characters` to every draft row before the category ladder and the outfit
+  grounding run, so a value that cannot name a figure (punctuation, a truncated JSON fragment, the
+  extraction's own field vocabulary) is removed from the row and reported as a non-blocking
+  `DroppedRow` uncertainty under `field = "characters"` naming the offending value (bounded to 40
+  characters). The drop is per character, never per row: a row that names `LEYLA SHERBAZ` and `:`
+  keeps the figure, its category and its looks, and the fragment's own outfit is removed by the
+  existing outfit guard (its figure is gone) and reported under `outfits`. A job-level warn line
+  carries the job's `dropped` count — the prompt/model regression signal. Measured failure: nine such
+  values in one `292.pdf` import, each a `projection_character` row and a `cast_look` gap.
+
 ### Fixed (issue #1081)
 
 - **A chunk answer that omits the scene's TL;DR is repaired once and then reported, instead of
