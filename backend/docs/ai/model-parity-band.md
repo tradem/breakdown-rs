@@ -167,6 +167,35 @@ runs (#1081), and the affected scene numbers moved run to run except `#10`, `#14
   statement is structural (a content-bearing row, one day per scene), where a
   single violation is already the defect being measured.
 
+## The sweep's pin: `neuralwatt/glm-5.3` (issue #1090)
+
+This file's first consumer is the nightly corpus gate. Its model is the repository variable
+`AI_CORPUS_MODEL`, and since issue #1090 it points at **`glm-5.3`** — chosen by this file's own
+decision rule, not by a run log:
+
+1. **Inside the band in both runs** — `glm-5.3` and `glm-5.3-flash` have zero gaps; `deepseek-v4.1-flash`
+   (the previous pin) has 4 then 3, in the same metrics both times.
+2. **Cheapest of the two** — $0.286–0.287 against $0.294–0.351 per 40-scene document. At the flat
+   1.45 in / 4.50 out USD per Mtok the probe charges all three pairs, `cost_micro_usd` is a token
+   count, and the flash tier emitted 17 488 then 29 196 output tokens where the flagship emitted
+   15 987 then 15 629.
+3. **The tie-breaker did not have to fire**, but it points the same way: `glm-5.3` is
+   `recommended_model(Neuralwatt)`, so the sweep measures what a new deployment gets.
+
+The effort matches by construction: the gate sends no `reasoning_effort`, and
+`default_reasoning_effort(Neuralwatt, "glm-5.3")` is `low` — the condition every row in the matrix
+was measured at. Change the pin and you must change this sentence, or the band stops describing the
+sweep.
+
+**What the sweep now costs:** the manifest is 209 scene chunks across its five scripts
+(40 + 42 + 43 + 42 + 42) plus one schedule, so a full night is ≈ **$1.50** of extraction at the
+measured per-chunk cost — against ≈ **$3.10** for the previous `deepseek-v4.1-flash` pin, which also
+bought the weaker signal. `AI_EVAL_CORPUS_LIMIT` is the cost lever; the decision slot (`clef-flash`,
+one call per chunk) is a second, cheaper line.
+
+That pin is documented next to the variable and in
+`.github/instructions/ai-import.instructions.md` §"Which model the nightly sweep runs".
+
 ## Re-measuring (and adding a row)
 
 Dispatch `AI Import Model Matrix` (`.github/workflows/ai-import-model-matrix.yml`,
