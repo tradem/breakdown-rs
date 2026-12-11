@@ -18,6 +18,29 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.87.0] - Unreleased
+### Added (issue #1080)
+
+- **`names_a_figure` and `verify_draft_characters`: a value that cannot name a figure is not a cast
+  member.** A live import of `292.pdf` put nine non-names into the season's cast list — punctuation
+  (`:`, `:{`, `,`, `.`), truncated JSON (`}]}],`) and the extraction's own field vocabulary
+  (`draft_ref`, `name_placeholder`) — and each became a `Character`, was cast in scenes and was
+  counted by the completeness verdict like a real figure. `names_a_figure` is the ONE predicate for
+  "this value can identify somebody": no JSON structural character, no underscore (a printed name
+  carries none, so every snake_case value is a schema field or a prompt placeholder), and at least one
+  alphanumeric run that is not the extraction's vocabulary (`EXTRACTION_VOCABULARY`). The run may be of
+  ANY length and the vocabulary match is CASE-SENSITIVE: `M`/`K` are roles a script prints, and a cast
+  list capitalises a role (`KIND 1`) while the answer's own field names are lowercase (`kind`). Both
+  refinements are review findings — reusing `identity_tokens` dropped the one-letter role, and matching
+  the vocabulary case-insensitively dropped the German child role `KIND`, each with its figure's look.
+  It is deliberately conservative — `Dr. Leyla Sherbaz (8, OT)`, `O'Brien`, `Müller, Hans`, `ANNA:`,
+  `PFLEGER 2`, `KIND 1` and `M` all answer `true`, `LEYLA SHERBAZ` still applies while `>LEYLA SHERBAZ`
+  is dropped — because a false positive silently loses a real figure. `verify_draft_characters` applies it per CHARACTER and
+  returns the dropped values so the caller can report them; `DraftCharacter::name` now states the
+  contract where the field is documented. `plan_scene_apply` consults the same predicate, so a preview
+  STORED before the guard existed cannot create the debris `Character` on a re-apply either. No wire
+  shape changes: the predicate and the filter are new public functions, the DTOs are untouched.
+
 ## [0.86.0] - Unreleased
 ### Added (issue #1081)
 

@@ -23,17 +23,17 @@ use breakdown_core::ai::{
     PlannedShootingDay, ProviderBreakerSnapshot, ProviderBreakerState, ProviderHold, RenderOptions,
     ReviewerDecisions, SceneApplyCommand, SceneApplyPlan, SceneNeighbors, ScheduleCarryOver,
     ScriptContext, SegmentedScript, ShootingDayPlan, ShootingSchedule, SourceFormat, StoredChunk,
-    Telemetry, TelemetryApplyState, UNCERTAINTY_FIELD_SCENE_NUMBER, UNCERTAINTY_FIELD_SUMMARY,
-    UnappliedOutfit, UnappliedOutfitReason, Uncertainty, UncertaintyAcknowledgement,
-    UncertaintyKind, UsageAccumulator, block_body_states_action, block_body_states_prose,
-    category_conflict_uncertainties, character_mapping_ref, draft_row_ref, ensure_merge_applyable,
-    extract_scenes_with_zones, has_summary, is_scene_heading, mapping_kind,
+    Telemetry, TelemetryApplyState, UNCERTAINTY_FIELD_CHARACTERS, UNCERTAINTY_FIELD_SCENE_NUMBER,
+    UNCERTAINTY_FIELD_SUMMARY, UnappliedOutfit, UnappliedOutfitReason, Uncertainty,
+    UncertaintyAcknowledgement, UncertaintyKind, UsageAccumulator, block_body_states_action,
+    block_body_states_prose, category_conflict_uncertainties, character_mapping_ref, draft_row_ref,
+    ensure_merge_applyable, extract_scenes_with_zones, has_summary, is_scene_heading, mapping_kind,
     max_rendered_total_bytes_from_env, merge_schedule_to_scenes, neighbor_brackets,
     normalize_kerning, parse_script_day, plan_scene_apply, render_document_context,
     render_schedule_carry_over_context, render_schedule_page_spatial_hint,
     resolve_character_category, sanitize_meta_summary, scene_beat_lanes, scene_completeness,
-    scene_heading_key, stable_draft_ref, verify_draft_outfits_with_normalized,
-    zero_dialogue_generic_roles,
+    scene_heading_key, stable_draft_ref, verify_draft_characters,
+    verify_draft_outfits_with_normalized, zero_dialogue_generic_roles,
 };
 use breakdown_core::character::commands::CreateCharacter;
 use breakdown_core::character::ports::CharacterCommands;
@@ -1059,6 +1059,11 @@ where
         // pushes into `context.scenes`.
         let mut sanitized_flags: Vec<bool> = Vec::new();
         let mut dropped_costumes: Vec<usize> = Vec::new();
+        // Issue #1080: draft "figures" whose name cannot identify anybody —
+        // JSON debris, punctuation, the extraction's own field vocabulary. The
+        // job-level count is the prompt/model regression signal (a live run put
+        // nine of them into one season's cast list).
+        let mut characters_dropped = 0u32;
         // Scene reconciliation counters (issue #758). `scenes_extracted` counts
         // the rows the MODEL returned; `scenes_synthesized` counts rows rebuilt
         // from the deterministic heading after a chunk returned no rows at all.
@@ -1832,7 +1837,39 @@ where
                         // name; only UNLISTED background markers become extra.
                         // One uncertainty per (row, identity), never one per
                         // repeated mention of the same figure.
+                        //
+                        // Issue #1080 (ASD-ST100): the `characters` list is only
+                        // worded as "the name verbatim from the script" — nothing
+                        // refused a value that cannot name anybody, so a
+                        // malformed answer turned its own JSON debris (`}]}],`),
+                        // punctuation (`.`, `:`) and the extraction's field
+                        // vocabulary (`draft_ref`, `name_placeholder`) into
+                        // season characters, each cast in scenes and counted by
+                        // the completeness verdict like a real figure. The drop is
+                        // per CHARACTER and reported as a non-blocking
+                        // `DroppedRow`, so the reviewer reads "this value named
+                        // nobody" instead of finding the fragment in the cast
+                        // list afterwards — and a row that also names a real
+                        // figure keeps it, with its category and its looks.
                         let row_index = context.scenes.len();
+                        for dropped in verify_draft_characters(&mut scene) {
+                            characters_dropped = characters_dropped.saturating_add(1);
+                            context.uncertainties.push(Uncertainty {
+                                // 0-based index of the row pushed below, like the
+                                // outfit drops above.
+                                scene_index: row_index,
+                                field: UNCERTAINTY_FIELD_CHARACTERS.to_owned(),
+                                note: format!(
+                                    "the extraction listed {:?} as a figure of row {}, but the \
+                                     value names nobody, so it was dropped",
+                                    bounded_dropped_name(&dropped),
+                                    scene.draft_ref,
+                                ),
+                                suggested_value: Some(dropped),
+                                kind: UncertaintyKind::DroppedRow,
+                                candidates: Vec::new(),
+                            });
+                        }
                         for character in &mut scene.characters {
                             let (category, uncertainty) = resolve_character_category(
                                 &character.name,
@@ -2275,6 +2312,20 @@ where
                 chunks = chunk_count,
                 "ai-extraction: meta-summary guard rewrote {} scene summaries to null (issue #668)",
                 meta_rewrites
+            );
+        }
+        // Issue #1080: the job-level drop count. A nonzero value means the
+        // configured extraction model wrote values into the `characters` list
+        // that cannot name a figure — the prompt/model regression signal, and
+        // the counter that makes the per-row `DroppedRow` notes unnecessary to
+        // search for.
+        if characters_dropped > 0 {
+            tracing::warn!(
+                job_id = %job.id.as_uuid(),
+                dropped = characters_dropped,
+                scenes = context.scenes.len(),
+                "ai-extraction: {} draft figures named no figure and were dropped (issue #1080)",
+                characters_dropped
             );
         }
         // Issue #1081: the job-level TL;DR rate. A nonzero gap count is the
@@ -2918,6 +2969,23 @@ fn merge_folded_outfit(
             ));
         }
     }
+}
+
+/// The character value as a reviewer-facing note shows it: at most
+/// `DROPPED_NAME_NOTE_CHARS` characters (issue #1080).
+///
+/// A name that cannot identify a figure is by construction SHORT (`.`,
+/// `}]}],`, `draft_ref`), but it is a field of a model answer, so nothing bounds
+/// its length. The cap keeps a malformed answer from pasting an arbitrary
+/// fragment of itself into the reviewer's card — the same intent
+/// `MAX_COMPLETION_DETAIL_CHARS` has for provider diagnoses.
+fn bounded_dropped_name(name: &str) -> String {
+    const DROPPED_NAME_NOTE_CHARS: usize = 40;
+    let mut bounded: String = name.chars().take(DROPPED_NAME_NOTE_CHARS).collect();
+    if name.chars().nth(DROPPED_NAME_NOTE_CHARS).is_some() {
+        bounded.push('…');
+    }
+    bounded
 }
 
 /// Whether the chunk text supports this outfit's quote (issue #1023 review).

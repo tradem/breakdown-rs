@@ -18,6 +18,17 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.76.4] - Unreleased
+### Changed (issue #1080)
+
+- **Dependency pins only, plus the regenerated wire DESCRIPTION of one field.** `core` 0.86.0 →
+  0.87.0 and `infra` 0.98.1 → 0.98.2 (both places: the normal and the `test-support` dependency).
+  The only contract-surface change is the `DraftCharacter.name` description — the character-name
+  guard of issue #1080 states its contract where the field is documented — so `openapi.yaml` gains
+  prose and nothing else: no route, DTO field, problem code or status code moved.
+  `frontend-flutter/vendor/breakdown_api` is regenerated from it with `scripts/regen-client.sh`
+  (client 1.14.0 → 1.14.1, see that script's `CLIENT_VERSION`).
+
 ## [0.76.3] - Unreleased
 ### Added (issue #1047, live corpus round trip)
 

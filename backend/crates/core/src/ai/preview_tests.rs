@@ -7683,3 +7683,324 @@ fn an_uppercase_action_sentence_counts() {
         "an uppercase cast list is still a cast list"
     );
 }
+
+// ===========================================================================
+// names_a_figure / verify_draft_characters — LLM debris is not a cast member
+// (issue #1080, ASD-ST100)
+// ===========================================================================
+
+/// The values a live run of `292.pdf` (`deepseek-v4.1-flash`, Golden Corpus)
+/// wrote into the season's cast list. Eleven of them, verbatim from the read
+/// model — punctuation, truncated JSON, and the extraction's own field
+/// vocabulary.
+const OBSERVED_DEBRIS: &[&str] = &[
+    ":",
+    ":{",
+    ",{",
+    ",",
+    " },",
+    "}]}],",
+    "draft_ref",
+    "name_placeholder",
+    "category_name",
+    ".",
+    ">LEYLA SHERBAZ",
+    // A quoted fragment is still a fragment: the quote alone does not condemn a
+    // value (see `REAL_FIGURE_NAMES`), the brace does.
+    "\"}]}],\"",
+];
+
+/// Names a script can print. Every one of them must survive the guard — a false
+/// positive silently loses a real figure, which is worse than one junk row.
+const REAL_FIGURE_NAMES: &[&str] = &[
+    "LEYLA SHERBAZ",
+    "Leyla",
+    "Dr. Leyla Sherbaz (8, OT)",
+    "ANNA (30, Pflegerin)",
+    "Anna-Katharina",
+    "O'Brien",
+    "Müller, Hans",
+    "ANNA:",
+    // A model echoing a JSON string value can wrap a REAL name in quotes; losing
+    // the figure would be worse than keeping the quotes.
+    "\"LEYLA\"",
+    "PFLEGER 2",
+    "MATTEO MOREAU (NUR STIMME)",
+    "Ben Ahlbeck",
+    // A role word a German cast list prints — and the reason the vocabulary
+    // match is case-sensitive (CodeRabbit finding r4888650348): `KIND 1` is a
+    // child in the script, `kind` is the answer's own schema field.
+    "KIND",
+    "KIND 1",
+    "KIND 10",
+    "Kind 2",
+    // One-letter roles. The guard asks "can this name anybody at all", which is
+    // weaker than `identity_tokens`' two-character rule for outfit binding
+    // (CodeRabbit finding r4888650356).
+    "M",
+    "K",
+];
+
+#[test]
+fn every_observed_debris_value_names_no_figure() {
+    for debris in OBSERVED_DEBRIS {
+        assert!(
+            !names_a_figure(debris),
+            "{debris:?} cannot identify a figure and must not become a character"
+        );
+    }
+}
+
+#[test]
+fn every_printable_name_survives_the_predicate() {
+    for name in REAL_FIGURE_NAMES {
+        assert!(
+            names_a_figure(name),
+            "{name:?} is a name a script prints and must keep applying"
+        );
+    }
+}
+
+#[test]
+fn a_blank_name_names_no_figure() {
+    for blank in ["", "   ", "\t\n"] {
+        assert!(!names_a_figure(blank));
+    }
+}
+
+#[test]
+fn the_case_of_a_word_separates_a_role_from_the_answers_field_name() {
+    // The capital is the whole difference: a cast list prints a role capitalised
+    // (`KIND 1`), while the extraction's own field names are lowercase. Rejecting
+    // `kind` case-insensitively dropped the child role `KIND` — and with it a real
+    // figure and her look (CodeRabbit finding r4888650348).
+    for role in ["KIND", "KIND 1", "Kind", "Kind 2", "KIND (Statist)"] {
+        assert!(
+            names_a_figure(role),
+            "{role:?} is a role a German cast list prints"
+        );
+    }
+    for field in ["kind", "draft", "name", "outfit", "scene"] {
+        assert!(
+            !names_a_figure(field),
+            "{field:?} is the answer's own field name, not a figure"
+        );
+    }
+}
+
+#[test]
+fn a_one_letter_role_still_names_a_figure() {
+    // `identity_tokens` drops one-letter tokens on purpose — it feeds the FUZZY
+    // cast-directory lookup, where a one-letter token would match half the cast —
+    // but "does this value name anybody" must not inherit that rule, or `M` and
+    // `K` silently lose their cast rows (CodeRabbit finding r4888650356).
+    // Punctuation-only values stay rejected.
+    for role in ["M", "K", "Q 1"] {
+        assert!(names_a_figure(role), "{role:?} is a role a script prints");
+    }
+    for debris in [":", ".", "-", " , ", "::", "- -"] {
+        assert!(
+            !names_a_figure(debris),
+            "{debris:?} carries no alphanumeric run and identifies nobody"
+        );
+    }
+}
+
+#[test]
+fn a_one_letter_role_survives_the_preview_boundary() {
+    // The finding's own path: not the predicate in isolation but the boundary the
+    // worker calls (`verify_draft_characters`), which is where a one-letter role
+    // used to disappear together with its look (CodeRabbit finding
+    // r4888650356, round 2).
+    let mut scene = DraftScene {
+        characters: vec![
+            DraftCharacter::from("M"),
+            DraftCharacter::from("KIND 1"),
+            DraftCharacter::from("LEYLA SHERBAZ"),
+            DraftCharacter::from(":"),
+            DraftCharacter::from("draft_ref"),
+        ],
+        // Both quotes are verbatim in [`CHUNK`], so neither look is rejected for
+        // its grounding — only the fragment's look loses its figure.
+        outfits: vec![
+            outfit_with_pieces("M", "aus dem Auto", &["OP-Kasack"]),
+            outfit_with_pieces("KIND 1", "im Mantel", &["Kittel"]),
+            outfit_with_pieces(":", "aus dem Auto", &["OP-Kasack"]),
+        ],
+        ..DraftScene::default()
+    };
+
+    let dropped = verify_draft_characters(&mut scene);
+
+    assert_eq!(
+        dropped,
+        vec![":".to_owned(), "draft_ref".to_owned()],
+        "only the debris is dropped, never a role"
+    );
+    let names: Vec<&str> = scene
+        .characters
+        .iter()
+        .map(|character| character.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["M", "KIND 1", "LEYLA SHERBAZ"]);
+
+    let rejected = verify_draft_outfits(&mut scene, CHUNK);
+    let kept: Vec<&str> = scene
+        .outfits
+        .iter()
+        .map(|outfit| outfit.character_name.as_str())
+        .collect();
+    assert_eq!(
+        kept,
+        vec!["M", "KIND 1"],
+        "a one-letter role and a child role keep their looks"
+    );
+    assert_eq!(rejected.len(), 1);
+    assert!(matches!(
+        rejected[0].reason,
+        RejectedOutfitReason::UnlistedCharacter
+    ));
+}
+
+#[test]
+fn a_row_keeps_its_real_figure_and_drops_only_the_fragment() {
+    // Acceptance criterion: the debris must not take the real name with it. The
+    // fragment sits BETWEEN the figure's two entries, so a per-row (rather than
+    // per-character) drop would lose `LEYLA SHERBAZ` and its category.
+    let mut scene = DraftScene {
+        characters: vec![
+            DraftCharacter {
+                name: "LEYLA SHERBAZ".into(),
+                category: CharacterCategory::Guest,
+            },
+            DraftCharacter::from("}]}],"),
+            DraftCharacter::from("draft_ref"),
+            DraftCharacter {
+                name: "LEYLA SHERBAZ".into(),
+                category: CharacterCategory::Guest,
+            },
+        ],
+        outfits: vec![outfit_with_pieces(
+            "LEYLA SHERBAZ",
+            "aus dem Auto",
+            &["OP-Kasack"],
+        )],
+        ..DraftScene::default()
+    };
+
+    let dropped = verify_draft_characters(&mut scene);
+
+    assert_eq!(dropped, vec!["}]}],".to_owned(), "draft_ref".to_owned()]);
+    assert_eq!(scene.characters.len(), 2, "the real figure stays twice");
+    assert_eq!(scene.characters[0].name, "LEYLA SHERBAZ");
+    assert_eq!(
+        scene.characters[0].category,
+        CharacterCategory::Guest,
+        "the extracted category survives the drop"
+    );
+    assert_eq!(
+        scene.outfits.len(),
+        1,
+        "the real figure keeps its look: an outfit is only dropped with the figure it belongs to"
+    );
+}
+
+#[test]
+fn a_dropped_figure_takes_only_its_own_look() {
+    // Second-order effect (issue #1080 §4): the outfit of a dropped value loses
+    // its figure, so `verify_draft_outfits` drops the look too — and the row's
+    // real figure keeps hers.
+    let mut scene = DraftScene {
+        characters: vec![
+            DraftCharacter::from("LEYLA SHERBAZ"),
+            DraftCharacter::from(":"),
+        ],
+        // Both quotes are verbatim in [`CHUNK`], so the outfit check drops the
+        // second look for its missing FIGURE, never for its grounding.
+        outfits: vec![
+            outfit_with_pieces("LEYLA SHERBAZ", "aus dem Auto", &["OP-Kasack"]),
+            outfit_with_pieces(":", "im Mantel", &["Kittel"]),
+        ],
+        ..DraftScene::default()
+    };
+
+    let dropped = verify_draft_characters(&mut scene);
+    assert_eq!(dropped, vec![":".to_owned()]);
+
+    let rejected = verify_draft_outfits(&mut scene, CHUNK);
+    assert_eq!(scene.outfits.len(), 1);
+    assert_eq!(scene.outfits[0].character_name, "LEYLA SHERBAZ");
+    assert!(matches!(
+        rejected[0].reason,
+        RejectedOutfitReason::UnlistedCharacter
+    ));
+}
+
+#[test]
+fn a_stored_preview_fragment_plans_no_character() {
+    // Backstop (issue #1080): a preview STORED before the preview boundary
+    // dropped the debris is immutable and re-appliable, so `plan_scene_apply`
+    // must not turn it into a `Character` either — and the completeness verdict
+    // must not report the fragment as a cast member without a look.
+    let preview = ScriptContext {
+        scenes: vec![DraftScene {
+            draft_ref: "scene-5".into(),
+            scene_number: Some(5),
+            characters: vec![
+                DraftCharacter::from("."),
+                DraftCharacter::from("},"),
+                DraftCharacter::from("draft_ref"),
+                DraftCharacter::from("LEYLA SHERBAZ"),
+                // Neither of these may be caught by the backstop: a one-letter
+                // role and a capitalised child role are figures the extraction
+                // legitimately wrote (CodeRabbit findings r4888650348/
+                // r4888650356).
+                DraftCharacter::from("KIND 1"),
+                DraftCharacter::from("M"),
+            ],
+            ..DraftScene::default()
+        }],
+        ..Default::default()
+    };
+
+    let plan = plan_of(
+        &preview,
+        &[ApplyMapping {
+            draft_ref: "scene-5".into(),
+            decision: ApplyMappingDecision::Create,
+            outfit_decisions: Vec::new(),
+        }],
+    );
+
+    let names: Vec<&str> = plan.scenes[0]
+        .characters
+        .iter()
+        .map(|character| character.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["LEYLA SHERBAZ", "KIND 1", "M"],
+        "only the debris is left out of the plan"
+    );
+    // None of the planned figures has a look, so exactly one gap is reported per
+    // FIGURE — for the three real ones, never for the debris the stored preview
+    // still carries.
+    let gaps = crate::ai::completeness::scene_completeness(&plan);
+    let cast_looks: Vec<String> = gaps
+        .iter()
+        .filter(|gap| gap.field == crate::ai::completeness::CompletenessField::CastLook)
+        .filter_map(|gap| {
+            gap.character
+                .as_ref()
+                .map(|character| character.name.clone())
+        })
+        .collect();
+    assert_eq!(
+        cast_looks,
+        vec![
+            "LEYLA SHERBAZ".to_owned(),
+            "KIND 1".to_owned(),
+            "M".to_owned()
+        ]
+    );
+}
