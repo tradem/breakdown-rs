@@ -1134,6 +1134,11 @@ Rules that must not drift:
   key (`append_billed_calls_with_retry(…, key)`): the dangerous shape is not a failed write but a
   COMMITTED write whose acknowledgement is lost, and a fresh key in the second window would append
   the same usage twice (test: `a_lost_ledger_acknowledgement_does_not_double_count_the_repair`).
+- **The reply is folded under the RECONCILED flag** (`identity_reconciled`, not `one_scene_per_block`):
+  folding merges extra rows into the chunk's own row — including their SUMMARIES — so on an
+  unreconciled chunk the fold itself could hand A the summary of B and the identity match would then
+  copy it faithfully. Keeping the reply's rows distinct is what lets the matcher see that A is still
+  blank (`a_second_numbered_row_in_the_retry_does_not_leak_its_summary_into_the_first`).
 - **The matcher refuses every ambiguous identity** (`workers::retry_summary_for`, review rounds 1–5):
   the number must be unique among the RETAINED rows as well as in the reply (two rows claiming 12 are
   not an identity), a positional match needs RAW single-row answers on both sides plus a reconciled

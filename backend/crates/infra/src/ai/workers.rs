@@ -1594,11 +1594,19 @@ where
                             // 1 would call a two-row answer "single-row" and reopen
                             // the positional guess.
                             let repaired_model_rows = repaired.scenes.len();
+                            // Fold the REPLY under the RECONCILED flag, not under
+                            // `one_scene_per_block` (review round 6): merging extra
+                            // rows into the chunk's own row also merges their
+                            // SUMMARIES, so on an unreconciled chunk the fold itself
+                            // could hand A the summary of B and the identity match
+                            // would then copy it faithfully. Keeping the reply's rows
+                            // distinct is what lets the matcher see that A is still
+                            // blank.
                             let retried_rows = fold_chunk_rows(
                                 repaired.scenes,
                                 &chunk.heading,
                                 (&raw_scene_text, &normalized_scene_text),
-                                one_scene_per_block,
+                                identity_reconciled,
                             );
                             // Rows are matched on the IDENTITY the document
                             // states, never on position (review round 1): the two

@@ -2214,6 +2214,93 @@ async fn a_short_action_scene_is_reported_even_though_it_is_not_re_requested() {
     assert!(!gap.kind.blocks_apply());
 }
 
+/// Issue #1081 (CodeRabbit review round 6): the retry answer must be folded under
+/// the RECONCILED flag, not under `one_scene_per_block`.
+///
+/// Folding merges extra rows into the chunk's own row — including their SUMMARIES.
+/// On a numbered but unreconciled chunk that handed A the summary of B inside the
+/// reply, and the identity match then copied it faithfully: no gap, wrong TL;DR.
+///
+/// The fixture is the reviewer's example: the first answer is scene A (number 1, no
+/// summary); the retry answers A again (no summary) plus a second row B (number 2,
+/// with a summary). Nothing may be copied, and the gap must be reported.
+#[derive(Clone, Default)]
+struct FakeLlmClientRetryAddsASecondNumberedRow {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl LlmClient for FakeLlmClientRetryAddsASecondNumberedRow {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        let scenes = if call == 0 {
+            vec![DraftScene {
+                scene_number: Some(1),
+                ..DraftScene::default()
+            }]
+        } else {
+            vec![
+                DraftScene {
+                    // Restates the chunk heading: the fold would merge into this row.
+                    draft_ref: "1. I/T - KLINIKUM".to_owned(),
+                    scene_number: Some(1),
+                    ..DraftScene::default()
+                },
+                DraftScene {
+                    draft_ref: "2. A/T - PARK".to_owned(),
+                    scene_number: Some(2),
+                    summary: Some("the OTHER scene's TL;DR".to_owned()),
+                    ..DraftScene::default()
+                },
+            ]
+        };
+        Ok(LlmCallOutcome::new(
+            ScriptContext {
+                title: Some("fixture".to_owned()),
+                scenes,
+                ..ScriptContext::default()
+            },
+            LlmCallUsage::default(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn a_second_numbered_row_in_the_retry_does_not_leak_its_summary_into_the_first() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientRetryAddsASecondNumberedRow::default();
+    let calls = Arc::clone(&client.calls);
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "extraction plus one repair"
+    );
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(
+        preview.scenes[0].summary, None,
+        "scene 1 keeps its blank TL;DR: scene 2's summary belongs to scene 2"
+    );
+    let gap = preview
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.field == "summary")
+        .expect("the unfilled TL;DR is reported instead of borrowed from another scene");
+    assert!(!gap.kind.blocks_apply());
+}
+
 /// Issue #695 / #961: a document-global cast-section conflict is only visible
 /// once the whole cast directory has been parsed. The flat seam now carries a
 /// `BEN` listed under both `EPISODENHAUPTROLLEN` and `KOMPARSEN`, and the fake
