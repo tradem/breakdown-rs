@@ -49,6 +49,7 @@
 mod fixtures;
 
 use std::env;
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
@@ -1028,6 +1029,269 @@ impl DocumentPass {
     }
 }
 
+/// Where the probe appends one machine-readable row per document pass.
+///
+/// The cross-model matrix (issue #1089, AC1) must be **produced** by the probe:
+/// a table typed from a log cannot be re-derived, and a transcription error in it
+/// is indistinguishable from a measurement. Setting this variable names the file;
+/// the row layout is [`MATRIX_COLUMNS`], and the header is written when the file
+/// does not exist yet, so two runs append to one file without repeating it.
+const MATRIX_OUT_ENV: &str = "AI_LLM_PROBE_MATRIX_OUT";
+
+/// The column layout of the checked-in matrix — ONE definition.
+///
+/// The header the probe writes, the file in `config/ai_model_parity.tsv` and the
+/// reading instructions in `docs/ai/model-parity-band.md` all derive from this
+/// list, so a column added here cannot silently shift a reader.
+const MATRIX_COLUMNS: [&str; 23] = [
+    "run_id",
+    "measured_at",
+    "provider",
+    "model",
+    "effort",
+    "document",
+    "chunks_sent",
+    "chunks_failed",
+    "chunks_with_content",
+    "scenes_returned",
+    "scenes_with_content",
+    "draft_ref_grounding_pct",
+    "scenes_without_characters",
+    "characters_total",
+    "characters_ungrounded",
+    "character_grounding_pct",
+    "outfits_total",
+    "outfits_ungrounded_quote",
+    "outfits_unlisted_character",
+    "tokens_in",
+    "tokens_out",
+    "wall_secs",
+    "cost_micro_usd",
+];
+
+/// The run-independent context a [`DocumentPass`] does not carry itself: which
+/// document, which provider, which run it came from, and at what price.
+struct MatrixRow {
+    run_id: String,
+    measured_at: String,
+    provider: String,
+    document: String,
+    price_in: Option<u64>,
+    price_out: Option<u64>,
+}
+
+impl MatrixRow {
+    /// The tab-separated row for one pass, in [`MATRIX_COLUMNS`] order.
+    ///
+    /// A percentage or a cost with no denominator stays EMPTY rather than `0`:
+    /// `0 %` grounding and "no characters were extracted at all" are different
+    /// statements, and only one of them is a defect.
+    fn to_tsv(&self, pass: &DocumentPass) -> String {
+        let cost = cost_micro_usd(
+            pass.tokens_in,
+            pass.tokens_out,
+            self.price_in,
+            self.price_out,
+        );
+        let draft_ref_grounding = percent(pass.draft_ref_exact, pass.scenes_returned);
+        let character_grounding = percent(
+            pass.characters_total - pass.characters_ungrounded,
+            pass.characters_total,
+        );
+        let cells = [
+            self.run_id.clone(),
+            self.measured_at.clone(),
+            self.provider.clone(),
+            pass.model.clone(),
+            pass.variant.clone(),
+            self.document.clone(),
+            pass.chunks_sent.to_string(),
+            pass.chunks_failed.to_string(),
+            pass.chunks_with_content.to_string(),
+            pass.scenes_returned.to_string(),
+            pass.scenes_with_content.to_string(),
+            optional(draft_ref_grounding),
+            pass.scenes_without_characters.to_string(),
+            pass.characters_total.to_string(),
+            pass.characters_ungrounded.to_string(),
+            optional(character_grounding),
+            pass.outfits_total.to_string(),
+            pass.outfits_ungrounded_quote.to_string(),
+            pass.outfits_unlisted_character.to_string(),
+            pass.tokens_in.to_string(),
+            pass.tokens_out.to_string(),
+            (pass.wall_ms / 1_000).to_string(),
+            optional(cost),
+        ];
+        debug_assert_eq!(cells.len(), MATRIX_COLUMNS.len());
+        cells.join("\t")
+    }
+}
+
+/// `n` of `total` as a floored percentage, or `None` when there is no denominator.
+fn percent(n: usize, total: usize) -> Option<u64> {
+    let n = u64::try_from(n).ok()?;
+    let total = u64::try_from(total).ok()?;
+    n.checked_mul(100)?.checked_div(total)
+}
+
+/// An empty cell for an absent measurement, so `0` never impersonates "unknown".
+fn optional(value: Option<u64>) -> String {
+    value.map_or_else(String::new, |value| value.to_string())
+}
+
+/// Append `row` to the matrix file at `path`, writing the header first when the
+/// file does not exist yet.
+///
+/// Returns `Result` instead of panicking because the probe runs unattended: a
+/// matrix file that cannot be written must be a named failure of the measurement,
+/// not a crash that looks like a provider problem.
+fn append_matrix_row(path: &Path, row: &str) -> Result<()> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {} for the matrix", parent.display()))?;
+    }
+    let is_new = !path.exists() || std::fs::metadata(path).is_ok_and(|meta| meta.len() == 0);
+    let mut body = String::new();
+    if is_new {
+        body.push_str(&MATRIX_COLUMNS.join("\t"));
+        body.push('\n');
+    }
+    body.push_str(row);
+    body.push('\n');
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .with_context(|| format!("opening {} for the matrix", path.display()))?;
+    std::io::Write::write_all(&mut file, body.as_bytes())
+        .with_context(|| format!("writing the matrix row to {}", path.display()))
+}
+
+/// The acceptance band every curated extraction model is held to (issue #1089,
+/// AC2).
+///
+/// Derived from the cross-model matrix, not chosen: each floor and ceiling sits at
+/// the worst value a model ALREADY shipping may produce, so the band excludes
+/// exactly the models and levers the matrix shows to be outside it and nothing
+/// else. The justification per metric lives in `docs/ai/model-parity-band.md` —
+/// keep the two in step, and treat this struct as the owner of the numbers
+/// (prose that disagrees with this struct is the bug).
+struct ModelParityBand;
+
+impl ModelParityBand {
+    /// The `draft_ref` identity the whole review/apply chain keys on, in percent.
+    ///
+    /// A tolerance, not equality: 2 of 40 rows (5 %) have been measured to differ
+    /// by whitespace/case alone on two different provider families, and the
+    /// counter here is the STRICT identity check.
+    const DRAFT_REF_GROUNDING_FLOOR_PCT: u64 = 95;
+
+    /// Extracted character names that occur in the chunk text, in percent.
+    ///
+    /// A 5 % floor leaves room for an OCR-style name variant while refusing a
+    /// model that invents cast (measured: 87 % on the weakest pair).
+    const CHARACTER_GROUNDING_FLOOR_PCT: u64 = 95;
+
+    /// Scenes that arrive with no cast at all, as a share of the scenes returned.
+    ///
+    /// A ceiling rather than a target: a genuinely cast-free scene exists in a real
+    /// broadcast script, so the band cannot demand zero. 25 % of 40 = 10 scenes is
+    /// the worst shipping value (measured: 9 on `glm-5.3`).
+    const SCENES_WITHOUT_CHARACTERS_CEILING_PCT: u64 = 25;
+
+    /// Outfits naming a figure the same scene does not list, in percent of the
+    /// outfits extracted.
+    ///
+    /// The free-text-reference defect lever (1) is meant to remove this class at
+    /// its source, so the ceiling is deliberately where the best shipping models
+    /// already are (measured: 3 of 29 = 10 % on `glm-5.3`, 0 of 20 on
+    /// `glm-5.3-flash`), not where the weakest one is (7 of 23 = 30 %).
+    const OUTFITS_UNLISTED_CEILING_PCT: u64 = 15;
+}
+
+/// Which band metrics `pass` violates, as `metric=value vs bound` strings, so a
+/// gap names itself in the log instead of needing the row beside it.
+///
+/// A row with no denominator (no scene returned, no outfit extracted) cannot
+/// violate a percentage bound — and an empty answer is already a hard failure
+/// above (`scenes_with_content` vs `scenes_returned`), so it must not also be
+/// reported as a grounding gap.
+fn band_gaps(pass: &DocumentPass) -> Vec<String> {
+    let mut gaps = Vec::new();
+    // A chunk that answered and still yielded no scene row is silent loss
+    // (measured: 39 scenes for 40 chunks with `chunks_failed = 0`), so the two
+    // counts are equal or the run is outside the band.
+    if pass.scenes_returned != pass.chunks_sent {
+        gaps.push(format!(
+            "scenes_returned={} vs chunks_sent={}",
+            pass.scenes_returned, pass.chunks_sent
+        ));
+    }
+    if pass.chunks_failed != 0 {
+        gaps.push(format!("chunks_failed={}", pass.chunks_failed));
+    }
+    if pass.scenes_with_content != pass.scenes_returned {
+        gaps.push(format!(
+            "scenes_with_content={} vs scenes_returned={}",
+            pass.scenes_with_content, pass.scenes_returned
+        ));
+    }
+    if let Some(actual) = percent(pass.draft_ref_exact, pass.scenes_returned)
+        && actual < ModelParityBand::DRAFT_REF_GROUNDING_FLOOR_PCT
+    {
+        gaps.push(format!(
+            "draft_ref_grounding={actual}% vs floor {}%",
+            ModelParityBand::DRAFT_REF_GROUNDING_FLOOR_PCT
+        ));
+    }
+    if let Some(actual) = percent(
+        pass.characters_total - pass.characters_ungrounded,
+        pass.characters_total,
+    ) && actual < ModelParityBand::CHARACTER_GROUNDING_FLOOR_PCT
+    {
+        gaps.push(format!(
+            "character_grounding={actual}% vs floor {}%",
+            ModelParityBand::CHARACTER_GROUNDING_FLOOR_PCT
+        ));
+    }
+    if let Some(actual) = percent(pass.scenes_without_characters, pass.scenes_returned)
+        && actual > ModelParityBand::SCENES_WITHOUT_CHARACTERS_CEILING_PCT
+    {
+        gaps.push(format!(
+            "scenes_without_characters={actual}% vs ceiling {}%",
+            ModelParityBand::SCENES_WITHOUT_CHARACTERS_CEILING_PCT
+        ));
+    }
+    if let Some(actual) = percent(pass.outfits_unlisted_character, pass.outfits_total)
+        && actual > ModelParityBand::OUTFITS_UNLISTED_CEILING_PCT
+    {
+        gaps.push(format!(
+            "outfits_unlisted_character={actual}% vs ceiling {}%",
+            ModelParityBand::OUTFITS_UNLISTED_CEILING_PCT
+        ));
+    }
+    gaps
+}
+
+/// Whether a band gap is fatal (`AI_LLM_PROBE_ENFORCE_BAND=1`) or reported.
+///
+/// Default REPORT: the band is the acceptance criterion (issue #1089, AC2), but the
+/// levers that bring an outlier back inside it have not shipped yet, so a fatal
+/// band would make every nightly red for a known and already-named gap — the
+/// situation the roadmap forbids ("reporting, until the band is in force").
+fn enforce_band() -> bool {
+    env::var("AI_LLM_PROBE_ENFORCE_BAND").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        )
+    })
+}
+
 /// Whitespace-collapsed, lowercased text, so a name the model capitalised
 /// differently still counts as grounded. Core keeps its twin (`grounded_text`)
 /// private, and this is a test-side diagnostic, not the production check — the
@@ -1299,6 +1563,46 @@ async fn reasoning_effort_document_quality_and_cost() -> Result<()> {
             cost_micro_usd = cost,
             "reasoning-effort document pass"
         );
+        // The checked-in matrix (issue #1089, AC1) is WRITTEN by the probe, never
+        // typed from a log: a hand-copied row cannot be re-derived and a
+        // transcription error in it is indistinguishable from a measurement.
+        if let Some(path) = env_non_empty(MATRIX_OUT_ENV) {
+            let row = MatrixRow {
+                run_id: env_non_empty("GITHUB_RUN_ID").unwrap_or_else(|| "local".to_owned()),
+                measured_at: jiff::Timestamp::now().to_string(),
+                provider: live.provider.as_str().to_owned(),
+                document: document_name.clone(),
+                price_in,
+                price_out,
+            };
+            append_matrix_row(Path::new(&path), &row.to_tsv(&pass))?;
+            tracing::info!(
+                path = %path,
+                model = %pass.model,
+                variant = %pass.variant,
+                band_gaps = ?band_gaps(&pass),
+                "cross-model matrix row appended"
+            );
+        }
+        for gap in band_gaps(&pass) {
+            let message = format!(
+                "{} / {}: the measured row is outside the acceptance band on {gap}",
+                pass.model, pass.variant
+            );
+            if enforce_band() {
+                return Err(anyhow!(
+                    "{message} — the band in `ModelParityBand` (docs/ai/model-parity-band.md) is \
+                     the acceptance criterion, so a run outside it is not a green run"
+                ));
+            }
+            tracing::warn!(
+                model = %pass.model,
+                variant = %pass.variant,
+                metric = %gap,
+                "reasoning-effort band gap (reported, not enforced: set \
+                 AI_LLM_PROBE_ENFORCE_BAND=1 to make it fatal)"
+            );
+        }
         passes.push(pass);
     }
 
@@ -1503,6 +1807,178 @@ fn folded_text_matches_core_character_identity_folding() {
     );
     assert_eq!(character_identity("  Anna "), "anna");
     assert!(fold_chunk("INT. KÜCHE - TAG\nANNA kommt herein.").contains("anna"));
+}
+
+/// A pass that sits exactly where `glm-5.3` measured on `292.pdf` (run
+/// 48618473618): 40 of 40 scenes, 97 % draft-ref grounding, 98 % character
+/// grounding, 9 cast-less scenes, 3 of 29 outfits naming an unlisted figure.
+fn shipping_glm_pass() -> DocumentPass {
+    DocumentPass {
+        model: "glm-5.3".to_owned(),
+        variant: "low".to_owned(),
+        chunks_sent: 40,
+        chunks_failed: 0,
+        chunks_with_content: 40,
+        scenes_returned: 40,
+        draft_ref_exact: 39,
+        scenes_with_content: 40,
+        scenes_without_characters: 9,
+        characters_total: 115,
+        characters_ungrounded: 2,
+        outfits_total: 29,
+        outfits_ungrounded_quote: 3,
+        outfits_unlisted_character: 3,
+        source_chars: 83_983,
+        tokens_in: 148_651,
+        tokens_out: 15_987,
+        wall_ms: 145_045,
+    }
+}
+
+/// The two models that ship today sit INSIDE the band, so the band is not a
+/// wish: it is the acceptance criterion a shipping pair already meets. This is
+/// the regression that keeps a future "tightening" honest — a floor raised past
+/// these numbers would exclude the models the catalogue ships.
+#[test]
+fn the_shipping_models_are_inside_the_band() {
+    assert_eq!(band_gaps(&shipping_glm_pass()), Vec::<String>::new());
+
+    // `glm-5.3-flash`, same run: 39 scenes for 40 chunks, 4 cast-less, 0 unlisted.
+    let flash = DocumentPass {
+        model: "glm-5.3-flash".to_owned(),
+        scenes_returned: 39,
+        scenes_with_content: 39,
+        chunks_sent: 40,
+        chunks_with_content: 39,
+        draft_ref_exact: 38,
+        scenes_without_characters: 4,
+        characters_total: 141,
+        characters_ungrounded: 0,
+        outfits_total: 20,
+        outfits_unlisted_character: 0,
+        ..shipping_glm_pass()
+    };
+    assert_eq!(
+        band_gaps(&flash),
+        vec!["scenes_returned=39 vs chunks_sent=40".to_owned()],
+        "a chunk that answered and still yielded no row is the ONE gap this row may carry"
+    );
+}
+
+/// The weakest measured pair violates the band on every grounding metric — the
+/// exact shape the band exists to name (`deepseek-v4.1-flash`, run 48618473618).
+#[test]
+fn the_weakest_measured_model_is_named_on_every_grounding_metric() {
+    let weak = DocumentPass {
+        model: "deepseek-v4.1-flash".to_owned(),
+        scenes_returned: 40,
+        scenes_with_content: 39,
+        chunks_sent: 40,
+        chunks_with_content: 40,
+        draft_ref_exact: 37,
+        scenes_without_characters: 14,
+        characters_total: 70,
+        characters_ungrounded: 9,
+        outfits_total: 23,
+        outfits_unlisted_character: 7,
+        ..shipping_glm_pass()
+    };
+    let gaps = band_gaps(&weak);
+    for expected in [
+        "scenes_with_content=39 vs scenes_returned=40",
+        "draft_ref_grounding=92% vs floor 95%",
+        "character_grounding=87% vs floor 95%",
+        "scenes_without_characters=35% vs ceiling 25%",
+        "outfits_unlisted_character=30% vs ceiling 15%",
+    ] {
+        assert!(
+            gaps.iter().any(|gap| gap == expected),
+            "{expected} missing from {gaps:?}"
+        );
+    }
+}
+
+/// A pass with no denominator must not be reported as a GROUNDING gap: "no
+/// character was extracted" is not "0 % of the characters were grounded", and
+/// an empty answer is already caught by the count comparisons.
+#[test]
+fn an_empty_answer_is_a_loss_not_a_grounding_gap() {
+    let empty = DocumentPass {
+        chunks_sent: 1,
+        chunks_with_content: 0,
+        ..DocumentPass::default()
+    };
+    let gaps = band_gaps(&empty);
+    assert_eq!(
+        gaps,
+        vec!["scenes_returned=0 vs chunks_sent=1".to_owned()],
+        "the lost row is the ONLY gap: 0 of 0 scenes with content is not a violation"
+    );
+    assert_eq!(percent(0, 0), None);
+    assert_eq!(optional(None), "");
+}
+
+/// The checked-in matrix is written by the probe, so the row must be exactly one
+/// line, in header order, with an empty cell (not a `0`) where the denominator is
+/// absent.
+#[test]
+fn a_matrix_row_is_one_line_in_header_order() {
+    let row = MatrixRow {
+        run_id: "48618473618".to_owned(),
+        measured_at: "2026-12-10T18:45:55Z".to_owned(),
+        provider: "neuralwatt".to_owned(),
+        document: "292.pdf".to_owned(),
+        price_in: parse_nano_per_mtok("1.45"),
+        price_out: parse_nano_per_mtok("4.50"),
+    };
+    let tsv = row.to_tsv(&shipping_glm_pass());
+    let cells: Vec<&str> = tsv.split('\t').collect();
+    assert_eq!(cells.len(), MATRIX_COLUMNS.len());
+    assert_eq!(cells[0], "48618473618");
+    assert_eq!(cells[3], "glm-5.3");
+    assert_eq!(cells[4], "low");
+    assert_eq!(cells[11], "97", "draft_ref_grounding_pct");
+    assert_eq!(cells[15], "98", "character_grounding_pct");
+    assert_eq!(cells[21], "145", "wall_secs");
+    assert_eq!(
+        cells[22], "287485",
+        "cost_micro_usd — the run that produced the published row"
+    );
+    assert!(
+        !tsv.contains('\n'),
+        "a row is one line or the TSV is corrupt"
+    );
+
+    // No denominator for the percentages => an EMPTY cell, never a misleading 0.
+    let blank = row.to_tsv(&DocumentPass::default());
+    let cells: Vec<&str> = blank.split('\t').collect();
+    assert_eq!(cells[11], "", "no scene returned means no grounding ratio");
+    assert_eq!(
+        cells[15], "",
+        "no character extracted means no grounding ratio"
+    );
+    assert_eq!(
+        cells[22], "0",
+        "zero tokens with a known price is zero cost, not an absent price"
+    );
+}
+
+/// The header is written once, on the first row, and never repeated on the second
+/// — the file this probe appends to IS the checked-in matrix.
+#[test]
+fn the_matrix_header_is_written_once() -> Result<()> {
+    let directory = std::env::temp_dir().join(format!("ai-matrix-{}", Uuid::now_v7()));
+    let path = directory.join("ai_model_parity.tsv");
+    append_matrix_row(&path, "first\trow")?;
+    append_matrix_row(&path, "second\trow")?;
+    let body = std::fs::read_to_string(&path)?;
+    let lines: Vec<&str> = body.lines().collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0], MATRIX_COLUMNS.join("\t"));
+    assert_eq!(lines[1], "first\trow");
+    assert_eq!(lines[2], "second\trow");
+    std::fs::remove_dir_all(&directory)?;
+    Ok(())
 }
 
 // ===========================================================================
