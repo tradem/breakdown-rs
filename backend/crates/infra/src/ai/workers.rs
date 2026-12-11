@@ -1276,6 +1276,13 @@ where
                     // Issue #871 (D-B3): store the freshly paid result BEFORE the
                     // merge consumes it — the stored unit is the raw parse, and a
                     // crash after this write but before the merge costs nothing.
+                    //
+                    // Issue #1081 (review round 1): the raw parse and its usage are
+                    // kept in scope, because the bounded summary repair below writes
+                    // the SAME row again with the repair attached — the stored unit
+                    // stays the first paid call, never the merge's output.
+                    let mut stored_parse: Option<ScriptContext> = None;
+                    let mut stored_usage = LlmCallUsage::default();
                     if resumed_chunk.is_none()
                         && let Some(store) = &self.chunks
                     {
@@ -1283,6 +1290,11 @@ where
                         // row lock is the real fence, but stopping here keeps a
                         // displaced worker from even attempting it.
                         ensure_claim_holds(heartbeat.as_ref(), job.id, worker_id)?;
+                        // The stored unit is one paid call, so its usage is the
+                        // summed counters. The job row's ledger keeps the
+                        // per-request entries the pricing needs.
+                        let parse = partial.clone();
+                        let usage = LlmCallUsage::total(&call_calls);
                         store
                             .put(
                                 job.id,
@@ -1290,15 +1302,16 @@ where
                                 &extraction_key,
                                 &StoredChunk {
                                     chunk_index: index,
-                                    payload: partial.clone(),
-                                    // The stored unit is one paid call, so its
-                                    // usage is the summed counters. The job
-                                    // row's ledger keeps the per-request
-                                    // entries the pricing needs.
-                                    usage: LlmCallUsage::total(&call_calls),
+                                    payload: parse.clone(),
+                                    usage,
+                                    // No repair yet: the paid re-request below is
+                                    // what fills this, in its own `put`.
+                                    repair: None,
                                 },
                             )
                             .await?;
+                        stored_parse = Some(parse);
+                        stored_usage = usage;
                     }
                     // Index of the first scene THIS chunk pushes (issue
                     // #722): the scoring pass slices the chunk's scenes out
@@ -1370,105 +1383,156 @@ where
                     // call would buy nothing and the row is left (correctly) blank.
                     let prose_block = block_body_states_prose(&chunk.text);
                     if prose_block && folded.rows.iter().any(needs_summary) {
-                        ensure_claim_holds(heartbeat.as_ref(), job.id, worker_id)?;
-                        match retry_chat(
-                            self.client.as_ref(),
-                            summary_retry_request,
-                            self.bounds.max_attempt_retries as usize,
-                            &gate,
-                        )
-                        .await
-                        {
-                            Ok((retried, retried_calls)) => {
-                                append_billed_calls_with_retry(
-                                    self.queue.as_ref(),
-                                    job.id,
-                                    worker_id,
-                                    &attributed(self.provider, &self.model, &retried_calls),
-                                )
-                                .await?;
-                                attempt_calls.extend_from_slice(&retried_calls);
-                                extraction_usage.record_all(&retried_calls);
-                                let mut filled_here = 0u32;
-                                let retried_rows = fold_chunk_rows(
-                                    retried.scenes,
-                                    &chunk.heading,
-                                    (&raw_scene_text, &normalized_scene_text),
-                                    one_scene_per_block,
-                                );
-                                for (retained_index, row) in folded.rows.iter_mut().enumerate() {
-                                    if !needs_summary(row) {
-                                        continue;
-                                    }
-                                    // Positional: both folds run over the same
-                                    // request, so the retained rows line up. The
-                                    // #668 guard runs on the candidate too — a
-                                    // re-request that answers with a meta-summary
-                                    // must not slip one into the preview, and its
-                                    // rewrite still counts as the prompt
-                                    // regression it is.
-                                    let (candidate, rewritten) = retried_rows
-                                        .rows
-                                        .get(retained_index)
-                                        .map_or((None, false), |retried_row| {
-                                            sanitized_summary(retried_row.summary.clone())
-                                        });
-                                    if rewritten {
-                                        meta_rewrites = meta_rewrites.saturating_add(1);
-                                    }
-                                    let Some(summary) = candidate else {
-                                        continue;
-                                    };
-                                    if summary.trim().is_empty() {
-                                        continue;
-                                    }
-                                    row.summary = Some(summary);
-                                    filled_here = filled_here.saturating_add(1);
-                                    summaries_retried = summaries_retried.saturating_add(1);
-                                }
-                                tracing::info!(
-                                    job_id = %job.id.as_uuid(),
-                                    chunk_index = chunk.index,
-                                    heading = %chunk.heading,
-                                    filled = filled_here,
-                                    "ai-extraction: the bounded summary re-request answered where the extraction had not (issue #1081)"
-                                );
-                            }
-                            Err(failure) => {
-                                // A best-effort repair never fails the job: the
-                                // first answer is complete enough to preview, and
-                                // the per-row report below names the gap either
-                                // way. Its billed requests still go on the ledger
-                                // — the provider charged for them — but a ledger
-                                // write failure is not worth the import.
-                                let billed = failure.usage.unwrap_or_default();
-                                if !billed.is_empty() {
-                                    if let Err(error) = append_billed_calls_with_retry(
+                        // Issue #1081 (review round 1): a resumed chunk carries the
+                        // repair it ALREADY paid for, so the stored answer is
+                        // replayed instead of bought again. A chunk stored before
+                        // the `repair` slot existed answers `None` and takes the
+                        // paid path below — the same path a fresh chunk takes.
+                        let replayed = resumed_chunk.and_then(|stored| stored.repair.clone());
+                        let repaired = if let Some(stored_repair) = replayed {
+                            tracing::info!(
+                                job_id = %job.id.as_uuid(),
+                                chunk_index = chunk.index,
+                                heading = %chunk.heading,
+                                "ai-extraction: replaying the stored summary repair instead of buying it again (issue #1081)"
+                            );
+                            Some(stored_repair)
+                        } else {
+                            ensure_claim_holds(heartbeat.as_ref(), job.id, worker_id)?;
+                            match retry_chat(
+                                self.client.as_ref(),
+                                summary_retry_request,
+                                self.bounds.max_attempt_retries as usize,
+                                &gate,
+                            )
+                            .await
+                            {
+                                Ok((retried, retried_calls)) => {
+                                    append_billed_calls_with_retry(
                                         self.queue.as_ref(),
                                         job.id,
                                         worker_id,
-                                        &attributed(self.provider, &self.model, &billed),
+                                        &attributed(self.provider, &self.model, &retried_calls),
                                     )
-                                    .await
+                                    .await?;
+                                    attempt_calls.extend_from_slice(&retried_calls);
+                                    extraction_usage.record_all(&retried_calls);
+                                    // Persist the repair with the chunk — the
+                                    // ledger first (#970), then the row — so a
+                                    // crash-resume replays this answer instead
+                                    // of paying for it twice.
+                                    if let Some(store) = self.chunks.as_ref()
+                                        && let Some(payload) = resumed_chunk
+                                            .map(|stored| &stored.payload)
+                                            .or(stored_parse.as_ref())
                                     {
-                                        tracing::warn!(
-                                            worker_id,
-                                            job_id = %job.id.as_uuid(),
-                                            %error,
-                                            "ai-import: the summary re-request's billed usage could not be persisted (issue #1081)"
-                                        );
+                                        ensure_claim_holds(heartbeat.as_ref(), job.id, worker_id)?;
+                                        store
+                                            .put(
+                                                job.id,
+                                                worker_id,
+                                                &extraction_key,
+                                                &StoredChunk {
+                                                    chunk_index: index,
+                                                    payload: payload.clone(),
+                                                    usage: resumed_chunk
+                                                        .map_or(stored_usage, |stored| {
+                                                            stored.usage
+                                                        }),
+                                                    repair: Some(retried.clone()),
+                                                },
+                                            )
+                                            .await?;
                                     }
-                                    attempt_calls.extend_from_slice(&billed);
-                                    extraction_usage.record_all(&billed);
+                                    Some(retried)
                                 }
-                                tracing::warn!(
-                                    job_id = %job.id.as_uuid(),
-                                    chunk_index = chunk.index,
-                                    heading = %chunk.heading,
-                                    error = %failure.error,
-                                    "ai-extraction: the bounded summary re-request failed; the row keeps its blank synopsis (issue #1081)"
-                                );
+                                Err(failure) => {
+                                    // A best-effort repair never fails the job:
+                                    // the first answer is complete enough to
+                                    // preview, and the per-row report below
+                                    // names the gap either way. Its billed
+                                    // requests still go on the ledger — the
+                                    // provider charged for them — and, unlike a
+                                    // repair failure, a LEDGER failure is not
+                                    // best-effort (review round 1): the resumed
+                                    // attempt reads its prior calls from that
+                                    // ledger, so a silently missing entry would
+                                    // under-report the cost of a chunk that was
+                                    // paid for. Same `?` as the primary path
+                                    // above, which is the #970 doctrine.
+                                    let billed = failure.usage.unwrap_or_default();
+                                    if !billed.is_empty() {
+                                        append_billed_calls_with_retry(
+                                            self.queue.as_ref(),
+                                            job.id,
+                                            worker_id,
+                                            &attributed(self.provider, &self.model, &billed),
+                                        )
+                                        .await?;
+                                        attempt_calls.extend_from_slice(&billed);
+                                        extraction_usage.record_all(&billed);
+                                    }
+                                    tracing::warn!(
+                                        job_id = %job.id.as_uuid(),
+                                        chunk_index = chunk.index,
+                                        heading = %chunk.heading,
+                                        error = %failure.error,
+                                        "ai-extraction: the bounded summary re-request failed; the row keeps its blank synopsis (issue #1081)"
+                                    );
+                                    None
+                                }
                             }
+                        };
+                        if let Some(repaired) = repaired {
+                            let mut filled_here = 0u32;
+                            let retried_rows = fold_chunk_rows(
+                                repaired.scenes,
+                                &chunk.heading,
+                                (&raw_scene_text, &normalized_scene_text),
+                                one_scene_per_block,
+                            );
+                            // Rows are matched on the IDENTITY the document
+                            // states, never on position (review round 1): the two
+                            // answers are independent model outputs, so a
+                            // multi-row chunk can answer `[A, B, C]` and then
+                            // `[A, C, B]` — copying by index would hand B the
+                            // summary of C, and a wrong TL;DR on the wrong scene
+                            // is worse than a blank one, because a blank one is
+                            // reported and a wrong one is not.
+                            for row in &mut folded.rows {
+                                if !needs_summary(row) {
+                                    continue;
+                                }
+                                let Some(retried_row) = retry_summary_for(row, &retried_rows.rows)
+                                else {
+                                    continue;
+                                };
+                                // The #668 guard runs on the candidate too — a
+                                // re-request that answers with a meta-summary must
+                                // not slip one into the preview, and its rewrite
+                                // still counts as the prompt regression it is.
+                                let (candidate, rewritten) =
+                                    sanitized_summary(retried_row.summary.clone());
+                                if rewritten {
+                                    meta_rewrites = meta_rewrites.saturating_add(1);
+                                }
+                                let Some(summary) = candidate else {
+                                    continue;
+                                };
+                                if summary.trim().is_empty() {
+                                    continue;
+                                }
+                                row.summary = Some(summary);
+                                filled_here = filled_here.saturating_add(1);
+                                summaries_retried = summaries_retried.saturating_add(1);
+                            }
+                            tracing::info!(
+                                job_id = %job.id.as_uuid(),
+                                chunk_index = chunk.index,
+                                heading = %chunk.heading,
+                                filled = filled_here,
+                                "ai-extraction: the bounded summary re-request answered where the extraction had not (issue #1081)"
+                            );
                         }
                     }
                     scenes_folded = scenes_folded
@@ -1682,21 +1746,32 @@ where
                         // verdict, which is the surface for "this scene applies
                         // without a synopsis" — see the ai-import instructions.
                         //
-                        // `penalize` excludes the #668 meta-summary case, which has
-                        // its own signal (the rewrite counter, the warn above and an
-                        // honest `synopsis_score` of `Some(0.0)`): reporting that as a
-                        // dropped summary would blame the model twice for one
-                        // violation and blur the `None`/`Some(0.0)` distinction (#722).
-                        if prose_block && !has_summary(&scene) && !penalize {
+                        // A GUARD-NULLED meta-summary is reported too (review round
+                        // 1): `penalize` only explains the blank when a scoring pass
+                        // actually ran — with no decision model configured, the row
+                        // reached the preview as `summary: null` + `synopsis_score:
+                        // null` + no note at all, which is exactly the silent blank
+                        // this change exists to remove. So the report is not gated on
+                        // `penalize`; the NOTE says which cause it is, and the score
+                        // stays `None` (unscored) versus `Some(0.0)` (scored and
+                        // guard-nulled) as #722 requires.
+                        if prose_block && !has_summary(&scene) {
                             summary_gaps = summary_gaps.saturating_add(1);
+                            let cause = if penalize {
+                                "the model answered with a description of the block instead of the \
+                                 scene, which the #668 guard discarded, and the bounded re-request did \
+                                 not supply a usable TL;DR either"
+                            } else {
+                                "the bounded re-request did not supply one either"
+                            };
                             context.uncertainties.push(Uncertainty {
                                 // 0-based index of the row pushed just below.
                                 scene_index: context.scenes.len(),
                                 field: UNCERTAINTY_FIELD_SUMMARY.to_owned(),
                                 note: format!(
                                     "chunk {} answered without a TL;DR for the scene {:?} although its \
-                                     block states prose; the bounded re-request did not supply one either, \
-                                     so the row applies with a blank synopsis (issue #1081)",
+                                     block states prose; {cause}, so the row applies with a blank \
+                                     synopsis (issue #1081)",
                                     chunk.index, chunk.heading
                                 ),
                                 suggested_value: None,
@@ -2739,6 +2814,42 @@ fn needs_summary(row: &DraftScene) -> bool {
     sanitized_summary(row.summary.clone())
         .0
         .is_none_or(|text| text.trim().is_empty())
+}
+
+/// The row of the summary RE-REQUEST that may supply `row`'s missing TL;DR
+/// (issue #1081).
+///
+/// Matched on the identity the DOCUMENT states, never on the position: the
+/// re-request is an independent model answer over the same block, so a multi-row
+/// chunk can order the rows differently (`[A, B, C]` then `[A, C, B]`) and a
+/// positional copy would attach C's summary to B. A wrong TL;DR on the wrong scene
+/// is worse than a blank one — a blank one is reported, a wrong one silently isn't.
+///
+/// Unambiguous or nothing:
+///
+/// - the row carries a `scene_number` and the re-request states exactly that
+///   number once — that is the match;
+/// - the row carries none, and the re-request has a SINGLE row — position is then
+///   the identity, because there is nothing to mix up;
+/// - everything else (a number stated twice, two unnumbered rows) leaves the
+///   summary missing, and the caller's gap report names it.
+pub(super) fn retry_summary_for<'a>(
+    row: &DraftScene,
+    repaired: &'a [DraftScene],
+) -> Option<&'a DraftScene> {
+    match row.scene_number {
+        Some(number) => {
+            let mut matches = repaired
+                .iter()
+                .filter(|candidate| candidate.scene_number == Some(number));
+            let only = matches.next()?;
+            matches.next().is_none().then_some(only)
+        }
+        None => match repaired {
+            [only] => Some(only),
+            _ => None,
+        },
+    }
 }
 
 /// Fill `retained` from `extra`, or record the disagreement when both sides state

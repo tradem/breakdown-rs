@@ -2400,6 +2400,21 @@ pub struct StoredChunk {
     pub payload: ScriptContext,
     /// The usage that chunk's call(s) actually consumed.
     pub usage: LlmCallUsage,
+    /// The bounded summary re-request's own answer, when this chunk needed one
+    /// (issue #1081).
+    ///
+    /// A resume must not BUY the repair twice: the answer of the one bounded
+    /// re-request is stored next to the answer it repairs, so a crash-resume
+    /// replays it instead of paying for it again — and the stored artifact pair
+    /// reproduces a repaired preview without a re-run. `payload` stays the FIRST
+    /// paid call's raw parse (the store's unit is one paid call per slot), so the
+    /// repair never overwrites what the merge folds.
+    ///
+    /// `#[serde(default)]` is mandatory: chunks stored before this field existed
+    /// carry no `repair` key and must load as "no repair attempted yet" — the
+    /// worker then takes the paid path, exactly as it would for a fresh chunk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<ScriptContext>,
 }
 
 /// Durable per-chunk extraction results (issue #871, workstream B).

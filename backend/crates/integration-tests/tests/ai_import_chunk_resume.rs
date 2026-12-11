@@ -53,6 +53,7 @@ fn chunk(index: u32, tokens_in: u64) -> StoredChunk {
             tokens_in,
             ..LlmCallUsage::default()
         },
+        repair: None,
     }
 }
 

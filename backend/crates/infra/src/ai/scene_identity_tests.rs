@@ -16,7 +16,9 @@
 
 use breakdown_core::ai::DraftScene;
 
-use super::workers::{fold_chunk_rows, restates_chunk_heading, retained_scene_number};
+use super::workers::{
+    fold_chunk_rows, restates_chunk_heading, retained_scene_number, retry_summary_for,
+};
 
 /// A model row carrying `heading` as its `draft_ref` — the field the prompt tells
 /// the model to fill with the block's heading verbatim.
@@ -728,4 +730,81 @@ fn a_meta_summary_rewrite_counts_but_only_a_lost_summary_is_penalised() {
     assert_eq!(summary_signals(true, false, false), (true, true));
     // Nothing rewritten: neither.
     assert_eq!(summary_signals(false, false, true), (false, false));
+}
+
+/// Issue #1081 (CodeRabbit review round 1): the summary a bounded re-request
+/// supplies must land on the scene it was WRITTEN for, never on the row that
+/// happens to share its position.
+///
+/// The two answers are independent model outputs, so the same block can be
+/// answered as `[A, B, C]` and then as `[A, C, B]`. Copying by index would attach
+/// C's TL;DR to B — silent and wrong, where a blank row is loud: the gap report
+/// names it. So the match is made on the `scene_number` the document states, and
+/// anything ambiguous is refused rather than guessed.
+fn numbered(number: u32, summary: &str) -> DraftScene {
+    DraftScene {
+        scene_number: Some(number),
+        summary: Some(summary.to_owned()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_reordered_retry_answer_still_supplies_each_scene_its_own_summary() {
+    let row_b = numbered(12, "unchanged");
+    let repaired = vec![numbered(13, "summary of 13"), numbered(12, "summary of 12")];
+    let matched = retry_summary_for(&row_b, &repaired).expect("12 is stated once");
+    assert_eq!(
+        matched.summary.as_deref(),
+        Some("summary of 12"),
+        "the match follows the identity, not the position"
+    );
+}
+
+#[test]
+fn a_scene_number_stated_twice_is_ambiguous_and_supplies_nothing() {
+    let row = numbered(12, "unchanged");
+    let repaired = vec![numbered(12, "first"), numbered(12, "second")];
+    assert!(
+        retry_summary_for(&row, &repaired).is_none(),
+        "a number the re-request states twice cannot identify a row"
+    );
+}
+
+#[test]
+fn an_unnumbered_row_is_matched_only_when_the_reply_has_a_single_row() {
+    let unnumbered = DraftScene::default();
+    let only = vec![DraftScene {
+        summary: Some("the only row".to_owned()),
+        ..Default::default()
+    }];
+    assert_eq!(
+        retry_summary_for(&unnumbered, &only).and_then(|row| row.summary.as_deref()),
+        Some("the only row"),
+        "with one row there is nothing to mix up, so position IS the identity"
+    );
+    let two = vec![
+        DraftScene {
+            summary: Some("first".to_owned()),
+            ..Default::default()
+        },
+        DraftScene {
+            summary: Some("second".to_owned()),
+            ..Default::default()
+        },
+    ];
+    assert!(
+        retry_summary_for(&unnumbered, &two).is_none(),
+        "two unnumbered rows have no shared identity to match on"
+    );
+}
+
+#[test]
+fn a_row_whose_number_the_retry_does_not_state_is_left_alone() {
+    let row = numbered(12, "unchanged");
+    let repaired = vec![numbered(13, "another scene")];
+    assert!(
+        retry_summary_for(&row, &repaired).is_none(),
+        "a different scene's TL;DR is never copied over"
+    );
 }

@@ -1074,9 +1074,17 @@ budget — `summary` sits BEFORE `characters`/`outfits` in the response schema, 
 | the model answered `null` on a block that STATES prose | ~half | ONE bounded re-request of the same chunk, then report |
 | the block states no prose at all — a **cross-cut stub** (`Tag 1`, cast list, `Wechselschnitt mit Bild <n>`, `***`) | ~half | nothing: `null` is the correct answer, and the apply's `CompletenessField::Synopsis` names the row |
 
-The corpus measurement that separates them: over the five corpus scripts (209 scene chunks) the
-stubs state at most **17** alphabetic words of body text, while the SHORTEST real action block states
-**40**. `SUMMARY_PROSE_MIN_WORDS = 24` (`core::ai::block_body_states_prose`) sits in that gap.
+The corpus measurement that separates them: over the five corpus scripts (209 scene chunks), with
+the cast-list and cut-reference lines EXCLUDED (see below), the stubs state at most **13** alphabetic
+words of body text, while the SHORTEST real action block states **40** — nothing in the corpus falls
+in between. `SUMMARY_PROSE_MIN_WORDS = 24` (`core::ai::block_body_states_prose`) sits in that gap.
+
+The exclusion is not threshold tuning, it is the fix for a real counterexample: a stub that lists
+**thirty** cast names and states no action passed a naive word count, so the worker paid for a repair
+it could never satisfy and then reported a gap that was not one. `is_cast_or_reference_line` therefore
+skips a `Wechselschnitt` line, a bare `Bild`/`Foto` reference and a numbered entry of at most five
+words (a cast name with its role marker) — a numbered line carrying a sentence is dialogue and keeps
+counting.
 
 Rules that must not drift:
 
@@ -1086,11 +1094,32 @@ Rules that must not drift:
   missing `summary` from the second answer (every other field of the first answer stays
   authoritative), is never retried again, and its billed requests go on the job ledger like any
   other paid call. It fires only for prose blocks — paying for a stub would buy nothing.
+- **Rows are matched by IDENTITY, never by position** (`workers::retry_summary_for`). The two answers
+  are independent model outputs, so a multi-row chunk can answer `[A, B, C]` and then `[A, C, B]`; a
+  positional copy would hand B the TL;DR of C. A wrong summary on the wrong scene is worse than a
+  blank one, because the blank one is reported and the wrong one is silent. Match on the
+  `scene_number` the document states, accept it only when the reply states it exactly once, and
+  otherwise leave the row missing so the gap report names it.
+- **The repair is persisted, and replayed** (`StoredChunk::repair`, migration
+  `20261211000001_ai_import_chunk_summary_repair`). It is a SECOND paid call for the same chunk, so it
+  cannot live in `payload` — that column stays the first paid call's parse, which is what the merge
+  folds. A resume replays the stored repair instead of buying it again, the pair `(payload, repair)`
+  reproduces a repaired preview with no re-run, and `NULL` means "no repair attempted yet" (every
+  older row), which takes the paid path exactly as a fresh chunk does.
+- **A ledger write for a repair is NOT best-effort** (the #970 doctrine). The repair itself may fail
+  without failing the job, but its billed requests must reach the job ledger — a resumed attempt reads
+  its prior calls from there, so a silently missing entry under-reports a chunk that was paid for.
+  The failure propagates with `?`, like the primary path's.
 - **The gap is reported, not enforced.** `UNCERTAINTY_FIELD_SUMMARY` (`"summary"`) as a
   `DroppedRow` uncertainty naming the chunk index and heading: non-blocking, so the apply still
   runs. The job-level warn line carries `gaps` and `retried_filled`, which is the rate to watch.
   The previous stopgap — nothing at all — is not an option: a quarter of an episode's cards
   rendered blank and nothing said why.
+- **A guard-nulled meta-summary is reported too.** `penalize` only explains the blank when a scoring
+  pass actually ran; with no decision model configured the row used to reach the preview as
+  `summary: null` + `synopsis_score: null` + no note — the same silent blank this change removes. So
+  the gap report is not gated on `penalize`; the NOTE names the #668 guard as the cause, and the
+  score stays `None` (unscored) versus `Some(0.0)` (scored and guard-nulled).
 - **`None` and `Some(0.0)` stay distinguishable end to end** (#722 §3.2): `None` = the row has no
   summary / no scoring pass ran; `Some(0.0)` = the guard nulled a meta-summary, i.e. it WAS scored
   and found bad. The client renders no stars vs `★☆☆☆☆`. A fix that filled `Some(0.0)` to silence
@@ -1101,7 +1130,8 @@ Rules that must not drift:
   raw parse per chunk (`chunk_store`), so a run's affected scene numbers are reproducible from that
   run's own rows; the `summary` uncertainty and the warn line name the chunk index, which is the
   join key. A stored answer that predates this fix still lacks its summary, so a resume re-runs the
-  bounded re-request for that chunk — bounded by one call per affected chunk per attempt.
+  bounded re-request for that chunk — once per affected chunk, not once per attempt: the repair is
+  stored with the chunk (`StoredChunk::repair`) and replayed by the next attempt.
 - **The residual is the stub class, and it is deliberate.** `292.pdf` scenes 10, 14, 27 and 39 (the
   ones the field report saw in every run) are cross-cut stubs: the corpus gate's
   "(a) every scene carries a non-blank synopsis" cannot pass for them, and the only way to make it

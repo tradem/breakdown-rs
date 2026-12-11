@@ -91,8 +91,13 @@ generated notes are never used.
   goes on the ledger, it is never retried again); if that does not supply one, a non-blocking
   `DroppedRow` uncertainty under `field = "summary"` names the chunk and heading, and the job-level
   warn line carries `gaps` and `retried_filled`. Stubs are neither re-requested nor reported. The
-  `None` (unscored) vs `Some(0.0)` (guard-nulled meta-summary) distinction is unchanged and now has
-  a regression test on the scoring branch.
+  repair is persisted with the chunk (`ai_import.ai_import_job_chunk.repair`, migration
+  `20261211000001`) so a crash-resume replays it instead of buying it again, rows are matched on the
+  document's `scene_number` rather than on position (a reordered second answer must not hand one
+  scene another's summary — a wrong TL;DR is worse than a blank one, because only the blank one is
+  reported), and a meta-summary the #668 guard nulled is reported too when no scoring pass explains
+  it. The `None` (unscored) vs `Some(0.0)` (guard-nulled meta-summary) distinction is unchanged and
+  now has a regression test on the scoring branch.
 - **AI import: `neuralwatt/glm-5.3` imports a real script again (issue #1079).** Selecting that
   curated model made EVERY import fail: the pair had no measured reasoning-effort pin, so the
   provider's own (high) default applied, the model reasoned through its whole output budget, and

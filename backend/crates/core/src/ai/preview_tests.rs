@@ -7494,6 +7494,42 @@ fn the_day_column_never_contradicts_a_heading() {
 }
 
 #[test]
+fn a_long_cast_list_alone_states_no_prose_to_summarise() {
+    // CodeRabbit review round 1 (PR #1091): a stub that lists thirty figures and
+    // states no action must not pass a naive word count — the cast names are not
+    // prose, so the count skips them. Without the exclusion this block cleared
+    // the threshold, bought a repair the model could never satisfy and then
+    // reported a gap that is not one.
+    let mut stub = String::from("Tag 1\n");
+    for cast in 1..=30 {
+        use std::fmt::Write as _;
+        let _ = writeln!(stub, "{cast}. FIGUR NUMMER {cast}");
+    }
+    stub.push_str("Im Wechselschnitt mit Szene 31\n***");
+    assert!(
+        !block_body_states_prose(&stub),
+        "thirty cast-list entries state no action, so the block is a stub however \
+         long the list is"
+    );
+}
+
+#[test]
+fn a_numbered_dialogue_line_keeps_counting() {
+    // The mirror case of the test above: a NUMBERED line is not automatically a
+    // cast entry — a sentence after the number is dialogue, and it counts.
+    let dialogue = "1. JULIA BERGER: Ich kann heute Abend nicht kommen, weil ich\n\
+                    2. MATTEO MOREAU: Dann verschieben wir es auf morgen frueh\n\
+                    3. JULIA BERGER: Gut, aber nur wenn du den Wagen abholst\n\
+                    4. MATTEO MOREAU: Abgemacht, ich hole dich um sieben ab\n\
+                    5. JULIA BERGER: Und bring bitte die Unterlagen mit, ja\n\
+                    6. MATTEO MOREAU: Die liegen schon im Kofferraum, keine Sorge";
+    assert!(
+        block_body_states_prose(dialogue),
+        "numbered dialogue is prose, so it must clear {SUMMARY_PROSE_MIN_WORDS} words"
+    );
+}
+
+#[test]
 fn a_cross_cut_stub_states_no_prose_to_summarise() {
     // The measured 292.pdf shape (issue #1081): the whole block of the scenes
     // that lost their TL;DR in EVERY run is a day marker, the cast list and the

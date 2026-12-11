@@ -1719,6 +1719,192 @@ async fn script_worker_does_not_retry_a_cross_cut_stub() {
     );
 }
 
+/// Issue #1081 (CodeRabbit review round 1): the repair is a paid call of its own,
+/// so it is PERSISTED next to the answer it repairs — otherwise a crash-resume
+/// reloads the first answer, finds the same blank TL;DR and buys the repair again.
+///
+/// The stored unit stays the FIRST paid call (`payload`), because that is what the
+/// merge folds; the repair rides in its own slot.
+#[tokio::test]
+async fn script_worker_persists_the_summary_repair_with_the_chunk() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let store = Arc::new(InMemoryChunkStore::default());
+    let client = FakeLlmClientSummarisesOnRetry::default();
+    let calls = Arc::clone(&client.calls);
+    let worker = repair_worker(
+        Arc::clone(&queue),
+        Arc::clone(&previews),
+        Arc::clone(&store),
+        client,
+    );
+    let job = script_job(AiImportJobId::new());
+
+    worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    let stored = breakdown_core::ai::AiImportChunkStore::load(store.as_ref(), job.id)
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 1, "one chunk in, one chunk row out");
+    let chunk = &stored[0];
+    assert_eq!(
+        chunk.payload.scenes[0].summary, None,
+        "the stored payload stays the first paid call — the merge folds THAT"
+    );
+    assert_eq!(
+        chunk
+            .repair
+            .as_ref()
+            .and_then(|repair| repair.scenes[0].summary.as_deref()),
+        Some("Julia sucht den Arzt und findet den Patienten am Boden."),
+        "the bounded re-request's answer is stored with the chunk"
+    );
+}
+
+/// Issue #1081 (review round 1): the other half of the persistence rule — a
+/// resumed chunk REPLAYS the stored repair instead of buying it a second time, and
+/// the repaired summary still reaches the preview.
+#[tokio::test]
+async fn a_resumed_chunk_replays_the_stored_summary_repair_instead_of_buying_it() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    // A chunk stored by an attempt that already ran the repair: the first answer
+    // carries no TL;DR, the `repair` slot carries one.
+    let store = Arc::new(InMemoryChunkStore::default());
+    {
+        let mut chunks = store.chunks.lock().unwrap();
+        chunks.push(breakdown_core::ai::StoredChunk {
+            chunk_index: 0,
+            payload: ScriptContext {
+                title: Some("fixture".to_owned()),
+                scenes: vec![DraftScene {
+                    summary: None,
+                    ..DraftScene::default()
+                }],
+                ..ScriptContext::default()
+            },
+            usage: LlmCallUsage::default(),
+            repair: Some(ScriptContext {
+                scenes: vec![DraftScene {
+                    summary: Some("Aus der gespeicherten Reparatur.".to_owned()),
+                    ..DraftScene::default()
+                }],
+                ..ScriptContext::default()
+            }),
+        });
+    }
+    let client = FakeLlmClientNeverSummarises::default();
+    let calls = Arc::clone(&client.calls);
+    let worker = repair_worker(
+        Arc::clone(&queue),
+        Arc::clone(&previews),
+        Arc::clone(&store),
+        client,
+    );
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "a stored repair is replayed, never re-bought"
+    );
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(
+        preview.scenes[0].summary.as_deref(),
+        Some("Aus der gespeicherten Reparatur.")
+    );
+    assert!(
+        preview
+            .uncertainties
+            .iter()
+            .all(|uncertainty| uncertainty.field != "summary"),
+        "a replayed repair is not a gap: {:?}",
+        preview.uncertainties
+    );
+}
+
+/// Issue #1081 (CodeRabbit review round 1): a TL;DR the #668 guard nulled is still
+/// an EMPTY card, and with no decision model configured nothing scored it either —
+/// so the row would reach the preview as `summary: null` + `synopsis_score: null`
+/// with no explanation at all, which is the silent blank this change removes. The
+/// note names the guard as the cause and the score stays `None` (unscored), while a
+/// SCORED guard-nulled row keeps its honest `Some(0.0)` elsewhere (#722).
+#[derive(Clone, Default)]
+struct FakeLlmClientAnswersMetaSummary {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl LlmClient for FakeLlmClientAnswersMetaSummary {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(LlmCallOutcome::new(
+            ScriptContext {
+                title: Some("fixture".to_owned()),
+                scenes: vec![DraftScene {
+                    summary: Some("Dieser Block enthaelt keine Handlung.".to_owned()),
+                    ..DraftScene::default()
+                }],
+                ..ScriptContext::default()
+            },
+            LlmCallUsage::default(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn a_guard_nulled_summary_is_reported_when_no_scoring_pass_explains_it() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientAnswersMetaSummary::default();
+    let calls = Arc::clone(&client.calls);
+    // `repair_worker` composes `decision: None` — the case this test exists for.
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "a guard-nulled summary is a missing summary, so the bounded re-request runs once"
+    );
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(preview.scenes[0].summary, None, "the guard nulled it");
+    assert_eq!(
+        preview.scenes[0].synopsis_score, None,
+        "no scoring pass ran, so the score stays honestly None (never a fabricated 0.0)"
+    );
+    let gap = preview
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.field == "summary")
+        .expect("an unexplained blank synopsis is reported");
+    assert!(
+        gap.note.contains("#668"),
+        "the note names the guard as the cause instead of blaming a dropped summary: {}",
+        gap.note
+    );
+    assert!(!gap.kind.blocks_apply(), "the preview stays appliable");
+}
+
 /// Issue #695 / #961: a document-global cast-section conflict is only visible
 /// once the whole cast directory has been parsed. The flat seam now carries a
 /// `BEN` listed under both `EPISODENHAUPTROLLEN` and `KOMPARSEN`, and the fake
@@ -8177,6 +8363,7 @@ fn stored_chunk(index: u32, tokens_in: u64) -> breakdown_core::ai::StoredChunk {
             tokens_in,
             ..LlmCallUsage::default()
         },
+        repair: None,
     }
 }
 
@@ -8243,6 +8430,32 @@ fn chunk_source_bytes(script: &str) -> Vec<u64> {
         .iter()
         .map(|chunk| u64::try_from(chunk.heading.len() + 1 + chunk.text.len()).unwrap_or(u64::MAX))
         .collect()
+}
+
+/// Issue #1081: a worker that HAS a chunk store, so the persisted summary repair
+/// (and its replay on resume) can be asserted. Same composition as
+/// [`resume_worker`], with the client under test injected.
+fn repair_worker<C: LlmClient + 'static>(
+    queue: Arc<FakeQueue>,
+    previews: Arc<MemoryAiPreviewStore>,
+    store: Arc<InMemoryChunkStore>,
+    client: C,
+) -> ScriptImportWorker<FakeQueue, C> {
+    ScriptImportWorker {
+        chunks: Some(store as Arc<dyn breakdown_core::ai::AiImportChunkStore>),
+        queue,
+        client: Arc::new(client),
+        previews: previews as Arc<dyn AiPreviewStore>,
+        extractor: PdfInspectorExtractor::default(),
+        provider: LlmProvider::Neuralwatt,
+        model: "deepseek-v4-flash".to_owned(),
+        prompt: "fixture prompt".to_owned(),
+        reasoning_effort: breakdown_core::ai::ReasoningEffortChoice::Auto,
+        bounds: AiImportBounds::default(),
+        pricing: None,
+        decision: None,
+        vision: None,
+    }
 }
 
 fn resume_worker(

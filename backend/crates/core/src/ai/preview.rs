@@ -1655,30 +1655,77 @@ pub fn sanitize_meta_summary(scene: &mut DraftScene) -> bool {
 /// half of the same fact (`"summary"` is the extraction-side name of it).
 pub const UNCERTAINTY_FIELD_SUMMARY: &str = "summary";
 
-/// The body length at which a chunk is expected to yield a TL;DR (issue #1081).
+/// The action-word count at which a chunk is expected to yield a TL;DR
+/// (issue #1081).
 ///
-/// Measured on the Golden Corpus (5 scripts, 209 scene chunks, 2026-12): the
+/// Measured on the Golden Corpus (5 scripts, 209 scene chunks, 2026-12), with the
+/// cast and cut-reference lines excluded (see [`block_body_states_prose`]): the
 /// documents' cross-cut stubs — a block whose entire body is the day marker, the
-/// cast list and a `Wechselschnitt mit Bild <n>` reference — state at most **17**
-/// alphabetic words, while the SHORTEST block with real action prose states
-/// **40**. This threshold sits inside that measured gap, so it never expects a
-/// summary from a stub and never excuses one from a prose block. Re-measure
-/// before moving it; the number is a corpus measurement, not a judgement.
+/// cast list and a `Wechselschnitt mit Bild <n>` reference — state at most **13**
+/// alphabetic words, and the SHORTEST block with real action prose states **40**.
+/// Nothing in the corpus falls in between. This threshold sits inside that
+/// measured gap, so it never expects a summary from a stub and never excuses one
+/// from a prose block. Re-measure before moving it; the number is a corpus
+/// measurement, not a judgement.
 pub const SUMMARY_PROSE_MIN_WORDS: usize = 24;
 
 /// Whether a chunk body states prose a TL;DR can summarise (issue #1081).
 ///
-/// Counts alphabetic whitespace-split tokens, cast-list names and marker lines
-/// included, because that is exactly the count
-/// [`SUMMARY_PROSE_MIN_WORDS`] was calibrated against — a "prose-only" count
-/// would need its own measurement, and an unmeasured constant is how this defect
-/// stayed invisible.
+/// Counts alphabetic whitespace-split tokens, but **skips the lines a cross-cut
+/// stub is made of**: a numbered cast-list entry (`1. JULIA BERGER`, short by
+/// construction) and a cut reference (`Im Wechselschnitt mit Szene 34`, a bare
+/// `Bild 15`). A long cast list is not action — a block naming thirty figures and
+/// stating no prose at all would otherwise pass the threshold, buy a repair it can
+/// never satisfy and then report a gap that is not one.
+///
+/// Everything else counts, day markers and dialogue markers included, because
+/// that is the count [`SUMMARY_PROSE_MIN_WORDS`] was calibrated against.
 #[must_use]
 pub fn block_body_states_prose(body: &str) -> bool {
-    body.split_whitespace()
-        .filter(|word| word.chars().any(char::is_alphabetic))
-        .count()
-        >= SUMMARY_PROSE_MIN_WORDS
+    let mut words = 0usize;
+    for line in body.lines() {
+        if is_cast_or_reference_line(line) {
+            continue;
+        }
+        words = words.saturating_add(
+            line.split_whitespace()
+                .filter(|word| word.chars().any(char::is_alphabetic))
+                .count(),
+        );
+    }
+    words >= SUMMARY_PROSE_MIN_WORDS
+}
+
+/// Whether one line of a script chunk is a cast-list entry or a cut reference.
+///
+/// The three shapes come from the corpus' stubs, which sit in their own block
+/// between two scenes (`Tag 1` / `1. JULIA BERGER` … / `Im Wechselschnitt mit
+/// Szene 3` / `***`):
+///
+/// - a `Wechselschnitt` line, in the `Im Wechselschnitt mit Szene <n>` and
+///   `Wechselschnitt mit Bild <n>` spellings the corpus uses;
+/// - a bare picture reference (`Bild 15`, `Foto 3`);
+/// - a numbered entry of at most five words — a cast name with its role marker
+///   (`12 MATTEO MOREAU (NUR STIMME)`). A numbered line that carries a sentence
+///   is longer than that and keeps counting, so numbered dialogue is never
+///   mistaken for a cast list.
+fn is_cast_or_reference_line(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    let Some(first) = words.next() else {
+        // A blank line states nothing either way.
+        return false;
+    };
+    if line
+        .split_whitespace()
+        .any(|word| word.eq_ignore_ascii_case("wechselschnitt"))
+    {
+        return true;
+    }
+    if first.eq_ignore_ascii_case("bild") || first.eq_ignore_ascii_case("foto") {
+        return true;
+    }
+    let ordinal = first.trim_end_matches(['.', ')']);
+    !ordinal.is_empty() && ordinal.chars().all(|c| c.is_ascii_digit()) && words.count() < 5
 }
 
 /// Whether a free-text field carries content a reviewer can read.

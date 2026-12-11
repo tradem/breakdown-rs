@@ -12,6 +12,7 @@ fn chunk(index: u32) -> StoredChunk {
         chunk_index: index,
         payload: ScriptContext::default(),
         usage: LlmCallUsage::default(),
+        repair: None,
     }
 }
 

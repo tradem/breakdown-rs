@@ -188,7 +188,7 @@ impl AiImportChunkStore for PgAiImportChunkStore {
     async fn load(&self, job_id: AiImportJobId) -> Result<Vec<StoredChunk>, DomainError> {
         let rows = sqlx::query(
             r#"
-            SELECT chunk_index, payload, usage
+            SELECT chunk_index, payload, usage, repair
             FROM ai_import.ai_import_job_chunk
             WHERE job_id = $1
             ORDER BY chunk_index
@@ -211,6 +211,19 @@ impl AiImportChunkStore for PgAiImportChunkStore {
                 usage: serde_json::from_value(usage).map_err(|error| {
                     DomainError::validation(format!("stored chunk usage is undecodable: {error}"))
                 })?,
+                // Issue #1081: the bounded summary repair rides in its own
+                // column-shaped slot of the row (`repair`), so a row written
+                // before the field existed simply answers `None`.
+                repair: row
+                    .try_get::<Option<serde_json::Value>, _>("repair")
+                    .map_err(map_sqlx_error)?
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|error| {
+                        DomainError::validation(format!(
+                            "stored chunk summary repair is undecodable: {error}"
+                        ))
+                    })?,
             });
         }
 
@@ -278,11 +291,16 @@ impl AiImportChunkStore for PgAiImportChunkStore {
         sqlx::query(
             r#"
             INSERT INTO ai_import.ai_import_job_chunk
-                (job_id, chunk_index, payload, usage)
-            VALUES ($1, $2, $3, $4)
+                (job_id, chunk_index, payload, usage, repair)
+            VALUES ($1, $2, $3, $4, $5)
             ON CONFLICT (job_id, chunk_index) DO UPDATE
                 SET payload = EXCLUDED.payload,
-                    usage = EXCLUDED.usage
+                    usage = EXCLUDED.usage,
+                    -- Issue #1081: the repair is written by a SECOND `put` of the
+                    -- same row, so the column follows the incoming value — a
+                    -- chunk re-run without a repair clears a stale one instead of
+                    -- resurrecting an answer that belongs to an older attempt.
+                    repair = EXCLUDED.repair
             "#,
         )
         .bind(job_id.as_uuid())
@@ -293,6 +311,18 @@ impl AiImportChunkStore for PgAiImportChunkStore {
         .bind(serde_json::to_value(chunk.usage).map_err(|error| {
             DomainError::validation(format!("chunk usage is not serializable: {error}"))
         })?)
+        .bind(
+            chunk
+                .repair
+                .as_ref()
+                .map(serde_json::to_value)
+                .transpose()
+                .map_err(|error| {
+                    DomainError::validation(format!(
+                        "chunk summary repair is not serializable: {error}"
+                    ))
+                })?,
+        )
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
