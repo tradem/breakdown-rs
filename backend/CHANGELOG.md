@@ -51,9 +51,15 @@ generated notes are never used.
   below the paid threshold), non-blocking, exactly like the TL;DR gap. Two counters make the lever
   falsifiable offline (`script_worker_repairs_the_cast_from_the_same_bounded_re_request`: two calls,
   two fields; `script_worker_reports_a_cast_gap_the_retry_could_not_fill`: one field filled, the
-  other reported). This is the model-agnostic half of the lever and needs no prompt A/B; the
-  cross-model before/after acceptance criterion 3 still owes is the `AI Import Model Matrix`
-  dispatch, and `docs/ai/model-parity-band.md` records that it is pending rather than claimed.
+  other reported). This is the model-agnostic half of the lever and needs no prompt A/B, so its
+  measurement is the **corpus gate**, not the matrix — and it ran (PR label `run-ai-corpus`, run
+  49005293064, `glm-5.3`, `292.pdf`): the worker logged
+  `12 scenes reach the preview without a cast member (4 recovered by the bounded re-request)` with
+  `gaps=12 retried_filled=4`, i.e. **4 of 12 cast gaps closed at no added cost** because the call was
+  already paid for by a TL;DR gap. The read model moved with it — `scenes_without_cast` 16 → **14**
+  and `declared_cast_missing` 1 → **0** against the previous `main` gate run (48881677841), whose
+  cast assertion this run passes. `n = 1` on a metric the band itself reports rather than asserts,
+  so it is stated as a mechanism proof, not as a band statement.
   `infra` 0.98.2 → 0.98.3 (**PATCH**: crate-internal seam, no public API and no wire change —
   `openapi.yaml` untouched).
 

@@ -158,10 +158,17 @@ is only adopted with a measurement, so each one states the measurement it carrie
 |---|---|---|
 | (2) deterministic post-normalization (cast debris, #1080) | shipped (#1094) | `characters_ungrounded` in the matrix + the per-row `DroppedRow` note |
 | (3) bounded repair of a missing required field, for `summary` | shipped (#1091) | the `summary_gaps` / `summaries_retried` pair in the job log, plus the `scenes_without_synopsis` end parameter |
-| (3) **generalised past `summary`** — the seam is field-driven | shipped | `characters_retried` / `character_gaps` (job log) and the `characters` uncertainty; offline: `script_worker_repairs_the_cast_from_the_same_bounded_re_request` (two calls, two fields) |
+| (3) **generalised past `summary`** — the seam is field-driven | shipped, **measured** | `characters_retried` / `character_gaps` in the worker log and the `characters` uncertainty; offline `script_worker_repairs_the_cast_from_the_same_bounded_re_request` (two calls, two fields); live (corpus gate run 49005293064, `glm-5.3`, `292.pdf`): **`gaps=12 retried_filled=4`** — 4 of 12 cast gaps closed by the call a TL;DR gap already paid for — with the read model at `scenes_without_cast` 16 → **14** and `declared_cast_missing` 1 → **0** against run 48881677841 |
 | (1) self-referential cast schema (`character_ref`) | **not taken yet** | needs a prompt change, and lever (4) forbids adopting one without an A/B on ≥2 models at their pinned effort — dispatch `AI Import Model Matrix` on the branch and compare the `outfits_unlisted_character` / `character_grounding_pct` columns |
 | (3) a cast-only gap buying its OWN re-request | **rejected** | it would add up to one extra paid call per prose chunk. That is real money with no measurement behind it, so the gate stays `needs_summary`; `characters_retried` vs `character_gaps` is the pair that would reopen the decision |
 | (5) catalogue capability + config-save refusal | **not taken** | nothing is refused while every curated pair is inside the band; it stays dead code by design rather than pre-emptively |
+
+The lever-(3) number is a **corpus-gate** number, not a matrix number, and that is
+deliberate: the probe calls `verify_draft_outfits` directly and never runs the
+worker's chunk loop, so the repair seam is invisible to it. The gate runs the whole
+pipeline (`PR label run-ai-corpus` → one document, ~$0.04), which is where the
+counters and the read-model `scenes_without_cast` live. Its `n = 1` caveat is the
+same one every reported metric carries.
 
 Two properties of the generalised seam matter for reading the matrix:
 
