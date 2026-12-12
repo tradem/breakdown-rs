@@ -51,8 +51,20 @@ generated notes are never used.
   field in `<outfits>`; per lever 4 that prompt change is adopted only with an A/B on ≥2 models, and
   the matrix now carries the instrument for it — the new `outfits_bound_by_ref` column, EMPTY in the
   six published rows (measured before the column, so "not measured", never `0`). Acceptance
-  criterion 3's cross-model before/after is the `AI Import Model Matrix` dispatch, recorded as
-  pending in `docs/ai/model-parity-band.md` rather than claimed.
+  criterion 3's cross-model before/after is the `AI Import Model Matrix` dispatch, and it ran
+  (48997436899): **26/29, 24/24 and 11/24 outfits used the self-reference**, and
+  `outfits_unlisted_character` equals the ref-less remainder almost to the unit (3 = 29−26,
+  0 = 24−24, 11 of deepseek's 13) — the defect class is removed exactly where the field arrives.
+  Two earlier passes (48993507751, 48995550000) reported 0 and are recorded as a HARNESS defect, not
+  a model one: the provider-facing strict mirror `ScriptContextSchema` lacked the field, and
+  `strict: true` sends `additionalProperties: false` with every property required, so the models
+  were FORBIDDEN to answer it. The mirror now declares it, and the new drift guard
+  `the_outfit_mirror_declares_every_answerable_core_field` keeps every answerable core field
+  mirrored (server-assigned `origin`/`provenance` stay out on purpose). One open finding, not
+  claimed as variance: `deepseek-v4.1-flash` `character_grounding` 97 → 60 % in that run — already
+  outside the band, but worse than its own baseline, with the plausible mechanism that a REQUIRED
+  index gives a model a reason to pad `characters`; it needs `n ≥ 2` and a variant without the
+  mandatory wording.
   `core` 0.87.0 → 0.88.0 (**MINOR**: new public `DraftOutfit` field + public resolver), `infra`
   0.98.2 → 0.98.3 (**PATCH**: worker wiring), `api` 0.76.4 → 0.76.5 (**PATCH**: re-pin +
   regenerated `openapi.yaml`).

@@ -101,6 +101,47 @@ the column (and before the prompt ever asked for a ref). EMPTY means "not
 measured", never `0` — writing `0` would claim that three models refused a field
 nobody had offered them yet.
 
+### Lever (1), measured: the self-reference works where it arrives (issue #1089)
+
+Run [48997436899](https://github.com/tradem/breakdown-rs/actions/runs/48997436899)
+is the lever's own A/B — same document, same effort, same prompt family, the
+`character_ref` schema in place:
+
+| metric | `glm-5.3` | `glm-5.3-flash` | `deepseek-v4.1-flash` |
+|---|---|---|---|
+| `outfits_bound_by_ref` | **26 / 29** | **24 / 24** | **11 / 24** |
+| `outfits_unlisted_character` | 3 | 0 | 11 (45 %) |
+| `character_grounding_pct` | 100 | 100 | **60** (floor 90) |
+| `scenes_without_characters` | 9 | 2 | 15 |
+| band verdict | inside | 1 gap | 2 gaps |
+
+**The defect is exactly the ref-less remainder.** `outfits_unlisted_character`
+equals the outfits that carried NO ref, almost to the unit: `glm-5.3` 29 − 26 = 3
+unlisted, `glm-5.3-flash` 24 − 24 = 0 unlisted, `deepseek-v4.1-flash` 13 ref-less
+of which 11 unlisted. The lever removes the `outfits_unlisted_character` class at
+its source — for every outfit that actually uses it — and what is left is not a
+schema problem, it is a model that declined the field.
+
+**Two measurements that do NOT support a claim, and are recorded as such:**
+
+1. **The first two passes measured a harness defect, not a model.** Runs
+   48993507751 (full document) and 48995550000 (`chunks: 3`) reported
+   `outfits_bound_by_ref = 0` for every model, which reads as "the models ignore
+   the field". The provider-facing strict mirror (`ScriptContextSchema`) had no
+   `character_ref`, and `strict: true` sends `additionalProperties: false` with
+   every property required — so the provider was FORBIDDEN to answer it. Both runs
+   are excluded from `config/ai_model_parity.tsv` for that reason; the drift guard
+   `the_outfit_mirror_declares_every_answerable_core_field` is what keeps the
+   mirror honest from now on.
+2. **`deepseek-v4.1-flash` regressed on `character_grounding` (97 → 60 %).** It was
+   already outside the band on that metric (87 / 89 % in the published rows), so
+   no inside-the-band metric regressed — but 60 % is worse than its own baseline,
+   and the plausible mechanism is the one worth watching: a REQUIRED index into
+   `characters` gives a model a reason to pad that list so it has something to
+   point at. That is a prompt question, not a schema question, and it needs
+   `n ≥ 2` plus a variant without the mandatory wording before it can be called
+   either way.
+
 ## The band
 
 `ModelParityBand` in the probe owns the numbers; this table explains them. A row
