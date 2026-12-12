@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
-// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 // Co-authored-by: glm-5.3-flash-flex (neuralwatt)
 // Co-authored-by: gpt-5.6-luna (opencode-go)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
@@ -1437,6 +1436,17 @@ where
                     // `None` (nothing scored) about a summary that WAS scored and found to
                     // be junk.
                     let mut repair_rewritten: Vec<bool> = Vec::new();
+                    // Per retained row: did the SEAM fill this row's cast (issue
+                    // #1089, review round 1)? The recovery counter is derived from
+                    // this flag AFTER the #1080 verifier ran, so a repaired cast
+                    // that named nobody is reported as a gap instead of being
+                    // counted as recovered and as a gap in the same log line.
+                    let mut repair_cast_filled: Vec<bool> = Vec::new();
+                    // Did this chunk enter the repair path at all? The cast-gap
+                    // note has to tell "the re-request ran and returned no usable
+                    // cast" apart from "no re-request was bought, because the paid
+                    // gate is the missing TL;DR" (review round 1).
+                    let mut repair_ran = false;
                     // The PAID gate stays the #1081 summary trigger, and that is a
                     // deliberate cost decision rather than an oversight (issue
                     // #1089, lever 3): what the seam FILLS and REPORTS is now
@@ -1450,6 +1460,12 @@ where
                     // not adopted here. `characters_retried` vs `character_gaps`
                     // is the number that decides it.
                     if prose_block && folded.rows.iter().any(needs_summary) {
+                        // The cast-gap note distinguishes "this chunk bought a
+                        // re-request that did not supply a cast" from "no
+                        // re-request was bought at all" (review round 1), so the
+                        // fact is recorded on ENTRY: a failed call also did not
+                        // supply one.
+                        repair_ran = true;
                         // Issue #1081 (review round 1): a resumed chunk carries the
                         // repair it ALREADY paid for, so the stored answer is
                         // replayed instead of bought again. A chunk stored before
@@ -1624,6 +1640,7 @@ where
                         if let Some(repaired) = repaired {
                             let mut filled_here = 0u32;
                             repair_rewritten = vec![false; folded.rows.len()];
+                            repair_cast_filled = vec![false; folded.rows.len()];
                             // RAW reply counts, taken before the fold merges rows
                             // (review round 5): with `one_scene_per_block` two
                             // unnumbered rows fold to one, so a post-fold count of
@@ -1696,7 +1713,14 @@ where
                                     summaries_retried = summaries_retried.saturating_add(1);
                                 }
                                 if filled.characters {
-                                    characters_retried = characters_retried.saturating_add(1);
+                                    // Not counted here: the verifier runs later
+                                    // and may drop what the re-request supplied.
+                                    // `repair_cast_filled` carries the fact to the
+                                    // post-verification count (issue #1089, review
+                                    // round 1).
+                                    if let Some(flag) = repair_cast_filled.get_mut(index_in_chunk) {
+                                        *flag = true;
+                                    }
                                 }
                                 if filled.summary || filled.characters {
                                     filled_here = filled_here.saturating_add(1);
@@ -2013,10 +2037,33 @@ where
                         // TL;DR gap uses, under its own field name, so the two
                         // stay countable apart (the corpus gate carries the
                         // read-model mirror as `scenes_without_cast`).
+                        // Issue #1089 (lever 3, review round 1): the recovery is
+                        // counted HERE, after `verify_draft_characters` ran, and
+                        // only for a cast that survived it. Counting the fill at
+                        // the seam instead reported one row as recovered AND as a
+                        // gap whenever the re-request answered `":"` or another
+                        // value the #1080 drop path removes.
+                        if repair_cast_filled
+                            .get(index_in_chunk)
+                            .copied()
+                            .unwrap_or(false)
+                            && !scene.characters.is_empty()
+                        {
+                            characters_retried = characters_retried.saturating_add(1);
+                        }
                         if action_block && scene.characters.is_empty() {
                             character_gaps = character_gaps.saturating_add(1);
-                            let cause = if prose_block {
+                            // Which cause applies is a fact about THIS chunk, not
+                            // about its block kind: a prose block whose summaries
+                            // are all present buys no re-request at all, so
+                            // blaming the re-request for a cast-only gap would be
+                            // a false statement in the reviewer's note.
+                            let cause = if repair_ran {
                                 "the bounded re-request did not supply one either"
+                            } else if prose_block {
+                                "the cast gap alone does not buy a re-request, because \
+                                 the paid gate is the missing TL;DR (issue #1081), so \
+                                 none was made"
                             } else {
                                 "the block is below the paid-repair threshold, so no \
                                  re-request was bought for it"
@@ -2393,6 +2440,9 @@ where
         // so it is logged with the retry count next to it — the pair answers
         // "how many rows lost their TL;DR, and how many of those one bounded
         // re-request recovered?" without a second investigation.
+        // The pair is emitted when EITHER half is nonzero (review round 1): a pass
+        // that recovered every TL;DR gap has `summary_gaps == 0`, and gating on the
+        // gap alone would delete the recovery from the only place it is measured.
         if summary_gaps > 0 {
             tracing::warn!(
                 job_id = %job.id.as_uuid(),
@@ -2403,6 +2453,14 @@ where
                 summary_gaps,
                 summaries_retried
             );
+        } else if summaries_retried > 0 {
+            tracing::info!(
+                job_id = %job.id.as_uuid(),
+                retried_filled = summaries_retried,
+                scenes = context.scenes.len(),
+                "ai-extraction: every TL;DR gap was recovered by the bounded re-request ({} rows, issue #1081)",
+                summaries_retried
+            );
         }
         // Issue #1089 (lever 3): the cast half of the same seam, logged apart from
         // the TL;DR pair because it answers a different question — how many rows
@@ -2410,6 +2468,9 @@ where
         // still need a paid cast-only request. That second number is what decides
         // whether widening the paid gate is worth its money; it is reported, never
         // guessed.
+        // Same two-sided condition as the TL;DR pair above: a pass that repaired
+        // every cast gap would otherwise log nothing at all, which is exactly the
+        // outcome the lever is supposed to make visible (review round 1).
         if character_gaps > 0 {
             tracing::warn!(
                 job_id = %job.id.as_uuid(),
@@ -2418,6 +2479,14 @@ where
                 scenes = context.scenes.len(),
                 "ai-extraction: {} scenes reach the preview without a cast member ({} recovered by the bounded re-request, issue #1089)",
                 character_gaps,
+                characters_retried
+            );
+        } else if characters_retried > 0 {
+            tracing::info!(
+                job_id = %job.id.as_uuid(),
+                retried_filled = characters_retried,
+                scenes = context.scenes.len(),
+                "ai-extraction: every cast gap was recovered by the bounded re-request ({} rows, issue #1089)",
                 characters_retried
             );
         }

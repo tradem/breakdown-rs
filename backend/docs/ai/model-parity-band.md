@@ -158,7 +158,7 @@ is only adopted with a measurement, so each one states the measurement it carrie
 |---|---|---|
 | (2) deterministic post-normalization (cast debris, #1080) | shipped (#1094) | `characters_ungrounded` in the matrix + the per-row `DroppedRow` note |
 | (3) bounded repair of a missing required field, for `summary` | shipped (#1091) | the `summary_gaps` / `summaries_retried` pair in the job log, plus the `scenes_without_synopsis` end parameter |
-| (3) **generalised past `summary`** — the seam is field-driven | shipped, **measured** | `characters_retried` / `character_gaps` in the worker log and the `characters` uncertainty; offline `script_worker_repairs_the_cast_from_the_same_bounded_re_request` (two calls, two fields); live (corpus gate run 49005293064, `glm-5.3`, `292.pdf`): **`gaps=12 retried_filled=4`** — 4 of 12 cast gaps closed by the call a TL;DR gap already paid for — with the read model at `scenes_without_cast` 16 → **14** and `declared_cast_missing` 1 → **0** against run 48881677841 |
+| (3) **generalised past `summary`** — the seam is field-driven | shipped, **measured** | `characters_retried` / `character_gaps` in the worker log and the `characters` uncertainty; offline `script_worker_repairs_the_cast_from_the_same_bounded_re_request` (two calls, two fields); live (corpus gate run 49005293064, `glm-5.3`, `292.pdf`): **`gaps=12 retried_filled=4`** — 16 cast gaps in that chunk, **4 closed at no added cost** by the call a TL;DR gap already paid for, 12 still open — with the read model at `scenes_without_cast` 16 → **14** and `declared_cast_missing` 1 → **0** against run 48881677841 |
 | (1) self-referential cast schema (`character_ref`) | **not taken yet** | needs a prompt change, and lever (4) forbids adopting one without an A/B on ≥2 models at their pinned effort — dispatch `AI Import Model Matrix` on the branch and compare the `outfits_unlisted_character` / `character_grounding_pct` columns |
 | (3) a cast-only gap buying its OWN re-request | **rejected** | it would add up to one extra paid call per prose chunk. That is real money with no measurement behind it, so the gate stays `needs_summary`; `characters_retried` vs `character_gaps` is the pair that would reopen the decision |
 | (5) catalogue capability + config-save refusal | **not taken** | nothing is refused while every curated pair is inside the band; it stays dead code by design rather than pre-emptively |
@@ -177,8 +177,15 @@ Two properties of the generalised seam matter for reading the matrix:
   are the same under-answering behaviour. The matrix's
   `scenes_without_characters` column (9–15 of 40 across both runs) is therefore
   partly *this* seam's input and partly what a paid cast-only request would still
-  have to buy — `character_gaps` after `characters_retried` separates them, and a
-  matrix run is what turns that separation into a number.
+  have to buy — `character_gaps` after `characters_retried` separates them, and
+  the **corpus run's worker log** is what turns that separation into a number. A
+  matrix run cannot: the probe calls the client directly and never executes the
+  worker's repair, so it produces neither counter.
+- **The pair is read as `gaps` (still open, after repair) plus `retried_filled`
+  (supplied by the repair).** They are two halves of the same chunk, not a
+  numerator and a denominator: `gaps=12 retried_filled=4` means 16 gaps, 4
+  closed. `characters_retried` is counted **after** the #1080 verifier, so a
+  repaired cast that named nobody is a gap and never both.
 - **No metric in the band moved.** The seam is model-agnostic server work: it
   changes what the server does with an answer, not the prompt, the schema or the
   effort pin. Acceptance criterion 4 ("no metric regresses while another is
