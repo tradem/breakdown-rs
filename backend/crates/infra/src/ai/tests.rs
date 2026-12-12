@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 // Co-authored-by: glm-5.3-flash-flex (neuralwatt)
 // Co-authored-by: space-bunny-free (opencode-go)
 // Co-authored-by: gpt-5.6-luna (opencode-go)
@@ -1599,6 +1600,12 @@ impl LlmClient for FakeLlmClientSummarisesOnRetry {
                     // so position is not available as identity there).
                     scene_number: Some(1),
                     summary,
+                    // The cast is answered on BOTH calls on purpose (issue #1089):
+                    // this fake isolates the TL;DR dimension, so the row must not
+                    // also carry a cast gap that the field-driven seam would
+                    // report and a later reviewer would read as this test's
+                    // subject.
+                    characters: vec![DraftCharacter::from("JULIA BERGER")],
                     ..Default::default()
                 }],
                 ..Default::default()
@@ -1717,6 +1724,171 @@ async fn script_worker_reports_a_summary_gap_the_retry_could_not_fill() {
     assert!(
         gap.note.contains("states action"),
         "the note says WHY the summary is missing: {}",
+        gap.note
+    );
+}
+
+/// Answers the first request for a chunk without a TL;DR AND without a cast, and
+/// every later one with both — the lever-3 shape (issue #1089): ONE paid
+/// re-request, two repairable fields repaired.
+#[derive(Clone, Default)]
+struct FakeLlmClientRepairsEverythingOnRetry {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl LlmClient for FakeLlmClientRepairsEverythingOnRetry {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        let repaired = self.calls.fetch_add(1, Ordering::SeqCst) > 0;
+        Ok(LlmCallOutcome::new(
+            ScriptContext {
+                title: Some("fixture".to_owned()),
+                scenes: vec![DraftScene {
+                    scene_number: Some(1),
+                    summary: repaired.then(|| {
+                        "Julia sucht den Arzt und findet den Patienten am Boden.".to_owned()
+                    }),
+                    characters: if repaired {
+                        vec![DraftCharacter::from("JULIA BERGER")]
+                    } else {
+                        Vec::new()
+                    },
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            LlmCallUsage::default(),
+        ))
+    }
+}
+
+/// Answers the re-request with the TL;DR but STILL without a cast — the field the
+/// seam cannot repair, which must therefore be reported under its own name.
+#[derive(Clone, Default)]
+struct FakeLlmClientRepairsSummaryOnlyOnRetry {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl LlmClient for FakeLlmClientRepairsSummaryOnlyOnRetry {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        let repaired = self.calls.fetch_add(1, Ordering::SeqCst) > 0;
+        Ok(LlmCallOutcome::new(
+            ScriptContext {
+                title: Some("fixture".to_owned()),
+                scenes: vec![DraftScene {
+                    scene_number: Some(1),
+                    summary: repaired.then(|| {
+                        "Julia sucht den Arzt und findet den Patienten am Boden.".to_owned()
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            LlmCallUsage::default(),
+        ))
+    }
+}
+
+/// Issue #1089 (lever 3): the bounded repair pass is a SEAM, not a summary special
+/// case. The SAME single re-request fills every repairable field that came back
+/// empty — here the TL;DR and the cast — so recovering the cast costs no second
+/// paid call. One call, two fields: that is the whole claim of the lever, and the
+/// call count is what makes it falsifiable.
+#[tokio::test]
+async fn script_worker_repairs_the_cast_from_the_same_bounded_re_request() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientRepairsEverythingOnRetry::default();
+    let calls = Arc::clone(&client.calls);
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await
+        .expect("a missing cast is repaired, never a job failure");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "one extraction call plus exactly one bounded re-request, for BOTH gaps"
+    );
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(preview.scenes.len(), 1);
+    assert_eq!(
+        preview.scenes[0].summary.as_deref(),
+        Some("Julia sucht den Arzt und findet den Patienten am Boden."),
+        "the same re-request's TL;DR reaches the row"
+    );
+    assert_eq!(
+        preview.scenes[0]
+            .characters
+            .iter()
+            .map(|character| character.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["JULIA BERGER"],
+        "the same re-request's cast reaches the row"
+    );
+    assert!(
+        preview.uncertainties.is_empty(),
+        "a row repaired on both fields is not a gap: {:?}",
+        preview.uncertainties
+    );
+}
+
+/// Issue #1089 (lever 3): what the re-request could not fill is reported under
+/// ITS OWN field name — a cast gap next to the TL;DR gap it was bought for, not
+/// hidden behind it — and the note states which of the two causes applied, exactly
+/// like the #1081 summary report. Non-blocking: the reviewer can still apply.
+#[tokio::test]
+async fn script_worker_reports_a_cast_gap_the_retry_could_not_fill() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientRepairsSummaryOnlyOnRetry::default();
+    let calls = Arc::clone(&client.calls);
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "the re-request is bounded: a cast it did not answer is never re-bought"
+    );
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(
+        preview.scenes[0].summary.as_deref(),
+        Some("Julia sucht den Arzt und findet den Patienten am Boden."),
+        "the field the re-request DID fill is filled"
+    );
+    assert!(preview.scenes[0].characters.is_empty());
+    let gap = preview
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.field == "characters")
+        .expect("the cast the re-request did not supply is reported");
+    assert_eq!(gap.scene_index, 0);
+    assert_eq!(gap.kind, UncertaintyKind::DroppedRow);
+    assert!(
+        !gap.kind.blocks_apply(),
+        "the reviewer must still be able to apply the preview"
+    );
+    assert!(
+        gap.note.contains("states action"),
+        "the note says WHY the cast is missing: {}",
         gap.note
     );
 }

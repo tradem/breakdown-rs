@@ -34,6 +34,29 @@ generated notes are never used.
 
 ### Changed
 
+- **AI import: the bounded repair pass is a SEAM, not a summary special case (issue #1089 levers 3/4,
+  ASD-ST100).** #1081 answered "a scene arrives without a TL;DR" with at most ONE extra paid call
+  per chunk. That call now repairs every field in `workers::REPAIRABLE_FIELDS` — the TL;DR **and the
+  scene's cast** — and reports whatever it could not fill under the field's OWN name
+  (`Uncertainty.field = "characters"` alongside `"summary"`), so a cast gap can no longer hide
+  behind the gap that bought the call. Three deliberate choices, each with its reason in the code:
+  (1) what the call **buys** is still `needs_summary` alone — a cast-only gap is repaired for free
+  when a TL;DR gap already paid for the call, because both are the same under-answering behaviour
+  and co-occur, while letting a cast gap buy its own call would add up to one extra call per prose
+  chunk of unmeasured money; `characters_retried` vs `character_gaps` (new job-log warn pair) is the
+  measurement that would decide it. (2) A repaired cast is a normal cast — it still passes
+  `verify_draft_characters` (#1080) and the deterministic category ladder, so junk cannot ride in
+  through the seam. (3) A field the re-request could not fill is reported, never invented: the note
+  names the chunk, the row and which of the two causes applied (re-request came back empty vs block
+  below the paid threshold), non-blocking, exactly like the TL;DR gap. Two counters make the lever
+  falsifiable offline (`script_worker_repairs_the_cast_from_the_same_bounded_re_request`: two calls,
+  two fields; `script_worker_reports_a_cast_gap_the_retry_could_not_fill`: one field filled, the
+  other reported). This is the model-agnostic half of the lever and needs no prompt A/B; the
+  cross-model before/after acceptance criterion 3 still owes is the `AI Import Model Matrix`
+  dispatch, and `docs/ai/model-parity-band.md` records that it is pending rather than claimed.
+  `infra` 0.98.2 → 0.98.3 (**PATCH**: crate-internal seam, no public API and no wire change —
+  `openapi.yaml` untouched).
+
 - **AI import: the cross-model extraction matrix is produced, not transcribed (issue #1089,
   ASD-ST100).** The published matrix came from a job that existed only on a throw-away branch
   (`chore/1089-xmodel-matrix`, sha a08bd12d): the numbers survived in one run log, the job did not,

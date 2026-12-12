@@ -148,6 +148,36 @@ to be read next to it: blank scenes are legitimate only when the apply's own
 `CompletenessField::Synopsis` verdict names them. Do not raise the floor to "40/40"
 — that would demand a summary the document does not contain.
 
+## The levers: what shipped, and what each one is measured by
+
+The issue's levers are the *answers*; the band above is the *scoreboard*. A lever
+is only adopted with a measurement, so each one states the measurement it carries
+— including the levers that were deliberately **not** taken.
+
+| lever | state | what measures it |
+|---|---|---|
+| (2) deterministic post-normalization (cast debris, #1080) | shipped (#1094) | `characters_ungrounded` in the matrix + the per-row `DroppedRow` note |
+| (3) bounded repair of a missing required field, for `summary` | shipped (#1091) | the `summary_gaps` / `summaries_retried` pair in the job log, plus the `scenes_without_synopsis` end parameter |
+| (3) **generalised past `summary`** — the seam is field-driven | shipped | `characters_retried` / `character_gaps` (job log) and the `characters` uncertainty; offline: `script_worker_repairs_the_cast_from_the_same_bounded_re_request` (two calls, two fields) |
+| (1) self-referential cast schema (`character_ref`) | **not taken yet** | needs a prompt change, and lever (4) forbids adopting one without an A/B on ≥2 models at their pinned effort — dispatch `AI Import Model Matrix` on the branch and compare the `outfits_unlisted_character` / `character_grounding_pct` columns |
+| (3) a cast-only gap buying its OWN re-request | **rejected** | it would add up to one extra paid call per prose chunk. That is real money with no measurement behind it, so the gate stays `needs_summary`; `characters_retried` vs `character_gaps` is the pair that would reopen the decision |
+| (5) catalogue capability + config-save refusal | **not taken** | nothing is refused while every curated pair is inside the band; it stays dead code by design rather than pre-emptively |
+
+Two properties of the generalised seam matter for reading the matrix:
+
+- **A cast gap is repaired at zero added spend, not at zero cost.** The repair
+  rides the call a TL;DR gap already bought; the two gaps co-occur because both
+  are the same under-answering behaviour. The matrix's
+  `scenes_without_characters` column (9–15 of 40 across both runs) is therefore
+  partly *this* seam's input and partly what a paid cast-only request would still
+  have to buy — `character_gaps` after `characters_retried` separates them, and a
+  matrix run is what turns that separation into a number.
+- **No metric in the band moved.** The seam is model-agnostic server work: it
+  changes what the server does with an answer, not the prompt, the schema or the
+  effort pin. Acceptance criterion 4 ("no metric regresses while another is
+  brought in") is therefore satisfied by construction for this lever, and the
+  next matrix run is a confirmation, not the evidence.
+
 ## Variance: `n` is part of the statement
 
 The same model produced **32/40 and 31/40** synopses on the same document in two
