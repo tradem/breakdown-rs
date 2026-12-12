@@ -58,9 +58,11 @@ generated notes are never used.
   `gaps=12 retried_filled=4`. Read the pair the way it is produced: `gaps` is what is STILL a gap
   after the repair and `retried_filled` is what the repair supplied, so that chunk had 16 cast gaps
   and the call a TL;DR gap already paid for supplied a cast for **4 of them at no added cost** — 12
-  remained. Those 4 are **candidate fills**, not confirmed recoveries: that revision counted the fill
-  at the seam, before the #1080 verifier could drop what the re-request answered, so the counter that
-  survives verification is what this release ships and a re-run is what confirms the number. The
+  remained. That run's 4 were **candidate fills** — the revision counted at the seam, before the #1080
+  verifier could drop what the re-request answered — so the gate was re-run on the revision that
+  counts after verification (run 49012127928, same document and model): **`gaps=12 retried_filled=4`
+  again**, i.e. all four fills survived the verifier and are confirmed recoveries, and the read model
+  reads `scenes_without_cast=13` (`declared_cast_missing=0`). The
   read model moved with it — `scenes_without_cast` 16 → **14** and `declared_cast_missing` 1 → **0**
   against the previous `main` gate run (48881677841), whose cast assertion this run passes. `n = 1`
   on a metric the band itself reports rather than asserts, so it is stated as a mechanism proof, not
