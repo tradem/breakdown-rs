@@ -1053,7 +1053,7 @@ Rules that must not drift:
   `SceneDetails`, so skipping updates would pass exactly the rows a corpus harness re-reads.
 - **A schedule apply reports `[]`**: a merge writes no scenes of its own.
 
-#### A scene that arrives without a TL;DR (issue #1081, ASD-ST100)
+#### A scene that arrives without a TL;DR or a cast (issues #1081, #1089, ASD-ST100)
 
 The extraction used to accept a scene with no `summary` in silence: the row reached the preview with
 `summary: null`, `synopsis_score: null`, no uncertainty and no log line. Measured over three runs of
@@ -1105,11 +1105,21 @@ Rules that must not drift:
 
 - **One definition of "the row has a summary"**: `core::ai::has_summary` (whitespace-only is blank,
   exactly like `CompletenessField::Synopsis`). Do not re-derive it per consumer.
-- **The re-request is bounded and identical.** It sends the SAME `LlmChatRequest`, takes only the
-  missing `summary` from the second answer (every other field of the first answer stays
-  authoritative), is never retried again, and its billed requests go on the job ledger like any
+- **The re-request is bounded, identical, and FIELD-DRIVEN (issue #1089 lever 3).** It sends the SAME
+  `LlmChatRequest`, is never retried again, and its billed requests go on the job ledger like any
   other paid call. It fires only for prose blocks — paying for a stub would buy nothing.
-- **Rows are matched by IDENTITY, never by position** (`workers::retry_summary_for`). The two answers
+  What the ONE call FILLS is `workers::REPAIRABLE_FIELDS`, not just `summary`: today the TL;DR and
+  the scene's **cast**, and a new required field joins that list without adding a call. What the one
+  call BUYS is still `needs_summary` alone — a cast-only gap is repaired for free whenever a TL;DR gap
+  already bought the call (both are the same under-answering behaviour, so they co-occur), while
+  letting a cast gap buy its own call would add up to one extra call per prose chunk, unmeasured
+  money nobody has justified. `characters_retried` vs `character_gaps` in the job log is the pair
+  that would decide it. Every field of the first answer that is NOT a repairable gap stays
+  authoritative, and a field the re-request could not fill is reported under its own name
+  (`Uncertainty.field = "summary"` / `"characters"`), never hidden behind the field that bought the
+  call. A repaired cast is a normal cast: it still passes `verify_draft_characters` (#1080) and the
+  category ladder below, so junk cannot ride in through the seam.
+- **Rows are matched by IDENTITY, never by position** (`workers::retry_row_for`). The two answers
   are independent model outputs, so a multi-row chunk can answer `[A, B, C]` and then `[A, C, B]`; a
   positional copy would hand B the TL;DR of C. A wrong summary on the wrong scene is worse than a
   blank one, because the blank one is reported and the wrong one is silent. Match on the
@@ -1155,7 +1165,7 @@ Rules that must not drift:
 - **A stamped row's number is the DOCUMENT's**: the preview overwrites the first row's
   `scene_number`, so a row the model numbered 13 inside the document's scene 12 becomes scene 12 —
   and a reply numbered 13 may therefore not match it (review round 7).
-- **The matcher refuses every ambiguous identity** (`workers::retry_summary_for`, review rounds 1–5):
+- **The matcher refuses every ambiguous identity** (`workers::retry_row_for`, review rounds 1–5):
   the number must be unique among the RETAINED rows as well as in the reply (two rows claiming 12 are
   not an identity), a positional match needs RAW single-row answers on both sides plus a reconciled
   cut, and even then the reply must not state a number that contradicts the document's.
