@@ -163,10 +163,28 @@ jobs:
           # Its OWN provider/model/key, not the ingestion smoke's. The reasoning is
           # the one that split the reasoning-effort probe off in #950: one provider
           # outage must not silence two unrelated checks. The corpus sweep asks
-          # whether the PIPELINE persists what the review approved — a cheap model
-          # answers that just as well, and a weak model is arguably the harder test
-          # (an under-extracting model surfaces as "the manifest declares 40
-          # scene(s), the preview carries N", which names its own cause).
+          # whether the PIPELINE persists what the review approved.
+          #
+          # WHICH MODEL (issue #1090) — it must be INSIDE the acceptance band of
+          # `backend/docs/ai/model-parity-band.md`, because this sweep is the
+          # acceptance artifact for every AI-import change: a model outside the band
+          # makes the gate noisier, not stricter. Measured over TWO runs per model on
+          # `292.pdf` at `low` (`backend/config/ai_model_parity.tsv`):
+          #
+          #   * `neuralwatt/glm-5.3`          inside in both (0 gaps)   $0.286-0.287/40-scene doc
+          #   * `neuralwatt/glm-5.3-flash`    inside in both (0 gaps)   $0.294 -> $0.351
+          #   * `neuralwatt/deepseek-v4.1-flash`  3-4 gaps in BOTH      $0.594-0.610
+          #
+          # `deepseek-v4.1-flash` is what this variable used to point at: the weakest
+          # signal (draft-ref grounding 92 %, character grounding 87/89 %, 30-36 % of
+          # its outfits naming a character it never listed) for roughly DOUBLE the
+          # money and the slowest wall clock (334-339 s). The band's decision rule is
+          # "cheapest candidate inside the band, preferring the curated
+          # recommendation" — `glm-5.3` is both (it is `recommended_model(Neuralwatt)`),
+          # so the sweep measures what a new deployment gets, at the lower price. Its
+          # pinned effort is `low` (`default_reasoning_effort`), i.e. exactly the
+          # condition the band was measured at: re-decide the model with the `AI Import
+          # Model Matrix` workflow over >= 2 runs, never from one night.
           #
           # The key is the probe credential (`neuralwatt`); pointing
           # `AI_CORPUS_PROVIDER` at a different provider needs its own secret.
@@ -221,6 +239,11 @@ jobs:
             echo "skipped: AI_LLM_API_KEY is not configured (the round trip needs the real provider)"
             exit 0
           fi
+          # Which model a night measured is the run's attribution key (issue #1090
+          # AC3): it is printed here, carried by every stored `end-parameter row` and
+          # repeated in the run summary below, so a green night stays attributable
+          # years later instead of leaving that to whoever remembers the variable.
+          # The band it is held to: backend/docs/ai/model-parity-band.md.
           echo "corpus round trip: provider=${AI_LLM_PROVIDER:-<unset>} model=${AI_LLM_MODEL:-<unset>} decision=${AI_LLM_DECISION_MODEL:-<unset>} limit=${AI_EVAL_CORPUS_LIMIT:-<whole manifest>}"
           # Materialise the confidential PDFs first: the runner asserts that every
           # document the manifest lists is present, so a partial download fails

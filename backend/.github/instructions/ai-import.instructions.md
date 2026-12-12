@@ -1424,3 +1424,48 @@ Rules that must not drift:
 - **No model is removed from the catalogue** by a band verdict. A pair that still cannot serve this
   prompt family after the levers becomes a catalogue capability the client reads and a config-save
   refusal naming the model (#1079 AC5, #1089 lever 5) — never a silent removal.
+
+#### Which model the nightly sweep runs (issue #1090, ASD-ST100)
+
+`AI_CORPUS_MODEL` is a **repository variable**, so the pin is not in the tree — the decision, its
+measurement and its cost are:
+
+| | value | why |
+|---|---|---|
+| `AI_CORPUS_PROVIDER` | `neuralwatt` | unchanged; the sweep spends the probe credential (`AI_LLM_PROBE_API_KEY`) |
+| `AI_CORPUS_MODEL` | **`glm-5.3`** | cheapest model that is INSIDE the band in **both** matrix runs, and the curated Neuralwatt recommendation |
+| effort | `low` (implicit) | the sweep sends no effort, so `default_reasoning_effort(Neuralwatt, "glm-5.3")` = `low` applies — exactly the condition the band was measured at |
+| cost | **$0.286–0.287 per 40-scene document** (107 s–145 s, 15.6–16.0 k output tokens) | `292.pdf` / 40 chunks / `low`, printed by the probe (`cost_micro_usd`) |
+
+The decision rule is the band's own (issue #1090): **cheapest candidate inside the band, tie broken
+toward the curated recommendation.** From `config/ai_model_parity.tsv`, two runs per model:
+
+| model | band gaps (run 1 / run 2) | cost per document (run 1 / run 2) | wall clock |
+|---|---|---|---|
+| `glm-5.3` | **0 / 0** | **$0.287 / $0.286** | 145 s / 107 s |
+| `glm-5.3-flash` | 0 / 0 | $0.294 / $0.351 | 132 s / 229 s |
+| `deepseek-v4.1-flash` (the previous pin) | **4 / 3** | $0.594 / $0.610 | 339 s / 334 s |
+
+`glm-5.3-flash` is the nominally cheaper tier and still cost **more** on this document: the probe
+charges all three pairs the same 1.45 in / 4.50 out USD per Mtok (so `cost_micro_usd` is a token
+count), and the flash tier emitted 17 488 then 29 196 output tokens where the flagship emitted 15 987
+then 15 629. `deepseek-v4.1-flash` was the pin before this issue: outside the band on
+`draft_ref_grounding` (92 %), `character_grounding` (87 / 89 %) and `outfits_unlisted_character`
+(30 % / 36 %) in BOTH runs, for ~2× the money and the slowest wall clock. That is why the old comment
+here ("a weak model is arguably the harder test") was wrong in the only way that matters — a model
+outside the band does not test the pipeline harder, it makes the acceptance artifact noisy.
+
+Rules that must not drift:
+
+- **The sweep runs a model that is inside the band, or names its gap.** A model outside it turns a
+  green night into a statement about that model, not about the change under test (#1081's variance
+  class is what the band exists to separate from a regression).
+- **The sweep reports which model it measured** — three places, all verbatim: the step's
+  `corpus round trip: provider=… model=…` log line, every `[corpus-live] end-parameter row`, and the
+  run summary.
+- **Changing the pin is a measured decision, not a config edit**: dispatch `AI Import Model Matrix`
+  over ≥ 2 runs per candidate, compare against the band, then update (1) the repository variable,
+  (2) the comment block beside `AI_LLM_MODEL` in `ai-import-corpus-round-trip.yml`, (3) this table.
+  A cheaper tier is not automatically a cheaper night — compare `cost_micro_usd`, not the price list.
+- **Nothing here is a catalogue or product default.** `provider_registry`'s curated lists and
+  `recommended_model` are untouched by this pin; every candidate stays selectable for operators.

@@ -64,6 +64,25 @@ generated notes are never used.
   bump**: no public `core`/`infra`/`api` API moved and `openapi.yaml` is unchanged (the counter is a
   test-binary log line, not a DTO field).
 
+- **AI import: the nightly corpus sweep measures `glm-5.3`, not the weakest and most expensive
+  candidate (issue #1090, ASD-ST100).** The Golden Corpus gate runs exactly one model per night, and
+  the repository variable pointed it at `deepseek-v4.1-flash` — outside the #1089 band on
+  `draft_ref_grounding` (92 %), `character_grounding` (87 / 89 %) and `outfits_unlisted_character`
+  (30 % / 36 %) in **both** matrix runs, for ~2× the money ($0.594–0.610 against $0.286–0.287 per
+  40-scene document) and the slowest wall clock (334–339 s). Because the sweep is the acceptance
+  artifact for every AI-import change, a model outside the band made the gate noisier, not stricter.
+  `AI_CORPUS_MODEL` is now `glm-5.3`: zero band gaps in both runs, the cheapest of the two in-band
+  candidates, and the curated Neuralwatt recommendation (`recommended_model`), measured at the `low`
+  effort its pin already implies. `glm-5.3-flash` is inside the band too but cost *more* on this
+  document ($0.294 → $0.351) — at the flat per-token prices the probe charges, cost is a token count,
+  and the flash tier emitted 17 488 → 29 196 output tokens against the flagship's 15 987 → 15 629.
+  The sweep now names the model it measured in three verbatim places (the step log line, every stored
+  `end-parameter row`, the run summary), and the decision rule, the two-run evidence and the cost
+  baseline ($0.286–0.287 per document ⇒ ≈ $1.50 for the 209-chunk manifest) sit beside the variable
+  and in `docs/ai/model-parity-band.md` + `ai-import.instructions.md`. No catalogue or product
+  default moved — every candidate stays selectable. Variable + CI comment + docs only — **no crate
+  version bump**: no code changed.
+
 ### Fixed
 
 - **AI import: LLM debris no longer becomes a character of the season (issue #1080, ASD-ST100).**
