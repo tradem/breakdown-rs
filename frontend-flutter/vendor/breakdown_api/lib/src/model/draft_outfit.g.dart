@@ -10,6 +10,8 @@ class _$DraftOutfit extends DraftOutfit {
   @override
   final String characterName;
   @override
+  final int? characterRef;
+  @override
   final String name;
   @override
   final String? notes;
@@ -27,6 +29,7 @@ class _$DraftOutfit extends DraftOutfit {
 
   _$DraftOutfit._(
       {required this.characterName,
+      this.characterRef,
       required this.name,
       this.notes,
       this.origin,
@@ -46,6 +49,7 @@ class _$DraftOutfit extends DraftOutfit {
     if (identical(other, this)) return true;
     return other is DraftOutfit &&
         characterName == other.characterName &&
+        characterRef == other.characterRef &&
         name == other.name &&
         notes == other.notes &&
         origin == other.origin &&
@@ -58,6 +62,7 @@ class _$DraftOutfit extends DraftOutfit {
   int get hashCode {
     var _$hash = 0;
     _$hash = $jc(_$hash, characterName.hashCode);
+    _$hash = $jc(_$hash, characterRef.hashCode);
     _$hash = $jc(_$hash, name.hashCode);
     _$hash = $jc(_$hash, notes.hashCode);
     _$hash = $jc(_$hash, origin.hashCode);
@@ -72,6 +77,7 @@ class _$DraftOutfit extends DraftOutfit {
   String toString() {
     return (newBuiltValueToStringHelper(r'DraftOutfit')
           ..add('characterName', characterName)
+          ..add('characterRef', characterRef)
           ..add('name', name)
           ..add('notes', notes)
           ..add('origin', origin)
@@ -89,6 +95,10 @@ class DraftOutfitBuilder implements Builder<DraftOutfit, DraftOutfitBuilder> {
   String? get characterName => _$this._characterName;
   set characterName(String? characterName) =>
       _$this._characterName = characterName;
+
+  int? _characterRef;
+  int? get characterRef => _$this._characterRef;
+  set characterRef(int? characterRef) => _$this._characterRef = characterRef;
 
   String? _name;
   String? get name => _$this._name;
@@ -125,6 +135,7 @@ class DraftOutfitBuilder implements Builder<DraftOutfit, DraftOutfitBuilder> {
     final $v = _$v;
     if ($v != null) {
       _characterName = $v.characterName;
+      _characterRef = $v.characterRef;
       _name = $v.name;
       _notes = $v.notes;
       _origin = $v.origin;
@@ -156,6 +167,7 @@ class DraftOutfitBuilder implements Builder<DraftOutfit, DraftOutfitBuilder> {
           _$DraftOutfit._(
             characterName: BuiltValueNullFieldError.checkNotNull(
                 characterName, r'DraftOutfit', 'characterName'),
+            characterRef: characterRef,
             name: BuiltValueNullFieldError.checkNotNull(
                 name, r'DraftOutfit', 'name'),
             notes: notes,

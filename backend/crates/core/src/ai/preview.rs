@@ -1037,18 +1037,15 @@ pub struct DraftOutfitCandidate {
 pub struct DraftOutfit {
     /// Character the outfit belongs to, as written in the script.
     pub character_name: String,
-    /// 0-based position of that figure in the SAME row's [`DraftScene::characters`]
-    /// list (issue #1089, lever 1).
+    /// 0-based position of that figure in the SAME row's `characters` list
+    /// (issue #1089, lever 1).
     ///
-    /// This is the answer schema referencing ITSELF instead of repeating a name
-    /// that must later match a separately extracted list — the defect that made 6
-    /// of 20 outfits on `292.pdf` name a figure their own answer never listed. The
-    /// two spellings coexist on purpose: additive and optional, so a model that
-    /// does not emit it (and every preview stored before it existed) keeps the
-    /// free-text contract unchanged, and the wire stays backward compatible.
-    ///
-    /// [`resolve_outfit_character_refs`] turns a resolving ref into a canonical
-    /// `character_name`, so every downstream consumer still reads ONE name.
+    /// The answer references its own cast list instead of repeating a name that a
+    /// separately extracted list has to contain, so the two spellings cannot
+    /// disagree. Optional and additive: an answer — or a stored preview — without
+    /// it keeps the free-text `character_name` contract unchanged. A value that
+    /// resolves WINS over `character_name` and is then folded into it, so every
+    /// consumer still reads one canonical name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub character_ref: Option<u32>,
     /// Display name of the look (`OP-Kleidung`, `Mechaniker-Overall`).
