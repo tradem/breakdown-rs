@@ -34,6 +34,29 @@ generated notes are never used.
 
 ### Changed
 
+- **AI import: the extraction answer references its OWN cast list (issue #1089 lever 1, ASD-ST100).**
+  An outfit named its figure in free text that had to match a **separately extracted** cast list —
+  measured on `292.pdf` with `glm-5.3 @ low`, 6 of 20 outfits named a figure the model's own answer
+  never listed, and the cross-model spread of that counter (0–36 %) tracks binding tightness rather
+  than model quality. The schema now references itself: `DraftOutfit.character_ref` (0-based position
+  in the same row's `characters`, additive and optional, `openapi.yaml` regenerated) plus
+  `resolve_outfit_character_refs` in `core::ai::preview`, which rewrites `character_name` from the
+  referenced entry and clears the ref so every downstream consumer still reads one canonical name.
+  A resolving ref **wins** over a disagreeing name; an out-of-range ref is ignored (never a
+  rejection) and the free-text name stays the grounded fallback, so a pre-lever answer and a stored
+  pre-lever preview behave byte-identically. The worker resolves **before** the #1080 cast guard,
+  because the indices are the model's own list and that guard drops entries — resolving afterwards
+  would shift the index and put the look on a different figure
+  (`an_outfit_binds_to_its_character_ref_before_the_cast_guard_drops_debris`). The prompt asks for the
+  field in `<outfits>`; per lever 4 that prompt change is adopted only with an A/B on ≥2 models, and
+  the matrix now carries the instrument for it — the new `outfits_bound_by_ref` column, EMPTY in the
+  six published rows (measured before the column, so "not measured", never `0`). Acceptance
+  criterion 3's cross-model before/after is the `AI Import Model Matrix` dispatch, recorded as
+  pending in `docs/ai/model-parity-band.md` rather than claimed.
+  `core` 0.87.0 → 0.88.0 (**MINOR**: new public `DraftOutfit` field + public resolver), `infra`
+  0.98.2 → 0.98.3 (**PATCH**: worker wiring), `api` 0.76.4 → 0.76.5 (**PATCH**: re-pin +
+  regenerated `openapi.yaml`).
+
 - **AI import: the cross-model extraction matrix is produced, not transcribed (issue #1089,
   ASD-ST100).** The published matrix came from a job that existed only on a throw-away branch
   (`chore/1089-xmodel-matrix`, sha a08bd12d): the numbers survived in one run log, the job did not,

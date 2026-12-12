@@ -39,10 +39,10 @@ containers = [
 kameo.workspace = true
 kameo_es.workspace = true
 jiff.workspace = true
-breakdown_core = { path = "../core", version = "0.87.0" }
+breakdown_core = { path = "../core", version = "0.88.0" }
 
 # Container fixtures (`containers` feature only).
-infra = { path = "../infra", version = "0.98.2", optional = true }
+infra = { path = "../infra", version = "0.98.3", optional = true }
 anyhow = { workspace = true, optional = true }
 sqlx = { workspace = true, features = [
     "postgres",

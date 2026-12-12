@@ -87,6 +87,20 @@ What the matrix says, and what it does **not** say:
   output tokens 17 488 → 29 196. Any metric whose own swing is wider than the
   spread between models cannot discriminate, and is handled as such below.
 
+### The cast binding has its own column (issue #1089, lever 1)
+
+`outfits_bound_by_ref` counts the outfits whose `character_ref` resolved to a cast
+entry of their own row. It is the lever's own instrument, and it answers what no
+other column can: **`outfits_unlisted_character` falling is only evidence if the
+models actually USE the self-reference.** A model that ignores the field leaves
+`outfits_bound_by_ref` at 0 and the unlisted count exactly where it was — a
+statement about the prompt, not about the schema.
+
+The six published rows carry an EMPTY cell on purpose: they were measured before
+the column (and before the prompt ever asked for a ref). EMPTY means "not
+measured", never `0` — writing `0` would claim that three models refused a field
+nobody had offered them yet.
+
 ## The band
 
 `ModelParityBand` in the probe owns the numbers; this table explains them. A row

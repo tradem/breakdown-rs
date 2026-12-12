@@ -73,6 +73,7 @@ fn pass(client: Arc<dyn DecisionClient>) -> DecisionPass {
 
 fn outfit(character: &str, name: &str) -> DraftOutfit {
     DraftOutfit {
+        character_ref: None,
         character_name: character.to_owned(),
         name: name.to_owned(),
         notes: None,

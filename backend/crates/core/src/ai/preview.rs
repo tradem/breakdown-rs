@@ -1037,6 +1037,20 @@ pub struct DraftOutfitCandidate {
 pub struct DraftOutfit {
     /// Character the outfit belongs to, as written in the script.
     pub character_name: String,
+    /// 0-based position of that figure in the SAME row's [`DraftScene::characters`]
+    /// list (issue #1089, lever 1).
+    ///
+    /// This is the answer schema referencing ITSELF instead of repeating a name
+    /// that must later match a separately extracted list — the defect that made 6
+    /// of 20 outfits on `292.pdf` name a figure their own answer never listed. The
+    /// two spellings coexist on purpose: additive and optional, so a model that
+    /// does not emit it (and every preview stored before it existed) keeps the
+    /// free-text contract unchanged, and the wire stays backward compatible.
+    ///
+    /// [`resolve_outfit_character_refs`] turns a resolving ref into a canonical
+    /// `character_name`, so every downstream consumer still reads ONE name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character_ref: Option<u32>,
     /// Display name of the look (`OP-Kleidung`, `Mechaniker-Overall`).
     pub name: String,
     /// Free-form notes in the script's own wording — the full description the
@@ -1668,6 +1682,57 @@ pub fn character_mapping_ref(identity: &str) -> String {
     format!("{CHARACTER_REF_PREFIX}{identity}")
 }
 
+/// Bind every outfit to the cast entry its [`DraftOutfit::character_ref`] names
+/// (issue #1089, lever 1), returning how many outfits were bound.
+///
+/// This is the join the lever exists for: the extraction no longer has to spell a
+/// name that a SEPARATELY extracted cast list must contain, it points at its own
+/// entry, and the server resolves the pointer. A resolving ref wins over a
+/// disagreeing `character_name` — a self-reference is the stronger statement, and
+/// letting the name override it would preserve exactly the defect lever (1)
+/// removes.
+///
+/// An out-of-range ref is IGNORED, never a rejection: an answer may number a list
+/// it then does not fully emit, and the free-text name is still the grounded
+/// fallback the existing checks apply. Nothing is invented either way — a ref that
+/// does not resolve leaves the outfit exactly as the model wrote it.
+///
+/// Idempotent: a bound outfit's ref is cleared, so a second call is a no-op. That
+/// is what lets the worker call this BEFORE the #1080 cast guard (the indices are
+/// the model's own list, and that guard drops entries, so resolving afterwards
+/// would bind to the WRONG figure) while [`verify_draft_outfits_against`] calls it
+/// again for callers that never did — the probe, for instance.
+pub fn resolve_outfit_character_refs(scene: &mut DraftScene) -> u32 {
+    if scene
+        .outfits
+        .iter()
+        .all(|outfit| outfit.character_ref.is_none())
+    {
+        return 0;
+    }
+    // Borrow the names once: the loop below holds `outfits` mutably.
+    let names: Vec<String> = scene
+        .characters
+        .iter()
+        .map(|character| character.name.clone())
+        .collect();
+    let mut bound = 0u32;
+    for outfit in &mut scene.outfits {
+        let Some(index) = outfit.character_ref.take() else {
+            continue;
+        };
+        let Some(name) = usize::try_from(index)
+            .ok()
+            .and_then(|index| names.get(index))
+        else {
+            continue;
+        };
+        outfit.character_name.clone_from(name);
+        bound = bound.saturating_add(1);
+    }
+    bound
+}
+
 /// Keep only outfits that are (a) traceable to the supplied chunk text and
 /// (b) attributable to a character of this scene; return the rejects so the
 /// caller can record them as uncertainties.
@@ -1700,6 +1765,12 @@ pub fn verify_draft_outfits_with_normalized(
 }
 
 fn verify_draft_outfits_against(scene: &mut DraftScene, texts: &[&str]) -> Vec<RejectedOutfit> {
+    // Issue #1089 (lever 1): a self-referencing answer is bound to the cast entry
+    // it names BEFORE the free-text identity below is matched, so what the check
+    // sees is the canonical figure and not the model's spelling. A no-op when no
+    // outfit carries a ref, which is every answer written before the field
+    // existed.
+    resolve_outfit_character_refs(scene);
     let mut rejected = Vec::new();
     let characters: Vec<String> = scene
         .characters

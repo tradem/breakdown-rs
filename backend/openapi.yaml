@@ -3014,6 +3014,25 @@ components:
         character_name:
           description: Character the outfit belongs to, as written in the script.
           type: string
+        character_ref:
+          description: |-
+            0-based position of that figure in the SAME row's [`DraftScene::characters`]
+            list (issue #1089, lever 1).
+
+            This is the answer schema referencing ITSELF instead of repeating a name
+            that must later match a separately extracted list — the defect that made 6
+            of 20 outfits on `292.pdf` name a figure their own answer never listed. The
+            two spellings coexist on purpose: additive and optional, so a model that
+            does not emit it (and every preview stored before it existed) keeps the
+            free-text contract unchanged, and the wire stays backward compatible.
+
+            [`resolve_outfit_character_refs`] turns a resolving ref into a canonical
+            `character_name`, so every downstream consumer still reads ONE name.
+          format: int32
+          minimum: 0
+          type:
+          - integer
+          - 'null'
         name:
           description: Display name of the look (`OP-Kleidung`, `Mechaniker-Overall`).
           type: string

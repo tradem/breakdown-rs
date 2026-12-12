@@ -226,6 +226,7 @@ fn a_folded_outfit_unions_its_pieces_and_names_a_differing_quote() {
     use breakdown_core::ai::{DraftOutfit, DraftPiece};
 
     let outfit = |quote: &str, piece: &str| DraftOutfit {
+        character_ref: None,
         character_name: "Leyla".to_owned(),
         name: "OP-Kleidung".to_owned(),
         pieces: vec![DraftPiece {
@@ -280,6 +281,7 @@ fn a_folded_outfit_takes_the_quote_the_chunk_supports() {
     use breakdown_core::ai::{DraftOutfit, DraftPiece};
 
     let outfit = |quote: &str| DraftOutfit {
+        character_ref: None,
         character_name: "Leyla".to_owned(),
         name: "OP-Kleidung".to_owned(),
         pieces: vec![DraftPiece {
@@ -352,6 +354,7 @@ fn a_merged_look_passes_the_final_grounding_check_in_both_quote_orders() {
     use breakdown_core::ai::{DraftOutfit, DraftPiece, verify_draft_outfits_with_normalized};
 
     let outfit = |quote: &str, piece: &str| DraftOutfit {
+        character_ref: None,
         character_name: "Leyla".to_owned(),
         name: "OP-Kleidung".to_owned(),
         pieces: vec![DraftPiece {
@@ -543,6 +546,7 @@ fn a_folded_outfit_grounds_its_description_in_both_quote_orders() {
     use breakdown_core::ai::{DraftOutfit, DraftPiece};
 
     let outfit = |quote: &str, notes: &str| DraftOutfit {
+        character_ref: None,
         character_name: "Leyla".to_owned(),
         name: "OP-Kleidung".to_owned(),
         pieces: vec![DraftPiece {
@@ -621,6 +625,7 @@ fn a_grounded_look_never_takes_an_ungrounded_description() {
     use breakdown_core::ai::DraftOutfit;
 
     let outfit = |quote: &str, notes: Option<&str>| DraftOutfit {
+        character_ref: None,
         character_name: "Leyla".to_owned(),
         name: "OP-Kleidung".to_owned(),
         notes: notes.map(str::to_owned),

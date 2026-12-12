@@ -31,9 +31,9 @@ use breakdown_core::ai::{
     max_rendered_total_bytes_from_env, merge_schedule_to_scenes, neighbor_brackets,
     normalize_kerning, parse_script_day, plan_scene_apply, render_document_context,
     render_schedule_carry_over_context, render_schedule_page_spatial_hint,
-    resolve_character_category, sanitize_meta_summary, scene_beat_lanes, scene_completeness,
-    scene_heading_key, stable_draft_ref, verify_draft_characters,
-    verify_draft_outfits_with_normalized, zero_dialogue_generic_roles,
+    resolve_character_category, resolve_outfit_character_refs, sanitize_meta_summary,
+    scene_beat_lanes, scene_completeness, scene_heading_key, stable_draft_ref,
+    verify_draft_characters, verify_draft_outfits_with_normalized, zero_dialogue_generic_roles,
 };
 use breakdown_core::character::commands::CreateCharacter;
 use breakdown_core::character::ports::CharacterCommands;
@@ -1851,6 +1851,15 @@ where
                         // nobody" instead of finding the fragment in the cast
                         // list afterwards — and a row that also names a real
                         // figure keeps it, with its category and its looks.
+                        // Issue #1089 (lever 1): bind a self-referencing outfit to
+                        // the cast entry it names BEFORE the #1080 guard below can
+                        // drop debris. The indices are the MODEL's own list, so they
+                        // have to be resolved against the list it emitted — resolving
+                        // after the guard would bind to a shifted position and put the
+                        // look on the wrong figure. Idempotent, so the grounding check
+                        // below (`verify_draft_outfits_with_normalized`) calls it again
+                        // for every other caller and finds nothing left to do.
+                        resolve_outfit_character_refs(&mut scene);
                         let row_index = context.scenes.len();
                         for dropped in verify_draft_characters(&mut scene) {
                             characters_dropped = characters_dropped.saturating_add(1);

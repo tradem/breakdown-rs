@@ -1721,6 +1721,108 @@ async fn script_worker_reports_a_summary_gap_the_retry_could_not_fill() {
     );
 }
 
+/// Answers every request with a cast list whose FIRST entry is JSON debris and
+/// whose second is the real figure, plus one outfit that references index 1 — the
+/// lever-1 shape (issue #1089) that only works if the ref is resolved against the
+/// list the MODEL emitted.
+#[derive(Clone, Default)]
+struct FakeLlmClientRefersToItsOwnCast {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl LlmClient for FakeLlmClientRefersToItsOwnCast {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(LlmCallOutcome::new(
+            ScriptContext {
+                title: Some("fixture".to_owned()),
+                scenes: vec![DraftScene {
+                    scene_number: Some(1),
+                    summary: Some("Julia sucht den Arzt und findet den Patienten.".to_owned()),
+                    characters: vec![
+                        // Index 0: names nobody, dropped by the #1080 guard.
+                        DraftCharacter::from("}]}],"),
+                        // Index 1: the figure the outfit points at.
+                        DraftCharacter::from("MATTEO MOREAU"),
+                    ],
+                    outfits: vec![DraftOutfit {
+                        // A spelling the free-text match could never resolve, which
+                        // is exactly why the answer carries a self-reference.
+                        character_name: "Matteo".to_owned(),
+                        name: "Arztkittel".to_owned(),
+                        source_quote: "Arzt".to_owned(),
+                        origin: DraftOutfitOrigin::ExplicitQuote,
+                        character_ref: Some(1),
+                        ..DraftOutfit::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            LlmCallUsage::default(),
+        ))
+    }
+}
+
+/// Issue #1089 (lever 1): the outfit binds to the cast entry its `character_ref`
+/// names, and the binding happens against the MODEL's own list — BEFORE the #1080
+/// guard drops the debris entry at index 0. Resolving afterwards would shift the
+/// index by one and put the look on a different figure, which is the silent
+/// misattribution this ordering exists to prevent.
+#[tokio::test]
+async fn an_outfit_binds_to_its_character_ref_before_the_cast_guard_drops_debris() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientRefersToItsOwnCast::default();
+    let calls = Arc::clone(&client.calls);
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+
+    let handle = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "a complete answer buys no repair"
+    );
+
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(
+        preview.scenes[0]
+            .characters
+            .iter()
+            .map(|character| character.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["MATTEO MOREAU"],
+        "the debris entry is still dropped (#1080)"
+    );
+    assert_eq!(
+        preview.scenes[0].outfits.len(),
+        1,
+        "the outfit survives because its ref resolved: {:?}",
+        preview.uncertainties
+    );
+    assert_eq!(
+        preview.scenes[0].outfits[0].character_name, "MATTEO MOREAU",
+        "the ref, not the garbled name, decides the figure"
+    );
+    assert!(
+        preview
+            .uncertainties
+            .iter()
+            .all(|uncertainty| uncertainty.field != "outfits"),
+        "a bound outfit is not a dropped outfit: {:?}",
+        preview.uncertainties
+    );
+}
+
 /// Issue #1081, the other half of the measured rate: the block of a cross-cut
 /// stub states no prose at all, so the empty card is CORRECT. No paid re-request
 /// is spent on it and no gap is claimed — blaming the model for a TL;DR the
@@ -4888,6 +4990,7 @@ fn row_with_outfit(draft_ref: &str, characters: &[&str], outfits: &[(&str, &str)
         outfits: outfits
             .iter()
             .map(|(character, description)| breakdown_core::ai::DraftOutfit {
+                character_ref: None,
                 character_name: (*character).to_owned(),
                 name: (*description).to_owned(),
                 notes: Some((*description).to_owned()),
@@ -5686,6 +5789,7 @@ async fn outfit_recovery_adds_every_missing_piece_at_the_advancing_version() {
             characters: vec![DraftCharacter::from("ANKE")],
             outfits: vec![
                 breakdown_core::ai::DraftOutfit {
+                    character_ref: None,
                     character_name: "ANKE".to_owned(),
                     name: "OP".to_owned(),
                     notes: Some("Kasack und Hose in OP-Grün".to_owned()),
@@ -5941,6 +6045,7 @@ async fn script_apply_creates_each_piece_with_its_resolved_category() {
             characters: vec![DraftCharacter::from("ANKE")],
             outfits: vec![
                 breakdown_core::ai::DraftOutfit {
+                    character_ref: None,
                     character_name: "ANKE".to_owned(),
                     name: "OP".to_owned(),
                     notes: None,
@@ -6011,6 +6116,7 @@ async fn script_apply_numbers_piece_rows_row_flat_across_one_rows_outfits() {
             characters: vec![DraftCharacter::from("BEN"), DraftCharacter::from("ANKE")],
             outfits: vec![
                 breakdown_core::ai::DraftOutfit {
+                    character_ref: None,
                     character_name: "BEN".to_owned(),
                     name: "OP".to_owned(),
                     source_quote: "in OP".to_owned(),
@@ -6018,6 +6124,7 @@ async fn script_apply_numbers_piece_rows_row_flat_across_one_rows_outfits() {
                 }
                 .with_pieces(&[("OP-Schuhe", None)]),
                 breakdown_core::ai::DraftOutfit {
+                    character_ref: None,
                     character_name: "ANKE".to_owned(),
                     name: "OP".to_owned(),
                     source_quote: "in OP".to_owned(),
@@ -6163,6 +6270,7 @@ async fn extraction_drops_an_ungrounded_costume_and_records_an_uncertainty() {
             outfits: vec![
                 // Quoted from the block: survives.
                 breakdown_core::ai::DraftOutfit {
+                    character_ref: None,
                     character_name: "renee".to_owned(),
                     name: "Mechaniker-Overall".to_owned(),
                     notes: Some("Ölverschmierter Overall".to_owned()),
@@ -6171,6 +6279,7 @@ async fn extraction_drops_an_ungrounded_costume_and_records_an_uncertainty() {
                 },
                 // Nowhere in the block: the prompt forbade it, the server checks.
                 breakdown_core::ai::DraftOutfit {
+                    character_ref: None,
                     character_name: "renee".to_owned(),
                     name: "Seidenkleid".to_owned(),
                     notes: Some("Seidenkleid".to_owned()),
@@ -7168,6 +7277,7 @@ impl LlmClient for TwoChunkScoringLlmClient {
                 summary: Some("Outline-style block with heading and day marker only.".to_owned()),
                 characters: vec![DraftCharacter::from("BEN")],
                 outfits: vec![DraftOutfit {
+                    character_ref: None,
                     character_name: "BEN".to_owned(),
                     name: "Schutzhelm".to_owned(),
                     notes: Some("Schutzhelm".to_owned()),
@@ -7798,6 +7908,7 @@ fn continued_row(source_ref: &str, draft_ref: &str) -> DraftScene {
         scene_number: Some(2),
         characters: vec![DraftCharacter::from("BEN")],
         outfits: vec![breakdown_core::ai::DraftOutfit {
+            character_ref: None,
             character_name: "BEN".to_owned(),
             name: "Zivil-Look".to_owned(),
             notes: None,
@@ -11881,6 +11992,7 @@ impl LlmClient for FakeLlmClientWithDebrisCast {
                     // grounding.
                     outfits: vec![
                         DraftOutfit {
+                            character_ref: None,
                             character_name: "LEYLA SHERBAZ (OT)".to_owned(),
                             name: "OP-Kleidung".to_owned(),
                             notes: None,
@@ -11890,6 +12002,7 @@ impl LlmClient for FakeLlmClientWithDebrisCast {
                             pieces: Vec::new(),
                         },
                         DraftOutfit {
+                            character_ref: None,
                             character_name: ":".to_owned(),
                             name: "Kittel".to_owned(),
                             notes: None,
