@@ -87,6 +87,73 @@ What the matrix says, and what it does **not** say:
   output tokens 17 488 → 29 196. Any metric whose own swing is wider than the
   spread between models cannot discriminate, and is handled as such below.
 
+### The cast binding has its own column (issue #1089, lever 1)
+
+`outfits_bound_by_ref` counts the outfits whose `character_ref` resolved to a cast
+entry of their own row. It is the lever's own instrument, and it answers what no
+other column can: **`outfits_unlisted_character` falling is only evidence if the
+models actually USE the self-reference.** A model that ignores the field leaves
+`outfits_bound_by_ref` at 0 and the unlisted count exactly where it was — a
+statement about the prompt, not about the schema.
+
+The six published rows carry an EMPTY cell on purpose: they were measured before
+the column (and before the prompt ever asked for a ref). EMPTY means "not
+measured", never `0` — writing `0` would claim that three models refused a field
+nobody had offered them yet.
+
+### Lever (1), measured: the self-reference works where it arrives (issue #1089)
+
+**Two runs per model, the ADOPTED prompt wording, `292.pdf`, `low`, 40 chunks**
+(49001211068 and 49002853059):
+
+| metric | `glm-5.3` | `glm-5.3-flash` | `deepseek-v4.1-flash` |
+|---|---|---|---|
+| `outfits_bound_by_ref` | **31 / 31 · 22 / 22** | **25 / 25 · 33 / 33** | 15 / 21 · 19 / 26 |
+| `outfits_unlisted_character` | 0 · 0 | 0 · 0 | 6 · 7 |
+| `character_grounding_pct` | 100 · 100 | 99 · 100 | 93 · 89 (floor 90) |
+| `scenes_without_characters` | 4 · 9 | 2 · 1 | 16 · 17 |
+| band verdict | 1 gap · **inside** | 1 gap · **inside** | 3 gaps · 2 gaps |
+
+**The defect is exactly the ref-less remainder.** `outfits_unlisted_character`
+equals the outfits that carried NO ref, in every one of the five measured passes:
+`glm-5.3` 29 − 26 = 3 and 31 − 31 = 0, `glm-5.3-flash` 24 − 24 = 0 and
+25 − 25 = 0, `deepseek-v4.1-flash` 21 − 15 = 6 and 26 − 19 = 7. The lever removes
+the `outfits_unlisted_character` class at its source wherever the field arrives;
+what is left is a model declining the field, not a schema gap.
+
+Adoption is complete on the two GLM pairs (100 % in both runs) and ~72 % on
+`deepseek-v4.1-flash` — which is also the only pair still outside the band on this
+metric, and the one whose `character_grounding` straddles the floor (93 / 89)
+exactly as it did before the lever (87 / 89). Nothing regressed.
+
+#### Three passes that are NOT the measurement, and why
+
+1. **The first two measured a HARNESS defect.** Runs 48993507751 (full document)
+   and 48995550000 (`chunks: 3`) reported `outfits_bound_by_ref = 0` for every
+   model, which reads as "the models ignore the field". The provider-facing strict
+   mirror (`ScriptContextSchema`) had no `character_ref`, and `strict: true` sends
+   `additionalProperties: false` with every property required — so the provider was
+   FORBIDDEN to answer it. Both runs are excluded from
+   `config/ai_model_parity.tsv`; the drift guard
+   `the_outfit_mirror_declares_every_answerable_core_field` is what keeps the
+   mirror honest from now on. This is ASD-ST100's own thesis in one incident: a
+   harness weakness that presents as a model weakness.
+2. **The mandatory wording was REJECTED by measurement.** Run 48997436899 declared
+   `character_ref` REQUIRED and added a shape example to `<output>`. Adoption was
+   fine (26 / 29, 24 / 24, 11 / 24), but `deepseek-v4.1-flash`
+   `character_grounding` fell **97 → 60 %** — far below its own 87 / 89 baseline
+   and below the floor. The mechanism is the one to remember: a REQUIRED index
+   into `characters` gives a model a reason to **pad** that list so it has
+   something to point at. The conditional wording ("emit it whenever the figure IS
+   in that list") was restored, adoption went UP (15 / 21 and 19 / 26 against
+   11 / 24) and `character_grounding` recovered to 93 / 89. The rejected variant
+   stays out of the matrix because the columns do not record the prompt variant,
+   and mixing them would make the band numbers incomparable.
+3. **A third run died before the document pass** (49002427323): the one-chunk A/B
+   step failed on a provider timeout, so nothing was measured and nothing was
+   bought beyond three chunk calls. The step aborts the whole job by design; that
+   is noted in the PR, not ticketed here.
+
 ## The band
 
 `ModelParityBand` in the probe owns the numbers; this table explains them. A row

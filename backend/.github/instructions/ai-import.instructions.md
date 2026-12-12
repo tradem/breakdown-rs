@@ -1187,6 +1187,42 @@ Rules that must not drift:
   pass would be a fabricated summary — which is a lie the #607/#668 prompt work exists to prevent.
   The gate's failure for those scenes is the correct, documented outcome.
 
+#### The answer references its own cast list (issue #1089, lever 1)
+
+An outfit used to name its figure in free text that had to match a SEPARATELY extracted cast
+list. Measured on `292.pdf` with `glm-5.3 @ low`: 20 outfits, of which **6 named a figure the
+model's own answer never listed** (`outfits_unlisted_character`), and the whole
+`outfits_unlisted_character` spread (0–36 % of outfits) tracks how tightly a model binds the two
+lists — not how good it is. That is a representation defect, so the answer schema now references
+itself:
+
+- **`DraftOutfit.character_ref: Option<u32>`** — the 0-based position of the figure in the SAME
+  row's `characters` list. Additive and optional: a model that does not emit it, and every preview
+  stored before the field existed, keeps the free-text contract byte-identically
+  (`#[serde(default, skip_serializing_if = "Option::is_none")]`, regression test
+  `an_outfit_stored_before_character_ref_still_loads`).
+- **`resolve_outfit_character_refs`** (`core::ai::preview`) is the join: it rewrites
+  `character_name` from the referenced entry and CLEARS the ref, so every downstream consumer
+  (apply, continuity, the reviewer's card) still reads one canonical name and a second call is a
+  no-op. A resolving ref WINS over a disagreeing name — a self-reference is the stronger statement,
+  and letting the name override it would preserve the defect. An out-of-range ref is IGNORED, never
+  a rejection: the answer may number a list it then does not fully emit, and the free-text name
+  remains the grounded fallback the existing checks apply.
+- **The worker resolves BEFORE the #1080 cast guard.** The indices are the MODEL's own list, and
+  that guard drops entries, so resolving afterwards would shift the index and put the look on a
+  different figure. The grounding check calls the resolver again for callers that never did (the
+  probe), which is free because it is idempotent. Regression test:
+  `an_outfit_binds_to_its_character_ref_before_the_cast_guard_drops_debris`.
+- **The prompt asks for it** in `<outfits>`: `character_ref` = the 0-based position in this
+  scene's `characters`, emitted whenever the figure is in that list. A prompt change is adopted
+  only with an A/B on ≥2 models (issue #1089, lever 4) — the A/B is the `AI Import Model Matrix`
+  dispatch, and its evidence is the new `outfits_bound_by_ref` column: `outfits_unlisted_character`
+  falling is only evidence if the models actually USE the ref.
+- **The matrix carries the instrument.** `outfits_bound_by_ref` (probe counter
+  `DocumentPass::outfits_bound_by_ref`) counts the outfits whose ref resolved. The six published
+  rows carry an EMPTY cell — they were measured before the column existed — and EMPTY means "not
+  measured", never zero, so no reader concludes the models refuse the field.
+
 #### LLM debris in the character list (issue #1080, ASD-ST100)
 
 A live import of `292.pdf` (`deepseek-v4.1-flash`, Golden Corpus run

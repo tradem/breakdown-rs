@@ -21,8 +21,8 @@ crate-type = ["lib"]
 [dev-dependencies]
 lazy_static = "1.4"
 
-breakdown_core = { path = "../core", version = "0.87.0" }
-infra = { path = "../infra", version = "0.98.2", features = ["test-support"] }
+breakdown_core = { path = "../core", version = "0.88.0" }
+infra = { path = "../infra", version = "0.98.3", features = ["test-support"] }
 # Issue #1045 (4a): the shared container fixtures (`spawn_postgres`,
 # `spawn_sierradb`, `spawn_garage`, `spawn_vault`) now live in `test_support`
 # so the `api` test harness can reach them too; `tests/fixtures.rs` re-exports

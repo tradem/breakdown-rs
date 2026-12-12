@@ -18,6 +18,7 @@ part 'draft_outfit.g.dart';
 ///
 /// Properties:
 /// * [characterName] - Character the outfit belongs to, as written in the script.
+/// * [characterRef] - 0-based position of that figure in the SAME row's `characters` list (issue #1089, lever 1).  The answer references its own cast list instead of repeating a name that a separately extracted list has to contain, so the two spellings cannot disagree. Optional and additive: an answer — or a stored preview — without it keeps the free-text `character_name` contract unchanged. A value that resolves WINS over `character_name` and is then folded into it, so every consumer still reads one canonical name.
 /// * [name] - Display name of the look (`OP-Kleidung`, `Mechaniker-Overall`).
 /// * [notes] - Free-form notes in the script's own wording — the full description the wardrobe department needs beyond the name.
 /// * [origin] - Whether the block named the look explicitly (see [`DraftOutfitOrigin`]).
@@ -29,6 +30,10 @@ abstract class DraftOutfit implements Built<DraftOutfit, DraftOutfitBuilder> {
   /// Character the outfit belongs to, as written in the script.
   @BuiltValueField(wireName: r'character_name')
   String get characterName;
+
+  /// 0-based position of that figure in the SAME row's `characters` list (issue #1089, lever 1).  The answer references its own cast list instead of repeating a name that a separately extracted list has to contain, so the two spellings cannot disagree. Optional and additive: an answer — or a stored preview — without it keeps the free-text `character_name` contract unchanged. A value that resolves WINS over `character_name` and is then folded into it, so every consumer still reads one canonical name.
+  @BuiltValueField(wireName: r'character_ref')
+  int? get characterRef;
 
   /// Display name of the look (`OP-Kleidung`, `Mechaniker-Overall`).
   @BuiltValueField(wireName: r'name')
@@ -83,6 +88,13 @@ class _$DraftOutfitSerializer implements PrimitiveSerializer<DraftOutfit> {
       object.characterName,
       specifiedType: const FullType(String),
     );
+    if (object.characterRef != null) {
+      yield r'character_ref';
+      yield serializers.serialize(
+        object.characterRef,
+        specifiedType: const FullType.nullable(int),
+      );
+    }
     yield r'name';
     yield serializers.serialize(
       object.name,
@@ -152,6 +164,14 @@ class _$DraftOutfitSerializer implements PrimitiveSerializer<DraftOutfit> {
             specifiedType: const FullType(String),
           ) as String;
           result.characterName = valueDes;
+          break;
+        case r'character_ref':
+          final valueDes = serializers.deserialize(
+            value,
+            specifiedType: const FullType.nullable(int),
+          ) as int?;
+          if (valueDes == null) continue;
+          result.characterRef = valueDes;
           break;
         case r'name':
           final valueDes = serializers.deserialize(

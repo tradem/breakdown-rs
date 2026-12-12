@@ -142,6 +142,10 @@ pub async fn run_outfit_continuity_pass(
                     position,
                     DraftOutfit {
                         character_name: gap.character_name.clone(),
+                        // Pass-2 derives this look from the scene, never from a
+                        // model answer, so there is no cast list to reference
+                        // (issue #1089 lever 1).
+                        character_ref: None,
                         name: source.name,
                         notes: None,
                         // A continued look quotes nothing: the source row carries
@@ -171,6 +175,7 @@ pub async fn run_outfit_continuity_pass(
                         position,
                         DraftOutfit {
                             character_name: gap.character_name.clone(),
+                            character_ref: None,
                             name: name.clone(),
                             notes: None,
                             source_quote: String::new(),
