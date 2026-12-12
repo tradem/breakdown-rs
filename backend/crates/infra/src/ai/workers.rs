@@ -1054,6 +1054,16 @@ where
         // the retry count is what one extra call per affected chunk bought.
         let mut summaries_retried = 0u32;
         let mut summary_gaps = 0u32;
+        // Issue #1089 (lever 3, the field-driven generalisation of the same
+        // seam): `characters_retried` counts the rows whose EMPTY cast the one
+        // bounded re-request filled, `character_gaps` the rows that still reach
+        // the preview without a cast member. The pair is the measurement the
+        // lever owes: it says how much of the `scenes_without_characters` column
+        // of the cross-model matrix (`config/ai_model_parity.tsv`) the SAME paid
+        // call recovered — and, by subtraction, how much a paid cast-only
+        // re-request would still have to buy.
+        let mut characters_retried = 0u32;
+        let mut character_gaps = 0u32;
         // Per-chunk scoring signals (issue #722): sanitized-summary flags
         // and dropped-costume counts, aligned with the scenes each chunk
         // pushes into `context.scenes`.
@@ -1426,7 +1436,36 @@ where
                     // `None` (nothing scored) about a summary that WAS scored and found to
                     // be junk.
                     let mut repair_rewritten: Vec<bool> = Vec::new();
+                    // Per retained row: did the SEAM fill this row's cast (issue
+                    // #1089, review round 1)? The recovery counter is derived from
+                    // this flag AFTER the #1080 verifier ran, so a repaired cast
+                    // that named nobody is reported as a gap instead of being
+                    // counted as recovered and as a gap in the same log line.
+                    let mut repair_cast_filled: Vec<bool> = Vec::new();
+                    // Did this chunk enter the repair path at all? The cast-gap
+                    // note has to tell "the re-request ran and returned no usable
+                    // cast" apart from "no re-request was bought, because the paid
+                    // gate is the missing TL;DR" (review round 1).
+                    let mut repair_ran = false;
+                    // The PAID gate stays the #1081 summary trigger, and that is a
+                    // deliberate cost decision rather than an oversight (issue
+                    // #1089, lever 3): what the seam FILLS and REPORTS is now
+                    // field-driven ([`REPAIRABLE_FIELDS`]), but it still BUYS at
+                    // most the one call a missing TL;DR already paid for. A
+                    // cast-only gap is repaired for free whenever such a call
+                    // happens (the two gaps are the same under-answering
+                    // behaviour, so they co-occur); letting a cast gap buy a call
+                    // of its own would add up to one extra call per prose chunk —
+                    // real money that no measurement has yet justified, so it is
+                    // not adopted here. `characters_retried` vs `character_gaps`
+                    // is the number that decides it.
                     if prose_block && folded.rows.iter().any(needs_summary) {
+                        // The cast-gap note distinguishes "this chunk bought a
+                        // re-request that did not supply a cast" from "no
+                        // re-request was bought at all" (review round 1), so the
+                        // fact is recorded on ENTRY: a failed call also did not
+                        // supply one.
+                        repair_ran = true;
                         // Issue #1081 (review round 1): a resumed chunk carries the
                         // repair it ALREADY paid for, so the stored answer is
                         // replayed instead of bought again. A chunk stored before
@@ -1601,6 +1640,7 @@ where
                         if let Some(repaired) = repaired {
                             let mut filled_here = 0u32;
                             repair_rewritten = vec![false; folded.rows.len()];
+                            repair_cast_filled = vec![false; folded.rows.len()];
                             // RAW reply counts, taken before the fold merges rows
                             // (review round 5): with `one_scene_per_block` two
                             // unnumbered rows fold to one, so a post-fold count of
@@ -1640,10 +1680,13 @@ where
                             // the WHOLE retained slice to tell a unique identity
                             // from a duplicated one (review round 5).
                             for index_in_chunk in 0..folded.rows.len() {
-                                if !needs_summary(&folded.rows[index_in_chunk]) {
+                                // Every field the seam may fill, not just the one
+                                // that bought the call (issue #1089, lever 3).
+                                let gaps = missing_repairable_fields(&folded.rows[index_in_chunk]);
+                                if gaps.is_empty() {
                                     continue;
                                 }
-                                let Some(retried_row) = retry_summary_for(
+                                let Some(retried_row) = retry_row_for(
                                     &folded.rows[index_in_chunk],
                                     &folded.rows,
                                     &retried_rows.rows,
@@ -1653,25 +1696,35 @@ where
                                 ) else {
                                     continue;
                                 };
+                                let filled = fill_repairable_fields(
+                                    &mut folded.rows[index_in_chunk],
+                                    retried_row,
+                                    &gaps,
+                                );
                                 // The #668 guard runs on the candidate too — a
                                 // re-request that answers with a meta-summary must
                                 // not slip one into the preview, and its rewrite
                                 // still counts as the prompt regression it is.
-                                let (candidate, rewritten) =
-                                    sanitized_summary(retried_row.summary.clone());
-                                if rewritten {
+                                if filled.summary_rewritten {
                                     meta_rewrites = meta_rewrites.saturating_add(1);
                                     repair_rewritten[index_in_chunk] = true;
                                 }
-                                let Some(summary) = candidate else {
-                                    continue;
-                                };
-                                if summary.trim().is_empty() {
-                                    continue;
+                                if filled.summary {
+                                    summaries_retried = summaries_retried.saturating_add(1);
                                 }
-                                folded.rows[index_in_chunk].summary = Some(summary);
-                                filled_here = filled_here.saturating_add(1);
-                                summaries_retried = summaries_retried.saturating_add(1);
+                                if filled.characters {
+                                    // Not counted here: the verifier runs later
+                                    // and may drop what the re-request supplied.
+                                    // `repair_cast_filled` carries the fact to the
+                                    // post-verification count (issue #1089, review
+                                    // round 1).
+                                    if let Some(flag) = repair_cast_filled.get_mut(index_in_chunk) {
+                                        *flag = true;
+                                    }
+                                }
+                                if filled.summary || filled.characters {
+                                    filled_here = filled_here.saturating_add(1);
+                                }
                             }
                             tracing::info!(
                                 job_id = %job.id.as_uuid(),
@@ -1969,6 +2022,60 @@ where
                                     "chunk {} answered without a TL;DR for the scene {:?} although its \
                                      block states action; {cause}, so the row applies with a blank \
                                      synopsis (issue #1081)",
+                                    chunk.index, chunk.heading
+                                ),
+                                suggested_value: None,
+                                kind: UncertaintyKind::DroppedRow,
+                                candidates: Vec::new(),
+                            });
+                        }
+                        // Issue #1089 (lever 3): the seam reports EVERY repairable
+                        // field it could not fill, not only the one that happened
+                        // to BUY the call. A block that states action names
+                        // figures, so an empty cast there is an omission the
+                        // reviewer must see — the same non-blocking shape the
+                        // TL;DR gap uses, under its own field name, so the two
+                        // stay countable apart (the corpus gate carries the
+                        // read-model mirror as `scenes_without_cast`).
+                        // Issue #1089 (lever 3, review round 1): the recovery is
+                        // counted HERE, after `verify_draft_characters` ran, and
+                        // only for a cast that survived it. Counting the fill at
+                        // the seam instead reported one row as recovered AND as a
+                        // gap whenever the re-request answered `":"` or another
+                        // value the #1080 drop path removes.
+                        if repair_cast_filled
+                            .get(index_in_chunk)
+                            .copied()
+                            .unwrap_or(false)
+                            && !scene.characters.is_empty()
+                        {
+                            characters_retried = characters_retried.saturating_add(1);
+                        }
+                        if action_block && scene.characters.is_empty() {
+                            character_gaps = character_gaps.saturating_add(1);
+                            // Which cause applies is a fact about THIS chunk, not
+                            // about its block kind: a prose block whose summaries
+                            // are all present buys no re-request at all, so
+                            // blaming the re-request for a cast-only gap would be
+                            // a false statement in the reviewer's note.
+                            let cause = if repair_ran {
+                                "the bounded re-request did not supply one either"
+                            } else if prose_block {
+                                "the cast gap alone does not buy a re-request, because \
+                                 the paid gate is the missing TL;DR (issue #1081), so \
+                                 none was made"
+                            } else {
+                                "the block is below the paid-repair threshold, so no \
+                                 re-request was bought for it"
+                            };
+                            context.uncertainties.push(Uncertainty {
+                                // 0-based index of the row pushed just below.
+                                scene_index: context.scenes.len(),
+                                field: RepairableField::Characters.uncertainty_field().to_owned(),
+                                note: format!(
+                                    "chunk {} answered without a cast for the scene {:?} although \
+                                     its block states action; {cause}, so the row applies with no \
+                                     cast member (issue #1089)",
                                     chunk.index, chunk.heading
                                 ),
                                 suggested_value: None,
@@ -2333,6 +2440,9 @@ where
         // so it is logged with the retry count next to it — the pair answers
         // "how many rows lost their TL;DR, and how many of those one bounded
         // re-request recovered?" without a second investigation.
+        // The pair is emitted when EITHER half is nonzero (review round 1): a pass
+        // that recovered every TL;DR gap has `summary_gaps == 0`, and gating on the
+        // gap alone would delete the recovery from the only place it is measured.
         if summary_gaps > 0 {
             tracing::warn!(
                 job_id = %job.id.as_uuid(),
@@ -2342,6 +2452,42 @@ where
                 "ai-extraction: {} scenes reach the preview without a TL;DR ({} recovered by the bounded re-request, issue #1081)",
                 summary_gaps,
                 summaries_retried
+            );
+        } else if summaries_retried > 0 {
+            tracing::info!(
+                job_id = %job.id.as_uuid(),
+                retried_filled = summaries_retried,
+                scenes = context.scenes.len(),
+                "ai-extraction: every TL;DR gap was recovered by the bounded re-request ({} rows, issue #1081)",
+                summaries_retried
+            );
+        }
+        // Issue #1089 (lever 3): the cast half of the same seam, logged apart from
+        // the TL;DR pair because it answers a different question — how many rows
+        // the call that was bought anyway recovered for free, and how many would
+        // still need a paid cast-only request. That second number is what decides
+        // whether widening the paid gate is worth its money; it is reported, never
+        // guessed.
+        // Same two-sided condition as the TL;DR pair above: a pass that repaired
+        // every cast gap would otherwise log nothing at all, which is exactly the
+        // outcome the lever is supposed to make visible (review round 1).
+        if character_gaps > 0 {
+            tracing::warn!(
+                job_id = %job.id.as_uuid(),
+                gaps = character_gaps,
+                retried_filled = characters_retried,
+                scenes = context.scenes.len(),
+                "ai-extraction: {} scenes reach the preview without a cast member ({} recovered by the bounded re-request, issue #1089)",
+                character_gaps,
+                characters_retried
+            );
+        } else if characters_retried > 0 {
+            tracing::info!(
+                job_id = %job.id.as_uuid(),
+                retried_filled = characters_retried,
+                scenes = context.scenes.len(),
+                "ai-extraction: every cast gap was recovered by the bounded re-request ({} rows, issue #1089)",
+                characters_retried
             );
         }
         // Pass-2 telemetry: the counters a prompt/model regression would move.
@@ -3034,20 +3180,128 @@ fn sanitized_summary(summary: Option<String>) -> (Option<String>, bool) {
     (probe.summary, rewritten)
 }
 
+/// One field the bounded repair pass may fill from the single re-request
+/// (issue #1089 lever 3: #1081's summary-only pass, made field-driven).
+///
+/// The pass is a SEAM, not a summary special case: it asks at most once per
+/// chunk, and fills every field this list names that came back empty. Adding a
+/// field here widens what the SAME paid call repairs and reports; it never adds
+/// a call. Which field BUYS the call is [`needs_summary`]'s business.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RepairableField {
+    /// The TL;DR synopsis (issue #1081).
+    Summary,
+    /// The scene's cast list. A block that states action names figures, so an
+    /// empty list there is an omission — and this is the field the cross-model
+    /// matrix measures as `scenes_without_characters`.
+    Characters,
+}
+
+impl RepairableField {
+    /// Whether `row` came back without this field.
+    fn is_missing(self, row: &DraftScene) -> bool {
+        match self {
+            Self::Summary => needs_summary(row),
+            Self::Characters => row.characters.is_empty(),
+        }
+    }
+
+    /// The uncertainty vocabulary this field reports under.
+    const fn uncertainty_field(self) -> &'static str {
+        match self {
+            Self::Summary => UNCERTAINTY_FIELD_SUMMARY,
+            Self::Characters => UNCERTAINTY_FIELD_CHARACTERS,
+        }
+    }
+}
+
+/// Every field the one bounded re-request fills, in report order.
+const REPAIRABLE_FIELDS: &[RepairableField] =
+    &[RepairableField::Summary, RepairableField::Characters];
+
+/// The repairable fields `row` is missing, empty when it is complete.
+fn missing_repairable_fields(row: &DraftScene) -> Vec<RepairableField> {
+    REPAIRABLE_FIELDS
+        .iter()
+        .copied()
+        .filter(|field| field.is_missing(row))
+        .collect()
+}
+
+/// What one [`fill_repairable_fields`] call actually wrote.
+#[derive(Debug, Default)]
+struct RepairFill {
+    summary: bool,
+    characters: bool,
+    /// The candidate summary the #668 meta-summary guard discarded — counted
+    /// even when nothing was written, because it is a prompt regression signal.
+    summary_rewritten: bool,
+}
+
+/// Fill every missing repairable field of `row` from the re-request's answer.
+///
+/// `gaps` is passed in rather than recomputed so the caller's decision (which
+/// fields it is about to fill) and the fill itself cannot disagree.
+fn fill_repairable_fields(
+    row: &mut DraftScene,
+    retried: &DraftScene,
+    gaps: &[RepairableField],
+) -> RepairFill {
+    let mut filled = RepairFill::default();
+    for field in gaps {
+        match field {
+            RepairableField::Summary => {
+                // The #668 guard runs on the candidate too — a re-request that
+                // answers with a meta-summary must not slip one into the preview.
+                let (candidate, rewritten) = sanitized_summary(retried.summary.clone());
+                filled.summary_rewritten = rewritten;
+                let Some(summary) = candidate else {
+                    continue;
+                };
+                if summary.trim().is_empty() {
+                    continue;
+                }
+                row.summary = Some(summary);
+                filled.summary = true;
+            }
+            RepairableField::Characters => {
+                // An empty answer is not a repair: it would only relabel the gap
+                // as filled. The cast is copied verbatim and still passes through
+                // `verify_draft_characters` + the category ladder below, exactly
+                // like a first-answer cast, so junk cannot ride in through here.
+                if retried.characters.is_empty() {
+                    continue;
+                }
+                row.characters.clone_from(&retried.characters);
+                filled.characters = true;
+            }
+        }
+    }
+    filled
+}
+
 /// Whether this row still needs a TL;DR (issue #1081).
 ///
 /// Deliberately asked AFTER the #668 meta-summary guard: a summary the guard
 /// nulls is not a summary, and re-requesting one for it would pay for a value the
 /// guard throws away again — the guard's own signal (rewrite counter, warn,
 /// `synopsis_score = Some(0.0)`) is the report for that case.
+///
+/// This is the field predicate that BUYS the bounded re-request (issue #1089);
+/// the other repairable fields ride along on it, see the paid gate in
+/// [`ScriptExtractionWorker`]'s chunk loop.
 fn needs_summary(row: &DraftScene) -> bool {
     sanitized_summary(row.summary.clone())
         .0
         .is_none_or(|text| text.trim().is_empty())
 }
 
-/// The row of the summary RE-REQUEST that may supply `row`'s missing TL;DR
-/// (issue #1081).
+/// The row of the bounded RE-REQUEST that may supply `row`'s missing repairable
+/// fields (#1081 for the TL;DR, generalised to every [`REPAIRABLE_FIELDS`] entry
+/// by issue #1089).
+///
+/// It answers "which row of the re-request is THIS row?", never "which field does
+/// this row need?" — the caller pairs the result with its own gap list.
 ///
 /// Matched on the identity the DOCUMENT states, never on the position: the
 /// re-request is an independent model answer over the same block, so a multi-row
@@ -3067,7 +3321,7 @@ fn needs_summary(row: &DraftScene) -> bool {
 ///   two single-row answers may legitimately be two DIFFERENT scenes;
 /// - everything else (a number stated twice, two unnumbered rows) leaves the
 ///   summary missing, and the caller's gap report names it.
-pub(super) fn retry_summary_for<'a>(
+pub(super) fn retry_row_for<'a>(
     row: &DraftScene,
     retained: &[DraftScene],
     repaired: &'a [DraftScene],
