@@ -11,7 +11,6 @@ applyTo:
 <!-- Co-authored-by: glm-5.3 (neuralwatt) -->
 <!-- Co-authored-by: space-bunny-free (opencode-go) -->
 <!-- Co-authored-by: deepseek-v4.1-flash (opencode-go) -->
-<!-- Co-authored-by: deepseek-v4.1-flash (opencode-go) -->
 
 # AI import (`add-ai-script-and-schedule-import`)
 
