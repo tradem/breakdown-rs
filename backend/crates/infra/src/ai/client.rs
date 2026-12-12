@@ -1412,6 +1412,20 @@ struct DraftOutfitSchema {
     /// The character this outfit belongs to. MUST be spelled as in this scene's
     /// `characters`; an entry naming anyone else is dropped by the server.
     character_name: String,
+    /// The 0-based position of that same figure in THIS scene's `characters`
+    /// list (issue #1089, lever 1) — the self-reference that replaces the
+    /// free-text name match. Null only for an answer that does not place its
+    /// figure; a resolving value WINS over `character_name`.
+    ///
+    /// It MUST be declared here, not only on
+    /// [`breakdown_core::ai::DraftOutfit`]: strict Structured Outputs sends this
+    /// mirror with `additionalProperties: false` and every property required, so
+    /// an undeclared field is not merely undocumented — the provider is FORBIDDEN
+    /// to emit it. Measured the hard way: the first two lever-1 matrix runs
+    /// (48993507751, 48995550000) reported `outfits_bound_by_ref = 0` for all
+    /// three models, which read like "the models ignore the field" and was
+    /// really "the harness does not let them answer it".
+    character_ref: Option<u32>,
     /// Short display name of the look, e.g. "OP-Kleidung" or
     /// "ölverschmierter Mechaniker-Overall". Derived from the text; the look's
     /// own wording when the script states one.
