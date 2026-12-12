@@ -52,21 +52,22 @@ generated notes are never used.
   falsifiable offline (`script_worker_repairs_the_cast_from_the_same_bounded_re_request`: two calls,
   two fields; `script_worker_reports_a_cast_gap_the_retry_could_not_fill`: one field filled, the
   other reported). This is the model-agnostic half of the lever and needs no prompt A/B, so its
-  measurement is the **corpus gate**, not the matrix — and it ran (PR label `run-ai-corpus`, run
-  49005293064, `glm-5.3`, `292.pdf`): the worker logged
+  measurement is the **corpus gate**, not the matrix — and it ran twice (PR label `run-ai-corpus`,
+  `glm-5.3`, `292.pdf`). Both runs logged the same **job-level** pair (the counters accumulate over
+  the whole document, not per chunk):
+
   `12 scenes reach the preview without a cast member (4 recovered by the bounded re-request)` with
-  `gaps=12 retried_filled=4`. Read the pair the way it is produced: `gaps` is what is STILL a gap
-  after the repair and `retried_filled` is what the repair supplied, so that chunk had 16 cast gaps
-  and the call a TL;DR gap already paid for supplied a cast for **4 of them at no added cost** — 12
-  remained. That run's 4 were **candidate fills** — the revision counted at the seam, before the #1080
-  verifier could drop what the re-request answered — so the gate was re-run on the revision that
-  counts after verification (run 49012127928, same document and model): **`gaps=12 retried_filled=4`
-  again**, i.e. all four fills survived the verifier and are confirmed recoveries, and the read model
-  reads `scenes_without_cast=13` (`declared_cast_missing=0`). The
-  read model moved with it — `scenes_without_cast` 16 → **14** and `declared_cast_missing` 1 → **0**
-  against the previous `main` gate run (48881677841), whose cast assertion this run passes. `n = 1`
-  on a metric the band itself reports rather than asserts, so it is stated as a mechanism proof, not
-  as a band statement.
+  `gaps=12 retried_filled=4`.
+
+  The two halves are read together and in that order: `gaps` is what is still a gap after the repair,
+  `retried_filled` what the repair supplied. The first run (49005293064) counted the fill at the seam,
+  so its 4 were **candidate fills** — a value the #1080 verifier removes would have been counted as
+  recovered. The second run (49012127928) ran the counter this release ships, after
+  `verify_draft_characters`, and repeated 4: those fills survived the verifier, so the job had 16 cast
+  gaps and the call a TL;DR gap already paid for closed **4 of them at no added cost**. The read model
+  reads `scenes_without_cast` 16 → 14 → **13** and `declared_cast_missing` 1 → 0 against the previous
+  `main` gate run (48881677841), whose cast assertion these runs pass. `n = 2` on a metric the band
+  reports rather than asserts, so it is stated as a mechanism proof, not as a band statement.
   `infra` 0.98.2 → 0.98.3 (**PATCH**: crate-internal seam, no public API and no wire change —
   `openapi.yaml` untouched).
 
