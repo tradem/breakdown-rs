@@ -34,6 +34,33 @@ generated notes are never used.
 
 ### Changed
 
+- **AI import: a preview row's mapping reference is unique, so a preview the reviewer can decide is a
+  preview the apply accepts (issue #1097, ASD-ST100).** `293.pdf` round-tripped the extraction and
+  then failed the FIRST apply with `409 ai-import.apply-duplicate-mapping`: two preview rows carried
+  one `draft_ref`. The value is a *label* to the preview (`draft_row_ref` returns the extracted
+  heading) but a *key* to the apply (the mapping list is keyed by it, and a repeat has no defined
+  winner), so a client sending one decision per row — the only payload it can send, and what the
+  Flutter client and the corpus harness both send — could never apply that document: deciding every
+  row tripped the refusal, and its stated remedy (reload the preview) reproduced the same two rows.
+  The producer was the defect: `stable_draft_ref(scene_ordinal, heading, index_in_chunk)` builds the
+  reference from the chunk's **heading**, and the `scene_ordinal` counter was only advanced for a
+  chunk the model answered with NO rows (#758) — every normally extracted row of every chunk carried
+  ordinal `0`, so two chunks whose heading is the same produced the same reference (measured: both
+  rows came out `0. I/T - KLINIKUM / OP`). Two changes: the ordinal is now **derived** from the
+  preview's own row count (`chunk_first_scene + 1`) instead of counted by hand, and the new
+  `ensure_unique_draft_refs` in `core::ai::preview` guarantees the 1:1 relation at the preview
+  boundary — the first row of a reference keeps it verbatim and every repeat is suffixed `#2`, `#3`,
+  … (idempotent, and a nonzero rename count is logged as a producer regression). The pass runs before
+  the Pass-2 continuity scan, which stamps provenance with the references it reads. No wire shape
+  changes and `openapi.yaml` is untouched: the value stays an opaque string to the client, and
+  `ai-import.apply-duplicate-mapping` still refuses a genuinely duplicated decision (two decisions
+  for one row), which remains a client bug. Regression tests:
+  `script_worker_keeps_two_rows_of_one_heading_apart` and
+  `script_apply_reaches_the_read_model_for_two_rows_of_one_heading` in `infra`
+  (both fail on the pre-fix code — the apply created ONE scene) and three `ensure_unique_draft_refs`
+  cases in `core`. Versions: `core` 0.88.0 → 0.89.0 (new public function), `infra` 0.98.3 → 0.98.4;
+  `api` keeps its version and only re-pins both.
+
 - **AI import: the extraction answer references its OWN cast list (issue #1089 lever 1, ASD-ST100).**
   An outfit named its figure in free text that had to match a **separately extracted** cast list —
   measured on `292.pdf` with `glm-5.3 @ low`, 6 of 20 outfits named a figure the model's own answer

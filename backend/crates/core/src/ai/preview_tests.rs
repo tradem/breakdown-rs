@@ -1493,6 +1493,79 @@ fn draft_refs_stay_unique_for_repeated_headings() {
 }
 
 // ===========================================================================
+// ensure_unique_draft_refs — the row set is 1:1 with the sendable decisions
+// ===========================================================================
+
+/// A row carrying one figure — the `293.pdf` shape (one scene, one figure).
+fn figure_row(draft_ref: &str, name: &str) -> DraftScene {
+    DraftScene {
+        draft_ref: draft_ref.to_owned(),
+        characters: vec![DraftCharacter::from(name)],
+        ..DraftScene::default()
+    }
+}
+
+#[test]
+fn a_repeated_draft_ref_is_suffixed_so_the_whole_preview_stays_applyable() {
+    // Issue #1097: `293.pdf` reached the apply with TWO rows carrying ONE
+    // reference, and the apply keys its mappings by that value — so deciding
+    // every row (the only payload a client can send: one decision per preview
+    // row) answered `ai-import.apply-duplicate-mapping`, whose remedy (reload the
+    // preview) reproduced the same rows. That made the document permanently
+    // unapplyable rather than merely refused once.
+    let mut rows = vec![
+        figure_row("I/T - KLINIKUM / OP", "BEN"),
+        figure_row("I/T - KLINIKUM / OP", "ANNA"),
+    ];
+    assert_eq!(ensure_unique_draft_refs(&mut rows), 1);
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.draft_ref.as_str())
+            .collect::<Vec<_>>(),
+        vec!["I/T - KLINIKUM / OP", "I/T - KLINIKUM / OP#2"],
+        "the first row keeps the value a reviewer already saw; the second is suffixed"
+    );
+    // Two rows stay TWO scenes, each with its own figure — not one row carrying
+    // the union (the acceptance criterion the fix owes).
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].characters.len(), 1);
+    assert_eq!(rows[1].characters.len(), 1);
+}
+
+#[test]
+fn the_reference_pass_numbers_every_repeat_and_is_idempotent() {
+    // A heading may repeat more than once (three scenes at one location).
+    let mut rows = vec![
+        figure_row("A/T - HOF", "BEN"),
+        figure_row("A/T - HOF", "ANNA"),
+        figure_row("A/T - HOF", "CLARA"),
+    ];
+    assert_eq!(ensure_unique_draft_refs(&mut rows), 2);
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.draft_ref.as_str())
+            .collect::<Vec<_>>(),
+        vec!["A/T - HOF", "A/T - HOF#2", "A/T - HOF#3"]
+    );
+    // The pass must be a no-op on its own output: the producer runs it once, and
+    // a re-run (a resumed job) must not rename anything.
+    assert_eq!(ensure_unique_draft_refs(&mut rows), 0);
+}
+
+#[test]
+fn distinct_draft_refs_are_reported_as_untouched() {
+    // The normal state is zero renames — a nonzero count is a producer
+    // regression the caller logs, so it must not fire on a healthy preview.
+    let mut rows = vec![
+        figure_row("1. I/T - OP", "BEN"),
+        figure_row("2. I/T - FLUR", "BEN"),
+    ];
+    assert_eq!(ensure_unique_draft_refs(&mut rows), 0);
+    assert_eq!(rows[0].draft_ref, "1. I/T - OP");
+    assert_eq!(rows[1].draft_ref, "2. I/T - FLUR");
+}
+
+// ===========================================================================
 // German (DFF / TV production) scene headings
 // ===========================================================================
 

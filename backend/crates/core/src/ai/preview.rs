@@ -3965,6 +3965,50 @@ pub fn draft_row_ref(draft: &DraftScene, index: usize) -> String {
     }
 }
 
+/// The separator a repeated mapping reference is numbered with (`<ref>#2`).
+const DRAFT_REF_REPEAT_SEPARATOR: char = '#';
+
+/// Guarantee that no two preview rows share a mapping reference (issue #1097).
+///
+/// `draft_ref` is a **label** to the preview and a **key** to the apply: the
+/// apply refuses a second decision for one reference
+/// (`ai-import.apply-duplicate-mapping`), and a client can only send one
+/// decision per visible row. A preview whose rows repeat the value is therefore
+/// unapplyable *by construction* — deciding every row trips the refusal, and the
+/// documented remedy (reload the preview) reproduces the same rows. Measured on
+/// `293.pdf`: two rows carried one reference, so the whole document was a dead
+/// end for the corpus sweep.
+///
+/// [`stable_draft_ref`] is built to keep the references apart, and the producer
+/// has to be right about its ordinal; this pass makes the 1:1 relation between
+/// rows and sendable decisions **independent of that**. The first row of a
+/// reference keeps it verbatim (that is the value a reviewer may already have
+/// seen) and every later row is suffixed `#2`, `#3`, … until it is unused, so a
+/// genuinely duplicated *decision* stays a client bug while a duplicated row set
+/// never becomes unapplyable.
+///
+/// Returns how many rows were renamed. A nonzero count is a producer regression —
+/// the caller logs it, it is never a normal state. Idempotent: a second pass over
+/// its own output renames nothing.
+pub fn ensure_unique_draft_refs(rows: &mut [DraftScene]) -> usize {
+    let mut seen: HashSet<String> = HashSet::with_capacity(rows.len());
+    let mut renamed = 0usize;
+    for (index, row) in rows.iter_mut().enumerate() {
+        let current = draft_row_ref(row, index);
+        let mut candidate = current.clone();
+        let mut ordinal = 1usize;
+        while !seen.insert(candidate.clone()) {
+            ordinal += 1;
+            candidate = format!("{current}{DRAFT_REF_REPEAT_SEPARATOR}{ordinal}");
+        }
+        if candidate != current {
+            renamed += 1;
+            row.draft_ref = candidate;
+        }
+    }
+    renamed
+}
+
 /// The reviewer's request-side plan inputs — bundled so `plan_scene_apply`
 /// stays under the `too_many_arguments` lint (an `#[allow]` would violate
 /// AGENTS.md §3, cf. `ReservedSceneDraft`).

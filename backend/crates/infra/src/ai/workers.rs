@@ -27,10 +27,10 @@ use breakdown_core::ai::{
     UNCERTAINTY_FIELD_SUMMARY, UnappliedOutfit, UnappliedOutfitReason, Uncertainty,
     UncertaintyAcknowledgement, UncertaintyKind, UsageAccumulator, block_body_states_action,
     block_body_states_prose, category_conflict_uncertainties, character_mapping_ref, draft_row_ref,
-    ensure_merge_applyable, extract_scenes_with_zones, has_summary, is_scene_heading, mapping_kind,
-    max_rendered_total_bytes_from_env, merge_schedule_to_scenes, neighbor_brackets,
-    normalize_kerning, parse_script_day, plan_scene_apply, render_document_context,
-    render_schedule_carry_over_context, render_schedule_page_spatial_hint,
+    ensure_merge_applyable, ensure_unique_draft_refs, extract_scenes_with_zones, has_summary,
+    is_scene_heading, mapping_kind, max_rendered_total_bytes_from_env, merge_schedule_to_scenes,
+    neighbor_brackets, normalize_kerning, parse_script_day, plan_scene_apply,
+    render_document_context, render_schedule_carry_over_context, render_schedule_page_spatial_hint,
     resolve_character_category, resolve_outfit_character_refs, sanitize_meta_summary,
     scene_beat_lanes, scene_completeness, scene_heading_key, stable_draft_ref,
     verify_draft_characters, verify_draft_outfits_with_normalized, zero_dialogue_generic_roles,
@@ -1039,10 +1039,6 @@ where
         // different model), so the cost snapshot never prices an old request
         // with a new rate card.
         let mut attempt_calls: Vec<LlmCallUsage> = Vec::new();
-        // Globally unique scene counter across all chunks — the tail of
-        // `stable_draft_ref`, which needs a stable identity per preview row
-        // that survives the model's own (hallucinated) `draft_ref`.
-        let mut scene_ordinal = 0usize;
         // Issue #668: count of meta-summaries the deterministic guard
         // rewrote to `null` across the whole job — the prompt/model
         // regression signal logged before the job succeeds.
@@ -1355,6 +1351,18 @@ where
                     // #722): the scoring pass slices the chunk's scenes out
                     // of the preview.
                     let chunk_first_scene = context.scenes.len();
+                    // The tail of `stable_draft_ref`: the chunk's own 1-based scene
+                    // position, DERIVED from how many rows the preview already
+                    // carries instead of counted by hand (issue #1097). The old
+                    // counter was only advanced for a chunk the model answered
+                    // with NO rows, so every normally extracted row of every chunk
+                    // carried ordinal 0 — and two chunks whose heading is the same
+                    // (`I/T - KLINIKUM / OP` twice, the norm in a broadcast script
+                    // whose slug lines carry no scene number) produced the SAME
+                    // reference, which made such a preview unapplyable (the apply
+                    // keys its mappings by `draft_ref`). Two rows of ONE chunk stay
+                    // apart through the index suffix.
+                    let chunk_ordinal = chunk_first_scene + 1;
                     // Issue #758: the model's own row count for THIS chunk,
                     // captured before the loop consumes the vector. Zero rows
                     // is the one unambiguous loss signal; a merged
@@ -1797,7 +1805,7 @@ where
                         // mapping can no longer resolve several preview rows
                         // to one decision via a repeated placeholder.
                         scene.draft_ref =
-                            stable_draft_ref(scene_ordinal, &chunk.heading, index_in_chunk);
+                            stable_draft_ref(chunk_ordinal, &chunk.heading, index_in_chunk);
                         // Server-side truth beats the prompt (same doctrine as
                         // `draft_ref` above): `extract_scenes` read the leading
                         // number out of the document heading. When the model
@@ -2116,11 +2124,12 @@ where
                             scene_dropped += 1;
                             context.uncertainties.push(Uncertainty {
                                 // 0-based index of the row pushed just below.
-                                // `scene_ordinal` is a 1-based GLOBAL counter, so
-                                // using it here attached every drop to the NEXT
-                                // preview row — and pointed past the end of the
-                                // list for the last scene, so the reviewer would
-                                // see the missing outfit on the wrong scene.
+                                // The retired `scene_ordinal` counter was 1-based
+                                // and GLOBAL, so using it here attached every drop
+                                // to the NEXT preview row — and pointed past the
+                                // end of the list for the last scene, so the
+                                // reviewer would see the missing outfit on the
+                                // wrong scene.
                                 scene_index: context.scenes.len(),
                                 field: "outfits".to_owned(),
                                 note: format!(
@@ -2230,7 +2239,6 @@ where
                             "ai-extraction: chunk produced no scenes; rebuilding the row from the document heading (issue #758)"
                         );
                         scenes_synthesized = scenes_synthesized.saturating_add(1);
-                        scene_ordinal += 1;
                         context.uncertainties.push(Uncertainty {
                             // 0-based index of the row pushed just below.
                             scene_index: context.scenes.len(),
@@ -2244,7 +2252,7 @@ where
                             candidates: Vec::new(),
                         });
                         context.scenes.push(DraftScene {
-                            draft_ref: stable_draft_ref(scene_ordinal, &chunk.heading, 0),
+                            draft_ref: stable_draft_ref(chunk_ordinal, &chunk.heading, 0),
                             scene_number: chunk.scene_number,
                             mood: chunk.mood.clone(),
                             episode: chunk.episode.clone(),
@@ -2339,6 +2347,26 @@ where
                 super::workers::publish_progress(&*self.queue, job.id, worker_id, &progress)
                     .await?;
             }
+        }
+        // Issue #1097: a preview row's `draft_ref` is the apply's mapping KEY, so
+        // the row set must be 1:1 with the decisions a client can send. A repeated
+        // reference makes the WHOLE preview unapplyable (deciding every row trips
+        // `ai-import.apply-duplicate-mapping`, and the documented remedy — reload
+        // the preview — reproduces the same rows), which is a dead end rather than
+        // a signal. The producer above now keeps the references apart; this pass
+        // makes that a guarantee instead of a property the next counter bug can
+        // take away. It runs BEFORE Pass 2, which stamps continuity provenance with
+        // the references it reads — a rename after it would leave those pointing at
+        // a row that no longer carries that value.
+        let renamed_refs = ensure_unique_draft_refs(&mut context.scenes);
+        if renamed_refs > 0 {
+            tracing::warn!(
+                job_id = %job.id.as_uuid(),
+                renamed = renamed_refs,
+                preview_rows = context.scenes.len(),
+                "ai-extraction: preview rows repeated a draft_ref; suffixed it so every row stays \
+                 addressable (issue #1097)"
+            );
         }
         // Pass 2 (OpenSpec `ai-import-decision-outfit-continuity`): after EVERY
         // chunk is extracted and merged, a cross-scene scan asks the Decision
