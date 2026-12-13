@@ -66,8 +66,9 @@ generated notes are never used.
   `character_grounding` (93 / 89) is where its pre-lever 87 / 89 was heading — 87 / 89 was BELOW the
   90 % floor in both runs, 93 / 89 clears it in one and holds the baseline in the other. Its
   non-band `scenes_without_characters` did move (14 / 15 → 16 / 17) and is named here rather than
-  smoothed over; it stays inside that column's own measured pre-lever swing (9 → 13 for one and the
-  same pair), which is why the column is reported and not asserted.
+  smoothed over: the direction is real for this pair, but the column has swung 9 → 13 for
+  `glm-5.3` on the same document one day apart with no code change, so a 1–2 scene move is smaller
+  than that demonstrated drift — hence reported, never asserted.
   Three passes are deliberately NOT the measurement: runs 48993507751 / 48995550000 reported 0 and
   measured a HARNESS defect (the strict provider mirror lacked the field, and `strict: true` sends
   `additionalProperties: false` with every property required, so the models were forbidden to answer

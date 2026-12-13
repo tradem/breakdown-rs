@@ -130,11 +130,18 @@ EMITS the field; it does not repair one that declines it — which is the same
 thing the `outfits_bound_by_ref` column says, read on the other axis.
 
 No metric in the band regressed. One reported metric moved the other way and is
-named rather than smoothed over: `scenes_without_characters` went 14 / 15 →
-16 / 17 for this pair. It is the column the SAME model already swung 9 → 13 on
-across two pre-lever runs, i.e. its own variance is wider than this change, so
-the pair neither confirms nor contradicts a regression — the reason it is a
-reported metric and not a band (see "Variance: `n` is part of the statement").
+named rather than smoothed over: `scenes_without_characters` went **14 / 15 →
+16 / 17** for this pair. Both of this pair's pre-lever runs sat at 14 / 15, so
+the direction is worth naming — it did not wander before the lever arrived.
+
+It is not a regression claim, and the evidence for that is the column's own
+yardstick rather than this pair: `scenes_without_characters` has swung **9 → 13**
+for `glm-5.3` on the same document one day apart with no code change in between,
+i.e. four scenes of run-to-run drift on a 40-scene document. A 1–2 scene move on
+`deepseek-v4.1-flash` is smaller than that, so this column cannot attribute it
+to the lever (or to anything else) — which is exactly why it is a reported
+metric and not a band (see "Variance: `n` is part of the statement"). Reopening
+the question needs more runs of the same pair, not another reading of these two.
 
 #### Three passes that are NOT the measurement, and why
 
