@@ -14,7 +14,7 @@
 //! merge loop of the script worker, where the counter (`scenes_folded`) is what
 //! makes a fold observable in the job log.
 
-use breakdown_core::ai::DraftScene;
+use breakdown_core::ai::{DraftCharacter, DraftOutfit, DraftScene, resolve_outfit_character_refs};
 
 use super::workers::{
     fold_chunk_rows, restates_chunk_heading, retained_scene_number, retry_row_for,
@@ -971,4 +971,133 @@ fn a_stamped_row_refuses_a_reply_numbered_differently_from_the_document() {
         retry_row_for(&retained[0], &retained, &repaired, Some(12), false, false).is_some(),
         "a non-stamped row keeps the number the model gave it"
     );
+}
+
+// Review round (PR #1099) — a `character_ref` indexes the row that EMITTED it.
+// ---------------------------------------------------------------------------
+
+/// A row whose cast is exactly `cast`, carrying one outfit that points at
+/// `character_ref` (issue #1089, lever 1) with no name of its own — the shape the
+/// prompt asks for, so the ref is the only statement about who wears it.
+fn row_casting(heading: &str, cast: &[&str], character_ref: Option<u32>) -> DraftScene {
+    DraftScene {
+        draft_ref: heading.to_owned(),
+        characters: cast
+            .iter()
+            .map(|name| DraftCharacter::from(*name))
+            .collect(),
+        outfits: vec![DraftOutfit {
+            character_name: String::new(),
+            character_ref,
+            name: "OP-Kleidung".to_owned(),
+            source_quote: "in OP".to_owned(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+/// The fold MERGES two answers' cast lists, so a reference resolved afterwards
+/// reads the folded row's index against the retained row's list.
+///
+/// Measured shape: the retained row lists `[ANNA]`, the folded one lists `[BEN]`
+/// and gives BEN's look `character_ref = 0`. The merged cast is `[ANNA, BEN]`, a
+/// later resolution binds ANNA, and the grounding check accepts the outfit
+/// because "in OP" is quoted and ANNA is listed — BEN's look on ANNA, silently.
+/// Resolving per ORIGINAL row before the merge keeps the binding the model made.
+#[test]
+fn a_folded_rows_ref_binds_its_own_cast_and_not_the_retained_rows() {
+    let heading = "I/T - KLINIKUM / OP";
+    let mut folded = fold_chunk_rows(
+        vec![
+            // The retained row lists ANNA and has no look of its own, so the only
+            // outfit in the merged row is the folded row's.
+            DraftScene {
+                draft_ref: heading.to_owned(),
+                characters: vec![DraftCharacter::from("ANNA")],
+                ..Default::default()
+            },
+            row_casting(&format!("{heading} (2)"), &["BEN"], Some(0)),
+        ],
+        heading,
+        ("", ""),
+        true,
+    );
+    assert_eq!(folded.folded, 1, "the second row is a folded restatement");
+    let row = &mut folded.rows[0];
+    assert_eq!(
+        row.characters
+            .iter()
+            .map(|character| character.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ANNA", "BEN"],
+        "the fold appends the folded row's cast — which is why an index settled \
+         after the merge points at the wrong figure"
+    );
+    assert_eq!(
+        row.outfits.len(),
+        1,
+        "one look: the folded row's outfit is the only one"
+    );
+    assert_eq!(
+        row.outfits[0].character_name, "BEN",
+        "index 0 of the row that EMITTED the outfit is BEN, not the merged list's first entry"
+    );
+    assert!(
+        row.outfits[0].character_ref.is_none(),
+        "the fold consumes the reference, so no later pass can rebind it"
+    );
+    assert_eq!(
+        resolve_outfit_character_refs(row),
+        0,
+        "the worker's (and the grounding check's) later call finds nothing left to bind"
+    );
+}
+
+/// A ref that does NOT bind is consumed as well — otherwise the merged list it is
+/// later compared against is exactly the wrong list to give it a meaning.
+#[test]
+fn an_out_of_range_ref_leaves_the_fold_consumed() {
+    let mut folded = fold_chunk_rows(
+        vec![
+            row_casting("I/T - KLINIKUM / OP (2)", &["BEN"], Some(7)),
+            row_casting("I/T - KLINIKUM / OP", &["ANNA"], None),
+        ],
+        "I/T - KLINIKUM / OP",
+        ("", ""),
+        true,
+    );
+    let row = &mut folded.rows[0];
+    assert!(
+        row.outfits[0].character_ref.is_none(),
+        "an unresolvable index must not survive to be resolved against another list"
+    );
+    assert_eq!(
+        row.outfits[0].character_name, "",
+        "nothing is invented for a ref that named nobody"
+    );
+    assert_eq!(
+        resolve_outfit_character_refs(row),
+        0,
+        "and the binding stays absent"
+    );
+}
+
+/// The single-row path (no fold) still binds: the reference is resolved on the row
+/// that emitted it, so the lever's documented behaviour is untouched.
+#[test]
+fn a_single_row_binds_its_ref_against_its_own_cast() {
+    let folded = fold_chunk_rows(
+        vec![row_casting(
+            "I/T - KLINIKUM / OP",
+            &["ANNA", "BEN"],
+            Some(1),
+        )],
+        "I/T - KLINIKUM / OP",
+        ("", ""),
+        true,
+    );
+    assert_eq!(folded.folded, 0, "one row has nothing to fold into");
+    assert_eq!(folded.rows[0].outfits[0].character_name, "BEN");
+    assert!(folded.rows[0].outfits[0].character_ref.is_none());
 }

@@ -123,8 +123,18 @@ what is left is a model declining the field, not a schema gap.
 
 Adoption is complete on the two GLM pairs (100 % in both runs) and ~72 % on
 `deepseek-v4.1-flash` — which is also the only pair still outside the band on this
-metric, and the one whose `character_grounding` straddles the floor (93 / 89)
-exactly as it did before the lever (87 / 89). Nothing regressed.
+metric. Its `character_grounding` was **below** the floor before the lever
+(87 / 89) and is 93 / 89 with it, so one run now clears the floor while the
+other stays at its own baseline. The lever repairs the binding of a model that
+EMITS the field; it does not repair one that declines it — which is the same
+thing the `outfits_bound_by_ref` column says, read on the other axis.
+
+No metric in the band regressed. One reported metric moved the other way and is
+named rather than smoothed over: `scenes_without_characters` went 14 / 15 →
+16 / 17 for this pair. It is the column the SAME model already swung 9 → 13 on
+across two pre-lever runs, i.e. its own variance is wider than this change, so
+the pair neither confirms nor contradicts a regression — the reason it is a
+reported metric and not a band (see "Variance: `n` is part of the statement").
 
 #### Three passes that are NOT the measurement, and why
 

@@ -44,10 +44,15 @@ generated notes are never used.
   referenced entry and clears the ref so every downstream consumer still reads one canonical name.
   A resolving ref **wins** over a disagreeing name; an out-of-range ref is ignored (never a
   rejection) and the free-text name stays the grounded fallback, so a pre-lever answer and a stored
-  pre-lever preview behave byte-identically. The worker resolves **before** the #1080 cast guard,
-  because the indices are the model's own list and that guard drops entries — resolving afterwards
-  would shift the index and put the look on a different figure
-  (`an_outfit_binds_to_its_character_ref_before_the_cast_guard_drops_debris`). The prompt asks for the
+  pre-lever preview behave byte-identically. The refs are consumed on each **original** row inside
+  `fold_chunk_rows`, before any two rows are merged: the fold appends a folded row's cast AFTER the
+  retained row's, so a ref settled after the merge reads one answer's index against another answer's
+  list (retained `[ANNA]` + folded `[BEN]` with `character_ref = 0` bound BEN's look to ANNA, and the
+  grounding check accepted it because the quote was present and ANNA was listed) — pinned by
+  `a_folded_rows_ref_binds_its_own_cast_and_not_the_retained_rows` and
+  `an_out_of_range_ref_leaves_the_fold_consumed`, which also pins that a ref that does not bind is
+  consumed rather than left for a later pass to give a meaning. That also keeps the worker's own
+  resolution ahead of the #1080 cast guard, which would otherwise drop entries and shift the index. The prompt asks for the
   field in `<outfits>`; per lever 4 that prompt change is adopted only with an A/B on ≥2 models, and
   the matrix now carries the instrument for it — the new `outfits_bound_by_ref` column, EMPTY in the
   six published rows (measured before the column, so "not measured", never `0`). Acceptance
@@ -57,8 +62,12 @@ generated notes are never used.
   (deepseek-v4.1-flash) outfits used the self-reference, and `outfits_unlisted_character` equals
   the **ref-less remainder** in every one of the five measured passes (0 · 0 · 6 = 21−15 ·
    0 · 0 · 7 = 26−19) — the defect class is removed exactly where the field arrives. Nothing
-  regressed: glm-5.3 and glm-5.3-flash reach "inside the band", and deepseek's
-  `character_grounding` (93 / 89) sits where it sat before the lever (87 / 89).
+  in the band regressed: glm-5.3 and glm-5.3-flash reach "inside the band", and deepseek's
+  `character_grounding` (93 / 89) is where its pre-lever 87 / 89 was heading — 87 / 89 was BELOW the
+  90 % floor in both runs, 93 / 89 clears it in one and holds the baseline in the other. Its
+  non-band `scenes_without_characters` did move (14 / 15 → 16 / 17) and is named here rather than
+  smoothed over; it stays inside that column's own measured pre-lever swing (9 → 13 for one and the
+  same pair), which is why the column is reported and not asserted.
   Three passes are deliberately NOT the measurement: runs 48993507751 / 48995550000 reported 0 and
   measured a HARNESS defect (the strict provider mirror lacked the field, and `strict: true` sends
   `additionalProperties: false` with every property required, so the models were forbidden to answer
