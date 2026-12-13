@@ -114,12 +114,23 @@ nobody had offered them yet.
 | `scenes_without_characters` | 4 · 9 | 2 · 1 | 16 · 17 |
 | band verdict | 1 gap · **inside** | 1 gap · **inside** | 3 gaps · 2 gaps |
 
+The `1 gap` of the first adopted run is `scenes_with_content == scenes_returned`,
+and it is named rather than left inside a verdict column: both GLM pairs returned
+**one row carrying no scene identity** (39 of 40 for `glm-5.3`, 53 of 54 for
+`glm-5.3-flash`), and the second run closed it (40 / 40, 64 / 64). That is the one
+number in this lever's measurement that moved the WRONG way, and it is new for
+these pairs — neither baseline run had an empty row for them. `deepseek-v4.1-flash`
+behaved as it always had: one empty row in run 48618473618 (39 of 40), one in
+49001211068 (39 of 40), none in 49002853059 (42 / 42).
+
 **The defect is exactly the ref-less remainder.** `outfits_unlisted_character`
-equals the outfits that carried NO ref, in every one of the five measured passes:
-`glm-5.3` 29 − 26 = 3 and 31 − 31 = 0, `glm-5.3-flash` 24 − 24 = 0 and
-25 − 25 = 0, `deepseek-v4.1-flash` 21 − 15 = 6 and 26 − 19 = 7. The lever removes
-the `outfits_unlisted_character` class at its source wherever the field arrives;
-what is left is a model declining the field, not a schema gap.
+equals `outfits_total` minus `outfits_bound_by_ref` in all **six** measured passes
+(two runs × three models): `glm-5.3` 31 − 31 = 0 and 22 − 22 = 0,
+`glm-5.3-flash` 25 − 25 = 0 and 33 − 33 = 0, `deepseek-v4.1-flash` 21 − 15 = 6
+and 26 − 19 = 7 — every equation read off the two adopted runs, never carried over
+from a baseline row. The lever removes the `outfits_unlisted_character` class at
+its source wherever the field arrives; what is left is a model declining the
+field, not a schema gap.
 
 Adoption is complete on the two GLM pairs (100 % in both runs) and ~72 % on
 `deepseek-v4.1-flash` — which is also the only pair still outside the band on this
@@ -129,19 +140,21 @@ other stays at its own baseline. The lever repairs the binding of a model that
 EMITS the field; it does not repair one that declines it — which is the same
 thing the `outfits_bound_by_ref` column says, read on the other axis.
 
-No metric in the band regressed. One reported metric moved the other way and is
-named rather than smoothed over: `scenes_without_characters` went **14 / 15 →
-16 / 17** for this pair. Both of this pair's pre-lever runs sat at 14 / 15, so
-the direction is worth naming — it did not wander before the lever arrived.
+No metric the lever targets regressed. One reported metric moved the other way and
+is named rather than smoothed over: `scenes_without_characters` went **14 / 15 →
+16 / 17** for `deepseek-v4.1-flash`, whose own pre-lever runs were the narrow
+14 / 15. The move is **larger** than that pair's observed drift, which is exactly
+why it is written down instead of dismissed.
 
-It is not a regression claim, and the evidence for that is the column's own
-yardstick rather than this pair: `scenes_without_characters` has swung **9 → 13**
-for `glm-5.3` on the same document one day apart with no code change in between,
-i.e. four scenes of run-to-run drift on a 40-scene document. A 1–2 scene move on
-`deepseek-v4.1-flash` is smaller than that, so this column cannot attribute it
-to the lever (or to anything else) — which is exactly why it is a reported
-metric and not a band (see "Variance: `n` is part of the statement"). Reopening
-the question needs more runs of the same pair, not another reading of these two.
+It is still not a regression claim, and the reason is the column's discriminating
+power rather than this pair's history: `scenes_without_characters` has swung
+**9 → 13** for `glm-5.3` on the same document one day apart with no code change in
+between — four scenes of run-to-run drift on a 40-scene document. A 1–2 scene move
+is smaller than that demonstrated noise, so the column cannot attribute it to the
+lever (or to anything else), and two runs cannot establish this pair's own range.
+That is why it is a reported metric and not a band (see "Variance: `n` is part of
+the statement"); reopening the question needs more runs of the same pair, not
+another reading of these two.
 
 #### Three passes that are NOT the measurement, and why
 
@@ -243,7 +256,7 @@ is only adopted with a measurement, so each one states the measurement it carrie
 | (2) deterministic post-normalization (cast debris, #1080) | shipped (#1094) | `characters_ungrounded` in the matrix + the per-row `DroppedRow` note |
 | (3) bounded repair of a missing required field, for `summary` | shipped (#1091) | the `summary_gaps` / `summaries_retried` pair in the job log, plus the `scenes_without_synopsis` end parameter |
 | (3) **generalised past `summary`** — the seam is field-driven | shipped, **measured** | `characters_retried` / `character_gaps` in the worker log and the `characters` uncertainty; offline `script_worker_repairs_the_cast_from_the_same_bounded_re_request` (two calls, two fields); live (corpus gate, `glm-5.3`, `292.pdf`, **job-level** counters — they accumulate over the whole document, not per chunk): **`gaps=12 retried_filled=4`** in both run 49005293064 and run 49012127928. The first counted at the seam, so its 4 were **candidate fills**; the second ran the post-verifier counter and repeated 4, which makes them **confirmed recoveries** — 16 job-level gaps, 4 closed by the call a TL;DR gap already paid for. Read model: `scenes_without_cast` 16 → 14 → **13**, `declared_cast_missing` 1 → 0 against run 48881677841 |
-| (1) self-referential cast schema (`character_ref`) | shipped, **measured** | the `outfits_bound_by_ref` column and the `outfits_unlisted_character` remainder — two runs per model on `292.pdf` at their pinned effort (49001211068 / 49002853059): adoption 100 % on both GLM pairs, ~72 % on `deepseek-v4.1-flash`, and `outfits_unlisted_character` equals the ref-less remainder in all five measured passes. See "Lever (1), measured" above |
+| (1) self-referential cast schema (`character_ref`) | shipped, **measured** | the `outfits_bound_by_ref` column and the `outfits_unlisted_character` remainder — two runs per model on `292.pdf` at their pinned effort (49001211068 / 49002853059): adoption 100 % on both GLM pairs, ~72 % on `deepseek-v4.1-flash`, and `outfits_unlisted_character` equals the ref-less remainder in all six measured passes. See "Lever (1), measured" above |
 | (3) a cast-only gap buying its OWN re-request | **rejected** | it would add up to one extra paid call per prose chunk. That is real money with no measurement behind it, so the gate stays `needs_summary`; `characters_retried` vs `character_gaps` is the pair that would reopen the decision |
 | (5) catalogue capability + config-save refusal | **not taken** | nothing is refused while every curated pair is inside the band; it stays dead code by design rather than pre-emptively |
 

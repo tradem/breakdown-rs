@@ -60,15 +60,19 @@ generated notes are never used.
   **two passes per model with the adopted wording** (49001211068, 49002853059):
   **31/31 · 22/22** (glm-5.3), **25/25 · 33/33** (glm-5.3-flash) and 15/21 · 19/26
   (deepseek-v4.1-flash) outfits used the self-reference, and `outfits_unlisted_character` equals
-  the **ref-less remainder** in every one of the five measured passes (0 · 0 · 6 = 21−15 ·
-   0 · 0 · 7 = 26−19) — the defect class is removed exactly where the field arrives. Nothing
-  in the band regressed: glm-5.3 and glm-5.3-flash reach "inside the band", and deepseek's
-  `character_grounding` (93 / 89) is where its pre-lever 87 / 89 was heading — 87 / 89 was BELOW the
-  90 % floor in both runs, 93 / 89 clears it in one and holds the baseline in the other. Its
-  non-band `scenes_without_characters` did move (14 / 15 → 16 / 17) and is named here rather than
-  smoothed over: the direction is real for this pair, but the column has swung 9 → 13 for
-  `glm-5.3` on the same document one day apart with no code change, so a 1–2 scene move is smaller
-  than that demonstrated drift — hence reported, never asserted.
+  the **ref-less remainder** — `outfits_total` minus `outfits_bound_by_ref` — in all **six**
+  measured passes (two runs × three models: 0 · 0 · 6 = 21−15 · 0 · 0 · 7 = 26−19), so the defect
+  class is removed exactly where the field arrives. No metric the lever targets regressed, but one
+  band row did go outside in the FIRST adopted run and is named: `scenes_with_content ==
+  scenes_returned` failed for both GLM pairs — one empty row each, 39 of 40 and 53 of 54 — and the
+  second run closed it (40 / 40, 64 / 64). Neither baseline run had an empty row for those pairs,
+  so this is the one number that moved the wrong way. deepseek's `character_grounding` (93 / 89) is
+  where its pre-lever 87 / 89 was heading — 87 / 89 was BELOW the 90 % floor in both runs, 93 / 89
+  clears it in one and holds the baseline in the other. Its non-band `scenes_without_characters`
+  also moved (14 / 15 → 16 / 17, against the same pair's narrow pre-lever 14 / 15) and is named
+  rather than smoothed over: the column has swung 9 → 13 for `glm-5.3` on the same document one day
+  apart with no code change, so a 1–2 scene move is smaller than that demonstrated noise and cannot
+  be attributed — hence reported, never asserted.
   Three passes are deliberately NOT the measurement: runs 48993507751 / 48995550000 reported 0 and
   measured a HARNESS defect (the strict provider mirror lacked the field, and `strict: true` sends
   `additionalProperties: false` with every property required, so the models were forbidden to answer

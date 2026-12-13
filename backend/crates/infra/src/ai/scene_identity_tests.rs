@@ -1056,18 +1056,38 @@ fn a_folded_rows_ref_binds_its_own_cast_and_not_the_retained_rows() {
 
 /// A ref that does NOT bind is consumed as well — otherwise the merged list it is
 /// later compared against is exactly the wrong list to give it a meaning.
+///
+/// The fixture is built so that the traffic is visible: index 1 does not exist in
+/// the folded row's own `["BEN"]`, but it DOES exist in the merged `["ANNA",
+/// "BEN"]`. A ref that survived the fold would therefore bind BEN without the row
+/// ever naming him — which is what makes "consumed even when it does not bind" a
+/// property worth pinning rather than a detail.
 #[test]
 fn an_out_of_range_ref_leaves_the_fold_consumed() {
     let mut folded = fold_chunk_rows(
         vec![
-            row_casting("I/T - KLINIKUM / OP (2)", &["BEN"], Some(7)),
-            row_casting("I/T - KLINIKUM / OP", &["ANNA"], None),
+            // The retained row carries NO look, so the folded row's outfit is the one
+            // that survives the merge and its ref is the only thing to look at.
+            DraftScene {
+                draft_ref: "I/T - KLINIKUM / OP".to_owned(),
+                characters: vec![DraftCharacter::from("ANNA")],
+                ..Default::default()
+            },
+            row_casting("I/T - KLINIKUM / OP (2)", &["BEN"], Some(1)),
         ],
         "I/T - KLINIKUM / OP",
         ("", ""),
         true,
     );
     let row = &mut folded.rows[0];
+    assert_eq!(
+        row.characters
+            .iter()
+            .map(|character| character.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ANNA", "BEN"],
+        "index 1 becomes resolvable only AFTER the merge — the trap this test pins"
+    );
     assert!(
         row.outfits[0].character_ref.is_none(),
         "an unresolvable index must not survive to be resolved against another list"
