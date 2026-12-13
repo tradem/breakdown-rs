@@ -60,8 +60,9 @@ use breakdown_core::ai::{
     LlmVisionPageInput, LlmVisionRequest, ProbeCapability, ProviderAccountProbe,
     RejectedOutfitReason, RenderOptions, SceneChunk, ScheduleCarryOver, ScriptContext,
     character_identity, extract_scenes_from_structured, probe_capability,
-    render_schedule_carry_over_context, render_schedule_page_spatial_hint, verify_draft_outfits,
-    vision_egress_compliant, vision_egress_policy_for_config,
+    render_schedule_carry_over_context, render_schedule_page_spatial_hint,
+    resolve_outfit_character_refs, verify_draft_outfits, vision_egress_compliant,
+    vision_egress_policy_for_config,
 };
 use breakdown_core::error::DomainError;
 use breakdown_core::settings::ports::{CredentialVault, GDriveCredentialBundle};
@@ -970,6 +971,15 @@ struct DocumentPass {
     outfits_ungrounded_quote: usize,
     /// Outfit names a figure the same scene does not list.
     outfits_unlisted_character: usize,
+    /// Outfits whose `character_ref` resolved to a cast entry of their own row
+    /// (issue #1089, lever 1). The evidence that a model actually USES the
+    /// self-reference: a model that ignores the field leaves this at 0 while
+    /// `outfits_unlisted_character` stays where it was.
+    ///
+    /// `Option`, because the six published rows predate the column and an EMPTY
+    /// cell ("not measured") is not the same statement as `0` ("measured, the
+    /// model used no self-reference") — the same rule every other cell follows.
+    outfits_bound_by_ref: Option<usize>,
     source_chars: usize,
     tokens_in: u64,
     tokens_out: u64,
@@ -1030,6 +1040,16 @@ impl DocumentPass {
             // The production grounding check, run on a copy so the aggregate
             // never mutates what the next counter reads.
             let mut owned = scene.clone();
+            // Issue #1089 (lever 1): count the self-references the answer actually
+            // resolved BEFORE the check consumes them, so the matrix can tell
+            // "the model does not use the field" from "the field does not help".
+            let bound_by_ref =
+                usize::try_from(resolve_outfit_character_refs(&mut owned)).unwrap_or(0);
+            self.outfits_bound_by_ref = Some(
+                self.outfits_bound_by_ref
+                    .unwrap_or(0)
+                    .saturating_add(bound_by_ref),
+            );
             for rejected in verify_draft_outfits(&mut owned, source_text) {
                 match rejected.reason {
                     RejectedOutfitReason::UngroundedQuote => self.outfits_ungrounded_quote += 1,
@@ -1059,7 +1079,7 @@ const MATRIX_OUT_ENV: &str = "AI_LLM_PROBE_MATRIX_OUT";
 /// The header the probe writes, the file in `config/ai_model_parity.tsv` and the
 /// reading instructions in `docs/ai/model-parity-band.md` all derive from this
 /// list, so a column added here cannot silently shift a reader.
-const MATRIX_COLUMNS: [&str; 23] = [
+const MATRIX_COLUMNS: [&str; 24] = [
     "run_id",
     "measured_at",
     "provider",
@@ -1079,6 +1099,7 @@ const MATRIX_COLUMNS: [&str; 23] = [
     "outfits_total",
     "outfits_ungrounded_quote",
     "outfits_unlisted_character",
+    "outfits_bound_by_ref",
     "tokens_in",
     "tokens_out",
     "wall_secs",
@@ -1134,6 +1155,8 @@ impl MatrixRow {
             pass.outfits_total.to_string(),
             pass.outfits_ungrounded_quote.to_string(),
             pass.outfits_unlisted_character.to_string(),
+            pass.outfits_bound_by_ref
+                .map_or_else(String::new, |bound| bound.to_string()),
             pass.tokens_in.to_string(),
             pass.tokens_out.to_string(),
             (pass.wall_ms / 1_000).to_string(),
@@ -1952,6 +1975,9 @@ fn glm_run_one() -> DocumentPass {
         outfits_total: 29,
         outfits_ungrounded_quote: 3,
         outfits_unlisted_character: 3,
+        // The matrix row predates the lever-(1) column: the model was never
+        // asked for `character_ref`, so the cell is EMPTY, not zero.
+        outfits_bound_by_ref: None,
         source_chars: 83_983,
         tokens_in: 148_651,
         tokens_out: 15_987,
@@ -1973,6 +1999,9 @@ fn glm_run_two() -> DocumentPass {
         characters_ungrounded: 4,
         outfits_total: 27,
         outfits_unlisted_character: 1,
+        // The matrix row predates the lever-(1) column: the model was never
+        // asked for `character_ref`, so the cell is EMPTY, not zero.
+        outfits_bound_by_ref: None,
         tokens_out: 15_629,
         wall_ms: 107_000,
         ..glm_run_one()
@@ -2003,6 +2032,9 @@ fn both_measured_runs_of_a_shipping_pair_are_inside_the_band() {
         characters_ungrounded: 0,
         outfits_total: 21,
         outfits_unlisted_character: 0,
+        // The matrix row predates the lever-(1) column: the model was never
+        // asked for `character_ref`, so the cell is EMPTY, not zero.
+        outfits_bound_by_ref: None,
         tokens_out: 29_196,
         wall_ms: 229_000,
         ..glm_run_one()
@@ -2026,6 +2058,9 @@ fn the_weakest_measured_model_is_named_on_every_grounding_metric() {
         characters_ungrounded: 7,
         outfits_total: 25,
         outfits_unlisted_character: 9,
+        // The matrix row predates the lever-(1) column: the model was never
+        // asked for `character_ref`, so the cell is EMPTY, not zero.
+        outfits_bound_by_ref: None,
         tokens_out: 82_513,
         wall_ms: 334_000,
         ..glm_run_one()
@@ -2104,9 +2139,14 @@ fn a_matrix_row_is_one_line_in_header_order() {
     assert_eq!(cells[4], "low");
     assert_eq!(cells[11], "97", "draft_ref_grounding_pct");
     assert_eq!(cells[15], "98", "character_grounding_pct");
-    assert_eq!(cells[21], "145", "wall_secs");
     assert_eq!(
-        cells[22], "287485",
+        cells[19], "",
+        "outfits_bound_by_ref — the row predates the lever-(1) column, and an \
+         EMPTY cell is 'not measured', never 0"
+    );
+    assert_eq!(cells[22], "145", "wall_secs");
+    assert_eq!(
+        cells[23], "287485",
         "cost_micro_usd — the run that produced the published row"
     );
     assert!(

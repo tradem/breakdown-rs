@@ -31,9 +31,9 @@ use breakdown_core::ai::{
     max_rendered_total_bytes_from_env, merge_schedule_to_scenes, neighbor_brackets,
     normalize_kerning, parse_script_day, plan_scene_apply, render_document_context,
     render_schedule_carry_over_context, render_schedule_page_spatial_hint,
-    resolve_character_category, sanitize_meta_summary, scene_beat_lanes, scene_completeness,
-    scene_heading_key, stable_draft_ref, verify_draft_characters,
-    verify_draft_outfits_with_normalized, zero_dialogue_generic_roles,
+    resolve_character_category, resolve_outfit_character_refs, sanitize_meta_summary,
+    scene_beat_lanes, scene_completeness, scene_heading_key, stable_draft_ref,
+    verify_draft_characters, verify_draft_outfits_with_normalized, zero_dialogue_generic_roles,
 };
 use breakdown_core::character::commands::CreateCharacter;
 use breakdown_core::character::ports::CharacterCommands;
@@ -1904,6 +1904,21 @@ where
                         // nobody" instead of finding the fragment in the cast
                         // list afterwards — and a row that also names a real
                         // figure keeps it, with its category and its looks.
+                        // Issue #1089 (lever 1): bind a self-referencing outfit to
+                        // the cast entry it names.
+                        //
+                        // The binding itself now happens EARLIER, in
+                        // `fold_chunk_rows`, on each ORIGINAL row — resolving here,
+                        // after the fold merged same-heading rows, would read a
+                        // folded row's ref against the merged cast and put its look
+                        // on the retained row's first figure (CodeRabbit review).
+                        // So this call finds nothing left for any row that went
+                        // through that fold, which is every row: it stays as the
+                        // idempotent backstop the pipeline documents, the same one
+                        // the grounding check below
+                        // (`verify_draft_outfits_with_normalized`) calls for callers
+                        // that never resolved at all.
+                        resolve_outfit_character_refs(&mut scene);
                         let row_index = context.scenes.len();
                         for dropped in verify_draft_characters(&mut scene) {
                             characters_dropped = characters_dropped.saturating_add(1);
@@ -2854,6 +2869,27 @@ pub(super) fn fold_chunk_rows(
 ) -> FoldedChunkRows {
     let original_len = rows.len();
     let mut rows = rows;
+    // Issue #1089 (lever 1, CodeRabbit review): consume every outfit's
+    // self-reference on the ORIGINAL row, BEFORE any two rows are merged.
+    //
+    // `character_ref` is a position in the SAME row's `characters` list (see
+    // [`DraftOutfit::character_ref`]), and the merge below appends a folded row's
+    // cast AFTER the retained row's — so a ref resolved afterwards is read against
+    // another answer's list. The shape that breaks: the retained row lists
+    // `[ANNA]`, the folded one lists `[BEN]` and gives BEN's look
+    // `character_ref = 0`; the merged cast is `[ANNA, BEN]`, the ref binds ANNA,
+    // and the grounding check accepts the outfit because its quote is present and
+    // ANNA is listed — the stored preview puts BEN's look on ANNA with no
+    // uncertainty anywhere.
+    //
+    // Resolved HERE rather than at the worker's call site so every path that folds
+    // rows is covered by construction: the fresh answer, a resumed chunk's stored
+    // payload, and the bounded re-request's own answer all reach the merge through
+    // this function. A ref that does NOT bind (an out-of-range index) is consumed
+    // as well, so nothing survives to be rebound against the merged list later.
+    for row in &mut rows {
+        resolve_outfit_character_refs(row);
+    }
     // The chunk's OWN row is the one that RESTATES its heading — never merely the first
     // one the model happened to answer (`[LABOR, OP]` for a chunk headed `OP` must keep
     // `OP`, because the document's scene number is stamped onto the retained row; issue

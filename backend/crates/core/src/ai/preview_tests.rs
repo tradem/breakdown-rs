@@ -453,6 +453,7 @@ fn planner_folds_umlauts_when_matching_a_category_hint() {
             draft_ref: "1. INT. OP".into(),
             characters: vec![DraftCharacter::from("BEN")],
             outfits: vec![DraftOutfit {
+                character_ref: None,
                 character_name: "BEN".into(),
                 name: "OP".into(),
                 notes: None,
@@ -504,6 +505,7 @@ fn planner_resolves_a_category_hint_case_insensitively() {
             draft_ref: "1. INT. OP".into(),
             characters: vec![DraftCharacter::from("BEN")],
             outfits: vec![DraftOutfit {
+                character_ref: None,
                 character_name: "BEN".into(),
                 name: "OP".into(),
                 notes: None,
@@ -552,6 +554,7 @@ fn planner_leaves_an_unknown_category_hint_uncategorized() {
             draft_ref: "1. INT. OP".into(),
             characters: vec![DraftCharacter::from("BEN")],
             outfits: vec![DraftOutfit {
+                character_ref: None,
                 character_name: "BEN".into(),
                 name: "OP".into(),
                 notes: None,
@@ -781,6 +784,7 @@ fn costume(char_name: &str, description: &str, quote: &str) -> DraftOutfit {
         source_quote: quote.to_owned(),
         origin: DraftOutfitOrigin::ExplicitQuote,
         provenance: None,
+        character_ref: None,
         pieces: Vec::new(),
     }
 }
@@ -789,6 +793,7 @@ fn costume(char_name: &str, description: &str, quote: &str) -> DraftOutfit {
 /// shorthand (`in OP` -> `OP-Kasack`, `OP-Hose`).
 fn outfit_with_pieces(char_name: &str, quote: &str, pieces: &[&str]) -> DraftOutfit {
     DraftOutfit {
+        character_ref: None,
         character_name: char_name.to_owned(),
         name: format!("{char_name} in OP"),
         notes: None,
@@ -890,6 +895,86 @@ fn a_dropped_outfit_takes_its_derived_pieces_with_it() {
     assert!(scene.outfits.is_empty());
     assert_eq!(rejected.len(), 1);
     assert_eq!(rejected[0].name, "Renee Sanders in OP");
+}
+
+/// Issue #1089 (lever 1): the answer references its OWN cast list instead of
+/// spelling a name that a separately extracted list has to contain. The ref wins
+/// over a disagreeing `character_name`, and the name is rewritten to the
+/// referenced figure so every downstream consumer keeps reading one name.
+#[test]
+fn an_outfit_binds_to_the_cast_entry_its_character_ref_names() {
+    let mut scene = DraftScene {
+        characters: vec![
+            DraftCharacter::from("Renee Sanders"),
+            DraftCharacter::from("BEN"),
+        ],
+        outfits: vec![DraftOutfit {
+            // A garbled spelling the free-text match could never resolve.
+            character_name: "Ben".to_owned(),
+            character_ref: Some(1),
+            ..costume("Ben", "Mantel", "im Mantel")
+        }],
+        ..DraftScene::default()
+    };
+    assert_eq!(resolve_outfit_character_refs(&mut scene), 1);
+    assert_eq!(scene.outfits[0].character_name, "BEN");
+    assert_eq!(
+        scene.outfits[0].character_ref, None,
+        "a bound ref is consumed, so a second call is a no-op"
+    );
+    assert_eq!(
+        resolve_outfit_character_refs(&mut scene),
+        0,
+        "resolving is idempotent"
+    );
+    let rejected = verify_draft_outfits(&mut scene, CHUNK);
+    assert!(
+        rejected.is_empty(),
+        "the bound outfit is attributed: {rejected:?}"
+    );
+    assert_eq!(scene.outfits.len(), 1);
+}
+
+/// An out-of-range ref is IGNORED, never a rejection: the answer may number a
+/// list it then does not fully emit, and the free-text name is still the grounded
+/// fallback. Nothing is invented, and the outfit keeps the name the model wrote.
+#[test]
+fn an_out_of_range_character_ref_falls_back_to_the_name() {
+    let mut scene = DraftScene {
+        characters: vec![DraftCharacter::from("Renee Sanders")],
+        outfits: vec![DraftOutfit {
+            character_ref: Some(7),
+            ..costume("Renee Sanders", "Overall", "Mechaniker-Overall")
+        }],
+        ..DraftScene::default()
+    };
+    assert_eq!(resolve_outfit_character_refs(&mut scene), 0);
+    assert_eq!(scene.outfits[0].character_name, "Renee Sanders");
+    assert_eq!(scene.outfits[0].character_ref, None);
+    let rejected = verify_draft_outfits(&mut scene, CHUNK);
+    assert!(rejected.is_empty(), "the name still carries the binding");
+    assert_eq!(scene.outfits.len(), 1);
+}
+
+/// Backward compatibility: an outfit written before `character_ref` existed
+/// deserializes with no ref and keeps the free-text contract unchanged — the
+/// additive-field rule the whole preview store depends on.
+#[test]
+fn an_outfit_stored_before_character_ref_still_loads() {
+    let stored = serde_json::json!({
+        "character_name": "Renee Sanders",
+        "name": "Overall",
+        "notes": null,
+        "source_quote": "Mechaniker-Overall",
+    });
+    let outfit: DraftOutfit = serde_json::from_value(stored).expect("a pre-lever outfit loads");
+    assert_eq!(outfit.character_ref, None);
+    assert_eq!(outfit.character_name, "Renee Sanders");
+    let reserialized = serde_json::to_value(&outfit).expect("an outfit serializes");
+    assert!(
+        reserialized.get("character_ref").is_none(),
+        "an absent ref is skipped, so a stored preview stays byte-identical"
+    );
 }
 
 #[test]
@@ -3439,6 +3524,7 @@ fn continuity_scene(draft_ref: &str, characters: &[&str], outfits: Vec<DraftOutf
 
 fn continued_outfit(character: &str, source_ref: &str) -> DraftOutfit {
     DraftOutfit {
+        character_ref: None,
         character_name: character.to_owned(),
         name: "Zivil-Look".to_owned(),
         notes: None,
@@ -3455,6 +3541,7 @@ fn continued_outfit(character: &str, source_ref: &str) -> DraftOutfit {
 
 fn explicit_outfit(character: &str, name: &str) -> DraftOutfit {
     DraftOutfit {
+        character_ref: None,
         character_name: character.to_owned(),
         name: name.to_owned(),
         notes: None,
@@ -3746,6 +3833,7 @@ fn an_old_preview_keeps_its_unit_origin_and_a_new_one_round_trips() {
     assert!(parsed.provenance.is_none());
 
     let continued = DraftOutfit {
+        character_ref: None,
         character_name: "BEN".to_owned(),
         name: "Zivil-Look".to_owned(),
         notes: None,
@@ -4633,6 +4721,7 @@ fn kerning_normalized_quotes_keep_grounded_outfits() {
     let mut scene = DraftScene {
         characters: vec![DraftCharacter::from("Mikko")],
         outfits: vec![DraftOutfit {
+            character_ref: None,
             character_name: "Mikko".to_owned(),
             name: "OP".to_owned(),
             source_quote: "Mikko in OP".to_owned(),

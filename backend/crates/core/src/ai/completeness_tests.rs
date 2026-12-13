@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 // Co-authored-by: glm-5.3 (neuralwatt)
 
 //! Completeness contract of a planned script apply (issue #1045).
@@ -39,6 +40,7 @@ fn complete_row(draft_ref: &str, number: u32) -> DraftScene {
 
 fn outfit(character: &str, name: &str) -> DraftOutfit {
     DraftOutfit {
+        character_ref: None,
         character_name: character.to_owned(),
         name: name.to_owned(),
         notes: None,

@@ -489,6 +489,74 @@ fn script_schema_is_strict_structured_outputs_compatible() {
     assert_eq!(root["type"], serde_json::json!(["string", "null"]));
 }
 
+/// The provider-facing mirror must declare every field the core type carries
+/// that the MODEL is allowed to answer (issue #1089, lever 1).
+///
+/// A mirror that silently lacks a field does not fail loudly: `strict: true` sends
+/// `additionalProperties: false` with every property required, so the provider is
+/// then FORBIDDEN to emit that field — and the omission reads like a model
+/// weakness instead of a harness bug. Measured: two lever-1 matrix runs reported
+/// `outfits_bound_by_ref = 0` for all three models because `DraftOutfitSchema` had
+/// no `character_ref`, not because the models ignored the prompt.
+///
+/// The two directions are not symmetric, which is why this is an explicit list
+/// rather than an equality:
+///
+/// - a core field MISSING from the mirror is a field the model cannot answer;
+/// - a mirror field missing from core is dropped at decode;
+/// - a core field in [`SERVER_ONLY_OUTFIT_FIELDS`] must NOT be mirrored — the
+///   server assigns it, and letting the model answer it would let an answer claim
+///   provenance it did not have.
+#[test]
+fn the_outfit_mirror_declares_every_answerable_core_field() {
+    /// Set by the pipeline, never by the model: `origin` is derived from the
+    /// answer's own evidence class and `provenance` only exists for a Pass-2
+    /// continuation. Mirroring either would invite an answer to forge it.
+    const SERVER_ONLY_OUTFIT_FIELDS: [&str; 2] = ["origin", "provenance"];
+
+    // Serialization skips `None` options, so the sample fills every optional
+    // field: a `character_ref: None` sample would hide exactly the field this
+    // guard exists for.
+    let sample = breakdown_core::ai::DraftOutfit {
+        character_name: "ANNA".to_owned(),
+        character_ref: Some(0),
+        name: "OP-Kleidung".to_owned(),
+        notes: Some("blassblau".to_owned()),
+        source_quote: "in OP".to_owned(),
+        origin: breakdown_core::ai::DraftOutfitOrigin::ExplicitQuote,
+        provenance: Some(breakdown_core::ai::DraftOutfitProvenance {
+            source_draft_ref: Some("1".to_owned()),
+            source_scene_number: Some(1),
+            confidence: 1.0,
+        }),
+        pieces: Vec::new(),
+    };
+    let core = serde_json::to_value(&sample).expect("a core outfit serializes");
+    let answerable: std::collections::BTreeSet<&str> = core
+        .as_object()
+        .expect("an outfit is an object")
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !SERVER_ONLY_OUTFIT_FIELDS.contains(name))
+        .collect();
+
+    let schema = super::strict_schema::<super::ScriptContextSchema>();
+    let mirror = schema["$defs"]["DraftOutfitSchema"]["properties"]
+        .as_object()
+        .expect("the mirror declares outfit properties");
+    let mirror_names: std::collections::BTreeSet<&str> =
+        mirror.keys().map(String::as_str).collect();
+
+    assert_eq!(
+        answerable, mirror_names,
+        "the strict mirror must carry exactly the core fields the model may answer"
+    );
+    assert!(
+        mirror_names.contains("character_ref"),
+        "the lever-1 self-reference must be answerable, or the provider forbids it"
+    );
+}
+
 /// Recursively assert the two strict Structured Outputs invariants
 /// (`additionalProperties: false` + every property in `required`) on every
 /// object schema in the tree. Shared by the schedule and script contract

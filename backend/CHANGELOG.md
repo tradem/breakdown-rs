@@ -34,6 +34,60 @@ generated notes are never used.
 
 ### Changed
 
+- **AI import: the extraction answer references its OWN cast list (issue #1089 lever 1, ASD-ST100).**
+  An outfit named its figure in free text that had to match a **separately extracted** cast list —
+  measured on `292.pdf` with `glm-5.3 @ low`, 6 of 20 outfits named a figure the model's own answer
+  never listed, and the cross-model spread of that counter (0–36 %) tracks binding tightness rather
+  than model quality. The schema now references itself: `DraftOutfit.character_ref` (0-based position
+  in the same row's `characters`, additive and optional, `openapi.yaml` regenerated) plus
+  `resolve_outfit_character_refs` in `core::ai::preview`, which rewrites `character_name` from the
+  referenced entry and clears the ref so every downstream consumer still reads one canonical name.
+  A resolving ref **wins** over a disagreeing name; an out-of-range ref is ignored (never a
+  rejection) and the free-text name stays the grounded fallback, so a pre-lever answer and a stored
+  pre-lever preview behave byte-identically. The refs are consumed on each **original** row inside
+  `fold_chunk_rows`, before any two rows are merged: the fold appends a folded row's cast AFTER the
+  retained row's, so a ref settled after the merge reads one answer's index against another answer's
+  list (retained `[ANNA]` + folded `[BEN]` with `character_ref = 0` bound BEN's look to ANNA, and the
+  grounding check accepted it because the quote was present and ANNA was listed) — pinned by
+  `a_folded_rows_ref_binds_its_own_cast_and_not_the_retained_rows` and
+  `an_out_of_range_ref_leaves_the_fold_consumed`, which also pins that a ref that does not bind is
+  consumed rather than left for a later pass to give a meaning. That also keeps the worker's own
+  resolution ahead of the #1080 cast guard, which would otherwise drop entries and shift the index. The prompt asks for the
+  field in `<outfits>`; per lever 4 that prompt change is adopted only with an A/B on ≥2 models, and
+  the matrix now carries the instrument for it — the new `outfits_bound_by_ref` column, EMPTY in the
+  six published rows (measured before the column, so "not measured", never `0`). Acceptance
+  criterion 3's cross-model before/after is the `AI Import Model Matrix` dispatch, and it ran —
+  **two passes per model with the adopted wording** (49001211068, 49002853059):
+  **31/31 · 22/22** (glm-5.3), **25/25 · 33/33** (glm-5.3-flash) and 15/21 · 19/26
+  (deepseek-v4.1-flash) outfits used the self-reference, and `outfits_unlisted_character` equals
+  the **ref-less remainder** — `outfits_total` minus `outfits_bound_by_ref` — in all **six**
+  measured passes (two runs × three models: 0 · 0 · 6 = 21−15 · 0 · 0 · 7 = 26−19), so the defect
+  class is removed exactly where the field arrives. No metric the lever targets regressed, but one
+  band row did go outside in the FIRST adopted run and is named: `scenes_with_content ==
+  scenes_returned` failed for both GLM pairs — one empty row each, 39 of 40 and 53 of 54 — and the
+  second run closed it (40 / 40, 64 / 64). Neither baseline run had an empty row for those pairs,
+  so this is the one number that moved the wrong way. deepseek's `character_grounding` (93 / 89) is
+  where its pre-lever 87 / 89 was heading — 87 / 89 was BELOW the 90 % floor in both runs, 93 / 89
+  clears it in one and holds the baseline in the other. Its non-band `scenes_without_characters`
+  also moved (14 / 15 → 16 / 17, against the same pair's narrow pre-lever 14 / 15) and is named
+  rather than smoothed over: the column has swung 9 → 13 for `glm-5.3` on the same document one day
+  apart with no code change, so a 1–2 scene move is smaller than that demonstrated noise and cannot
+  be attributed — hence reported, never asserted.
+  Three passes are deliberately NOT the measurement: runs 48993507751 / 48995550000 reported 0 and
+  measured a HARNESS defect (the strict provider mirror lacked the field, and `strict: true` sends
+  `additionalProperties: false` with every property required, so the models were forbidden to answer
+  it — the mirror now declares it and `the_outfit_mirror_declares_every_answerable_core_field` keeps
+  it honest, with server-assigned `origin`/`provenance` excluded on purpose); and run 48997436899
+  measured a **rejected** wording — declaring the field REQUIRED dropped deepseek's
+  `character_grounding` 97 → 60 %, because a mandatory index gives a model a reason to pad
+  `characters` so it has something to point at. The conditional phrasing was restored, adoption went
+  up and the metric recovered, so the mandatory variant is documented by run id in
+  `docs/ai/model-parity-band.md` instead of entering the matrix (whose columns cannot record the
+  prompt variant).
+  `core` 0.87.0 → 0.88.0 (**MINOR**: new public `DraftOutfit` field + public resolver), `infra`
+  0.98.2 → 0.98.3 (**PATCH**: worker wiring and the repair seam below), `api` 0.76.4 → 0.76.5
+  (**PATCH**: re-pin + regenerated `openapi.yaml`).
+
 - **AI import: the bounded repair pass is a SEAM, not a summary special case (issue #1089 levers 3/4,
   ASD-ST100).** #1081 answered "a scene arrives without a TL;DR" with at most ONE extra paid call
   per chunk. That call now repairs every field in `workers::REPAIRABLE_FIELDS` — the TL;DR **and the
@@ -68,8 +122,8 @@ generated notes are never used.
   reads `scenes_without_cast` 16 → 14 → **13** and `declared_cast_missing` 1 → 0 against the previous
   `main` gate run (48881677841), whose cast assertion these runs pass. `n = 2` on a metric the band
   reports rather than asserts, so it is stated as a mechanism proof, not as a band statement.
-  `infra` 0.98.2 → 0.98.3 (**PATCH**: crate-internal seam, no public API and no wire change —
-  `openapi.yaml` untouched).
+  The crate-internal seam changes no public API and no wire detail (`openapi.yaml` untouched);
+  the version bump it shares with the entry above is recorded there.
 
 - **AI import: the cross-model extraction matrix is produced, not transcribed (issue #1089,
   ASD-ST100).** The published matrix came from a job that existed only on a throw-away branch

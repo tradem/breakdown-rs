@@ -9,7 +9,7 @@
 
 [package]
 name = "api"
-version = "0.76.4"
+version = "0.76.5"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -28,7 +28,7 @@ test-support = ["breakdown_core/test-support", "infra/test-support"]
 
 [dependencies]
 # Domäne & Infrastruktur
-breakdown_core = { path = "../core", version = "0.87.0" }
+breakdown_core = { path = "../core", version = "0.88.0" }
 infra = { path = "../infra", version = "0.98.3" }
 
 # Web-Framework
