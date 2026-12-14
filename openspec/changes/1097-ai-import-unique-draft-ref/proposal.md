@@ -107,6 +107,11 @@ refusal is correct for its case (two decisions for one row is a client bug).
       `SceneCommandsImpl` + scene projector, asserting BOTH `projection_scene`
       rows through the read adapter — the only layer that can establish "reaches
       the read model".
+- [x] CI wiring: `--test ai_script_apply_scene_scores` added to the SierraDB
+      round-trip step, which decides by exclusive `--test` list — a file no list
+      names never runs (the workflow says so itself). The sibling
+      `ai_script_apply_shooting_days` was in the same gap since it landed and is
+      added with it; both were run locally before wiring.
 - [x] `CHANGELOG.md` `[Unreleased]`, version bumps `core` 0.88.0 → 0.89.0 (new
       public function), `infra` 0.98.3 → 0.98.4; `api` only re-pins both.
 

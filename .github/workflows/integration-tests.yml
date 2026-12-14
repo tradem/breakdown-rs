@@ -333,9 +333,20 @@ jobs:
           # --test-threads=1 goes AFTER -- (test runner option).
           # `ai_import_applied_episodes_cancelled` (issue #864) drives the real
           # ApplyWorker against SierraDB + projectors, so it belongs here.
+          # The two `ai_script_apply_*` files are the same class (real
+          # `ApplyWorker` → `SceneCommandsImpl` → projector → read adapter) and
+          # were missing here since they landed — an unlisted `--test` file never
+          # runs in CI at all (see the note in the AI-import job below):
+          # `ai_script_apply_scene_scores` holds the tier-4 half of #1097 (two
+          # rows of one heading both reach `projection_scene`) and the
+          # Decision-Model score round trip (#834),
+          # `ai_script_apply_shooting_days` the day-creation/re-apply convergence
+          # round trip. Together ~35 s against the step's 18-minute budget.
           cargo test -p integration-tests \
             --test sierradb_round_trip \
             --test ai_import_applied_episodes_cancelled \
+            --test ai_script_apply_scene_scores \
+            --test ai_script_apply_shooting_days \
             --test dev_reset_replay \
             --test audit_projector_tests \
             --test audit_cross_cutting_tests \
