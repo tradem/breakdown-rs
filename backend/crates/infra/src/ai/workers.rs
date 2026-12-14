@@ -1191,6 +1191,12 @@ where
             )
             .await,
         };
+        // Issue #1092: the claim guard every paid call of this attempt consults
+        // between its tries — the same question the loop already asks before
+        // each chunk (`ensure_claim_holds`), asked at the seam that owns the
+        // retries. Built once and borrowed: it reads the live heartbeat flag, so
+        // the answer is always the current one.
+        let claim = || ensure_claim_holds(heartbeat.as_ref(), job.id, worker_id);
         for (chunk_index, chunk) in chunks.iter().enumerate() {
             // Issue #942 W1 follow-up: trial ownership is a fact about the NEXT
             // paid call, not about the whole attempt. A successful first chunk
@@ -1288,6 +1294,7 @@ where
                     request,
                     self.bounds.max_attempt_retries as usize,
                     &gate,
+                    Some(&claim),
                 )
                 .await
             };
@@ -1512,6 +1519,7 @@ where
                                 summary_retry_request,
                                 self.bounds.max_attempt_retries as usize,
                                 &gate,
+                                Some(&claim),
                             )
                             .await
                             {
@@ -1576,6 +1584,18 @@ where
                                     Some(retried)
                                 }
                                 Err(failure) => {
+                                    // Issue #1092: a lost claim ends the WHOLE
+                                    // attempt, not just this repair. The repair
+                                    // is best-effort only towards the provider;
+                                    // towards the claim it is not — the job now
+                                    // belongs to another worker, and every write
+                                    // of this one (the ledger append included)
+                                    // would be refused by the fence. Stopping
+                                    // here is what keeps the next chunk from
+                                    // being bought at all.
+                                    if failure.claim_lost {
+                                        return Err(failure.error);
+                                    }
                                     // A best-effort repair never fails the job:
                                     // the first answer is complete enough to
                                     // preview, and the per-row report below
@@ -2274,6 +2294,19 @@ where
                     }
                 }
                 Err(mut failure) => {
+                    // Issue #1092: a lost claim is neither a hold nor a failure.
+                    // The new owner is already redoing the chunk, so a `fail`
+                    // would charge ITS attempt a retry for a job it never lost,
+                    // and a `hold` would park a row this worker no longer owns —
+                    // both writes are refused by the fence anyway. Abandon the
+                    // job with the claim's own (non-retryable, non-provider)
+                    // error instead: the outer handler leaves a `Conflict` to the
+                    // new owner (issue #222). The in-flight requests' usage is
+                    // deliberately not persisted — see
+                    // [`CallFailure::claim_lost`].
+                    if failure.claim_lost {
+                        return Err(failure.error);
+                    }
                     // Issue #871: the gate can refuse mid-attempt — from the top
                     // of `retry_bounded`, from the pre-sleep re-check, or from the
                     // client-internal guard. That is a HOLD, never a failure:
@@ -3823,6 +3856,14 @@ where
                         return Ok(String::new());
                     }
                     Err(mut failure) => {
+                        // Issue #1092: a lost claim is neither a hold nor a
+                        // failure — the pages this worker already bought stay on
+                        // the ledger (that write needs the claim, and it already
+                        // happened per page), but nothing further may be spent or
+                        // written. Abandon with the claim's own error.
+                        if failure.claim_lost {
+                            return Err(failure.error);
+                        }
                         // Issue #970 (CodeRabbit review PR #967 round 10): a
                         // terminal (non-breaker) failure may carry the pages'
                         // billed usage — persist it while the row is still
@@ -3894,11 +3935,17 @@ where
                     )
                     .map(|effort| effort.as_str().to_owned()),
                 };
+                // Issue #1092: the flat schedule call is ONE paid call with the
+                // same in-attempt retries as a script chunk, so it consults the
+                // same claim guard — a lease that lapses during a backoff must
+                // not buy a second request.
+                let claim = || ensure_claim_holds(heartbeat.as_ref(), job.id, worker_id);
                 let (parsed, call_calls) = match retry_schedule(
                     self.client.as_ref(),
                     request,
                     self.bounds.max_attempt_retries as usize,
                     &gate,
+                    Some(&claim),
                 )
                 .await
                 {
@@ -3934,6 +3981,13 @@ where
                         return Ok(String::new());
                     }
                     Err(mut failure) => {
+                        // Issue #1092: a lost claim is not a failure. The new
+                        // owner is already redoing the schedule extraction, so
+                        // nothing may be written (the fence would refuse it) and
+                        // nothing may be spent.
+                        if failure.claim_lost {
+                            return Err(failure.error);
+                        }
                         // Issue #970 (CodeRabbit review PR #967 round 10): see
                         // the page-loop arm above.
                         record_attempt_usage(
@@ -4134,6 +4188,12 @@ where
             trial: gate.trial,
             ..*gate
         };
+        // Issue #1092: the page loop's claim guard. The loop re-checks the
+        // heartbeat before every page (issue #970 round 14), but a page's OWN
+        // in-attempt retries sit inside `retry_bounded` — a lease that lapses
+        // during that backoff would otherwise buy a second image request with a
+        // claim this worker no longer holds.
+        let claim = || ensure_claim_holds(heartbeat, job.id, worker_id);
 
         for (index, page) in document.pages.iter().enumerate() {
             let page_number = page.page_number;
@@ -4220,6 +4280,7 @@ where
                 vision_request,
                 self.bounds.max_attempt_retries as usize,
                 &gate,
+                Some(&claim),
             )
             .await
             {
@@ -7653,6 +7714,16 @@ struct CallFailure {
     /// `box_collection`): 16 bytes, so the `Err` variant stays below the
     /// `result_large_err` threshold.
     usage: Option<Vec<LlmCallUsage>>,
+    /// Whether the loop stopped because this worker no longer holds the job
+    /// (issue #1092).
+    ///
+    /// A claim loss is neither a provider failure nor a hold: the job belongs to
+    /// a new owner who is already redoing the work, so the call sites must
+    /// abandon it without a `fail` or a `hold` write. `fail` would charge the
+    /// re-drive a retry for a job it never lost, and both writes are refused by
+    /// the ledger fence anyway (`ensure_claim_owned`) — but only *after* the
+    /// request, which is exactly what the guard prevents.
+    claim_lost: bool,
 }
 
 impl From<DomainError> for CallFailure {
@@ -7661,6 +7732,25 @@ impl From<DomainError> for CallFailure {
             error,
             evidence: None,
             usage: None,
+            claim_lost: false,
+        }
+    }
+}
+
+impl CallFailure {
+    /// The loop's own verdict that the claim is gone (issue #1092).
+    ///
+    /// No usage rides along: the requests this invocation billed are exactly the
+    /// ones the job row's ledger can no longer accept (its fence answers
+    /// `Conflict` once another worker owns the row), so carrying them would only
+    /// promise a write that cannot land. The re-drive re-pays and re-counts, which
+    /// is honest — the provider billed it twice.
+    const fn claim_lost(error: DomainError) -> Self {
+        Self {
+            error,
+            evidence: None,
+            usage: None,
+            claim_lost: true,
         }
     }
 }
@@ -7688,6 +7778,21 @@ fn hold_evidence(error: &AnyhowError) -> HoldEvidence {
 /// keeps a pathological error chain from bloating the attempt row.
 const MAX_HOLD_SUMMARY_CHARS: usize = 1000;
 
+/// The pre-call ownership guard every paid call passes through (issue #1092).
+///
+/// `None` means "no lease to check" — the in-memory queue used by tests and by a
+/// deployment without a heartbeat — never "the claim is held". The production
+/// answer is one call, [`ensure_claim_holds`] over the attempt's heartbeat, so the
+/// primary extraction, the schedule path (flat and page-streaming) and the #1081
+/// summary repair all ask the same question at the same seam.
+///
+/// A borrowed trait object rather than a generic parameter: the three retry
+/// helpers are already generic over the client and the queue, and a fourth type
+/// parameter would leak into every call site without buying anything. The `Sync`
+/// bound is what keeps `retry_bounded`'s future `Send`, which the worker spawn
+/// requires.
+type ClaimHook<'a> = Option<&'a (dyn Fn() -> Result<(), DomainError> + Sync)>;
+
 /// Retry a transient LLM provider failure at most `max_retries` times with
 /// backoff, then return the last error. The shared saga retry helper loops
 /// forever on transient errors; a provider outage must not retry without bound
@@ -7699,10 +7804,33 @@ const MAX_HOLD_SUMMARY_CHARS: usize = 1000;
 /// the breaker *during* that sleep, and the loop would then still call. An open
 /// breaker costs neither a call nor a delay — it short-circuits with
 /// [`breaker_open_error`], which the chunk loop turns into a hold (D-A5).
+///
+/// Since issue #1092 the loop also consults the caller's **claim guard** at the
+/// same two points, and for the same reason the breaker is checked twice: a
+/// worker whose lease lapsed while it slept must not start another paid request.
+/// The claim is a different fact from the breaker (a different table, and one
+/// that can flip while the process is still running), so `gate.admits()` cannot
+/// answer it — and the ledger fence (`ensure_claim_owned`) only refuses the
+/// *write*, i.e. after the provider has been paid. Because `gate.admits()` is an
+/// await of its own (a breaker read against PostgreSQL), the guard is asked a
+/// **third** time after it admits and immediately before the request: that is the
+/// last moment at which a lost claim still costs nothing (CodeRabbit review PR
+/// #1103). A lost claim is therefore reported as [`CallFailure::claim_lost`],
+/// never as a retryable provider failure: the loop stops at once, and the call
+/// sites abandon the job instead of holding or failing it.
 async fn retry_bounded<F, Fut, T>(
     mut op: F,
     max_retries: usize,
     gate: &ProviderGate<'_, impl AiImportQueue + ?Sized>,
+    // Issue #1092: the pre-call ownership guard, checked at the top of every
+    // iteration, again immediately before the request (after the awaited breaker
+    // read) and again before each backoff sleep. `None` is the no-lease
+    // (in-memory/test) configuration, never a lost claim. A plain `Fn` rather
+    // than a state object: the guard is a *question about now*, and a closure
+    // keeps the answer where it is owned (`ensure_claim_holds` over the
+    // heartbeat), while a test can answer it from an `AtomicBool` without a
+    // clock. `Sync` because the future this loop returns crosses a spawn.
+    claim: ClaimHook<'_>,
     // Issue #970 (CodeRabbit review PR #967 round 9): the caller-owned sink
     // for the requests billed by FAILED attempts. The successful attempt's
     // ledger travels in `Ok`; the failed attempts' requests would otherwise be
@@ -7729,12 +7857,33 @@ where
     // persists them and a re-drive resumes the accounting.
     let carried_usage = &mut *billed;
     loop {
+        // Issue #1092: the claim is the cheapest and most fundamental question
+        // of the two, and it is asked first: a worker that lost the job has no
+        // right to spend anything, whatever the breaker says.
+        if let Some(claim) = claim
+            && let Err(error) = claim()
+        {
+            return Err(CallFailure::claim_lost(error));
+        }
         if !gate.admits().await {
             return Err(CallFailure {
                 error: breaker_open_error(),
                 evidence: evidence.take(),
                 usage: Some(carried_usage.clone()),
+                claim_lost: false,
             });
+        }
+        // Issue #1092 (CodeRabbit review PR #1103): ask again, because
+        // `gate.admits()` is itself an await — a breaker read against
+        // PostgreSQL. The heartbeat sets the lost-claim flag from its own task,
+        // so the verdict above can be stale by the time the breaker answers; the
+        // client's own pre-flight check inspects provider health, never job
+        // ownership. This is the LAST point at which a lost claim still costs
+        // nothing, so it is checked here, immediately before the request.
+        if let Some(claim) = claim
+            && let Err(error) = claim()
+        {
+            return Err(CallFailure::claim_lost(error));
         }
         match op().await {
             Ok(value) => {
@@ -7781,6 +7930,7 @@ where
                         // Issue #970: this failure's own billed requests ride
                         // the sentinel the hold persists.
                         usage: Some(carried_usage.clone()),
+                        claim_lost: false,
                     });
                 }
                 if !is_transient(&error) || attempt >= max_retries {
@@ -7796,9 +7946,21 @@ where
                         // already-billed responses — and any earlier
                         // iteration's billed requests ride along.
                         usage: Some(carried_usage.clone()),
+                        claim_lost: false,
                     });
                 }
                 attempt += 1;
+                // Re-check the claim before the sleep (issue #1092): the lease can
+                // expire *during* the backoff — that is the whole window this
+                // loop opens — and another worker may reclaim the job while this
+                // one waits. Stopping here is what keeps the next paid request
+                // from happening at all; the ledger fence would otherwise reject
+                // its write after the provider had charged it.
+                if let Some(claim) = claim
+                    && let Err(error) = claim()
+                {
+                    return Err(CallFailure::claim_lost(error));
+                }
                 // Re-check before the sleep: the verdict we read a moment ago can
                 // already be stale, and sleeping on a dead endpoint holds the
                 // permit for nothing.
@@ -7809,6 +7971,7 @@ where
                         // Issue #970: prior iterations' billed requests ride
                         // the sentinel the hold persists.
                         usage: Some(carried_usage.clone()),
+                        claim_lost: false,
                     });
                 }
                 // `attempt` is the 1-based retry counter, as it was for the
@@ -7842,6 +8005,8 @@ async fn retry_chat<C, Q>(
     request: LlmChatRequest,
     max_retries: usize,
     gate: &ProviderGate<'_, Q>,
+    // Issue #1092: the caller's claim guard, consulted between tries.
+    claim: ClaimHook<'_>,
 ) -> Result<(ScriptContext, Vec<LlmCallUsage>), CallFailure>
 where
     C: LlmClient + ?Sized,
@@ -7861,6 +8026,7 @@ where
         },
         max_retries,
         gate,
+        claim,
         &mut billed,
     )
     .await?;
@@ -7875,6 +8041,8 @@ async fn retry_schedule<C, Q>(
     request: LlmChatRequest,
     max_retries: usize,
     gate: &ProviderGate<'_, Q>,
+    // Issue #1092: the caller's claim guard, consulted between tries.
+    claim: ClaimHook<'_>,
 ) -> Result<(ShootingSchedule, Vec<LlmCallUsage>), CallFailure>
 where
     C: LlmClient + ?Sized,
@@ -7891,6 +8059,7 @@ where
         },
         max_retries,
         gate,
+        claim,
         &mut billed,
     )
     .await?;
@@ -7905,6 +8074,8 @@ async fn retry_schedule_page<C, Q>(
     request: LlmVisionRequest,
     max_retries: usize,
     gate: &ProviderGate<'_, Q>,
+    // Issue #1092: the caller's claim guard, consulted between tries.
+    claim: ClaimHook<'_>,
 ) -> Result<
     (
         breakdown_core::ai::SchedulePageExtraction,
@@ -7931,6 +8102,7 @@ where
         },
         max_retries,
         gate,
+        claim,
         &mut billed,
     )
     .await?;

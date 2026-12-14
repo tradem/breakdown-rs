@@ -34,6 +34,36 @@ generated notes are never used.
 
 ### Changed
 
+- **AI import: a worker that lost its job during a retry backoff no longer starts another paid
+  request (issue #1092).** The bounded in-attempt retry loop (`workers::retry_bounded`, the seam every
+  paid call runs through since #871) consulted the provider BREAKER before each try but never the job
+  CLAIM — two different tables, and only one of them says whether this worker may still spend. The
+  window the loop opens by itself was therefore unguarded: the first paid call of a chunk fails
+  transiently (503, timeout), `ATTEMPT_BACKOFF` sleeps — up to `MAX_IN_ATTEMPT_HINT_SECS` when the
+  provider sent a `Retry-After` hint (#926) — a lease whose renewal is stuck (the database is gone,
+  so the 900 s claim lease expires while the capacity permit survives) is reclaimed by another
+  worker, and `gate.admits()` still answers yes. The retry was then sent and charged by the provider,
+  and the ledger fence (`ensure_claim_owned`) refused the write afterwards: cost without accounting,
+  one request per remaining retry instead of the D-A5 one-request-in-flight bound. The loop now takes
+  one optional claim hook (`Fn() -> Result<(), DomainError>`) and consults it at the same two points
+  it consults the breaker — top of every iteration, and again before each backoff sleep — plus a
+  third one after `gate.admits()` returns and immediately before the request, because that await is
+  a breaker read against PostgreSQL during which the heartbeat can flag the claim as lost. One seam,
+  three callers: the primary chunk extraction and the #1081 summary repair (`retry_chat`), the flat
+  schedule extraction (`retry_schedule`) and the page-streaming one (`retry_schedule_page`), each
+  wiring it to the existing `ensure_claim_holds(&heartbeat, …)`. A lost claim stops the loop at once
+  with the claim's own `domain.conflict` — never `ai-import.llm-provider-*`, and never a provider
+  narrative — and the call sites abandon the job instead of holding or failing it: `mark_failed`
+  would charge the NEW owner's attempt a retry for a job this worker never lost, a hold would park a
+  row it no longer owns, and both writes are fence-rejected anyway. The `Conflict` reaches the
+  worker loop's edge, which leaves such a job to the owner that already redoes the work (#222).
+  Measured as a call COUNT, not as time (AGENTS.md §4): `a_reclaimed_job_starts_no_second_paid_call`
+  shows one paid request and then the claim failure, `an_already_lost_claim_costs_zero_paid_calls`
+  shows zero — the loop also asks at the top, exactly like the breaker. The #871 breaker tests, the
+  hold tests and the #926 hint tests stay green (26 call-count tests in that module). Versions:
+  `infra` 0.98.4 → 0.98.5; `api`, `integration-tests` and `test_support` keep their versions and only
+  re-pin it. No wire change, so `openapi.yaml` is untouched.
+
 - **AI import: a preview row's mapping reference is unique, so a preview the reviewer can decide is a
   preview the apply accepts (issue #1097, ASD-ST100).** `293.pdf` round-tripped the extraction and
   then failed the FIRST apply with `409 ai-import.apply-duplicate-mapping`: two preview rows carried
