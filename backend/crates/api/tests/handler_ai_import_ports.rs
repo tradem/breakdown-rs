@@ -7557,3 +7557,119 @@ async fn the_assistant_catalog_flags_its_vision_capable_models() {
         "both OVHcloud vision models must be flagged"
     );
 }
+
+#[tokio::test]
+async fn ai_config_create_refuses_an_extraction_model_measured_out_of_band() {
+    // Issue #1089 AC5: a model measured OUTSIDE the extraction band is refused at
+    // config-save time through the catalogue capability, and the refusal NAMES the
+    // model — instead of a `domain.validation` after 40 000 paid output tokens.
+    let ports = FakePorts::default();
+    ports
+        .membership_repo
+        .seed_credential_designer(BlockId::new(), UserId::from_sub(TEST_SUB))
+        .await;
+    let commands = ports.ai_config_commands.clone();
+    ports
+        .settings_repo
+        .bind_vault_key("vault-key", LlmProvider::Neuralwatt.as_str(), TEST_SUB)
+        .await;
+    let state = state(ports);
+
+    let problem = create_ai_config::<FakePorts>(
+        State(state),
+        user(),
+        Json(CreateAiConfigRequest {
+            decision_provider: None,
+            decision_model: None,
+            decision_vault_key_id: None,
+            reasoning_effort: breakdown_core::ai::ReasoningEffortChoice::Auto,
+            provider: LlmProvider::Neuralwatt,
+            assistant_model: "deepseek-v4.1-flash".to_owned(),
+            image_model: None,
+            prompts: HashMap::new(),
+            vault_key_id: "vault-key".to_owned(),
+            cost_display_preference: CostDisplayPreference::Token,
+            zdr_attested: false,
+            vision_provider: None,
+            vision_model: None,
+            vision_vault_key_id: None,
+            vision_zdr_attested: false,
+        }),
+    )
+    .await
+    .expect_err("a measured out-of-band extraction model must not be saved")
+    .into_problem();
+
+    assert_eq!(problem.status, StatusCode::UNPROCESSABLE_ENTITY.as_u16());
+    assert_eq!(problem.code, "ai-config.extraction-model-out-of-band");
+    // The registered extension carries the model, and the localized detail names
+    // it, so the operator is told WHICH model to replace.
+    let extensions = problem
+        .extensions
+        .as_ref()
+        .expect("the refusal names the offending model");
+    assert_eq!(extensions["model"], "deepseek-v4.1-flash");
+    assert!(
+        problem.detail.contains("deepseek-v4.1-flash"),
+        "the localized detail must name the model, got: {}",
+        problem.detail
+    );
+    // A refused save writes nothing.
+    assert!(commands.created.lock().await.is_empty());
+}
+
+/// The counterpart: a model measured INSIDE the band, and any model nobody
+/// measured, still save — the refusal is a measurement, not a precaution.
+#[tokio::test]
+async fn ai_config_create_still_accepts_an_in_band_or_unmeasured_extraction_model() {
+    // No `panic!` here: the test targets compile with `clippy::panic` denied, so
+    // the failures are collected and asserted instead.
+    let mut failures: Vec<String> = Vec::new();
+    for model in ["glm-5.3", "kimi-k3.1-pro"] {
+        let ports = FakePorts::default();
+        ports
+            .membership_repo
+            .seed_credential_designer(BlockId::new(), UserId::from_sub(TEST_SUB))
+            .await;
+        ports
+            .settings_repo
+            .bind_vault_key("vault-key", LlmProvider::Neuralwatt.as_str(), TEST_SUB)
+            .await;
+        let state = state(ports);
+
+        let outcome = create_ai_config::<FakePorts>(
+            State(state),
+            user(),
+            Json(CreateAiConfigRequest {
+                decision_provider: None,
+                decision_model: None,
+                decision_vault_key_id: None,
+                reasoning_effort: breakdown_core::ai::ReasoningEffortChoice::Auto,
+                provider: LlmProvider::Neuralwatt,
+                assistant_model: model.to_owned(),
+                image_model: None,
+                prompts: HashMap::new(),
+                vault_key_id: "vault-key".to_owned(),
+                cost_display_preference: CostDisplayPreference::Token,
+                zdr_attested: false,
+                vision_provider: None,
+                vision_model: None,
+                vision_vault_key_id: None,
+                vision_zdr_attested: false,
+            }),
+        )
+        .await;
+        match outcome {
+            Ok((status, Json(created))) => {
+                if status != StatusCode::CREATED {
+                    failures.push(format!("{model}: status {status}"));
+                }
+                if created.version != AggregateVersion::INITIAL {
+                    failures.push(format!("{model}: unexpected version"));
+                }
+            }
+            Err(_) => failures.push(format!("{model} must stay saveable")),
+        }
+    }
+    assert!(failures.is_empty(), "unexpected refusals: {failures:?}");
+}

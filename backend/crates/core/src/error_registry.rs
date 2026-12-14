@@ -39,7 +39,7 @@ pub const PROBLEM_DOCS_BASE: &str = "https://docs.breakdown.example";
 /// Kept in sync with the `problem_codes!` invocation below by a compile-time
 /// assertion — adding or removing a code without deliberately updating this
 /// count fails the build (issue #232).
-const PROBLEM_CODE_COUNT: usize = 133;
+const PROBLEM_CODE_COUNT: usize = 134;
 
 /// One registered problem code (ADR-031 D2/D4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1012,6 +1012,18 @@ problem_codes! {
         status: 422,
         title: "Vision model not curated for provider",
         extensions: &[],
+    },
+
+    /// 422 — the extraction (assistant) model (issue #1089, lever 5) is measured
+    /// OUTSIDE the extraction-quality band, so this configuration would pay for
+    /// an import the band already refused. Refused at save time, naming the
+    /// model, instead of after 40 000 paid output tokens. A model measured
+    /// inside the band, and any model nobody measured, are accepted.
+    AI_CONFIG_EXTRACTION_MODEL_OUT_OF_BAND {
+        code: "ai-config.extraction-model-out-of-band",
+        status: 422,
+        title: "Extraction model outside the measured band",
+        extensions: &["model"],
     },
 
     AI_CONFIG_PROVIDER_MISMATCH {

@@ -3946,6 +3946,23 @@ components:
           items:
             $ref: '#/components/schemas/ReasoningEffort'
           type: array
+        supports_script_extraction:
+          description: |-
+            Whether this model is measured **inside** the extraction-quality band
+            (issue #1089, lever 5), so a client can hint that an import needs a model
+            whose extraction was actually accepted.
+
+            `true` only for a `(provider, model)` pair a corpus measurement found
+            inside the band; an unmeasured pair reports `false` for the same reason
+            the vision flag does — an unverified capability is never asserted. It is a
+            **hint**, not a filter: the save edge refuses only a pair measured OUTSIDE
+            the band, so a picker that hid every `false` row would hide models the
+            server accepts.
+
+            Additive with `serde(default)`: a backend that predates the field, a live
+            provider catalogue this workspace never measured, and every
+            decision/image/vision model report `false`.
+          type: boolean
         supports_vision:
           description: |-
             Whether this model is known to accept **page images** (issue #1013), so
@@ -12431,6 +12448,12 @@ x-code-registry:
   status: 422
   title: Vision model not curated for provider
   type: https://docs.breakdown.example/problems/ai-config.vision-model-unknown
+- code: ai-config.extraction-model-out-of-band
+  extensions:
+  - model
+  status: 422
+  title: Extraction model outside the measured band
+  type: https://docs.breakdown.example/problems/ai-config.extraction-model-out-of-band
 - code: ai-config.provider-mismatch
   extensions: []
   status: 409

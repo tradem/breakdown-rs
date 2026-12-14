@@ -25,17 +25,17 @@ use axum::http::{StatusCode, header, request::Parts};
 use axum::response::{IntoResponse, Response};
 use breakdown_core::error::DomainError;
 use breakdown_core::error_registry::{
-    AI_CONFIG_FORBIDDEN, AI_CONFIG_PROVIDER_MISMATCH, AI_CONFIG_VAULT_KEY_FORBIDDEN,
-    AI_CONFIG_VERSION_MISMATCH, AI_IMPORT_APPLY_BLOCKED, AI_IMPORT_APPLY_IN_FLIGHT,
-    AI_IMPORT_APPLY_MISSING_EPISODE_GROUP, AI_IMPORT_APPLY_MISSING_MAPPING, AI_IMPORT_DISABLED,
-    AI_IMPORT_FORBIDDEN, AI_IMPORT_JOB_NOT_DELETABLE, AI_IMPORT_NOT_FOUND,
-    AI_IMPORT_SCOPE_MISMATCH, AI_IMPORT_TARGET_IMMUTABLE, AI_IMPORT_TARGET_MISSING,
-    AI_IMPORT_UNSUPPORTED_MEDIA_TYPE, DOMAIN_CONFLICT, DOMAIN_FORBIDDEN, DOMAIN_NOT_FOUND,
-    DOMAIN_SERVICE_UNAVAILABLE, DOMAIN_VALIDATION, EPISODE_NUMBER_ALREADY_EXISTS,
-    HTTP_BAD_JSON_BODY, HTTP_BAD_PATH_PARAM, HTTP_BAD_QUERY_PARAM, HTTP_BAD_REQUEST,
-    HTTP_INTERNAL_ERROR, HTTP_PAYLOAD_TOO_LARGE, HTTP_REQUEST_TIMEOUT, HTTP_ROUTE_NOT_FOUND,
-    HTTP_UNSUPPORTED_MEDIA_TYPE, ProblemCode, REPORT_RENDERER_UNAVAILABLE,
-    SETTINGS_BINDING_FORBIDDEN, SETTINGS_FORBIDDEN,
+    AI_CONFIG_EXTRACTION_MODEL_OUT_OF_BAND, AI_CONFIG_FORBIDDEN, AI_CONFIG_PROVIDER_MISMATCH,
+    AI_CONFIG_VAULT_KEY_FORBIDDEN, AI_CONFIG_VERSION_MISMATCH, AI_IMPORT_APPLY_BLOCKED,
+    AI_IMPORT_APPLY_IN_FLIGHT, AI_IMPORT_APPLY_MISSING_EPISODE_GROUP,
+    AI_IMPORT_APPLY_MISSING_MAPPING, AI_IMPORT_DISABLED, AI_IMPORT_FORBIDDEN,
+    AI_IMPORT_JOB_NOT_DELETABLE, AI_IMPORT_NOT_FOUND, AI_IMPORT_SCOPE_MISMATCH,
+    AI_IMPORT_TARGET_IMMUTABLE, AI_IMPORT_TARGET_MISSING, AI_IMPORT_UNSUPPORTED_MEDIA_TYPE,
+    DOMAIN_CONFLICT, DOMAIN_FORBIDDEN, DOMAIN_NOT_FOUND, DOMAIN_SERVICE_UNAVAILABLE,
+    DOMAIN_VALIDATION, EPISODE_NUMBER_ALREADY_EXISTS, HTTP_BAD_JSON_BODY, HTTP_BAD_PATH_PARAM,
+    HTTP_BAD_QUERY_PARAM, HTTP_BAD_REQUEST, HTTP_INTERNAL_ERROR, HTTP_PAYLOAD_TOO_LARGE,
+    HTTP_REQUEST_TIMEOUT, HTTP_ROUTE_NOT_FOUND, HTTP_UNSUPPORTED_MEDIA_TYPE, ProblemCode,
+    REPORT_RENDERER_UNAVAILABLE, SETTINGS_BINDING_FORBIDDEN, SETTINGS_FORBIDDEN,
 };
 
 use serde::Serialize;
@@ -375,6 +375,11 @@ pub enum ApiError {
         breakdown_core::shared::AggregateVersion,
         breakdown_core::shared::AggregateVersion,
     ),
+    /// 422 `ai-config.extraction-model-out-of-band` — the requested extraction
+    /// (assistant) model is measured OUTSIDE the extraction band (issue #1089,
+    /// lever 5). Carries the S1 `model` extension so the client can name the
+    /// model it must replace instead of re-deriving it from its own form state.
+    AiConfigExtractionModelOutOfBand(String),
     /// 409 `ai-config.provider-mismatch` — the submitted vault key is not
     /// bound to the requested provider (API-edge pre-check on a provider
     /// replacement / credential rotation, issue #528). The same stable code
@@ -599,6 +604,15 @@ impl ApiError {
                 tracing::debug!("rendering ai-import target-immutable problem (applied)");
                 problem(AI_IMPORT_TARGET_IMMUTABLE)
                     .extension("applied", true)
+                    .build()
+            }
+            ApiError::AiConfigExtractionModelOutOfBand(model) => {
+                tracing::debug!(
+                    model = %model,
+                    "rendering ai-config extraction-model-out-of-band problem"
+                );
+                problem(AI_CONFIG_EXTRACTION_MODEL_OUT_OF_BAND)
+                    .extension("model", model)
                     .build()
             }
             ApiError::AiConfigVersionMismatch(expected, current) => {

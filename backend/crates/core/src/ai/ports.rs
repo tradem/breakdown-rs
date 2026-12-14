@@ -365,6 +365,22 @@ pub struct ModelInfo {
     /// model report `false` — an unverified capability is never asserted.
     #[serde(default)]
     pub supports_vision: bool,
+    /// Whether this model is measured **inside** the extraction-quality band
+    /// (issue #1089, lever 5), so a client can hint that an import needs a model
+    /// whose extraction was actually accepted.
+    ///
+    /// `true` only for a `(provider, model)` pair a corpus measurement found
+    /// inside the band; an unmeasured pair reports `false` for the same reason
+    /// the vision flag does — an unverified capability is never asserted. It is a
+    /// **hint**, not a filter: the save edge refuses only a pair measured OUTSIDE
+    /// the band, so a picker that hid every `false` row would hide models the
+    /// server accepts.
+    ///
+    /// Additive with `serde(default)`: a backend that predates the field, a live
+    /// provider catalogue this workspace never measured, and every
+    /// decision/image/vision model report `false`.
+    #[serde(default)]
+    pub supports_script_extraction: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

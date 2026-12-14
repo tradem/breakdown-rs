@@ -75,6 +75,9 @@ problem-ai-config-vision-vault-key-mismatch =
 problem-ai-config-vision-model-unknown =
     Dieses Vision-Modell ist für den gewählten Anbieter nicht freigegeben. Bitte ein Modell aus der Liste des Anbieters wählen — ein Textmodell kann keine Seitenbilder lesen.
 
+problem-ai-config-extraction-model-out-of-band =
+    Das Modell {$model} liegt gemessen außerhalb des Extraktions-Bands: am Referenzdokument hat es dieselben Extraktionsprüfungen nicht bestanden, die die übrigen kuratierten Modelle bestehen. Bitte ein Modell wählen, das der Katalog als extraktionstauglich kennzeichnet — am Import selbst ändert sich nichts.
+
 problem-ai-import-disabled =
     Der KI-Import ist auf dieser Instanz nicht aktiviert.
 

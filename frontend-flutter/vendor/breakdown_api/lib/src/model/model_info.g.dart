@@ -20,6 +20,8 @@ class _$ModelInfo extends ModelInfo {
   @override
   final BuiltList<ReasoningEffort>? supportedReasoningEfforts;
   @override
+  final bool? supportsScriptExtraction;
+  @override
   final bool? supportsVision;
 
   factory _$ModelInfo([void Function(ModelInfoBuilder)? updates]) =>
@@ -32,6 +34,7 @@ class _$ModelInfo extends ModelInfo {
       required this.provider,
       this.recommended,
       this.supportedReasoningEfforts,
+      this.supportsScriptExtraction,
       this.supportsVision})
       : super._();
   @override
@@ -51,6 +54,7 @@ class _$ModelInfo extends ModelInfo {
         provider == other.provider &&
         recommended == other.recommended &&
         supportedReasoningEfforts == other.supportedReasoningEfforts &&
+        supportsScriptExtraction == other.supportsScriptExtraction &&
         supportsVision == other.supportsVision;
   }
 
@@ -63,6 +67,7 @@ class _$ModelInfo extends ModelInfo {
     _$hash = $jc(_$hash, provider.hashCode);
     _$hash = $jc(_$hash, recommended.hashCode);
     _$hash = $jc(_$hash, supportedReasoningEfforts.hashCode);
+    _$hash = $jc(_$hash, supportsScriptExtraction.hashCode);
     _$hash = $jc(_$hash, supportsVision.hashCode);
     _$hash = $jf(_$hash);
     return _$hash;
@@ -77,6 +82,7 @@ class _$ModelInfo extends ModelInfo {
           ..add('provider', provider)
           ..add('recommended', recommended)
           ..add('supportedReasoningEfforts', supportedReasoningEfforts)
+          ..add('supportsScriptExtraction', supportsScriptExtraction)
           ..add('supportsVision', supportsVision))
         .toString();
   }
@@ -112,6 +118,11 @@ class ModelInfoBuilder implements Builder<ModelInfo, ModelInfoBuilder> {
           ListBuilder<ReasoningEffort>? supportedReasoningEfforts) =>
       _$this._supportedReasoningEfforts = supportedReasoningEfforts;
 
+  bool? _supportsScriptExtraction;
+  bool? get supportsScriptExtraction => _$this._supportsScriptExtraction;
+  set supportsScriptExtraction(bool? supportsScriptExtraction) =>
+      _$this._supportsScriptExtraction = supportsScriptExtraction;
+
   bool? _supportsVision;
   bool? get supportsVision => _$this._supportsVision;
   set supportsVision(bool? supportsVision) =>
@@ -130,6 +141,7 @@ class ModelInfoBuilder implements Builder<ModelInfo, ModelInfoBuilder> {
       _provider = $v.provider;
       _recommended = $v.recommended;
       _supportedReasoningEfforts = $v.supportedReasoningEfforts?.toBuilder();
+      _supportsScriptExtraction = $v.supportsScriptExtraction;
       _supportsVision = $v.supportsVision;
       _$v = null;
     }
@@ -161,6 +173,7 @@ class ModelInfoBuilder implements Builder<ModelInfo, ModelInfoBuilder> {
                 provider, r'ModelInfo', 'provider'),
             recommended: recommended,
             supportedReasoningEfforts: _supportedReasoningEfforts?.build(),
+            supportsScriptExtraction: supportsScriptExtraction,
             supportsVision: supportsVision,
           );
     } catch (_) {

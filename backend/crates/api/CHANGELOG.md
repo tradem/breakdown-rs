@@ -18,6 +18,21 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.77.0] - Unreleased
+### Added (issue #1089, lever 5)
+
+- **`422 ai-config.extraction-model-out-of-band`, naming the model.** A new
+  registered problem code (`extensions: &["model"]`) refuses an AI-config save that
+  introduces an extraction model measured outside the band
+  (`docs/ai/model-parity-band.md`): `create_ai_config`/`update_ai_config` translate
+  the aggregate's refusal into `ApiError::AiConfigExtractionModelOutOfBand`, so the
+  wire carries the offending model ID and a localized detail that names it, instead
+  of a generic `domain.validation` after a paid import. New Fluent messages in `de`
+  and `en`; `openapi.yaml` gains the `ModelInfo.supports_script_extraction` field and
+  the code row. Dependency pins: `core` 0.89.0 → 0.90.0, `infra` 0.99.0 → 0.100.0
+  (both places). `frontend-flutter/vendor/breakdown_api` is regenerated from the
+  spec by `scripts/regen-client.sh` (client 1.14.1 → 1.15.0).
+
 ## [0.76.4] - Unreleased
 ### Changed (issue #1080)
 

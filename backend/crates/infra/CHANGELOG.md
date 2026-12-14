@@ -17,6 +17,16 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.100.0] - Unreleased
+### Added (issue #1089, lever 5)
+
+- **`ModelInfo.supports_script_extraction` is populated from the measured band.**
+  `curated_models` sets it through `breakdown_core::ai::supports_script_extraction`
+  (`true` only for a pair a corpus measurement found inside the band), and the
+  decision/image/vision builders plus the live provider catalogue report `false` —
+  an unverified capability is never asserted, and a live `/models` listing cannot
+  carry a band measurement. Dependency pin: `core` 0.89.0 → 0.90.0.
+
 ## [0.99.0] - Unreleased
 ### Added (issue #1093)
 

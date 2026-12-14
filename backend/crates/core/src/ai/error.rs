@@ -58,6 +58,15 @@ pub enum AiConfigError {
     /// can never brick an unrelated edit of an existing configuration.
     #[error("vision model is not curated for the provider")]
     VisionModelUnknown,
+    /// The extraction (assistant) model is measured OUTSIDE the extraction band
+    /// (issue #1089, lever 5, `docs/ai/model-parity-band.md`) and is refused at
+    /// SAVE time — where the refusal costs nothing — instead of after a paid
+    /// import has already burned its output budget. Only a pair a measurement
+    /// actually faulted is refused, and only when the pair CHANGES (see
+    /// `validate_extraction_model`): neither an unmeasured model nor an existing
+    /// configuration is blocked on the strength of a measurement it never had.
+    #[error("extraction model is outside the measured extraction band")]
+    ExtractionModelOutOfBand,
     /// The configured assistant pair does not accept the requested
     /// `reasoning_effort` (2026-11-20 output-budget investigation): either the
     /// provider/model declares no such parameter at all, or it declares a

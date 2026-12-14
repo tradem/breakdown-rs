@@ -26,6 +26,7 @@ pub mod decision;
 pub mod document;
 pub mod error;
 pub mod events;
+pub mod extraction_band;
 pub mod ports;
 pub mod preview;
 pub mod provider_health;
@@ -73,6 +74,10 @@ pub use document::{
 };
 pub use error::AiConfigError;
 pub use events::AiConfigEvent;
+pub use extraction_band::{
+    ExtractionBandVerdict, extraction_band_verdict, extraction_model_acceptable,
+    supports_script_extraction,
+};
 pub use ports::LlmProvider;
 pub use ports::{
     AccountBudget, AccountProbeRequest, AccountProbeSnapshot, AccountProbeStatus, AiConfigCommands,

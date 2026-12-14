@@ -20,8 +20,8 @@ use crate::error_registry::{
     AI_CONFIG_ALREADY_REVOKED, AI_CONFIG_DECISION_INCOMPLETE, AI_CONFIG_DECISION_MODEL_EMPTY,
     AI_CONFIG_DECISION_MODEL_UNKNOWN, AI_CONFIG_DECISION_PROVIDER_UNSUPPORTED,
     AI_CONFIG_DECISION_VAULT_KEY_EMPTY, AI_CONFIG_EMPTY_MODEL, AI_CONFIG_EMPTY_PROMPT,
-    AI_CONFIG_EMPTY_PROVIDER, AI_CONFIG_EMPTY_VAULT_KEY, AI_CONFIG_NOT_FOUND,
-    AI_CONFIG_PROVIDER_MISMATCH, AI_CONFIG_REASONING_EFFORT_UNSUPPORTED,
+    AI_CONFIG_EMPTY_PROVIDER, AI_CONFIG_EMPTY_VAULT_KEY, AI_CONFIG_EXTRACTION_MODEL_OUT_OF_BAND,
+    AI_CONFIG_NOT_FOUND, AI_CONFIG_PROVIDER_MISMATCH, AI_CONFIG_REASONING_EFFORT_UNSUPPORTED,
     AI_CONFIG_VISION_INCOMPLETE, AI_CONFIG_VISION_MODEL_EMPTY, AI_CONFIG_VISION_MODEL_UNKNOWN,
     AI_CONFIG_VISION_PROVIDER_UNSUPPORTED, AI_CONFIG_VISION_VAULT_KEY_EMPTY,
     AI_CONFIG_VISION_VAULT_KEY_MISMATCH, AI_IMPORT_LLM_PROVIDER_UNAVAILABLE,
@@ -353,6 +353,11 @@ impl From<AiConfigError> for DomainError {
             AiConfigError::VisionModelUnknown => DomainError::Validation {
                 code: &AI_CONFIG_VISION_MODEL_UNKNOWN,
                 reason: "vision model is not curated for the provider".into(),
+                usage: None,
+            },
+            AiConfigError::ExtractionModelOutOfBand => DomainError::Validation {
+                code: &AI_CONFIG_EXTRACTION_MODEL_OUT_OF_BAND,
+                reason: "extraction model is measured outside the extraction band".into(),
                 usage: None,
             },
         }
