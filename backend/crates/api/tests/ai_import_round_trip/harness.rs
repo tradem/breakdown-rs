@@ -100,6 +100,12 @@ mod projection_floor;
 #[path = "../ai_import_applied_episodes.rs"]
 mod applied_episodes;
 
+// "How many shooting days does this preview promise?" — the episode-scoped count,
+// with its own tests in the fast harness for the same reason as above (CodeRabbit
+// review, PR #1101: a day is created per `(episode, day_ref)`).
+#[path = "../ai_import_preview_days.rs"]
+mod preview_days;
+
 /// One episode an apply wrote rows into, as the job's `applied_episodes` reports it.
 ///
 /// The summary already carries every target with its `id` and `number`
@@ -322,7 +328,7 @@ impl Mode {
 /// the exact expectation is readable — which is strictly better than settling on
 /// "at least one row", the predicate that would let the empty-episode defect
 /// (#1047) pass.
-fn corpus_expectation(rows: &[Value], day_groups: &[String]) -> Expectation {
+fn corpus_expectation(rows: &[Value], day_groups: &[String], episode_id: &str) -> Expectation {
     // Every row carries a day marker ⇒ every scene must be scheduled on exactly
     // one day. A document that schedules only some rows must not wait for a
     // scheduling it never asked for.
@@ -331,7 +337,13 @@ fn corpus_expectation(rows: &[Value], day_groups: &[String]) -> Expectation {
             .iter()
             .all(|row| row.get("shooting_day").is_some_and(|day| !day.is_null()));
     Expectation {
-        days: Some(day_groups.len()),
+        // NOT `day_groups.len()`: the request carries one decision per distinct
+        // day REF, but the worker creates one day per `(episode, day_ref)`, so a
+        // script that repeats `Tag 1` in two episodes applies two days from one
+        // decision. The settle predicate requires the counts to be EQUAL, so an
+        // under-count would wait 600 s for a number that never arrives
+        // (CodeRabbit review, PR #1101).
+        days: Some(preview_days::expected_days(rows, episode_id)),
         // The season's character list is the model's extraction, not a manifest
         // fact, so it is reported rather than asserted.
         characters: None,
@@ -2063,7 +2075,7 @@ impl Harness {
                 })
             })
             .collect();
-        let day_groups = distinct_group_keys(&rows, "shooting_day", "day:", "day-l:");
+        let day_groups = preview_days::day_refs(&rows);
         let shooting_days: Vec<Value> = day_groups
             .iter()
             .map(|group| json!({ "day_ref": group, "accepted": true }))
@@ -2111,7 +2123,7 @@ impl Harness {
 
         let expectation = match document.mode {
             Some(mode) => mode.expectation(),
-            None => corpus_expectation(&rows, &day_groups),
+            None => corpus_expectation(&rows, &day_groups, &episode_id),
         };
         RoundTrip {
             harness: Arc::clone(self),
@@ -2535,8 +2547,8 @@ impl RoundTrip {
     /// live corpus run. The fallback entry carries no `number`, which is what tells
     /// [`Self::replay_body`] that it is the summary's absence speaking, not a group's
     /// own target.
-    fn applied_episodes(summary: &Value, fallback: &str) -> Vec<AppliedEpisode> {
-        applied_episodes::from_summary(summary, fallback)
+    fn applied_episodes(summary: &Value, fallbacks: &[String]) -> Vec<AppliedEpisode> {
+        applied_episodes::from_summary(summary, fallbacks)
     }
 
     /// The review body a RETRY sends: every episode group that would CREATE an
@@ -2674,10 +2686,11 @@ impl RoundTrip {
         // `read_episodes` is never empty in practice, and an empty fallback would be
         // an empty URL segment ("0 of 3 applied scenes" for a read that asked the
         // wrong thing) — so an empty call is named here instead of degrading.
-        let fallback = read_episodes.first().unwrap_or_else(|| {
-            panic!("{REPORT} run_with needs at least one episode to fall back to")
-        });
-        let applied = Self::applied_episodes(&summary, fallback);
+        assert!(
+            !read_episodes.is_empty(),
+            "{REPORT} run_with needs at least one episode to fall back to"
+        );
+        let applied = Self::applied_episodes(&summary, read_episodes);
         let ids: Vec<String> = applied.iter().map(|episode| episode.id.clone()).collect();
         let (scenes, shooting_days, characters, settled) = self.read_back(&ids).await;
         Outcome {
@@ -2690,43 +2703,6 @@ impl RoundTrip {
             settled,
         }
     }
-}
-
-/// The distinct group keys a preview carries for `field` (`day:` / `ep:`).
-fn distinct_group_keys(
-    rows: &[Value],
-    field: &str,
-    number_prefix: &str,
-    label_prefix: &str,
-) -> Vec<String> {
-    let mut keys: Vec<String> = Vec::new();
-    for row in rows {
-        let Some(group) = row.get(field).filter(|value| !value.is_null()) else {
-            continue;
-        };
-        let key = group
-            .get("number")
-            .and_then(Value::as_i64)
-            .map(|number| format!("{number_prefix}{number}"))
-            .or_else(|| {
-                // `core::ai::DraftEpisode::group_key` falls back to the TITLE
-                // (`ep-t:<title>`); a shooting day falls back to its LABEL
-                // (`day-l:<label>`). Both refs travel verbatim in the apply
-                // request, so the prefixes are not interchangeable.
-                group
-                    .get("label")
-                    .or_else(|| group.get("title"))
-                    .and_then(Value::as_str)
-                    .filter(|text| !text.trim().is_empty())
-                    .map(|text| format!("{label_prefix}{}", text.trim()))
-            });
-        if let Some(key) = key
-            && !keys.contains(&key)
-        {
-            keys.push(key);
-        }
-    }
-    keys
 }
 
 /// One decision per preview episode group, seeded the way the client seeds it:

@@ -40,19 +40,21 @@ pub struct AppliedEpisode {
 }
 
 /// EVERY episode the apply wrote rows into, in the summary's own order (the route
-/// orders by episode number, `NULLS LAST`), or one FALLBACK entry when the summary
-/// names none.
+/// orders by episode number, `NULLS LAST`), or one entry per FALLBACK id when the
+/// summary names none.
 ///
-/// `fallback` is the episode the caller expects to be read when the summary is
-/// silent: `begin`'s own episode for a first apply, and the episodes the previous
-/// apply wrote to for a replay. A no-op replay creates nothing, so its
+/// `fallbacks` is what the caller expects to be read when the summary is silent:
+/// `begin`'s own episode for a first apply, and EVERY episode the previous apply
+/// wrote to for a replay. A no-op replay creates nothing, so its
 /// `applied_episodes` is empty by design — falling back to an episode nobody wrote
-/// to reported "0 of 40 applied scenes" on the eighth live corpus run (#1047).
+/// to reported "0 of 40 applied scenes" on the eighth live corpus run (#1047), and
+/// falling back to only the FIRST of several reported one episode's rows as lost
+/// for every other one (CodeRabbit review, PR #1101).
 ///
-/// The fallback entry carries NO number, which is what tells [`adopt`] that it is
+/// A fallback entry carries NO number, which is what tells [`adopt`] that it is
 /// the summary's absence speaking rather than a group's own target.
 #[must_use]
-pub fn from_summary(summary: &Value, fallback: &str) -> Vec<AppliedEpisode> {
+pub fn from_summary(summary: &Value, fallbacks: &[String]) -> Vec<AppliedEpisode> {
     let mut episodes: Vec<AppliedEpisode> = Vec::new();
     for episode in summary
         .get("applied_episodes")
@@ -73,10 +75,18 @@ pub fn from_summary(summary: &Value, fallback: &str) -> Vec<AppliedEpisode> {
         });
     }
     if episodes.is_empty() {
-        episodes.push(AppliedEpisode {
-            id: fallback.to_owned(),
-            number: None,
-        });
+        // Every fallback, not just the first: a two-group replay of a document
+        // whose no-op summary is silent must read BOTH episodes back
+        // (CodeRabbit review, PR #1101). A duplicated id is still one episode.
+        for id in fallbacks {
+            if episodes.iter().any(|seen| seen.id == *id) {
+                continue;
+            }
+            episodes.push(AppliedEpisode {
+                id: id.clone(),
+                number: None,
+            });
+        }
     }
     episodes
 }
@@ -93,6 +103,9 @@ pub fn from_summary(summary: &Value, fallback: &str) -> Vec<AppliedEpisode> {
 /// The one exception is the summary's FALLBACK entry (no number at all): a no-op
 /// replay names no episode, and the episode the caller adopted is the only id there
 /// is — the single-group behaviour the harness had before this became per-group.
+/// With SEVERAL fallbacks the pairing is unknowable from a silent summary, and the
+/// first one is used; it is the only entry for every single-group document, and a
+/// multi-group replay's own rows are already placed by their confirmed mappings.
 #[must_use]
 pub fn adopt<'a>(target: &Value, applied: &'a [AppliedEpisode]) -> Option<&'a str> {
     if target.get("kind").and_then(Value::as_str) != Some("create") {
@@ -127,7 +140,7 @@ mod tests {
                     { "id": "ep-9", "number": 9, "name": "Dritte Folge", "applied_count": 2 },
                 ]
             }),
-            "begin-episode",
+            &["begin-episode".to_owned()],
         )
     }
 
@@ -151,7 +164,8 @@ mod tests {
 
     #[test]
     fn a_summary_that_names_no_episode_falls_back_without_a_number() {
-        let applied = super::from_summary(&json!({ "applied_episodes": [] }), "adopted");
+        let applied =
+            super::from_summary(&json!({ "applied_episodes": [] }), &["adopted".to_owned()]);
         assert_eq!(
             applied,
             vec![super::AppliedEpisode {
@@ -167,7 +181,10 @@ mod tests {
     fn a_missing_field_reads_like_an_empty_list() {
         // A summary persisted before the field existed, and an apply that wrote
         // nothing: both name no episode.
-        assert_eq!(super::from_summary(&json!({}), "adopted").len(), 1);
+        assert_eq!(
+            super::from_summary(&json!({}), &["adopted".to_owned()]).len(),
+            1
+        );
     }
 
     #[test]
@@ -181,7 +198,7 @@ mod tests {
                     { "id": "ep-7", "number": 7 },
                 ]
             }),
-            "begin-episode",
+            &["begin-episode".to_owned()],
         );
         assert_eq!(applied.len(), 1);
     }
@@ -224,11 +241,47 @@ mod tests {
 
     #[test]
     fn a_no_op_replay_adopts_the_caller_fallback() {
-        let applied = super::from_summary(&json!({ "applied_episodes": [] }), "adopted-episode");
+        let applied = super::from_summary(
+            &json!({ "applied_episodes": [] }),
+            &["adopted-episode".to_owned()],
+        );
         assert_eq!(
             super::adopt(&json!({ "kind": "create", "number": 9 }), &applied),
             Some("adopted-episode"),
             "the single-group behaviour must be preserved when the summary names nothing"
+        );
+    }
+
+    #[test]
+    fn every_fallback_is_read_when_the_summary_is_silent() {
+        // A two-group replay whose no-op summary names nothing must still read BOTH
+        // episodes back; keeping only the first reported one episode's rows as lost
+        // (CodeRabbit review, PR #1101).
+        let applied = super::from_summary(
+            &json!({ "applied_episodes": [] }),
+            &["ep-8".to_owned(), "ep-9".to_owned()],
+        );
+        assert_eq!(
+            applied,
+            vec![
+                super::AppliedEpisode {
+                    id: "ep-8".to_owned(),
+                    number: None
+                },
+                super::AppliedEpisode {
+                    id: "ep-9".to_owned(),
+                    number: None
+                },
+            ]
+        );
+        // A repeated id is one episode: the union must not read its rows twice.
+        assert_eq!(
+            super::from_summary(
+                &json!({ "applied_episodes": [] }),
+                &["ep-8".to_owned(), "ep-8".to_owned()]
+            )
+            .len(),
+            1
         );
     }
 }
