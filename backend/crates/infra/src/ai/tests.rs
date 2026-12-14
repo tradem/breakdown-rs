@@ -3161,6 +3161,34 @@ async fn script_worker_surfaces_document_global_category_conflicts() {
     assert_eq!(conflicts[0].suggested_value.as_deref(), Some("guest"));
 }
 
+/// Issue #1107 — the cast directory restores a declared figure the extraction
+/// omitted when the scene block itself names it, so the figure reaches the
+/// preview row (and therefore the read model on apply) with its declared
+/// category instead of vanishing with the model's oversight.
+#[tokio::test]
+async fn script_worker_recovers_a_declared_cast_entry_the_model_omitted() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let worker = script_worker(Arc::clone(&queue), Arc::clone(&previews), 4);
+    let job = script_job(AiImportJobId::new());
+    let preview = extract_preview(
+        &worker,
+        &previews,
+        &job,
+        "KOMPARSEN\nMonika Koch\n1. INT. KLINIKUM - DAY\nMONIKA KOCH (OT)\nA",
+    )
+    .await;
+    let monika = preview.scenes[0]
+        .characters
+        .iter()
+        .find(|character| character.name == "Monika Koch")
+        .expect("the declared cast-list entry is in the preview row");
+    assert_eq!(
+        monika.category,
+        breakdown_core::character::CharacterCategory::Extra
+    );
+}
+
 #[tokio::test]
 async fn script_worker_backfills_scene_number_from_chunk_heading() {
     // Issue #581: the model omitted `scene_number` although the document

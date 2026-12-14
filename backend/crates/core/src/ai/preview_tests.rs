@@ -4850,6 +4850,60 @@ fn zero_dialogue_generic_roles_treat_inline_dialogue_as_speech() {
     );
 }
 
+// Issue #1107 — the cast directory restores a declared figure the extraction
+// omitted from the row's `characters` when the block itself names it.
+
+#[test]
+fn a_declared_extra_named_on_a_scene_cast_line_is_recovered() {
+    let directory = p3_cast_directory();
+    let scene_text = "DR. LEYLA SHERBAZ (44)\nHEIKO NEUBERT (OT)\nLeyla geht langsam.";
+    let mut scene = DraftScene::default();
+    let added = recover_declared_cast(&mut scene, scene_text, &directory);
+    assert_eq!(
+        added,
+        vec!["Dr. Leyla Sherbaz".to_owned(), "Heiko Neubert".to_owned()]
+    );
+    let heiko = scene
+        .characters
+        .iter()
+        .find(|character| character.name == "Heiko Neubert")
+        .expect("the cast-list name is in the row");
+    assert_eq!(heiko.category, CharacterCategory::Extra);
+    let leyla = scene
+        .characters
+        .iter()
+        .find(|character| character.name == "Dr. Leyla Sherbaz")
+        .expect("the main-cast name is in the row");
+    assert_eq!(leyla.category, CharacterCategory::MainCast);
+    assert!(
+        !scene
+            .characters
+            .iter()
+            .any(|character| character.name == "Jonas Weber"),
+        "an entry the block does not name must never be added"
+    );
+    // Idempotent on a second pass, and a cue the model already returned
+    // under another spelling suppresses the duplicate.
+    assert!(recover_declared_cast(&mut scene, scene_text, &directory).is_empty());
+    let mut with_cue = DraftScene {
+        characters: vec![DraftCharacter::from("HEIKO NEUBERT (OT)")],
+        ..DraftScene::default()
+    };
+    let added = recover_declared_cast(&mut with_cue, scene_text, &directory);
+    assert_eq!(added, vec!["Dr. Leyla Sherbaz".to_owned()]);
+    assert_eq!(with_cue.characters.len(), 2);
+}
+
+#[test]
+fn a_declared_name_only_mentioned_in_prose_is_not_recovered() {
+    let directory = p3_cast_directory();
+    let scene_text = "Bei ihm steht Monika, eine resolute Frau mit Herz.";
+    let mut scene = DraftScene::default();
+    let added = recover_declared_cast(&mut scene, scene_text, &directory);
+    assert!(added.is_empty());
+    assert!(scene.characters.is_empty());
+}
+
 #[test]
 fn a_parenthetical_cue_hits_duplicate_exact_directory_entries() {
     let entry = |section: &str, category: CharacterCategory| CastDirectoryEntry {

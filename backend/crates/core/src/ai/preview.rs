@@ -1463,6 +1463,91 @@ pub fn verify_draft_characters(scene: &mut DraftScene) -> Vec<String> {
     dropped
 }
 
+/// The figure name a script line states as a cast entry or a dialogue cue, when
+/// the WHOLE line is that name — never a prose line that merely mentions one.
+fn cast_line_candidate(line: &str) -> Option<&str> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // A speaker cue may carry dialogue on the same line: `ANNA: Bleib hier.`
+    let cue = trimmed
+        .split_once(':')
+        .map_or(trimmed, |(cue, _)| cue)
+        .trim();
+    // A numbered cast entry (`12 MATTEO MOREAU (NUR STIMME)`) drops its ordinal.
+    let cue = cue
+        .split_once(char::is_whitespace)
+        .map_or(cue, |(first, rest)| {
+            let digits = first.trim_end_matches(['.', ')']);
+            if !digits.is_empty() && digits.chars().all(|character| character.is_ascii_digit()) {
+                rest.trim_start()
+            } else {
+                cue
+            }
+        });
+    let candidate = name_without_parenthetical(cue).trim();
+    candidate
+        .chars()
+        .any(char::is_alphabetic)
+        .then_some(candidate)
+}
+
+/// Recover a figure the cast sheet declares and the scene block NAMES, when the
+/// extraction omitted it from the row's `characters` (issue #1107).
+///
+/// The cast directory is authoritative for a declared figure (issue #961), but
+/// it was only consulted for the figures the model remembered to return: a
+/// `KOMPARSEN` name that appeared solely on a scene's cast-list line was lost
+/// whenever the model left it out of the JSON, so the season read model never
+/// received it (measured on `293.pdf` / `Drehbuch_1.pdf`). The guard restores
+/// only names the block actually states on its own line (a cast entry or cue),
+/// so it never invents a figure from prose or promotes an unlisted word; the
+/// regular category ladder then classifies the recovered entry.
+///
+/// Idempotent: a figure already in the row (under any spelling the directory
+/// matches) is not added twice. Returns the canonical names added.
+pub fn recover_declared_cast(
+    scene: &mut DraftScene,
+    scene_text: &str,
+    directory: &CastDirectory,
+) -> Vec<String> {
+    if directory.is_empty() {
+        return Vec::new();
+    }
+    let mut mentioned: Vec<&CastDirectoryEntry> = Vec::new();
+    for line in scene_text.lines() {
+        let Some(candidate) = cast_line_candidate(line) else {
+            continue;
+        };
+        for entry in cast_directory_matches(candidate, directory) {
+            if !mentioned
+                .iter()
+                .any(|known| known.normalized_identity == entry.normalized_identity)
+            {
+                mentioned.push(entry);
+            }
+        }
+    }
+    let mut added = Vec::new();
+    for entry in mentioned {
+        let already_present = scene.characters.iter().any(|character| {
+            cast_directory_matches(&character.name, directory)
+                .iter()
+                .any(|matched| matched.normalized_identity == entry.normalized_identity)
+        });
+        if already_present {
+            continue;
+        }
+        scene.characters.push(DraftCharacter {
+            name: entry.canonical_name.clone(),
+            category: entry.declared_category,
+        });
+        added.push(entry.canonical_name.clone());
+    }
+    added
+}
+
 fn has_background_marker(name: &str) -> bool {
     let folded = name.to_uppercase().replace(['.', '(', ')'], " ");
     folded.split_whitespace().any(|token| {

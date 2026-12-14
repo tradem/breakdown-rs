@@ -30,10 +30,11 @@ use breakdown_core::ai::{
     ensure_merge_applyable, ensure_unique_draft_refs, extract_scenes_with_zones, has_summary,
     is_scene_heading, mapping_kind, max_rendered_total_bytes_from_env, merge_schedule_to_scenes,
     neighbor_brackets, normalize_kerning, parse_script_day, plan_scene_apply,
-    render_document_context, render_schedule_carry_over_context, render_schedule_page_spatial_hint,
-    resolve_character_category, resolve_outfit_character_refs, sanitize_meta_summary,
-    scene_beat_lanes, scene_completeness, scene_heading_key, stable_draft_ref,
-    verify_draft_characters, verify_draft_outfits_with_normalized, zero_dialogue_generic_roles,
+    recover_declared_cast, render_document_context, render_schedule_carry_over_context,
+    render_schedule_page_spatial_hint, resolve_character_category, resolve_outfit_character_refs,
+    sanitize_meta_summary, scene_beat_lanes, scene_completeness, scene_heading_key,
+    stable_draft_ref, verify_draft_characters, verify_draft_outfits_with_normalized,
+    zero_dialogue_generic_roles,
 };
 use breakdown_core::character::commands::CreateCharacter;
 use breakdown_core::character::ports::CharacterCommands;
@@ -1972,6 +1973,17 @@ where
                         // Issue #1089 (lever 1): bind a self-referencing outfit to
                         // the cast entry it names.
                         //
+                        // Issue #1107: the cast directory is authoritative for a
+                        // DECLARED figure, not only for its category. A
+                        // `KOMPARSEN` extra printed on the block's own cast-list
+                        // line stayed out of the preview whenever the model left
+                        // it out of the JSON, so the apply never created it and
+                        // the season read model disagreed with the document. This
+                        // guard restores only names the block states on a line of
+                        // their own (cast entry or cue), never one inferred from
+                        // prose; the category ladder below classifies it like any
+                        // other figure.
+                        recover_declared_cast(&mut scene, &normalized_text, cast_directory);
                         // The binding itself now happens EARLIER, in
                         // `fold_chunk_rows`, on each ORIGINAL row — resolving here,
                         // after the fold merged same-heading rows, would read a
