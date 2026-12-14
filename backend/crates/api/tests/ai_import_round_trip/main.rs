@@ -156,6 +156,9 @@ async fn a_composed_backend(world: &mut World, mode: String) {
         "blank_synopsis" => Mode::BlankSynopsis,
         "undressed_cast_member" => Mode::UndressedCastMember,
         "missing_day" => Mode::MissingDay,
+        // Two numbered headings (issue #1083): the rows apply into two episodes, so
+        // the read-back has to be their union.
+        "two_episodes" => Mode::TwoEpisodes,
         other => panic!("{REPORT} unknown model double {other}"),
     };
     // The import runs here, not in `When`: the preview is what the review is
@@ -432,6 +435,93 @@ async fn apply_reports_one_created_day(world: &mut World) {
     );
 }
 
+#[then("the read-back is the union of both applied episodes")]
+async fn read_back_covers_both_episodes(world: &mut World) {
+    let outcome = world.outcome();
+    assert!(
+        outcome.settled,
+        "{REPORT} the union read-back never settled — the rows below are whatever the last poll \
+         produced"
+    );
+    let ids = outcome.episode_ids();
+    assert_eq!(
+        ids.len(),
+        2,
+        "{REPORT} the preview numbers two headings, so the apply writes into two episodes; it \
+         reports {ids:?} (summary: {})",
+        outcome.summary
+    );
+    assert_ne!(
+        ids[0], ids[1],
+        "{REPORT} the two groups must produce two DISTINCT episodes, not one twice: {ids:?}"
+    );
+    assert_eq!(
+        outcome
+            .episodes
+            .iter()
+            .filter_map(|episode| episode.number)
+            .collect::<Vec<i64>>(),
+        vec![
+            harness::FIXTURE_SECOND_EPISODE_NUMBER,
+            harness::FIXTURE_THIRD_EPISODE_NUMBER
+        ],
+        "{REPORT} the applied episodes must be the ones the headings numbered, in number order"
+    );
+    // The union, in document order: `read_back` already asserted the declared label
+    // sequence over it, and the count is the document's own.
+    assert_eq!(
+        outcome.scenes.len(),
+        FIXTURE_SCENES.len(),
+        "{REPORT} the read-back must carry the rows of BOTH episodes; it carries {} for a \
+         {}-scene document: {:?}",
+        outcome.scenes.len(),
+        FIXTURE_SCENES.len(),
+        outcome
+            .scenes
+            .iter()
+            .map(|scene| scene.get("scene_number").cloned().unwrap_or(Value::Null))
+            .collect::<Vec<_>>()
+    );
+    // And each of them really owns part of that union — a read-back that counted the
+    // second episode's rows while reading only the first would pass the count above.
+    for id in &ids {
+        let owned = outcome
+            .scenes
+            .iter()
+            .filter(|scene| scene.get("episode_id").and_then(Value::as_str) == Some(id.as_str()))
+            .count();
+        assert!(
+            owned > 0,
+            "{REPORT} episode {id} contributed no scene row to the union — the read-back did not \
+             look at it: {:?}",
+            outcome
+                .scenes
+                .iter()
+                .map(|scene| scene.get("episode_id").cloned().unwrap_or(Value::Null))
+                .collect::<Vec<_>>()
+        );
+    }
+    // Days are episode-scoped (the same `Tag 1` group is one day PER episode), so the
+    // union carries one per episode — the second group's day is the row a
+    // single-episode read never saw.
+    assert_eq!(
+        outcome.shooting_days.len(),
+        2,
+        "{REPORT} each applied episode must contribute its own shooting day: {:?}",
+        outcome.shooting_days
+    );
+    for id in &ids {
+        assert!(
+            outcome
+                .shooting_days
+                .iter()
+                .any(|day| { day.get("episode_id").and_then(Value::as_str) == Some(id.as_str()) }),
+            "{REPORT} the union carries no shooting day of episode {id}: {:?}",
+            outcome.shooting_days
+        );
+    }
+}
+
 #[then("applying the same review again changes nothing")]
 async fn reapply_is_idempotent(world: &mut World) {
     let trip = world
@@ -613,6 +703,7 @@ fn mode_label(mode: Mode) -> String {
         Mode::BlankSynopsis => "blank-synopsis",
         Mode::UndressedCastMember => "undressed-cast-member",
         Mode::MissingDay => "missing-day",
+        Mode::TwoEpisodes => "two-episodes",
     }
     .to_owned()
 }

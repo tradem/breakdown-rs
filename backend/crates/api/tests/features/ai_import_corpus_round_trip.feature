@@ -46,3 +46,12 @@ Feature: An imported script round-trips through the public API and its completen
     Then the completeness verdict is not clean
     And the verdict names the field "shooting_day" for a scene
     And the verdict does not name the field "synopsis"
+
+  # Issue #1083: a preview whose headings number TWO episode groups applies into two
+  # episodes. The read-back is the union of both — reading `applied_episodes.first()`
+  # alone saw one group's rows, disagreed with the document on the scene count and
+  # reported the difference as missing rows (a false RED: written, never read).
+  Scenario: A document with two numbered episode groups reads both back
+    Given a composed backend with a "two_episodes" model double
+    When the document is imported, reviewed and applied
+    Then the read-back is the union of both applied episodes
