@@ -71,29 +71,48 @@ pub fn day_refs(rows: &[Value]) -> Vec<String> {
 
 /// How many shooting days the apply will CREATE.
 ///
-/// One per distinct `(episode scope, day_ref)` pair: a row that resolves to the
-/// request's own episode (no episode metadata, ungroupable metadata, or an
-/// `existing` group — `core::ai::preview` plans all three as
-/// `PlannedEpisode::Existing(episode_id)`) counts under `fallback_episode`, and a
-/// row in a numbered or titled group counts under that group's own ref.
+/// One per distinct `(resolved episode, day_ref)` pair — the RESOLVED episode, not
+/// the group ref: a row with no episode metadata and a row in a group that names the
+/// number the run already created (`bootstrap_number`) both land in the SAME episode,
+/// so they share one scope and one day (CodeRabbit review, PR #1101 — counting their
+/// refs apart over-counted by one and the settle predicate then waited for a day that
+/// never comes). `core::ai::preview` plans both
+/// `PlannedEpisode::Existing(episode_id)`, and `episode_group_decisions` answers
+/// `existing` for exactly the bootstrap number.
+///
+/// A group that CREATES an episode gets a scope of its own, identified by its ref.
+/// A `title`-only group never reaches an apply (`Harness::begin` refuses an
+/// unresolved group), and it keeps its own ref here rather than silently joining the
+/// request's episode.
 ///
 /// A document with no episode metadata is unaffected: every row shares one scope,
 /// so the answer stays the number of distinct day refs.
 #[must_use]
-pub fn expected_days(rows: &[Value], fallback_episode: &str) -> usize {
+pub fn expected_days(rows: &[Value], fallback_episode: &str, bootstrap_number: i64) -> usize {
     let mut keys: Vec<String> = Vec::new();
     for row in rows {
         let Some(day) = group_key(row, "shooting_day", "day:", "day-l:") else {
             continue;
         };
-        let episode = group_key(row, "episode", "ep:", "ep-t:")
-            .unwrap_or_else(|| fallback_episode.to_owned());
+        let episode = resolved_scope(row, fallback_episode, bootstrap_number);
         let key = format!("{episode}/{day}");
         if !keys.contains(&key) {
             keys.push(key);
         }
     }
     keys.len()
+}
+
+/// The episode a row's scenes land in, as the scope one day is keyed by — the same
+/// identity `infra::ai::workers` formats into `{episode_id}:{day_ref}`.
+fn resolved_scope(row: &Value, fallback_episode: &str, bootstrap_number: i64) -> String {
+    if row.get("episode").is_none_or(Value::is_null)
+        || row.get("episode").and_then(|episode| episode.get("number"))
+            == Some(&Value::from(bootstrap_number))
+    {
+        return fallback_episode.to_owned();
+    }
+    group_key(row, "episode", "ep:", "ep-t:").unwrap_or_else(|| fallback_episode.to_owned())
 }
 
 #[cfg(test)]
@@ -115,7 +134,7 @@ mod tests {
             row(&Value::Null, &json!({ "number": 2 })),
         ];
         assert_eq!(super::day_refs(&rows), vec!["day:1", "day:2"]);
-        assert_eq!(super::expected_days(&rows, "begin-episode"), 2);
+        assert_eq!(super::expected_days(&rows, "begin-episode", 7), 2);
     }
 
     #[test]
@@ -129,7 +148,7 @@ mod tests {
         ];
         assert_eq!(super::day_refs(&rows), vec!["day:1"]);
         assert_eq!(
-            super::expected_days(&rows, "begin-episode"),
+            super::expected_days(&rows, "begin-episode", 7),
             2,
             "the request carries one decision, the apply creates one day per episode"
         );
@@ -142,7 +161,28 @@ mod tests {
             row(&json!({ "number": 8 }), &json!({ "number": 2 })),
             row(&json!({ "number": 9 }), &json!({ "number": 1 })),
         ];
-        assert_eq!(super::expected_days(&rows, "begin-episode"), 3);
+        assert_eq!(super::expected_days(&rows, "begin-episode", 7), 3);
+    }
+
+    #[test]
+    fn a_bootstrap_numbered_group_shares_the_request_episode_scope() {
+        // One row states no episode, the other names the number the run already
+        // created: both land in the SAME episode (`episode_group_decisions` answers
+        // `existing` for exactly that number and `core::ai::preview` plans both as
+        // `PlannedEpisode::Existing(episode_id)`), so a shared `day_ref` is ONE day,
+        // not two. Counting the two group refs apart over-counted by one, and the
+        // settle predicate then waited 600 s for a day that never comes (CodeRabbit
+        // review, PR #1101).
+        let rows = vec![
+            row(&Value::Null, &json!({ "number": 1 })),
+            row(&json!({ "number": 7 }), &json!({ "number": 1 })),
+        ];
+        assert_eq!(super::day_refs(&rows), vec!["day:1"]);
+        assert_eq!(super::expected_days(&rows, "begin-episode", 7), 1);
+        // …and the same rows against a DIFFERENT bootstrap number are a create group
+        // plus the request's own episode, i.e. two days. The rule is the RESOLVED
+        // episode, not "this row has a number".
+        assert_eq!(super::expected_days(&rows, "begin-episode", 6), 2);
     }
 
     #[test]
@@ -161,7 +201,7 @@ mod tests {
             ),
         ];
         assert_eq!(super::day_refs(&rows), vec!["day-l:Tag 1", "day-l:Tag 2"]);
-        assert_eq!(super::expected_days(&rows, "begin-episode"), 3);
+        assert_eq!(super::expected_days(&rows, "begin-episode", 7), 3);
     }
 
     #[test]
@@ -172,6 +212,6 @@ mod tests {
             row(&json!({}), &json!({ "label": "   " })),
         ];
         assert_eq!(super::day_refs(&rows), vec!["day:1"]);
-        assert_eq!(super::expected_days(&rows, "begin-episode"), 1);
+        assert_eq!(super::expected_days(&rows, "begin-episode", 7), 1);
     }
 }

@@ -328,7 +328,12 @@ impl Mode {
 /// the exact expectation is readable — which is strictly better than settling on
 /// "at least one row", the predicate that would let the empty-episode defect
 /// (#1047) pass.
-fn corpus_expectation(rows: &[Value], day_groups: &[String], episode_id: &str) -> Expectation {
+fn corpus_expectation(
+    rows: &[Value],
+    day_groups: &[String],
+    bootstrap: (&str, i64),
+) -> Expectation {
+    let (episode_id, bootstrap_number) = bootstrap;
     // Every row carries a day marker ⇒ every scene must be scheduled on exactly
     // one day. A document that schedules only some rows must not wait for a
     // scheduling it never asked for.
@@ -338,12 +343,16 @@ fn corpus_expectation(rows: &[Value], day_groups: &[String], episode_id: &str) -
             .all(|row| row.get("shooting_day").is_some_and(|day| !day.is_null()));
     Expectation {
         // NOT `day_groups.len()`: the request carries one decision per distinct
-        // day REF, but the worker creates one day per `(episode, day_ref)`, so a
-        // script that repeats `Tag 1` in two episodes applies two days from one
-        // decision. The settle predicate requires the counts to be EQUAL, so an
-        // under-count would wait 600 s for a number that never arrives
+        // day REF, but the worker creates one day per `(resolved episode, day_ref)`,
+        // so a script that repeats `Tag 1` in two episodes applies two days from one
+        // decision. The settle predicate requires the counts to be EQUAL, so any
+        // miscount — under OR over — waits 600 s for a number that never arrives
         // (CodeRabbit review, PR #1101).
-        days: Some(preview_days::expected_days(rows, episode_id)),
+        days: Some(preview_days::expected_days(
+            rows,
+            episode_id,
+            bootstrap_number,
+        )),
         // The season's character list is the model's extraction, not a manifest
         // fact, so it is reported rather than asserted.
         characters: None,
@@ -2123,7 +2132,7 @@ impl Harness {
 
         let expectation = match document.mode {
             Some(mode) => mode.expectation(),
-            None => corpus_expectation(&rows, &day_groups, &episode_id),
+            None => corpus_expectation(&rows, &day_groups, (&episode_id, FIXTURE_EPISODE_NUMBER)),
         };
         RoundTrip {
             harness: Arc::clone(self),
