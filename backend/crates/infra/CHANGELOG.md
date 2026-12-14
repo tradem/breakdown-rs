@@ -28,7 +28,9 @@ commits (ADR-020 D5).
   `gate.admits()` still answers yes (the breaker is a different table), and the retry is sent and
   charged while the ledger fence (`ensure_claim_owned`) refuses the write afterwards. The loop now
   takes one optional claim hook (`Fn() -> Result<(), DomainError>`) and consults it at the same two
-  points it consults the breaker — the top of every iteration and before each backoff sleep. One
+  points it consults the breaker — the top of every iteration and before each backoff sleep — and
+  once more after `gate.admits()` and immediately before the request, since that awaited breaker
+  read is long enough for the heartbeat to flag the claim as lost. One
   seam, three callers: the primary chunk extraction and the #1081 summary repair (`retry_chat`), the
   flat schedule extraction (`retry_schedule`) and the page-streaming one (`retry_schedule_page`),
   each wiring it to `ensure_claim_holds(&heartbeat, …)`. A lost claim stops the loop with the claim's

@@ -7811,16 +7811,20 @@ type ClaimHook<'a> = Option<&'a (dyn Fn() -> Result<(), DomainError> + Sync)>;
 /// The claim is a different fact from the breaker (a different table, and one
 /// that can flip while the process is still running), so `gate.admits()` cannot
 /// answer it — and the ledger fence (`ensure_claim_owned`) only refuses the
-/// *write*, i.e. after the provider has been paid. A lost claim is therefore
-/// reported as [`CallFailure::claim_lost`], never as a retryable provider
-/// failure: the loop stops at once, and the call sites abandon the job instead
-/// of holding or failing it.
+/// *write*, i.e. after the provider has been paid. Because `gate.admits()` is an
+/// await of its own (a breaker read against PostgreSQL), the guard is asked a
+/// **third** time after it admits and immediately before the request: that is the
+/// last moment at which a lost claim still costs nothing (CodeRabbit review PR
+/// #1103). A lost claim is therefore reported as [`CallFailure::claim_lost`],
+/// never as a retryable provider failure: the loop stops at once, and the call
+/// sites abandon the job instead of holding or failing it.
 async fn retry_bounded<F, Fut, T>(
     mut op: F,
     max_retries: usize,
     gate: &ProviderGate<'_, impl AiImportQueue + ?Sized>,
     // Issue #1092: the pre-call ownership guard, checked at the top of every
-    // iteration and again before each backoff sleep. `None` is the no-lease
+    // iteration, again immediately before the request (after the awaited breaker
+    // read) and again before each backoff sleep. `None` is the no-lease
     // (in-memory/test) configuration, never a lost claim. A plain `Fn` rather
     // than a state object: the guard is a *question about now*, and a closure
     // keeps the answer where it is owned (`ensure_claim_holds` over the
@@ -7868,6 +7872,18 @@ where
                 usage: Some(carried_usage.clone()),
                 claim_lost: false,
             });
+        }
+        // Issue #1092 (CodeRabbit review PR #1103): ask again, because
+        // `gate.admits()` is itself an await — a breaker read against
+        // PostgreSQL. The heartbeat sets the lost-claim flag from its own task,
+        // so the verdict above can be stale by the time the breaker answers; the
+        // client's own pre-flight check inspects provider health, never job
+        // ownership. This is the LAST point at which a lost claim still costs
+        // nothing, so it is checked here, immediately before the request.
+        if let Some(claim) = claim
+            && let Err(error) = claim()
+        {
+            return Err(CallFailure::claim_lost(error));
         }
         match op().await {
             Ok(value) => {

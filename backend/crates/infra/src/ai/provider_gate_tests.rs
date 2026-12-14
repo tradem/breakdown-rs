@@ -1382,3 +1382,60 @@ async fn an_already_lost_claim_costs_zero_paid_calls() {
     assert!(failure.claim_lost);
     assert_eq!(failure.error.code().code, "domain.conflict");
 }
+
+/// …and a claim lost while the BREAKER was being read costs zero paid requests
+/// too (CodeRabbit review PR #1103): `gate.admits()` is a database round trip,
+/// and the heartbeat sets the lost flag from its own task, so the verdict read
+/// before it can be stale by the time the request is about to go out.
+#[tokio::test(start_paused = true)]
+async fn a_claim_lost_after_the_breaker_read_costs_zero_paid_calls() {
+    let queue = BreakerQueue::new(ProviderBreakerState::Closed);
+    let gate = ProviderGate {
+        queue: queue.as_ref(),
+        provider: LlmProvider::Neuralwatt,
+        model: "glm-5.3",
+        threshold: 99,
+        enabled: true,
+        trial: false,
+    };
+    let calls = AtomicUsize::new(0);
+    // The claim answers the pre-breaker question and is gone for the one asked
+    // immediately before the request — the shape a renewal `Conflict` produces
+    // while `gate.admits()` waits for PostgreSQL.
+    let asks = AtomicUsize::new(0);
+    let job_id = AiImportJobId::new();
+    let claim = || {
+        if asks.fetch_add(1, Ordering::SeqCst) == 0 {
+            Ok(())
+        } else {
+            Err(claim_lost_error(job_id, "worker-a"))
+        }
+    };
+    let mut billed: Vec<breakdown_core::ai::LlmCallUsage> = Vec::new();
+    let failure = retry_bounded(
+        || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok::<(), anyhow::Error>(())
+        },
+        3,
+        &gate,
+        Some(&claim),
+        &mut billed,
+    )
+    .await
+    .expect_err("a lost claim is a failure, not a success");
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "the claim must be asked again AFTER the awaited breaker read and before \
+         the paid request — that is the last point at which a lost claim is free"
+    );
+    assert_eq!(
+        asks.load(Ordering::SeqCst),
+        2,
+        "one ask before the breaker read, one immediately before the request"
+    );
+    assert!(failure.claim_lost);
+    assert_eq!(failure.error.code().code, "domain.conflict");
+}

@@ -41,9 +41,13 @@ The window the loop opens by itself is therefore unguarded:
   object because the guard is a *question about now* (a test can answer it from an `AtomicBool`
   without a clock) and because the production answer — `ensure_claim_holds(&heartbeat, id, worker)`
   — already reads the live heartbeat flag. `Sync` keeps the future `Send` for the worker spawn.
-- **Two checkpoints, the breaker's own.** Top of every iteration (first attempt included) and again
-  before each backoff sleep. Asking only before the sleep would leave the same hole the breaker had
-  before #871.
+- **Three checkpoints, the breaker's own two plus the last free one.** Top of every iteration (first
+  attempt included), again before each backoff sleep, and — added after CodeRabbit review PR #1103 —
+  once more after `gate.admits()` returns and immediately before `op()`. Asking only before the
+  sleep would leave the same hole the breaker had before #871; asking only before the awaited
+  breaker read leaves a narrower one, because that read is a PostgreSQL round trip during which the
+  heartbeat can flag the claim as lost, and the client's own pre-flight check inspects provider
+  health rather than job ownership.
 - **The hook answers, the loop classifies.** A claim refusal ends the loop with
   `CallFailure { claim_lost: true }` carrying the claim's own `DomainError::Conflict` — no provider
   code, no provider narrative (`evidence: None`), no usage promise (the ledger fence would reject
@@ -62,6 +66,9 @@ The window the loop opens by itself is therefore unguarded:
   on offer, the client sees **exactly one** call, and the failure is `domain.conflict` with
   `claim_lost` set and no evidence. `an_already_lost_claim_costs_zero_paid_calls`: the guard is also
   asked at the top, so an already-lost claim costs **zero** calls.
+  `a_claim_lost_after_the_breaker_read_costs_zero_paid_calls`: the hook answers once and is gone for
+  the ask that follows the awaited breaker read — **zero** calls, and the hook was asked exactly
+  twice (the third checkpoint, pinned by order rather than by a timer).
 
 ## Why not a new problem code
 

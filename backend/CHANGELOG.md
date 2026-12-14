@@ -46,7 +46,9 @@ generated notes are never used.
   and the ledger fence (`ensure_claim_owned`) refused the write afterwards: cost without accounting,
   one request per remaining retry instead of the D-A5 one-request-in-flight bound. The loop now takes
   one optional claim hook (`Fn() -> Result<(), DomainError>`) and consults it at the same two points
-  it consults the breaker — top of every iteration, and again before each backoff sleep. One seam,
+  it consults the breaker — top of every iteration, and again before each backoff sleep — plus a
+  third one after `gate.admits()` returns and immediately before the request, because that await is
+  a breaker read against PostgreSQL during which the heartbeat can flag the claim as lost. One seam,
   three callers: the primary chunk extraction and the #1081 summary repair (`retry_chat`), the flat
   schedule extraction (`retry_schedule`) and the page-streaming one (`retry_schedule_page`), each
   wiring it to the existing `ensure_claim_holds(&heartbeat, …)`. A lost claim stops the loop at once
