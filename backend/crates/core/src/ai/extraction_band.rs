@@ -68,7 +68,8 @@ const MEASURED_PAIRS: &[(LlmProvider, &str, ExtractionBandVerdict)] = &[
     // The one pair outside the band, in both post-lever runs (3 gaps, then 2).
     // `outfits_unlisted_character` is violated in BOTH: 6 of 21 (29 %) and 7 of
     // 26 (27 %) against the 15 % ceiling — the metric lever (1) targets, which
-    // improved it from 45 % and still left it outside. `character_grounding`
+    // moved it from its own baseline (7 of 23 = 30 %, 9 of 25 = 36 %) and still
+    // left it outside. `character_grounding`
     // straddles the 90 % floor (93 / 89). Verdict: measured, and incapable of
     // the band *as measured* — which is what lever (5) refuses.
     (
