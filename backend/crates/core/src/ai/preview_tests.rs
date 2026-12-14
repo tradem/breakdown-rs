@@ -4929,6 +4929,29 @@ fn cast_line_candidate_keeps_cues_and_rejects_dialogue_punctuation() {
 }
 
 #[test]
+fn wrapped_dialogue_after_a_cue_does_not_recover_a_declared_figure() {
+    let directory = p3_cast_directory();
+    for scene_text in [
+        "ANNA:\n    Heiko\n    komm bitte her.",
+        "ANNA:\n    HEIKO\n    komm bitte her.",
+        "ANNA:\n    Heiko Neubert\n    komm bitte her.",
+    ] {
+        let mut scene = DraftScene::default();
+        let added = recover_declared_cast(&mut scene, scene_text, &directory);
+        assert!(
+            added.is_empty(),
+            "wrapped dialogue must not recover a figure: {scene_text:?}"
+        );
+        assert!(scene.characters.is_empty());
+    }
+    let mut fragment = DraftScene::default();
+    assert!(
+        recover_declared_cast(&mut fragment, "HEIKO", &directory).is_empty(),
+        "a standalone fragment is not the complete declared name"
+    );
+}
+
+#[test]
 fn a_rejected_character_value_does_not_suppress_recovery() {
     let directory = p3_cast_directory();
     let mut scene = DraftScene {

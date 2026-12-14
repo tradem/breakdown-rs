@@ -1465,13 +1465,16 @@ pub fn verify_draft_characters(scene: &mut DraftScene) -> Vec<String> {
 
 /// The figure name a script line states as a cast entry or a dialogue cue, when
 /// the WHOLE line is that name — never a prose line that merely mentions one or
-/// a dialogue line such as `Heiko?!` (CodeRabbit review, PR #1109).
-fn cast_line_candidate(line: &str) -> Option<&str> {
+/// a dialogue line such as `Heiko?!`, and never wrapped dialogue after a cue
+/// (CodeRabbit review, PR #1109). Returns the name and whether the line is an
+/// explicit speaker cue (`ANNA:` / `ANNA: Bleib hier.`).
+fn cast_line_candidate(line: &str) -> Option<(&str, bool)> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return None;
     }
     // A speaker cue may carry dialogue on the same line: `ANNA: Bleib hier.`
+    let speaker_cue = trimmed.contains(':');
     let cue = trimmed
         .split_once(':')
         .map_or(trimmed, |(cue, _)| cue)
@@ -1497,8 +1500,27 @@ fn cast_line_candidate(line: &str) -> Option<&str> {
     candidate
         .chars()
         .any(char::is_alphabetic)
-        .then_some(candidate)
-        .filter(|candidate| !is_dialogue && !candidate.is_empty())
+        .then_some((candidate, speaker_cue))
+        .filter(|(candidate, _)| !is_dialogue && !candidate.is_empty())
+}
+
+/// Whether a standalone (non-cue) line states the complete declared name, not a
+/// fragment that the unique-token lookup would fuzzy-match (`Heiko`). Honorific
+/// prefixes are ignored so `MATTEO MOREAU` still matches `Dr. Matteo Moreau`.
+fn same_declared_name(candidate: &str, entry: &CastDirectoryEntry) -> bool {
+    fn name_tokens(name: &str) -> Vec<String> {
+        identity_tokens(name)
+            .into_iter()
+            .filter(|token| !matches!(token.as_str(), "dr" | "prof" | "med" | "dipl" | "ing"))
+            .collect()
+    }
+    let candidate_tokens = name_tokens(candidate);
+    let entry_tokens = name_tokens(&entry.canonical_name);
+    !candidate_tokens.is_empty()
+        && candidate_tokens.len() == entry_tokens.len()
+        && candidate_tokens
+            .iter()
+            .all(|token| entry_tokens.contains(token))
 }
 
 /// Recover a figure the cast sheet declares and the scene block NAMES, when the
@@ -1524,11 +1546,31 @@ pub fn recover_declared_cast(
         return Vec::new();
     }
     let mut mentioned: Vec<&CastDirectoryEntry> = Vec::new();
+    // After an explicit cue ending in `:`, lines indented deeper belong to its
+    // wrapped dialogue block and are never candidates (e.g. `ANNA:` followed by
+    // an indented `Heiko`).
+    let mut dialogue_cue_indent: Option<usize> = None;
     for line in scene_text.lines() {
-        let Some(candidate) = cast_line_candidate(line) else {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            dialogue_cue_indent = None;
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if dialogue_cue_indent.is_some_and(|cue_indent| indent > cue_indent) {
+            continue;
+        }
+        dialogue_cue_indent = None;
+        let Some((candidate, speaker_cue)) = cast_line_candidate(line) else {
             continue;
         };
+        if speaker_cue && trimmed.ends_with(':') {
+            dialogue_cue_indent = Some(indent);
+        }
         for entry in cast_directory_matches(candidate, directory) {
+            if !speaker_cue && !same_declared_name(candidate, entry) {
+                continue;
+            }
             if !mentioned
                 .iter()
                 .any(|known| known.normalized_identity == entry.normalized_identity)
