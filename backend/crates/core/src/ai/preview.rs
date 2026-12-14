@@ -1464,7 +1464,8 @@ pub fn verify_draft_characters(scene: &mut DraftScene) -> Vec<String> {
 }
 
 /// The figure name a script line states as a cast entry or a dialogue cue, when
-/// the WHOLE line is that name — never a prose line that merely mentions one.
+/// the WHOLE line is that name — never a prose line that merely mentions one or
+/// a dialogue line such as `Heiko?!` (CodeRabbit review, PR #1109).
 fn cast_line_candidate(line: &str) -> Option<&str> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -1487,10 +1488,17 @@ fn cast_line_candidate(line: &str) -> Option<&str> {
             }
         });
     let candidate = name_without_parenthetical(cue).trim();
+    let is_dialogue = candidate.chars().any(|character| {
+        matches!(
+            character,
+            '?' | '!' | ';' | '"' | '\u{201e}' | '\u{201c}' | '\u{201d}' | '\u{2026}'
+        )
+    }) || candidate.ends_with('.');
     candidate
         .chars()
         .any(char::is_alphabetic)
         .then_some(candidate)
+        .filter(|candidate| !is_dialogue && !candidate.is_empty())
 }
 
 /// Recover a figure the cast sheet declares and the scene block NAMES, when the
@@ -1531,10 +1539,25 @@ pub fn recover_declared_cast(
     }
     let mut added = Vec::new();
     for entry in mentioned {
+        // Bind an outfit that names a recovered figure under the script's cue
+        // spelling (`HEIKO NEUBERT (OT)`) to the canonical recovered identity,
+        // before the outfit verifier compares plain character identities. An
+        // unmatched outfit keeps its name and is rejected as before.
+        for outfit in &mut scene.outfits {
+            let matches = cast_directory_matches(&outfit.character_name, directory);
+            if !matches.is_empty()
+                && matches
+                    .iter()
+                    .all(|matched| matched.normalized_identity == entry.normalized_identity)
+            {
+                outfit.character_name.clone_from(&entry.canonical_name);
+            }
+        }
         let already_present = scene.characters.iter().any(|character| {
-            cast_directory_matches(&character.name, directory)
-                .iter()
-                .any(|matched| matched.normalized_identity == entry.normalized_identity)
+            names_a_figure(&character.name)
+                && cast_directory_matches(&character.name, directory)
+                    .iter()
+                    .any(|matched| matched.normalized_identity == entry.normalized_identity)
         });
         if already_present {
             continue;

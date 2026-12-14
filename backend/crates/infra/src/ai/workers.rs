@@ -1856,6 +1856,13 @@ where
                     // row of THIS chunk).
                     let retained_rows = folded.retained;
                     let summary_rewritten = folded.summary_rewritten;
+                    // Recovery scans the whole chunk text, so it is safe only
+                    // when this chunk owns one retained row. An unnumbered chunk
+                    // that produced distinct scene rows keeps several rows and
+                    // has no row-specific source evidence, so distributing the
+                    // chunk-wide cast scan would attach one scene's cast line to
+                    // another (CodeRabbit review, PR #1109).
+                    let single_retained_row = folded.rows.len() == 1;
                     for (index_in_chunk, mut scene) in folded.rows.into_iter().enumerate() {
                         // Server-side truth beats the model's draft_ref: the
                         // heading comes from the document (extract_scenes) and
@@ -1983,7 +1990,9 @@ where
                         // their own (cast entry or cue), never one inferred from
                         // prose; the category ladder below classifies it like any
                         // other figure.
-                        recover_declared_cast(&mut scene, &normalized_text, cast_directory);
+                        if single_retained_row {
+                            recover_declared_cast(&mut scene, &normalized_text, cast_directory);
+                        }
                         // The binding itself now happens EARLIER, in
                         // `fold_chunk_rows`, on each ORIGINAL row — resolving here,
                         // after the fold merged same-heading rows, would read a

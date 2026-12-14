@@ -4897,11 +4897,81 @@ fn a_declared_extra_named_on_a_scene_cast_line_is_recovered() {
 #[test]
 fn a_declared_name_only_mentioned_in_prose_is_not_recovered() {
     let directory = p3_cast_directory();
-    let scene_text = "Bei ihm steht Monika, eine resolute Frau mit Herz.";
+    let scene_text = "Bei ihm steht Heiko Neubert, ein ruhiger Mann mit Herz.";
     let mut scene = DraftScene::default();
     let added = recover_declared_cast(&mut scene, scene_text, &directory);
     assert!(added.is_empty());
     assert!(scene.characters.is_empty());
+}
+
+#[test]
+fn cast_line_candidate_keeps_cues_and_rejects_dialogue_punctuation() {
+    let directory = p3_cast_directory();
+    let mut inline = DraftScene::default();
+    assert_eq!(
+        recover_declared_cast(&mut inline, "HEIKO: Bleib hier.", &directory),
+        vec!["Heiko Neubert".to_owned()]
+    );
+    let mut numbered = DraftScene::default();
+    assert_eq!(
+        recover_declared_cast(&mut numbered, "12 HEIKO NEUBERT (NUR STIMME)", &directory),
+        vec!["Heiko Neubert".to_owned()]
+    );
+    for dialogue in ["Heiko?!", "Sag mal, Heiko!", "Mikko!", "Heiko..."] {
+        let mut scene = DraftScene::default();
+        let added = recover_declared_cast(&mut scene, dialogue, &directory);
+        assert!(
+            added.is_empty(),
+            "{dialogue:?} is dialogue, not a cast entry"
+        );
+        assert!(scene.characters.is_empty());
+    }
+}
+
+#[test]
+fn a_rejected_character_value_does_not_suppress_recovery() {
+    let directory = p3_cast_directory();
+    let mut scene = DraftScene {
+        characters: vec![DraftCharacter::from(">HEIKO NEUBERT")],
+        ..DraftScene::default()
+    };
+    let added = recover_declared_cast(&mut scene, "HEIKO NEUBERT (OT)", &directory);
+    assert_eq!(added, vec!["Heiko Neubert".to_owned()]);
+    let dropped = verify_draft_characters(&mut scene);
+    assert_eq!(dropped, vec![">HEIKO NEUBERT".to_owned()]);
+    assert_eq!(scene.characters.len(), 1);
+    assert_eq!(scene.characters[0].name, "Heiko Neubert");
+}
+
+#[test]
+fn a_recovered_cast_entry_rebinds_an_outfit_that_uses_the_cue_spelling() {
+    let directory = p3_cast_directory();
+    let scene_text = "HEIKO NEUBERT (OT)\nHeiko trägt eine Jacke.";
+    let mut scene = DraftScene {
+        outfits: vec![
+            DraftOutfit {
+                character_name: "HEIKO NEUBERT (OT)".to_owned(),
+                name: "Jacke".to_owned(),
+                source_quote: "Jacke".to_owned(),
+                ..DraftOutfit::default()
+            },
+            DraftOutfit {
+                character_name: "Unbekannt".to_owned(),
+                name: "Hemd".to_owned(),
+                source_quote: "Jacke".to_owned(),
+                ..DraftOutfit::default()
+            },
+        ],
+        ..DraftScene::default()
+    };
+    let added = recover_declared_cast(&mut scene, scene_text, &directory);
+    assert_eq!(added, vec!["Heiko Neubert".to_owned()]);
+    assert_eq!(scene.outfits.len(), 2);
+    assert_eq!(scene.outfits[0].character_name, "Heiko Neubert");
+    assert_eq!(scene.outfits[1].character_name, "Unbekannt");
+    let rejected = verify_draft_outfits(&mut scene, scene_text);
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0].reason, RejectedOutfitReason::UnlistedCharacter);
 }
 
 #[test]
