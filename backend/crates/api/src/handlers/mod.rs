@@ -8720,7 +8720,15 @@ fn no_store_json<T: serde::Serialize>(status: StatusCode, value: T) -> Response 
     post,
     path = "/ai-import/config",
     request_body = CreateAiConfigRequest,
-    responses((status = 201, body = IdVersionResponse), (status = 403, body = ProblemDetails))
+    // 422 is reachable on this route: the aggregate's own validation (unknown vision
+    // model, `ai-config.vision-model-unknown`) and, since issue #1089, the measured-benchmark
+    // refusal of an extraction model (`ai-config.extraction-model-out-of-band`), which the
+    // layer above the aggregate translates so the detail can name the submitted model.
+    responses(
+        (status = 201, body = IdVersionResponse),
+        (status = 403, body = ProblemDetails),
+        (status = 422, body = ProblemDetails)
+    )
 )]
 pub async fn create_ai_config<P: Ports>(
     State(state): State<AppState<P>>,
@@ -8899,7 +8907,10 @@ pub async fn list_ai_configs<P: Ports>(
     responses(
         (status = 200, body = AggregateVersion),
         (status = 403, body = ProblemDetails),
-        (status = 409, body = ProblemDetails)
+        (status = 409, body = ProblemDetails),
+        // 422: aggregate validation, including `ai-config.extraction-model-out-of-band`
+        // when the edit CHANGES the provider/assistant-model pair (issue #1089).
+        (status = 422, body = ProblemDetails)
     )
 )]
 pub async fn update_ai_config<P: Ports>(

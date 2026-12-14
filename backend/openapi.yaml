@@ -6361,6 +6361,11 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '422':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
       tags:
       - handlers
   /v1/ai-import/config/{id}:
@@ -6413,6 +6418,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '422':
           content:
             application/problem+json:
               schema:

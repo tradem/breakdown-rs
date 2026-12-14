@@ -1,6 +1,6 @@
 {
   "code": "ai-config.extraction-model-out-of-band",
-  "detail": "Das Modell ⁨00000000-0000-0000-0000-000000000001⁩ liegt gemessen außerhalb des Extraktions-Bands: am Referenzdokument hat es dieselben Extraktionsprüfungen nicht bestanden, die die übrigen kuratierten Modelle bestehen. Bitte ein Modell wählen, das der Katalog als extraktionstauglich kennzeichnet — am Import selbst ändert sich nichts.",
+  "detail": "Das Modell ⁨00000000-0000-0000-0000-000000000001⁩ liegt gemessen außerhalb des Extraktions-Bands: am Referenzdokument hat es dieselben Extraktionsprüfungen nicht bestanden, die die übrigen gemessenen Modelle bestehen. Bitte ein Modell wählen, das der Katalog als extraktionstauglich kennzeichnet — am Import selbst ändert sich nichts.",
   "extensions": {
     "model": "00000000-0000-0000-0000-000000000001"
   },

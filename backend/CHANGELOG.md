@@ -38,7 +38,8 @@ generated notes are never used.
   lever 5, ASD-ST100).** The band (`docs/ai/model-parity-band.md`) measured three curated pairs on the
   same document at their pinned effort: both GLM pairs inside it, `deepseek-v4.1-flash` outside in
   both runs (`outfits_unlisted_character` 29 % and 27 % against a 15 % ceiling, `character_grounding`
-  straddling the 90 % floor). Lever (1) cut that class from 45 % and did not remove it, so the
+  straddling the 90 % floor). Lever (1) moved that class from its 30 % / 36 % baseline and did not
+  remove it, so the
   catalogue now says what the measurement says: `core::ai::extraction_band` holds a three-valued
   verdict per pair (`InBand` / `OutOfBand` / `Unmeasured`), and only `OutOfBand` refuses a save —
   `422 ai-config.extraction-model-out-of-band`, carrying the S1 `model` extension and a localized

@@ -76,7 +76,7 @@ problem-ai-config-vision-model-unknown =
     This vision model is not curated for the selected provider. Choose one of the provider's listed models — a text model cannot read page images.
 
 problem-ai-config-extraction-model-out-of-band =
-    The model {$model} is measured outside the extraction-quality band: on the reference document it failed the same extraction checks the other curated models pass. Choose a model the catalogue marks as extraction-ready — the import itself is unchanged.
+    The model {$model} is measured outside the extraction-quality band: on the reference document it failed the same extraction checks the other measured models pass. Choose a model the catalogue marks as extraction-ready — the import itself is unchanged.
 
 problem-ai-import-disabled =
     AI import is not enabled on this instance.

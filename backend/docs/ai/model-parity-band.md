@@ -306,11 +306,11 @@ its output budget.
 **Which pair, and why it is the only one.** `neuralwatt/deepseek-v4.1-flash` is
 the one measured pair outside the band, in both post-lever runs:
 `outfits_unlisted_character` 6 of 21 (29 %) and 7 of 26 (27 %) against the 15 %
-ceiling, and `character_grounding` straddling the 90 % floor (93 / 89). Lever (1)
-improved that from 45 % and did not remove it, so this is not a threshold that
-needs one more run — it is a model that declines the self-reference, stated by the
-`outfits_bound_by_ref` column itself (adoption 15/21 and 19/26 against 100 % on both
-GLM pairs).
+ceiling, and `character_grounding` straddling the 90 % floor (93 / 89). Its own
+pre-lever baseline was 7 of 23 (30 %) and 9 of 25 (36 %), so lever (1) moved the
+class and did not remove it — this is not a threshold that needs one more run, it
+is a model that declines the self-reference, stated by the `outfits_bound_by_ref`
+column itself (adoption 15/21 and 19/26 against 100 % on both GLM pairs).
 
 **Three verdicts, not a boolean.**
 `ExtractionBandVerdict` (`core::ai::extraction_band`) has `InBand`, `OutOfBand`
