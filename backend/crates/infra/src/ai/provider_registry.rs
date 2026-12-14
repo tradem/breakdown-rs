@@ -335,6 +335,8 @@ pub fn curated_decision_models(provider: LlmProvider) -> Vec<ModelInfo> {
             supported_reasoning_efforts: Vec::new(),
             // A decision model reads no page images (issue #1013).
             supports_vision: false,
+            // A decision slot is not the extraction target either (issue #1089).
+            supports_script_extraction: false,
         })
         .collect()
 }
@@ -360,6 +362,8 @@ pub fn curated_image_models(provider: LlmProvider) -> Vec<ModelInfo> {
             // A diffusion generator PRODUCES images; it cannot read them
             // (issue #1013 — do not overload this list for the vision slot).
             supports_vision: false,
+            // A diffusion generator does not extract a script (issue #1089).
+            supports_script_extraction: false,
         })
         .collect()
 }
@@ -390,6 +394,10 @@ pub fn curated_vision_models(provider: LlmProvider) -> Vec<ModelInfo> {
             pricing: None,
             supported_reasoning_efforts: Vec::new(),
             supports_vision: true,
+            // A vision slot reads page images; the band measures text extraction
+            // (issue #1089). Claiming the extraction capability here would be an
+            // assertion no measurement covers.
+            supports_script_extraction: false,
         })
         .collect()
 }
@@ -412,6 +420,14 @@ pub fn curated_models(provider: LlmProvider) -> Vec<ModelInfo> {
             // Issue #1013: the assistant picker keeps showing everything but can
             // hint that a tier-4 (schedule) import needs a model that sees.
             supports_vision: breakdown_core::ai::is_curated_vision_model(provider, id),
+            // Issue #1089, lever (5): `true` only for a pair a corpus
+            // measurement found INSIDE the extraction band. It is a hint for the
+            // picker, not a filter — the save edge refuses only a pair measured
+            // OUTSIDE the band (`extraction_model_acceptable`), so an unmeasured
+            // model reports `false` and still saves.
+            supports_script_extraction: breakdown_core::ai::supports_script_extraction(
+                provider, id,
+            ),
         })
         .collect()
 }

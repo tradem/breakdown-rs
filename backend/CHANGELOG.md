@@ -34,6 +34,22 @@ generated notes are never used.
 
 ### Changed
 
+- **AI import: an extraction model measured outside the band is refused at config save (issue #1089,
+  lever 5, ASD-ST100).** The band (`docs/ai/model-parity-band.md`) measured three curated pairs on the
+  same document at their pinned effort: both GLM pairs inside it, `deepseek-v4.1-flash` outside in
+  both runs (`outfits_unlisted_character` 29 % and 27 % against a 15 % ceiling, `character_grounding`
+  straddling the 90 % floor). Lever (1) moved that class from its 30 % / 36 % baseline and did not
+  remove it, so the
+  catalogue now says what the measurement says: `core::ai::extraction_band` holds a three-valued
+  verdict per pair (`InBand` / `OutOfBand` / `Unmeasured`), and only `OutOfBand` refuses a save —
+  `422 ai-config.extraction-model-out-of-band`, carrying the S1 `model` extension and a localized
+  detail that names it, instead of a generic `domain.validation` after 40 000 paid output tokens. An
+  UNCHANGED pair is never revalidated, so a configuration stored before the measurement stays fully
+  editable, and no model is removed from the catalogue (#1079 AC5). `ModelInfo` gains
+  `supports_script_extraction` (true only for a measured in-band pair) as a picker hint — not a
+  filter, because an unmeasured pair reports `false` and still saves. Versions: `core` 0.90.0,
+  `infra` 0.100.0, `api` 0.77.0; the Dart client is regenerated (1.15.0).
+
 - **AI import: a paid call's usage survives a PostgreSQL outage (issue #1093, ASD-ST100).** The
   billed-call ledger (`ai_import.ai_import_job.billed_calls`) and the job row it belongs to are the
   SAME database, so the two write windows the #1081 summary repair gave its usage (its own append,

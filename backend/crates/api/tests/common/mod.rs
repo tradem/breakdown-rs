@@ -124,7 +124,8 @@ use breakdown_core::ai::{
     AiConfigCommands, AiConfigError, AiConfigRepository, AiConfigView, AiImportEnqueueRequest,
     AiImportEnqueueResult, AiImportJob, AiImportJobId, AiImportMapping, AiImportMappingRepository,
     AiImportProgress, AiImportQueue, CreateAiConfig, DocumentKind, JobStatus, LlmProvider,
-    ReasoningEffortChoice, RevokeAiConfig, Telemetry, UpdateAiConfig, supports_reasoning_effort,
+    ReasoningEffortChoice, RevokeAiConfig, Telemetry, UpdateAiConfig, extraction_model_acceptable,
+    supports_reasoning_effort,
 };
 use infra::ai::MemoryAiPreviewStore;
 
@@ -2361,6 +2362,19 @@ fn rejected_reasoning_effort(
     Some(AiConfigError::ReasoningEffortUnsupported.into())
 }
 
+/// The aggregate's extraction-band save rule (issue #1089, lever 5), mirrored for
+/// the fake command port for the same reason as [`rejected_reasoning_effort`]: a
+/// handler test that never sees a rejection cannot prove the registered 422
+/// reaches the client. It reads the SAME core table and uses the SAME
+/// `AiConfigError -> DomainError` conversion the production adapter uses, so the
+/// fake can never disagree with the aggregate about which model is refused.
+fn rejected_extraction_model(provider: LlmProvider, assistant_model: &str) -> Option<DomainError> {
+    if extraction_model_acceptable(provider, assistant_model) {
+        return None;
+    }
+    Some(AiConfigError::ExtractionModelOutOfBand.into())
+}
+
 #[async_trait]
 impl AiConfigCommands for FakeAiConfigCommands {
     async fn create(
@@ -2373,6 +2387,11 @@ impl AiConfigCommands for FakeAiConfigCommands {
             &command.assistant_model,
             command.reasoning_effort,
         ) {
+            return Err(error);
+        }
+        // A CREATE always introduces its pair, so the extraction-band rule runs
+        // unconditionally here (the aggregate does the same, issue #1089).
+        if let Some(error) = rejected_extraction_model(command.provider, &command.assistant_model) {
             return Err(error);
         }
         let id = command.id;
@@ -2400,6 +2419,13 @@ impl AiConfigCommands for FakeAiConfigCommands {
             && let Some(error) =
                 rejected_reasoning_effort(command.provider, &command.assistant_model, choice)
         {
+            return Err(error);
+        }
+        // The fake cannot see the stored pair, so it applies the band rule to
+        // every update — stricter than the aggregate's "only a CHANGED pair is
+        // revalidated" rule, never laxer, so a handler test can still prove the
+        // refusal reaches the wire.
+        if let Some(error) = rejected_extraction_model(command.provider, &command.assistant_model) {
             return Err(error);
         }
         let version = AggregateVersion(command.version.0 + 1);

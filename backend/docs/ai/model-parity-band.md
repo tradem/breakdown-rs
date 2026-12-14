@@ -258,7 +258,7 @@ is only adopted with a measurement, so each one states the measurement it carrie
 | (3) **generalised past `summary`** — the seam is field-driven | shipped, **measured** | `characters_retried` / `character_gaps` in the worker log and the `characters` uncertainty; offline `script_worker_repairs_the_cast_from_the_same_bounded_re_request` (two calls, two fields); live (corpus gate, `glm-5.3`, `292.pdf`, **job-level** counters — they accumulate over the whole document, not per chunk): **`gaps=12 retried_filled=4`** in both run 49005293064 and run 49012127928. The first counted at the seam, so its 4 were **candidate fills**; the second ran the post-verifier counter and repeated 4, which makes them **confirmed recoveries** — 16 job-level gaps, 4 closed by the call a TL;DR gap already paid for. Read model: `scenes_without_cast` 16 → 14 → **13**, `declared_cast_missing` 1 → 0 against run 48881677841 |
 | (1) self-referential cast schema (`character_ref`) | shipped, **measured** | the `outfits_bound_by_ref` column and the `outfits_unlisted_character` remainder — two runs per model on `292.pdf` at their pinned effort (49001211068 / 49002853059): adoption 100 % on both GLM pairs, ~72 % on `deepseek-v4.1-flash`, and `outfits_unlisted_character` equals the ref-less remainder in all six measured passes. See "Lever (1), measured" above |
 | (3) a cast-only gap buying its OWN re-request | **rejected** | it would add up to one extra paid call per prose chunk. That is real money with no measurement behind it, so the gate stays `needs_summary`; `characters_retried` vs `character_gaps` is the pair that would reopen the decision |
-| (5) catalogue capability + config-save refusal | **not taken** | nothing is refused while every curated pair is inside the band; it stays dead code by design rather than pre-emptively |
+| (5) catalogue capability + config-save refusal | shipped, **measured** (see "Lever (5), shipped") | the same matrix: `deepseek-v4.1-flash` is out-of-band in BOTH runs, so its pair is refused at config save (`422 ai-config.extraction-model-out-of-band`, naming the model) while the model itself stays in the catalogue |
 
 The lever-(3) number is a **corpus-gate** number, not a matrix number, and that is
 deliberate: the probe calls `verify_draft_outfits` directly and never runs the
@@ -295,6 +295,58 @@ Two properties of the generalised seam matter for reading the matrix:
   effort pin. Acceptance criterion 4 ("no metric regresses while another is
   brought in") is therefore satisfied by construction for this lever, and the
   next matrix run is a confirmation, not the evidence.
+
+## Lever (5), shipped: the catalogue refuses what the band already refused
+
+The levers above remove defects. Lever (5) is the honest end of the chain: when a
+pair is still outside the band **after** them, the product says so at the cheapest
+possible moment — when the configuration is saved, not after an import has spent
+its output budget.
+
+**Which pair, and why it is the only one.** `neuralwatt/deepseek-v4.1-flash` is
+the one measured pair outside the band, in both post-lever runs:
+`outfits_unlisted_character` 6 of 21 (29 %) and 7 of 26 (27 %) against the 15 %
+ceiling, and `character_grounding` straddling the 90 % floor (93 / 89). Its own
+pre-lever baseline was 7 of 23 (30 %) and 9 of 25 (36 %), so lever (1) moved the
+class and did not remove it — this is not a threshold that needs one more run, it
+is a model that declines the self-reference, stated by the `outfits_bound_by_ref`
+column itself (adoption 15/21 and 19/26 against 100 % on both GLM pairs).
+
+**Three verdicts, not a boolean.**
+`ExtractionBandVerdict` (`core::ai::extraction_band`) has `InBand`, `OutOfBand`
+and `Unmeasured`, and only the middle one refuses a save. A boolean would have to
+collapse "never measured" into one of the two, and both collapses lie: `true`
+asserts a capability nobody verified, `false` refuses a model no measurement
+faulted. It follows that the same model on another provider
+(`opencode-go/deepseek-v4.1-flash`) is **not** refused: the band is measured per
+pair, and a second provider's default effort or request shaping is not the first
+one's.
+
+**The capability is a hint; the refusal is the measurement.**
+`ModelInfo.supports_script_extraction` is `true` only for a pair measured inside
+the band, so a picker can show which models a corpus run accepted — while the save
+edge (`extraction_model_acceptable`) accepts everything except the measured
+out-of-band pair. A client must therefore not filter on the flag: a `false` row may
+still be perfectly saveable (unmeasured). That asymmetry is deliberate and it is
+the reason the flag is documented on `ModelInfo` itself.
+
+**Only a CHANGED pair is revalidated.** A configuration saved before the
+measurement keeps working and stays editable: the aggregate compares the submitted
+pair with the stored one and skips the band check when they match (the
+`validate_vision_config` rule, issue #1013). Retroactively bricking a stored
+configuration would trade one refusal for an unrelated one — the operator could no
+longer change prompts, keys or the cost preference without also replacing the
+model.
+
+**What the refusal looks like on the wire.** `422`
+`ai-config.extraction-model-out-of-band`, with the S1 `model` extension and a
+localized `detail` that names the model (ADR-031: the client branches on `code`,
+the detail is Fluent-rendered). Nothing is removed from the catalogue, and the
+model stays usable for every other slot.
+
+**What would re-open it.** Two new measurement runs per model — never a
+renegotiation of the ceiling. A pair moves out of `OutOfBand` the way it moved in:
+by a matrix run whose row is inside the band.
 
 ## Variance: `n` is part of the statement
 
@@ -372,6 +424,6 @@ PR body. A lever without its measurement is not a lever.
 - No removal of a model from the catalogue (`ModelParityBand` is not a catalogue
   filter, and #1079's AC5 forbids it). A model that still cannot serve this prompt
   family after the levers becomes a **capability** the client reads and a
-  config-save refusal naming it (lever 5) — never a `domain.validation` after 40 000
-  paid output tokens.
+  config-save refusal naming it (lever 5, shipped — see below) — never a
+  `domain.validation` after 40 000 paid output tokens.
 - No new harness: this file is produced by the probe that already existed.

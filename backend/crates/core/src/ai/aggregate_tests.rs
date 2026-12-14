@@ -1580,3 +1580,92 @@ fn a_vision_model_is_revalidated_only_when_it_changes() {
         .when(swap)
         .then_error(AiConfigError::VisionModelUnknown);
 }
+
+// ===========================================================================
+// #1089 lever (5) — a measured out-of-band extraction model is refused at SAVE
+// time, and only when the pair actually changes
+// ===========================================================================
+
+fn band_create_cmd(assistant_model: &str) -> CreateAiConfig {
+    CreateAiConfig {
+        provider: LlmProvider::Neuralwatt,
+        assistant_model: assistant_model.into(),
+        ..make_create_cmd()
+    }
+}
+
+#[test]
+fn create_config_rejects_a_model_measured_outside_the_extraction_band() {
+    // `deepseek-v4.1-flash` failed `outfits_unlisted_character` in both measured
+    // runs after every lever (docs/ai/model-parity-band.md), so a NEW configuration
+    // must not be allowed to spend an import's output budget on it.
+    let cmd = band_create_cmd("deepseek-v4.1-flash");
+    AiConfig::given(vec![])
+        .when(cmd)
+        .then_error(AiConfigError::ExtractionModelOutOfBand);
+}
+
+#[test]
+fn create_config_accepts_an_extraction_model_measured_inside_the_band() {
+    let cmd = band_create_cmd("glm-5.3");
+    let expected = created_event(&cmd);
+    AiConfig::given(vec![]).when(cmd).then(vec![expected]);
+}
+
+#[test]
+fn create_config_accepts_an_unmeasured_extraction_model() {
+    // Nothing refused a model nobody measured: the refusal is a measurement, so
+    // `kimi-k3.1-pro` (no band row) saves exactly like before lever (5).
+    let cmd = band_create_cmd("kimi-k3.1-pro");
+    let expected = created_event(&cmd);
+    AiConfig::given(vec![]).when(cmd).then(vec![expected]);
+}
+
+#[test]
+fn an_extraction_model_is_revalidated_only_when_it_changes() {
+    // A configuration saved BEFORE the measurement must stay editable: keeping
+    // the stored pair is accepted, so the operator can still change prompts, keys
+    // or the cost preference instead of being locked into a full replacement.
+    let stored = band_create_cmd("deepseek-v4.1-flash");
+    let id = stored.id;
+    let keep = UpdateAiConfig {
+        provider: LlmProvider::Neuralwatt,
+        assistant_model: "deepseek-v4.1-flash".into(),
+        ..make_update_cmd(id, AggregateVersion::INITIAL)
+    };
+    AiConfig::given(vec![created_event(&stored)])
+        .when(keep.clone())
+        .then(vec![AiConfigEvent::Updated {
+            id,
+            provider: LlmProvider::Neuralwatt,
+            assistant_model: "deepseek-v4.1-flash".into(),
+            image_model: keep.image_model.clone(),
+            prompts: keep.prompts.clone(),
+            vault_key_id: keep.vault_key_id.clone(),
+            cost_display_preference: keep.cost_display_preference,
+            decision_provider: None,
+            decision_model: None,
+            decision_vault_key_id: None,
+            vision_provider: None,
+            vision_model: None,
+            vision_vault_key_id: None,
+            vision_zdr_attested: false,
+            reasoning_effort: ReasoningEffortChoice::Auto,
+            zdr_attested: Some(false),
+            version: AggregateVersion::INITIAL.next(),
+        }]);
+
+    // INTRODUCING the condemned model is refused.
+    let swap = UpdateAiConfig {
+        provider: LlmProvider::Neuralwatt,
+        assistant_model: "deepseek-v4.1-flash".into(),
+        ..make_update_cmd(id, AggregateVersion::INITIAL)
+    };
+    let stored_in_band = band_create_cmd("glm-5.3");
+    AiConfig::given(vec![created_event(&stored_in_band)])
+        .when(UpdateAiConfig {
+            id: stored_in_band.id,
+            ..swap
+        })
+        .then_error(AiConfigError::ExtractionModelOutOfBand);
+}

@@ -208,6 +208,12 @@ impl LlmModelCatalog for OpenAiCompatibleModelCatalog {
                 // from a live listing — a provider's `/models` response does not
                 // say which entries accept images.
                 supports_vision: breakdown_core::ai::is_curated_vision_model(provider, &model.id),
+                // Issue #1089: an extraction-band verdict is a measurement on a
+                // document at a pinned effort, so a live listing cannot assert
+                // it — an unmeasured pair reports `false` and stays saveable.
+                supports_script_extraction: breakdown_core::ai::supports_script_extraction(
+                    provider, &model.id,
+                ),
                 id: model.id,
                 display_name: None,
                 provider,

@@ -58,10 +58,11 @@ use breakdown_core::episode::ports::{EpisodeCommands, EpisodeRepository};
 use breakdown_core::episode::views::EpisodeView;
 use breakdown_core::error::DomainError;
 use breakdown_core::error_registry::{
-    AI_IMPORT_APPLY_CONTRADICTORY_OUTCOME, AI_IMPORT_APPLY_DUPLICATE_CREATE_NUMBER,
-    AI_IMPORT_APPLY_DUPLICATE_EPISODE_GROUP, AI_IMPORT_APPLY_DUPLICATE_MAPPING,
-    AI_IMPORT_APPLY_DUPLICATE_SHOOTING_DAY_GROUP, AI_IMPORT_APPLY_EPISODE_GROUP_COUNT_EXCEEDED,
-    AI_IMPORT_APPLY_MAPPING_COUNT_EXCEEDED, AI_IMPORT_APPLY_OUTFIT_DECISION_COUNT_EXCEEDED,
+    AI_CONFIG_EXTRACTION_MODEL_OUT_OF_BAND, AI_IMPORT_APPLY_CONTRADICTORY_OUTCOME,
+    AI_IMPORT_APPLY_DUPLICATE_CREATE_NUMBER, AI_IMPORT_APPLY_DUPLICATE_EPISODE_GROUP,
+    AI_IMPORT_APPLY_DUPLICATE_MAPPING, AI_IMPORT_APPLY_DUPLICATE_SHOOTING_DAY_GROUP,
+    AI_IMPORT_APPLY_EPISODE_GROUP_COUNT_EXCEEDED, AI_IMPORT_APPLY_MAPPING_COUNT_EXCEEDED,
+    AI_IMPORT_APPLY_OUTFIT_DECISION_COUNT_EXCEEDED,
     AI_IMPORT_APPLY_SHOOTING_DAY_GROUP_COUNT_EXCEEDED, AI_IMPORT_APPLY_UNKNOWN_ACKNOWLEDGEMENT,
     AI_IMPORT_APPLY_UNKNOWN_EPISODE_GROUP, AI_IMPORT_APPLY_UNKNOWN_SHOOTING_DAY_GROUP,
     BLOCK_NUMBER_ALREADY_EXISTS, COSTUME_CATEGORY_ARCHIVED, MEMBERSHIP_NOT_FOUND,
@@ -8719,7 +8720,15 @@ fn no_store_json<T: serde::Serialize>(status: StatusCode, value: T) -> Response 
     post,
     path = "/ai-import/config",
     request_body = CreateAiConfigRequest,
-    responses((status = 201, body = IdVersionResponse), (status = 403, body = ProblemDetails))
+    // 422 is reachable on this route: the aggregate's own validation (unknown vision
+    // model, `ai-config.vision-model-unknown`) and, since issue #1089, the measured-benchmark
+    // refusal of an extraction model (`ai-config.extraction-model-out-of-band`), which the
+    // layer above the aggregate translates so the detail can name the submitted model.
+    responses(
+        (status = 201, body = IdVersionResponse),
+        (status = 403, body = ProblemDetails),
+        (status = 422, body = ProblemDetails)
+    )
 )]
 pub async fn create_ai_config<P: Ports>(
     State(state): State<AppState<P>>,
@@ -8790,6 +8799,9 @@ pub async fn create_ai_config<P: Ports>(
         None => "none",
     };
     let logged_vision_model = request.vision_model.clone();
+    // Issue #1089 lever (5): the refusal must NAME the model, and the request
+    // field is moved into the command, so the submitted ID is captured first.
+    let submitted_extraction_model = request.assistant_model.clone();
     let (id, version) = state
         .ports
         .ai_config_commands()
@@ -8815,7 +8827,8 @@ pub async fn create_ai_config<P: Ports>(
                 zdr_attested: request.zdr_attested,
             },
         )
-        .await?;
+        .await
+        .map_err(|err| extraction_band_refusal(err, &submitted_extraction_model))?;
     tracing::info!(
         config_id = %id,
         version = version.0,
@@ -8894,7 +8907,10 @@ pub async fn list_ai_configs<P: Ports>(
     responses(
         (status = 200, body = AggregateVersion),
         (status = 403, body = ProblemDetails),
-        (status = 409, body = ProblemDetails)
+        (status = 409, body = ProblemDetails),
+        // 422: aggregate validation, including `ai-config.extraction-model-out-of-band`
+        // when the edit CHANGES the provider/assistant-model pair (issue #1089).
+        (status = 422, body = ProblemDetails)
     )
 )]
 pub async fn update_ai_config<P: Ports>(
@@ -9111,7 +9127,7 @@ pub async fn update_ai_config<P: Ports>(
         Err(DomainError::VersionConflict { expected, current }) => {
             return Err(ApiError::AiConfigVersionMismatch(expected, current));
         }
-        Err(err) => return Err(err.into()),
+        Err(err) => return Err(extraction_band_refusal(err, &effective_model)),
     };
     tracing::info!(
         config_id = %id,
@@ -9605,6 +9621,28 @@ fn map_prompt_defaults_error(err: DomainError) -> DomainError {
         },
         _ => err,
     }
+}
+
+/// Map the aggregate's extraction-band refusal to the problem variant that
+/// carries the offending model ID (issue #1089, lever 5).
+///
+/// The aggregate knows the code but not the wire shape, and `DomainError` has no
+/// slot for a second payload: naming the model is therefore an API-edge job —
+/// this is the only layer that still holds the submitted request. Every other
+/// domain fault passes through untouched.
+fn extraction_band_refusal(err: DomainError, model: &str) -> ApiError {
+    let out_of_band = matches!(
+        &err,
+        DomainError::Validation { code, .. } if **code == AI_CONFIG_EXTRACTION_MODEL_OUT_OF_BAND
+    );
+    if !out_of_band {
+        return ApiError::Domain(err);
+    }
+    tracing::debug!(
+        model = %model,
+        "refusing a measured out-of-band extraction model at save time"
+    );
+    ApiError::AiConfigExtractionModelOutOfBand(model.to_owned())
 }
 
 fn parse_ai_provider(value: &str) -> Result<LlmProvider, DomainError> {

@@ -40,6 +40,28 @@ applyTo:
 - `AI_EVAL_CORPUS_MANIFEST` – **test-only** override for the expectation manifest, default `backend/config/ai_eval_corpus.tsv`. The manifest is the ONE definition of the corpus (file, kind `script|schedule`, expected scene count, note, `cast=<name>:<category>,…`), so a local run and a CI run assert exactly the same numbers and cast verdicts: only the PDFs are out of tree, the expectations are not. The `cast` column is resolved through the production `resolve_character_category` against that document's parsed `CastDirectory`; a missing name, a wrong category or an emitted uncertainty fails the sweep. Verified against the GDrive fixture folder (issue #961): `292.pdf` 40, `293.pdf` 42, `294.pdf` 43, `Drehbuch_1.pdf` 42, `Drehbuch_2.pdf` 42, `Drehplan_1.pdf` schedule — 20/20 cast assertions.
 - **Local corpus run** (from `backend/`, no external tooling needed): `AI_EVAL_CORPUS_DIR=~/Downloads/drive-download cargo test -p infra --test ai_document_eval_corpus -- --nocapture`. The CI runs the **identical** command; only the PDFs come from somewhere else: `crates/integration-tests/tests/ai_gdrive_corpus_materialize.rs` copies `GDRIVE_ROOT` into `AI_EVAL_CORPUS_DIR` (skips without `GDRIVE_CLIENT_ID`, default target `target/eval-corpus`), and the `integration-tests` workflow step "Golden Corpus (GDrive materialise + zone-aware sweep)" runs materialise + sweep together under the same trust gate as the GDrive smoke. Locally the same two commands work with `GDRIVE_*` in the environment, so a developer reproduces CI byte-for-byte.
 
+#### The extraction-model band (`ModelInfo.supports_script_extraction`, issue #1089 lever 5)
+
+Which curated model an operator picks decides price and latency, not whether the
+import works — that is the band in `docs/ai/model-parity-band.md`, measured by the
+probe into `config/ai_model_parity.tsv`. Lever (5) makes the catalogue enforce it:
+
+- `core::ai::extraction_band` holds the measured verdicts (`InBand`, `OutOfBand`,
+  `Unmeasured`) per `(provider, model)` pair. **Only `OutOfBand` refuses a save**,
+  and only for a pair that actually CHANGED (`validate_extraction_model`, the
+  `validate_vision_config` precedent) — a configuration saved before a measurement
+  stays editable.
+- The refusal is `422 ai-config.extraction-model-out-of-band` with the S1 `model`
+  extension and a localized detail naming the model. It replaces the old failure
+  mode of learning the same thing after 40 000 paid output tokens.
+- `ModelInfo.supports_script_extraction` is `true` only for a measured in-band
+  pair. It is a **hint, not a filter**: an unmeasured pair reports `false` and is
+  still saveable, so a client that hid every `false` row would hide working models.
+- No model is ever removed from the catalogue (#1079 AC5, #1089 non-goals). A model
+  leaves `OutOfBand` by a new matrix run, never by renegotiating the ceiling.
+- The generated client (`frontend-flutter/vendor/breakdown_api`) carries the field;
+  regenerate it with `scripts/regen-client.sh` when the wire changes.
+
 #### EU vision fallbacks (ADR-041 `D2`, issue #968)
 
 Multimodal schedule extraction may only send page images to a provider whose policy declares

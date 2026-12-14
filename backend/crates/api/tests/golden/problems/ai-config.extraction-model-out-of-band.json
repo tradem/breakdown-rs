@@ -1,0 +1,10 @@
+{
+  "code": "ai-config.extraction-model-out-of-band",
+  "detail": "Das Modell ⁨00000000-0000-0000-0000-000000000001⁩ liegt gemessen außerhalb des Extraktions-Bands: am Referenzdokument hat es dieselben Extraktionsprüfungen nicht bestanden, die die übrigen gemessenen Modelle bestehen. Bitte ein Modell wählen, das der Katalog als extraktionstauglich kennzeichnet — am Import selbst ändert sich nichts.",
+  "extensions": {
+    "model": "00000000-0000-0000-0000-000000000001"
+  },
+  "status": 422,
+  "title": "Extraction model outside the measured band",
+  "type": "https://docs.breakdown.example/problems/ai-config.extraction-model-out-of-band"
+}

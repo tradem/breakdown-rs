@@ -25,7 +25,9 @@ use super::events::AiConfigEvent;
 use super::ports::{LlmProvider, vision_egress_compliant, vision_egress_policy_for_config};
 use super::reasoning::{ReasoningEffortChoice, supports_reasoning_effort};
 use super::views::{CostDisplayPreference, DocumentKind};
-use super::{decision, decision::is_decision_capable};
+use super::{
+    decision, decision::is_decision_capable, extraction_band::extraction_model_acceptable,
+};
 
 #[derive(Debug, Clone)]
 pub struct AiConfig {
@@ -224,6 +226,9 @@ impl Command<CreateAiConfig> for AiConfig {
             cmd.vault_key_id.as_str(),
             &cmd.prompts,
         )?;
+        // Issue #1089 lever (5): a never-saved configuration always introduces
+        // its pair, so the measured-out-of-band check runs unconditionally here.
+        validate_extraction_model(cmd.provider, cmd.assistant_model.as_str(), false)?;
         validate_decision_config(
             cmd.decision_provider,
             cmd.decision_model.as_deref(),
@@ -302,6 +307,17 @@ impl Command<UpdateAiConfig> for AiConfig {
             cmd.assistant_model.as_str(),
             cmd.vault_key_id.as_str(),
             &cmd.prompts,
+        )?;
+        // Issue #1089 lever (5). Only a CHANGED pair is checked, so a measurement
+        // arriving after the fact (or a catalogue rotation) can never brick an
+        // unrelated edit of a configuration that already uses the model — the
+        // same rule `validate_vision_config` follows (issue #1013 review).
+        let extraction_model_unchanged =
+            self.provider == Some(cmd.provider) && self.assistant_model == cmd.assistant_model;
+        validate_extraction_model(
+            cmd.provider,
+            cmd.assistant_model.as_str(),
+            extraction_model_unchanged,
         )?;
         // Tri-state resolution (see `UpdateAiConfig`): an omitted field keeps
         // the stored slot value, `Some(None)` clears it. The resolved triple
@@ -565,6 +581,31 @@ fn validate_vision_config(
         return Err(AiConfigError::VisionProviderUnsupported);
     }
     Ok(())
+}
+
+/// Validate the extraction (assistant) pair against the measured extraction band
+/// (issue #1089, lever 5, `docs/ai/model-parity-band.md`).
+///
+/// Refuses ONLY a pair a corpus measurement faulted
+/// ([`extraction_model_acceptable`]): a model measured inside the band passes,
+/// and so does every model nobody measured — the refusal is a measurement, never
+/// a precaution, which is also why nothing is ever removed from the catalogue
+/// (#1079 AC5, #1089 non-goals).
+///
+/// `model_unchanged` short-circuits an UNCHANGED pair, exactly like
+/// [`validate_vision_config`]: validation exists to refuse an operator's NEW
+/// choice, not to retroactively invalidate a stored configuration whose model a
+/// later measurement condemned (that operator would otherwise be unable to edit
+/// prompts, keys or the cost preference at all).
+fn validate_extraction_model(
+    provider: LlmProvider,
+    assistant_model: &str,
+    model_unchanged: bool,
+) -> Result<(), AiConfigError> {
+    if model_unchanged || extraction_model_acceptable(provider, assistant_model) {
+        return Ok(());
+    }
+    Err(AiConfigError::ExtractionModelOutOfBand)
 }
 
 /// Validate the optional Decision Model slot as a whole (issue #722): either

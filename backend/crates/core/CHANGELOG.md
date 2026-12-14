@@ -18,6 +18,24 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.90.0] - Unreleased
+### Added (issue #1089, lever 5)
+
+- **`ai::extraction_band`: the measured extraction-quality band as a catalogue
+  verdict, and the save-time refusal it enables.** `ExtractionBandVerdict`
+  (`InBand` / `OutOfBand` / `Unmeasured`) is read per `(provider, model)` pair from
+  one table whose rows name the runs that produced them
+  (`config/ai_model_parity.tsv`, `docs/ai/model-parity-band.md`).
+  `extraction_model_acceptable` refuses ONLY a measured out-of-band pair — an
+  unmeasured one is neither asserted nor refused, because a boolean would have to
+  lie about it in one direction or the other.
+  `supports_script_extraction` mirrors it for the catalogue (`true` only for an
+  in-band pair). `AiConfig`'s create/update handlers call
+  `validate_extraction_model`, which — like `validate_vision_config` — skips an
+  UNCHANGED pair, so a configuration stored before the measurement stays editable,
+  and refuses a new choice with `AiConfigError::ExtractionModelOutOfBand`
+  (`422 ai-config.extraction-model-out-of-band`). No model leaves the catalogue.
+
 ## [0.87.0] - Unreleased
 ### Added (issue #1080)
 
