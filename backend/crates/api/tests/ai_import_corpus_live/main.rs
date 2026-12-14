@@ -368,7 +368,12 @@ async fn every_script_is_applied_twice(world: &mut World) {
         // gap picks) and `second` is the same review plus one pick per resolvable
         // gap. Both are free of provider calls: the apply replays the stored preview.
         let resolving = trip.gap_resolving_body(&first);
-        let second = trip.run_with(resolving.clone(), &first.episode_id).await;
+        // The fallback for a summary that names NO episode: a no-op replay creates
+        // nothing, so `applied_episodes` is empty by design and the episodes the
+        // previous apply wrote to are the only ids there are — EVERY one of them
+        // for a document whose headings number two groups (issue #1083).
+        let applied = first.episode_ids();
+        let second = trip.run_with(resolving.clone(), &applied).await;
         second.report(&document.file);
         assert!(
             second.settled,
@@ -413,8 +418,10 @@ async fn every_script_is_applied_twice(world: &mut World) {
             .unwrap_or_default();
         // Waits, like every other projection check here: the scene_shoot projector runs
         // in its own partition and needs longer than the scene read-back to catch up.
+        // Every applied episode is polled and their counts summed (issue #1083): a
+        // two-group document plans its shoots into both.
         let planned_shoots_in_read_model = harness::planned_scene_shoots_settled(
-            &first.episode_id,
+            &applied,
             planned_shoots_reported,
             std::time::Duration::from_mins(5),
         )
@@ -425,7 +432,7 @@ async fn every_script_is_applied_twice(world: &mut World) {
         // the first one created — `adoptCreatedEpisode`, #665, is client state the
         // server cannot guess, and re-sending `create { number }` is refused by the
         // #404 pre-check `409 episode.number-already-exists`.)
-        let third = trip.run_with(resolving, &first.episode_id).await;
+        let third = trip.run_with(resolving, &applied).await;
         assert!(
             third.settled,
             "{REPORT} {}: the replay's read-back never settled",

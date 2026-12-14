@@ -33,3 +33,11 @@ mod http_error_surface;
 mod ai_import_corpus_manifest;
 #[path = "ai_import_projection_floor.rs"]
 mod ai_import_projection_floor;
+
+// Same reasoning, one level up (issue #1083): the round-trip harness reads back ONE
+// episode and folds every `create` group of a replay onto it, so a preview whose
+// headings number two episode groups applied into two and read one. Both rules are
+// decidable from JSON alone, so they are tested here — in the fast job, without a
+// container, a corpus or a provider.
+#[path = "ai_import_applied_episodes.rs"]
+mod ai_import_applied_episodes;

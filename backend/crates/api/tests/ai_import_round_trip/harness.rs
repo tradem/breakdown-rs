@@ -93,6 +93,22 @@ const CORPUS_BINDING_ENV: &str = "AI_CORPUS_PROVIDER_BINDING";
 #[path = "../ai_import_projection_floor.rs"]
 mod projection_floor;
 
+// "WHICH episodes does the read-back read, and which one does a replay adopt?" —
+// two pure rules with their own tests in the fast harness, because the round trip
+// that exercises them end to end needs Docker, a composed backend and ~30
+// projectors (issue #1083).
+#[path = "../ai_import_applied_episodes.rs"]
+mod applied_episodes;
+
+/// One episode an apply wrote rows into, as the job's `applied_episodes` reports it.
+///
+/// The summary already carries every target with its `id` and `number`
+/// (`ApplyImportSummary::applied_episodes`), which is what makes the multi-group
+/// read-back possible at all: the number is what tells a replay which episode a
+/// *group* became (issue #1083). The type and its two rules (`from_summary`,
+/// `adopt`) live in that module so the FAST job tests them without a container.
+pub use applied_episodes::AppliedEpisode;
+
 use projection_floor::{ProjectedRows, ProjectionFloor};
 
 /// The page size the list routes are read with. Above the routes' own defaults, and
@@ -106,6 +122,12 @@ const FIXTURE_SCENE_COUNT: usize = 3;
 /// episode group that names the SAME number must target that episode instead of
 /// requesting `create(n)` — the server refuses a duplicate number (issue #404).
 const FIXTURE_EPISODE_NUMBER: i64 = 7;
+
+/// The two episode numbers the [`Mode::TwoEpisodes`] double states in its headings
+/// (issue #1083): both are distinct from [`FIXTURE_EPISODE_NUMBER`], so both groups
+/// are `create` groups and the apply produces two episodes.
+pub const FIXTURE_SECOND_EPISODE_NUMBER: i64 = 8;
+pub const FIXTURE_THIRD_EPISODE_NUMBER: i64 = 9;
 
 /// The field the double states a BLOCKING ambiguity for: one pair per scene, so the
 /// review carries three, and every one of them must be acknowledged exactly once.
@@ -179,6 +201,9 @@ pub enum Mode {
     UndressedCastMember,
     /// No row carries a day, so the scene applies unscheduled.
     MissingDay,
+    /// Two numbered headings: the rows apply into TWO episodes, so the read-back
+    /// has to see the union of both (issue #1083).
+    TwoEpisodes,
 }
 
 /// One imported document, as [`Harness::begin`] resolved it.
@@ -268,6 +293,17 @@ impl Mode {
                 days: Some(0),
                 characters: Some(2),
                 scheduled: false,
+                cast: Some(vec![2, 1, 1].into_boxed_slice()),
+                beats: Some(vec![2, 1, 1].into_boxed_slice()),
+            },
+            // Two episode groups. The union carries the same three scenes, and the
+            // SAME accepted day group resolves to one day PER EPISODE (days are
+            // episode-scoped in the worker, so the second group's `Tag 1` is a
+            // different row) — hence two days over the union, not one.
+            Self::TwoEpisodes => Expectation {
+                days: Some(2),
+                characters: Some(2),
+                scheduled: true,
                 cast: Some(vec![2, 1, 1].into_boxed_slice()),
                 beats: Some(vec![2, 1, 1].into_boxed_slice()),
             },
@@ -482,6 +518,23 @@ fn scene_of_chunk(chunk: &str, mode: Mode) -> Option<Value> {
         Mode::MissingDay => Value::Null,
         _ => json!({ "number": 1, "label": "TAG 1" }),
     };
+    // Two NUMBERED headings (issue #1083): the first scene belongs to one episode,
+    // the rest to another. Both numbers differ from `FIXTURE_EPISODE_NUMBER`, which
+    // `begin` already created — a `create(n)` group naming it would be refused by
+    // the #404 pre-check with `409 episode.number-already-exists`.
+    let episode = match mode {
+        Mode::TwoEpisodes => json!({
+            "number": match scene_number {
+                Some(number) if number > 1 => FIXTURE_THIRD_EPISODE_NUMBER,
+                _ => FIXTURE_SECOND_EPISODE_NUMBER,
+            },
+            "title": match scene_number {
+                Some(number) if number > 1 => "Dritte Folge",
+                _ => "Zweite Folge",
+            },
+        }),
+        _ => Value::Null,
+    };
 
     let characters: Vec<Value> = speakers
         .iter()
@@ -515,7 +568,7 @@ fn scene_of_chunk(chunk: &str, mode: Mode) -> Option<Value> {
         "script_day": Value::Null,
         "characters": characters,
         "outfits": outfits,
-        "episode": Value::Null,
+        "episode": episode,
         "shooting_day": day,
     }))
 }
@@ -804,7 +857,7 @@ pub async fn dead_letters(binding: Binding) -> Vec<Value> {
     entries
 }
 
-/// The planned costume shoots the read model carries for one episode.
+/// The planned costume shoots the read model carries for the given episodes.
 ///
 /// `projection_scene_shoot` is written by the scene_shoot projector, whose rows
 /// FK-reference rows two OTHER projectors write — the exact shape that produced 42
@@ -812,9 +865,13 @@ pub async fn dead_letters(binding: Binding) -> Vec<Value> {
 /// `planned_scene_shoots` counter says what the worker PLANNED; this says what
 /// actually landed, so a silently dropped plan row fails the sweep instead of
 /// hiding behind a green summary.
-pub async fn planned_scene_shoots(episode_id: &str) -> i64 {
+///
+/// EVERY applied episode is counted (issue #1083): a preview whose headings number
+/// two episode groups plans shoots into both, and counting the first alone reported
+/// the second group's plans as lost.
+pub async fn planned_scene_shoots(episode_ids: &[String]) -> i64 {
     let pool = database_pool().await;
-    let count = planned_scene_shoots_with(&pool, episode_id).await;
+    let count = planned_scene_shoots_with(&pool, episode_ids).await;
     pool.close().await;
     count
 }
@@ -824,16 +881,22 @@ pub async fn planned_scene_shoots(episode_id: &str) -> i64 {
 /// The polling wrapper below reuses ONE pool across its polls: a fresh pool per
 /// poll opened up to four connections a second on a two-core CI runner that is
 /// already saturated by ~30 projectors (CodeRabbit review, PR #1072).
-async fn planned_scene_shoots_with(pool: &sqlx::PgPool, episode_id: &str) -> i64 {
+async fn planned_scene_shoots_with(pool: &sqlx::PgPool, episode_ids: &[String]) -> i64 {
+    // Parsed ONCE per query, and a malformed id is a harness failure rather than a
+    // zero: "nothing was planned" would pass a sweep that never looked.
+    let ids: Vec<uuid::Uuid> = episode_ids
+        .iter()
+        .map(|id| uuid::Uuid::parse_str(id).expect("an applied episode id is a UUID"))
+        .collect();
     sqlx::query_scalar(
         r#"
         SELECT count(*)
         FROM projection_scene_shoot AS shoot
         JOIN projection_scene AS scene ON scene.id = shoot.scene_id
-        WHERE scene.episode_id = $1
+        WHERE scene.episode_id = ANY($1)
         "#,
     )
-    .bind(uuid::Uuid::parse_str(episode_id).expect("the episode id is a UUID"))
+    .bind(&ids)
     .fetch_one(pool)
     .await
     .expect("projection_scene_shoot is readable")
@@ -848,7 +911,7 @@ async fn planned_scene_shoots_with(pool: &sqlx::PgPool, episode_id: &str) -> i64
 /// read-back to catch up on a 40-scene episode. Every other projection check in this
 /// harness waits; this one must too, or it reports a projection window as data loss.
 pub async fn planned_scene_shoots_settled(
-    episode_id: &str,
+    episode_ids: &[String],
     expected: u64,
     budget: std::time::Duration,
 ) -> i64 {
@@ -868,7 +931,7 @@ pub async fn planned_scene_shoots_settled(
     // The FIRST read has no earlier count to fall back to, so a timeout here is an
     // error rather than a value: returning 0 would read as "the apply planned
     // nothing" and pass a sweep that never looked.
-    let first = tokio::time::timeout(remaining(), planned_scene_shoots_with(&pool, episode_id))
+    let first = tokio::time::timeout(remaining(), planned_scene_shoots_with(&pool, episode_ids))
         .await
         .unwrap_or_else(|_| {
             panic!(
@@ -890,7 +953,7 @@ pub async fn planned_scene_shoots_settled(
             return count;
         }
         let Ok(next) =
-            tokio::time::timeout(remaining(), planned_scene_shoots_with(&pool, episode_id)).await
+            tokio::time::timeout(remaining(), planned_scene_shoots_with(&pool, episode_ids)).await
         else {
             close_within(&pool, deadline).await;
             return count;
@@ -1169,7 +1232,16 @@ async fn call_until(
 #[derive(Debug)]
 pub struct Outcome {
     pub job_id: String,
-    pub episode_id: String,
+    /// EVERY episode the apply wrote rows into, in the summary's own order
+    /// (ascending episode number), or one fallback entry when the summary names
+    /// none.
+    ///
+    /// A list, not a single id (issue #1083): a preview whose headings number two
+    /// episode groups applies into two episodes, and everything read back — the
+    /// scene rows, the shooting days, the per-scene facts — is the UNION over
+    /// these. Reading only the first reported the second group's rows as missing,
+    /// a false RED with an empty dead-letter table.
+    pub episodes: Vec<AppliedEpisode>,
     /// `apply_result` of the job — the summary the completeness verdict rides on.
     pub summary: Value,
     /// One `SceneView` per applied scene, read back over `GET /scenes/{id}`.
@@ -1185,6 +1257,15 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    /// The applied episodes' ids, for the reads that address them one by one.
+    #[must_use]
+    pub fn episode_ids(&self) -> Vec<String> {
+        self.episodes
+            .iter()
+            .map(|episode| episode.id.clone())
+            .collect()
+    }
+
     /// `created_days` of the apply summary — the counter issue #1061 fixed.
     ///
     /// It is asserted now (it was deliberately ignored before the fix): one
@@ -1332,9 +1413,9 @@ impl Outcome {
     /// is actionable without SQL access or a projection dump.
     pub fn report(&self, label: &str) {
         println!(
-            "{REPORT} [{label}] job {} episode {}: {} scene(s), {} day(s)",
+            "{REPORT} [{label}] job {} episode(s) {}: {} scene(s), {} day(s)",
             self.job_id,
-            self.episode_id,
+            self.episode_ids().join(", "),
             self.scenes.len(),
             self.shooting_days.len()
         );
@@ -2238,13 +2319,24 @@ impl RoundTrip {
     /// to require it — the previous shape returned its last read unconditionally,
     /// which made a timeout indistinguishable from a settled snapshot (CodeRabbit
     /// review, PR #1067).
+    ///
+    /// `applied_episodes` is a LIST (issue #1083): a preview whose headings number
+    /// two episode groups applies its rows into two episodes, and reading only the
+    /// first reported the second group's rows as missing — the scene count then
+    /// disagreed with the document and the gate called the difference lost rows.
+    /// Every id is listed, and the rows are their union in the order the summary
+    /// named the episodes (ascending episode number, which is still the document's
+    /// own order for the ordinary numbered document).
     pub async fn read_back(
         &self,
-        applied_episode: &str,
+        applied_episodes: &[String],
     ) -> (Vec<Value>, Vec<Value>, Vec<Value>, bool) {
         let app = &self.harness.app;
         let deadline = deadline_in(self.read_back_budget.as_secs());
-        let list_uri = format!("/v1/scenes?episode_id={applied_episode}");
+        let list_uris: Vec<String> = applied_episodes
+            .iter()
+            .map(|episode| format!("/v1/scenes?episode_id={episode}"))
+            .collect();
         // The deadline is checked BEFORE each call, never after: a call started with
         // an already-expired budget aborts as `deadline has elapsed`, which reads
         // like a hung route instead of the lag it is (the first live corpus run
@@ -2256,7 +2348,10 @@ impl RoundTrip {
         // page arrives, which is one page for the three-scene fixture.
         let mut listed: Vec<Value> = Vec::new();
         while std::time::Instant::now() < deadline {
-            listed = list_all(app, &list_uri, Some(&self.block_id), deadline).await;
+            listed = Vec::new();
+            for uri in &list_uris {
+                listed.extend(list_all(app, uri, Some(&self.block_id), deadline).await);
+            }
             if listed.len() >= self.rows.len() {
                 break;
             }
@@ -2302,7 +2397,7 @@ impl RoundTrip {
             assert_eq!(
                 (listed.len(), listed_labels.clone()),
                 (expected.len(), expected.clone()),
-                "{REPORT} GET {list_uri} must list the document's {} declared scene number(s) \
+                "{REPORT} GET {list_uris:?} must list the document's {} declared scene number(s) \
                  {:?} in order, in a list of that length; it listed {} row(s) {:?}",
                 expected.len(),
                 expected,
@@ -2312,7 +2407,10 @@ impl RoundTrip {
         }
 
         let listed_ids: Vec<String> = listed.iter().map(|scene| id_of(scene, "scene")).collect();
-        let days_uri = format!("/v1/episodes/{applied_episode}/shooting-days");
+        let days_uris: Vec<String> = applied_episodes
+            .iter()
+            .map(|episode| format!("/v1/episodes/{episode}/shooting-days"))
+            .collect();
         let characters_uri = format!("/v1/characters?season_id={}", self.season_id);
         // `stable_reads` counts how many reads in a row produced the same snapshot;
         // the settle condition needs `stable_reads_needed` of them (2 for the
@@ -2346,9 +2444,16 @@ impl RoundTrip {
                     .await,
                 );
             }
-            let (_, days) =
-                call_until(app, "GET", &days_uri, Some(&self.block_id), None, deadline).await;
-            let shooting_days = days.as_array().cloned().unwrap_or_default();
+            // The union over every applied episode (issue #1083): days are
+            // episode-scoped (a multi-episode script repeats `Tag 1` per episode,
+            // `workers.rs`), so the second group's days are a separate list that a
+            // single-episode read never sees.
+            let mut shooting_days: Vec<Value> = Vec::new();
+            for uri in &days_uris {
+                let (_, days) =
+                    call_until(app, "GET", uri, Some(&self.block_id), None, deadline).await;
+                shooting_days.extend(days.as_array().cloned().unwrap_or_default());
+            }
             // Paged: the season list is ordered by NAME, so a season with more
             // figures than one page silently lost the ones sorting last — and the
             // cast check then reported a present figure as absent (CodeRabbit
@@ -2409,7 +2514,7 @@ impl RoundTrip {
         }
     }
 
-    /// The episode the apply actually wrote to.
+    /// The episodes the apply actually wrote to, in the summary's own order.
     ///
     /// Not necessarily the one `begin` created: a preview that carries episode
     /// metadata is applied per GROUP, and the client's seeded default creates the
@@ -2417,41 +2522,55 @@ impl RoundTrip {
     /// of assuming otherwise — the 40 rows went to a freshly created episode 292
     /// while the read-back asked the empty one `begin` had made, and reported
     /// "0 of 40 applied scenes became readable" (#1047).
+    ///
+    /// EVERY reported entry, not the first (issue #1083): a preview whose headings
+    /// number two episode groups applies into two episodes, and `first()` made the
+    /// second group's rows unreachable — the scene count then disagreed with the
+    /// document and the gate reported the difference as lost rows.
+    ///
     /// `fallback` is the episode to read when the summary names none — `begin`'s own
     /// episode for a first apply, and the ADOPTED one for a replay: a no-op replay
     /// creates nothing, so its `applied_episodes` is empty by design and falling back
     /// to `begin`'s (empty) episode reported "0 of 40 applied scenes" on the eighth
-    /// live corpus run.
-    fn applied_episode(summary: &Value, fallback: &str) -> String {
-        summary
-            .get("applied_episodes")
-            .and_then(Value::as_array)
-            .and_then(|episodes| episodes.first())
-            .and_then(|episode| episode.get("id"))
-            .and_then(Value::as_str)
-            .map_or_else(|| fallback.to_owned(), str::to_owned)
+    /// live corpus run. The fallback entry carries no `number`, which is what tells
+    /// [`Self::replay_body`] that it is the summary's absence speaking, not a group's
+    /// own target.
+    fn applied_episodes(summary: &Value, fallback: &str) -> Vec<AppliedEpisode> {
+        applied_episodes::from_summary(summary, fallback)
     }
 
     /// The review body a RETRY sends: every episode group that would CREATE an
-    /// episode points at the one the first apply created instead.
+    /// episode points at the episode THAT GROUP'S OWN NUMBER produced.
     ///
-    /// This is `adoptCreatedEpisode` (#665) in one line — the client flips the group
-    /// after an in-preview create, because the server cannot guess it. A preview
-    /// without episode metadata produces a body identical to the original, so the
-    /// fixture's replay is unchanged.
-    pub fn replay_body(&self, adopted_episode: &str) -> Value {
+    /// This is `adoptCreatedEpisode` (#665) as the client performs it — the client
+    /// flips each group after an in-preview create, because the server cannot guess
+    /// it. Per GROUP, not per apply (issue #1083): a preview whose headings number
+    /// two episode groups creates two episodes, and folding both onto the first
+    /// would replay the second group's rows into the wrong episode. The summary's
+    /// `applied_episodes[].number` is what makes the group-to-episode pairing
+    /// possible without a second round trip.
+    ///
+    /// A group whose number produced no episode is left as it was: re-sending
+    /// `create(n)` for a group that genuinely created nothing is the honest replay,
+    /// and inventing an episode for it would apply its rows where the first apply
+    /// did not.
+    ///
+    /// A preview without episode metadata produces a body identical to the original,
+    /// so the fixture's replay is unchanged.
+    pub fn replay_body(&self, applied: &[AppliedEpisode]) -> Value {
         let mut body = self.apply_body.clone();
         if let Some(groups) = body.get_mut("episode_groups").and_then(Value::as_array_mut) {
             for group in groups {
-                let creates = group
+                // The pairing rule lives in [`applied_episodes::adopt`], with its own
+                // tests in the fast job (issue #1083).
+                let adopted = group
                     .get("target")
-                    .and_then(|target| target.get("kind"))
-                    .and_then(Value::as_str)
-                    == Some("create");
-                if creates {
+                    .and_then(|target| applied_episodes::adopt(target, applied))
+                    .map(str::to_owned);
+                if let Some(adopted) = adopted {
                     group["target"] = json!({
                         "kind": "existing",
-                        "episode_id": adopted_episode,
+                        "episode_id": adopted,
                     });
                 }
             }
@@ -2519,11 +2638,12 @@ impl RoundTrip {
     /// gap report offered.
     ///
     /// This is the second review round a real client performs after reading the
-    /// verdict: the episode is adopted (it exists), every other decision is the
-    /// reviewer's original one, and every resolvable wardrobe gap is resolved.
+    /// verdict: every created episode is adopted (it exists), every other decision
+    /// is the reviewer's original one, and every resolvable wardrobe gap is
+    /// resolved.
     #[must_use]
     pub fn gap_resolving_body(&self, outcome: &Outcome) -> Value {
-        let mut body = self.replay_body(&outcome.episode_id);
+        let mut body = self.replay_body(&outcome.episodes);
         let selections = self.continuity_selections(outcome);
         body["continuity_selections"] = Value::Array(selections);
         body
@@ -2532,27 +2652,37 @@ impl RoundTrip {
     /// The whole path: apply once and read back.
     pub async fn run(&self) -> Outcome {
         let read_episode = self.episode_id.clone();
-        self.run_with(self.apply_body.clone(), &read_episode).await
+        self.run_with(self.apply_body.clone(), std::slice::from_ref(&read_episode))
+            .await
     }
 
     /// Apply an explicit review body, then read it back.
-    pub async fn run_with(&self, body: Value, read_episode: &str) -> Outcome {
+    ///
+    /// `read_episodes` is the fallback the read-back uses when the apply names no
+    /// episode of its own: `begin`'s own episode for a first apply, and EVERY
+    /// episode the previous apply wrote to for a replay — a two-group document
+    /// reads BOTH back, so a one-id fallback would report one group's rows as lost
+    /// (issue #1083).
+    pub async fn run_with(&self, body: Value, read_episodes: &[String]) -> Outcome {
         let summary = self.apply_with(body).await;
         // The apply's own counters become the read-back's floors BEFORE the first
-        // read: "the scenes are readable" is not evidence that their beat and cast
-        // relations projected, because each is a different projector (CodeRabbit
-        // review, PR #1072).
-        // The apply's own counters become the read-back's floor BEFORE the first
         // read: "the scenes are readable" is not evidence that their cast and beat
         // relations projected, because each is a different command and projector
         // (CodeRabbit review, PR #1072).
         self.projection_floor
             .set(self.projection_floor.get().extended(&summary));
-        let applied_episode = Self::applied_episode(&summary, read_episode);
-        let (scenes, shooting_days, characters, settled) = self.read_back(&applied_episode).await;
+        // `read_episodes` is never empty in practice, and an empty fallback would be
+        // an empty URL segment ("0 of 3 applied scenes" for a read that asked the
+        // wrong thing) — so an empty call is named here instead of degrading.
+        let fallback = read_episodes.first().unwrap_or_else(|| {
+            panic!("{REPORT} run_with needs at least one episode to fall back to")
+        });
+        let applied = Self::applied_episodes(&summary, fallback);
+        let ids: Vec<String> = applied.iter().map(|episode| episode.id.clone()).collect();
+        let (scenes, shooting_days, characters, settled) = self.read_back(&ids).await;
         Outcome {
             job_id: self.job_id.clone(),
-            episode_id: applied_episode,
+            episodes: applied,
             summary,
             scenes,
             shooting_days,
