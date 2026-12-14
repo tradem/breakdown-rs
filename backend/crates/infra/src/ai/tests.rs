@@ -1386,6 +1386,128 @@ async fn script_worker_assembles_preview_and_telemetry() {
 }
 
 // ===========================================================================
+// Preview row identity (issue #1097)
+// ===========================================================================
+
+/// The `293.pdf` shape: a broadcast script prints its slug line per scene and
+/// those lines carry no scene number, so the SAME heading opens several scenes
+/// (a pick-up at one location). The heading is the base of
+/// [`breakdown_core::ai::stable_draft_ref`], which is why the ordinal has to be
+/// the row's own position and not a counter that only advances on a degraded
+/// chunk — a shared reference made the whole preview unapplyable, because the
+/// apply keys its mappings by that value and refuses a second decision for one
+/// reference (`ai-import.apply-duplicate-mapping`).
+#[tokio::test]
+async fn script_worker_keeps_two_rows_of_one_heading_apart() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let worker = script_worker(Arc::clone(&queue), Arc::clone(&previews), 4);
+    let job = script_job(AiImportJobId::new());
+    let preview = extract_preview(
+        &worker,
+        &previews,
+        &job,
+        "I/T - KLINIKUM / OP\nBEN wartet auf den Arzt.\nI/T - KLINIKUM / OP\nANNA kommt herein.\n",
+    )
+    .await;
+    assert_eq!(preview.scenes.len(), 2, "the document declares two scenes");
+    assert_ne!(
+        preview.scenes[0].draft_ref, preview.scenes[1].draft_ref,
+        "two rows must not share the mapping reference the apply keys on"
+    );
+}
+
+/// The same shape through the apply worker: one decision per preview row — the
+/// only payload a client can send — is accepted as TWO create commands (not as a
+/// `409`, and not as one row carrying the union).
+///
+/// This asserts COMMAND DISPATCH against the fake ports, not the read model; the
+/// projection half of the acceptance criterion is
+/// `script_apply_keeps_two_rows_of_one_heading_apart` in `crates/integration-tests`
+/// (real `SceneCommandsImpl` + scene projector + read adapter).
+#[tokio::test]
+async fn script_apply_dispatches_two_create_commands_for_two_rows_of_one_heading() {
+    let queue = Arc::new(FakeQueue::default());
+    let mappings = Arc::new(FakeMappings::default());
+    let commands = Arc::new(FakeSceneCommands::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let import_worker = script_worker(Arc::clone(&queue), Arc::clone(&previews), 4);
+    let job = script_job(AiImportJobId::new());
+    let preview = extract_preview(
+        &import_worker,
+        &previews,
+        &job,
+        "I/T - KLINIKUM / OP\nBEN wartet auf den Arzt.\nI/T - KLINIKUM / OP\nANNA kommt herein.\n",
+    )
+    .await;
+    let decisions: Vec<ApplyMapping> = preview
+        .scenes
+        .iter()
+        .map(|row| create_decision(&row.draft_ref))
+        .collect();
+    let worker = script_apply_worker(
+        Arc::clone(&commands),
+        Arc::clone(&mappings),
+        Arc::clone(&queue),
+    );
+    let result = worker
+        .apply_script(ApplyScriptRequest {
+            continuity_selections: Vec::new(),
+            acknowledged_uncertainties: Vec::new(),
+            categories: Vec::new(),
+            actor: UserId::from_sub("ai-test-user"),
+            preview_id: job.id,
+            preview: &preview,
+            decisions: &decisions,
+            episode_id: breakdown_core::shared::EpisodeId::new(),
+            season_id: breakdown_core::shared::SeasonId::new(),
+            project_id: None,
+            // Single-episode flow fixtures: no group targets, no episode creation (issue #581).
+            block_id: breakdown_core::shared::BlockId::new(),
+            episode_groups: Vec::new(),
+            shooting_days: Vec::new(),
+            telemetry: None,
+            known_episodes: Vec::new(),
+        })
+        .await
+        .expect("an accept-everything apply must succeed");
+    assert_eq!(
+        result.applied.len(),
+        2,
+        "both rows are applied, not merged into one"
+    );
+    assert_eq!(
+        commands.created.lock().unwrap().len(),
+        2,
+        "two scenes, not one row carrying the union"
+    );
+    assert_ne!(
+        result.applied[0].aggregate_id, result.applied[1].aggregate_id,
+        "each decision must create its own scene"
+    );
+}
+
+/// Extract `document` through the production worker and read the stored preview
+/// back — both tests above start that way (issue #1097).
+async fn extract_preview(
+    worker: &ScriptImportWorker<FakeQueue, FakeLlmClient>,
+    previews: &MemoryAiPreviewStore,
+    job: &AiImportJob,
+    document: &str,
+) -> ScriptContext {
+    let handle = worker
+        .process_text(job, "test-worker", document)
+        .await
+        .expect("extraction");
+    let payload = previews
+        .get(&handle)
+        .await
+        .expect("preview read")
+        .expect("stored preview");
+    serde_json::from_slice(&payload).expect("stored preview decodes")
+}
+
+// ===========================================================================
 // Scene reconciliation (issue #758)
 // ===========================================================================
 

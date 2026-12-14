@@ -800,7 +800,7 @@ dependencies = [
 
 [[package]]
 name = "breakdown_core"
-version = "0.88.0"
+version = "0.89.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -3561,7 +3561,7 @@ checksum = "a257582fdcde896fd96463bf2d40eefea0580021c0712a0e2b028b60b47a837a"
 
 [[package]]
 name = "infra"
-version = "0.98.3"
+version = "0.98.4"
 dependencies = [
  "aes-gcm",
  "anyhow",

@@ -3,14 +3,22 @@
 // Co-authored-by: glm-5.3 (neuralwatt)
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-//! Tier-4 round trip for the Decision-Model score persistence (issue #834).
+//! Tier-4 round trips through the AI-apply write chain (`ApplyWorker` →
+//! `CommandService` → SierraDB → projector → read adapter).
 //!
-//! A reviewed script preview whose draft row carries `scene_score` /
-//! `synopsis_score` (issue #722's best-effort scoring pass) is applied through
-//! the production `ApplyWorker` write chain. The test asserts the projection
-//! catch-up: the `SceneCreated` event the apply dispatches carries the draft's
-//! scores, the projector writes them into the `projection_scene` columns, and
-//! the read adapter serves them on `SceneView`.
+//! 1. Decision-Model score persistence (issue #834): a reviewed script preview
+//!    whose draft row carries `scene_score` / `synopsis_score` (issue #722's
+//!    best-effort scoring pass) reaches `projection_scene`, and the read adapter
+//!    serves the values on `SceneView`.
+//! 2. Two rows of one document heading (issue #1097): a preview whose rows share
+//!    a heading but carry distinct `draft_ref`s — the post-fix producer output —
+//!    applies as TWO scenes and BOTH are in the read model. This is the
+//!    read-model half of #1097's acceptance criterion; the producer half (the
+//!    references really are distinct) and the `409`-vs-two-commands half are the
+//!    `infra` unit tests, which use fake ports and cannot assert projections.
+//!
+//! Both tests assert the projection catch-up explicitly (ADR-016 eventual
+//! consistency): the apply result only acknowledges the command.
 
 #![allow(
     clippy::unwrap_used,
@@ -197,8 +205,9 @@ impl Harness {
     async fn apply(
         &self,
         user: &str,
+        preview: &ScriptContext,
+        decisions: &[ApplyMapping],
     ) -> Result<(AiImportJobId, infra::ai::ScriptApplyResult), DomainError> {
-        let preview = preview();
         let queue = PgAiImportQueue::new(self.pool.clone());
         let job_id = seed_succeeded_job(&queue, user)
             .await
@@ -206,10 +215,10 @@ impl Harness {
         self.worker
             .apply_script(ApplyScriptRequest {
                 continuity_selections: Vec::new(),
-                actor: breakdown_core::shared::UserId::from_sub("score-round-trip-user"),
+                actor: breakdown_core::shared::UserId::from_sub(user),
                 preview_id: job_id,
-                preview: &preview,
-                decisions: &decisions(),
+                preview,
+                decisions,
                 episode_id: self.episode_id,
                 season_id: SeasonId::new(),
                 project_id: Some(ProjectId::new()),
@@ -231,7 +240,9 @@ impl Harness {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn script_apply_persists_the_decision_model_scores() -> Result<()> {
     let harness = harness().await?;
-    let (_job_id, result) = harness.apply("score-round-trip-user").await?;
+    let (_job_id, result) = harness
+        .apply("score-round-trip-user", &preview(), &decisions())
+        .await?;
     assert_eq!(result.applied.len(), 1);
     let scene_id = result.applied[0].aggregate_id;
 
@@ -253,6 +264,92 @@ async fn script_apply_persists_the_decision_model_scores() -> Result<()> {
     // (DraftScene → SceneDetails → SceneCreated → projection → SceneView).
     assert_eq!(scene.scene_score, Some(0.82));
     assert_eq!(scene.synopsis_score, Some(0.41));
+
+    Ok(())
+}
+
+/// Two chunks of one document heading, one decision per row (issue #1097).
+///
+/// The pair the issue measured: a broadcast script repeats a slug line
+/// (`I/T - KLINIKUM / OP`) for a pick-up at one location, so two preview rows
+/// carry the same HEADING. Before the fix their `draft_ref` was identical — the
+/// producer's scene counter only advanced for a chunk the model left empty — and
+/// the apply refused the document with `409 ai-import.apply-duplicate-mapping`.
+/// This asserts the read-model end of the chain: with the distinct references the
+/// fixed producer emits, BOTH rows become their own `projection_scene` row, which
+/// the fake-port unit test in `infra` cannot establish.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn script_apply_keeps_two_rows_of_one_heading_apart() -> Result<()> {
+    let harness = harness().await?;
+
+    // What the fixed extraction worker produces for those two chunks: the same
+    // heading, told apart by the chunk ordinal (`<ordinal>. <heading>`).
+    let preview = ScriptContext {
+        block_number: None,
+        title: Some("Pick-up fixture".to_owned()),
+        scenes: vec![
+            DraftScene {
+                draft_ref: "1. I/T - KLINIKUM / OP".to_owned(),
+                location: Some("Klinikum / OP".to_owned()),
+                summary: Some("BEN wartet auf den Arzt.".to_owned()),
+                ..Default::default()
+            },
+            DraftScene {
+                draft_ref: "2. I/T - KLINIKUM / OP".to_owned(),
+                location: Some("Klinikum / OP".to_owned()),
+                summary: Some("ANNA kommt herein.".to_owned()),
+                ..Default::default()
+            },
+        ],
+        uncertainties: vec![],
+        scenes_detected: 0,
+        scenes_extracted: 0,
+        scenes_synthesized: 0,
+    };
+    let decisions: Vec<ApplyMapping> = preview
+        .scenes
+        .iter()
+        .map(|row| ApplyMapping {
+            draft_ref: row.draft_ref.clone(),
+            decision: ApplyMappingDecision::Create,
+            outfit_decisions: Vec::new(),
+        })
+        .collect();
+
+    let (_job_id, result) = harness
+        .apply("two-heading-rows-user", &preview, &decisions)
+        .await?;
+    assert_eq!(
+        result.applied.len(),
+        2,
+        "one scene per decision, never a merge"
+    );
+    assert_ne!(
+        result.applied[0].aggregate_id, result.applied[1].aggregate_id,
+        "two distinct scene aggregates"
+    );
+
+    // Read-model evidence: both aggregates are readable through the projection
+    // adapter, i.e. both `SceneCreated` events were projected (ADR-016).
+    let repo = SceneRepositoryImpl::new(harness.pool.clone());
+    let deadline = std::time::Instant::now() + DEADLINE;
+    for applied in &result.applied {
+        loop {
+            match repo.find_by_id(applied.aggregate_id).await {
+                Ok(scene) => {
+                    assert_eq!(scene.id, applied.aggregate_id);
+                    break;
+                }
+                Err(_) if std::time::Instant::now() < deadline => {
+                    tokio::time::sleep(POLL).await;
+                }
+                Err(e) => anyhow::bail!(
+                    "scene {} never reached the projection: {e}",
+                    applied.aggregate_id
+                ),
+            }
+        }
+    }
 
     Ok(())
 }
