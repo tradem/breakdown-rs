@@ -292,11 +292,20 @@ impl AiUsageSpool for OpenDalAiPayloadStorage {
             if !path.ends_with(".json") {
                 continue;
             }
-            let bytes = op
-                .read(&path)
-                .await
-                .map_err(|e| map_storage_error(&path, &e))?;
-            let bytes = bytes.to_vec();
+            // A listed entry can VANISH before it is read: `release` deletes one
+            // only after its append committed, so a `NotFound` here means another
+            // drainer already put the usage in the ledger — and a `ValidationError`
+            // (what `map_storage_error` makes of it) would kill the job as a
+            // permanent failure. Same treatment `get`/`release` give a missing
+            // object: skip it (issue #1093, CodeRabbit review PR #1104).
+            let bytes = match op.read(&path).await {
+                Ok(bytes) => bytes.to_vec(),
+                Err(e) if is_not_found(&e) => {
+                    debug!(key = %path, "a spooled usage entry vanished before it was read");
+                    continue;
+                }
+                Err(e) => return Err(map_storage_error(&path, &e)),
+            };
             entries.push(
                 serde_json::from_slice::<SpooledUsage>(&bytes).map_err(|error| {
                     DomainError::validation(format!("{path} is not a spooled usage: {error}"))

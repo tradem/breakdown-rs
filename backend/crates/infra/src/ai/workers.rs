@@ -1561,11 +1561,20 @@ where
                                             self.previews.usage_spool(),
                                             job.id,
                                             worker_id,
-                                            attributed_billable(
+                                            // The FIRST window appended the
+                                            // unfiltered list, and a zero-usage
+                                            // response is still a billed call
+                                            // (`append_zoning_usage`): filtering
+                                            // here would write a SHORTER ledger
+                                            // under the same key, and the key
+                                            // guard makes the difference
+                                            // unrecoverable (issue #1093,
+                                            // CodeRabbit review PR #1104).
+                                            Some(attributed(
                                                 self.provider,
                                                 &self.model,
-                                                Some(retried_calls.clone()),
-                                            ),
+                                                &retried_calls,
+                                            )),
                                             ledger_key,
                                         )
                                         .await;
@@ -1664,11 +1673,16 @@ where
                                                 self.previews.usage_spool(),
                                                 job.id,
                                                 worker_id,
-                                                attributed_billable(
+                                                // Same list as the first window
+                                                // above — the key guard would
+                                                // make any difference permanent
+                                                // (issue #1093, CodeRabbit review
+                                                // PR #1104).
+                                                Some(attributed(
                                                     self.provider,
                                                     &self.model,
-                                                    Some(billed.clone()),
-                                                ),
+                                                    &billed,
+                                                )),
                                                 ledger_key,
                                             )
                                             .await;
@@ -7417,8 +7431,11 @@ fn attributed(provider: LlmProvider, model: &str, calls: &[LlmCallUsage]) -> Vec
 /// `too_many_arguments` lint): no usage carried at all means the request never
 /// reached the provider, and a response that reported no usage metadata
 /// contributes nothing to the accounting — appending an all-zero entry would
-/// only grow the ledger. Deliberately NOT used by the success paths, where an
-/// all-zero entry is a **billed** call (`append_zoning_usage` documents it).
+/// only grow the ledger. Deliberately NOT used where an append window has an
+/// UNFILTERED sibling: a zero-usage response is still a billed call
+/// (`append_zoning_usage` documents it), and two windows under one key must
+/// write the same list — the key guard makes any difference permanent (issue
+/// #1093, CodeRabbit review PR #1104).
 fn attributed_billable(
     provider: LlmProvider,
     model: &str,
@@ -7551,6 +7568,23 @@ async fn record_attempt_usage<Q: AiImportQueue + ?Sized>(
             "the hold/failure proceeds without this attempt's orphaned billed requests in the \
              ledger; the spool verdict above decides whether a later attempt still counts them"
         );
+        // The park is not this attempt's last chance (issue #1093, CodeRabbit
+        // review PR #1104): the three retries have no backoff, so the database
+        // can recover between the last one and the caller's terminal write
+        // (`mark_failed` with `retryable = false` dead-letters the job, and a
+        // dead-lettered job is never claimed again — so no later drain would
+        // run). Draining once here closes that window: with a recovered ledger
+        // the entry lands now and is released; with a ledger that is still down
+        // the terminal write below fails too and the job stays claimable.
+        // Best-effort by the same rule as the caller: a hold or a terminal
+        // failure must never be blocked by the accounting.
+        if let Err(drain_error) = drain_usage_spool(queue, spool, id, worker_id).await {
+            tracing::warn!(
+                job_id = %id.as_uuid(),
+                %drain_error,
+                "the post-park drain could not run; the entry stays spooled for the next attempt"
+            );
+        }
     }
 }
 

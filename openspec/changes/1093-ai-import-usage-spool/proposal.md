@@ -111,14 +111,18 @@ cannot write the ledger cannot do anything else either.
 |---|---|
 | Records a paid call later, if all ledger writes failed | `drain_usage_spool`, called before the seed in both workers |
 | No call counted twice; the new write path is idempotent per call | per-entry `ledger_key` + `EXISTS` guard in `append_billed_calls` |
-| A test makes both writes fail and shows the recovery | worker test: `fail_appends`, then a second attempt whose cost includes the call; plus the Postgres integration test for the older-key replay |
+| A test makes both writes fail and shows the recovery | worker tests: `a_paid_call_whose_ledger_writes_all_failed_is_counted_by_the_next_attempt` (park, then a second attempt whose completion telemetry covers the drained entry — with the seed read modelled against the fake's own appends, so a drain AFTER the seed fails the test) and `a_ledger_that_recovers_inside_the_attempt_receives_the_parked_usage_at_once` (the post-park drain); plus the Postgres integration test for the older-key replay |
 
 ## Out of scope
 
 - An "accounting incomplete" telemetry field (decision above); the spool makes its message wrong.
-- Draining into a *terminal* job: a job that reaches `succeeded`/`failed` does so on an attempt that
-  drained first, or on one whose `mark_*` write would itself fail while PostgreSQL is down (so the
-  job stays `running` and is claimed again, which drains).
+- Draining into a *terminal* job after the fact: a dead-lettered job is never claimed again, so the
+  drain has to happen while the attempt still runs. It does — the top-of-attempt drain, and then a
+  second, best-effort drain **after** `record_attempt_usage` parks its entry (the three append
+  retries carry no backoff, so PostgreSQL can recover between the last one and the caller's terminal
+  `mark_failed`; that second drain is what makes the recovery land, `a_ledger_that_recovers_inside_the_attempt_receives_the_parked_usage_at_once`).
+  What remains out of scope is the narrower race: a database that fails the post-park drain and then
+  answers the terminal write. The residue is then still spooled (and the payload GC does not walk it).
 - GC of a spool object left behind by a job DELETED during such an outage. The payload cleanup walks
   the handles it recorded in `ai_payload_cleanup`, and the spool is deliberately not part of that
   bookkeeping; the residue is one small JSON object per parked entry. Every other path drains it.

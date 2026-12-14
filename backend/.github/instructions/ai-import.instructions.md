@@ -1162,7 +1162,14 @@ Rules that must not drift:
   each stored ledger entry carries the `ledger_key` that appended it and the append asks the ledger
   (`EXISTS … entry->>'ledger_key' = $3`) before the transient `progress->>'partial_usage_key'`
   slot — the slot alone could not make a REPLAYED OLDER key a no-op, which is exactly what a drain
-  after a hard outage produces (and a failed release produces it a second time). Do not regress
+  after a hard outage produces (and a failed release produces it a second time). A dead-lettered
+  job is never claimed again, so the drain also runs once, best-effort, immediately AFTER a park
+  (`record_attempt_usage`): the three append retries carry no backoff, and a PostgreSQL that
+  recovers before the caller's terminal `mark_failed` would otherwise leave the entry spooled
+  forever (test: `a_ledger_that_recovers_inside_the_attempt_receives_the_parked_usage_at_once`).
+  When an append window has an UNFILTERED sibling under the same key, the second window must pass
+  the same list — a zero-usage response is still a billed call, and the key guard makes a shorter
+  second write permanent. Do not regress
   either half: a ledger append that skips the spool loses accounting silently, and a spool drain
   that skips the per-entry key double-counts a paid call. A spool write that fails too is the only
   remaining loss, and it is `tracing::error!`-logged with both errors. The same seam carries an
