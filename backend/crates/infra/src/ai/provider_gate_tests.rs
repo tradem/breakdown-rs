@@ -10,6 +10,10 @@
 //! (`tokio::test(start_paused = true)`), so the backoff in the "opens during the
 //! loop" case completes instantly and no assertion depends on real time
 //! (AGENTS.md §4, D-X4).
+//!
+//! Since issue #1092 the same two checkpoints also consult the caller's CLAIM
+//! guard: a lease that lapses during the backoff must not buy the next request.
+//! That guard is measured the same way — a call count.
 
 #![allow(
     clippy::unwrap_used,
@@ -18,7 +22,7 @@
 )]
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use breakdown_core::ai::ports::{
@@ -28,7 +32,7 @@ use breakdown_core::ai::views::{ProviderBreakerState, ProviderHold};
 use breakdown_core::ai::{AiImportJob, AiImportJobId, DocumentKind, LlmProvider, Telemetry};
 use breakdown_core::error::DomainError;
 
-use super::{ProviderGate, retry_bounded};
+use super::{ProviderGate, claim_lost_error, retry_bounded};
 use crate::ai::provider_health::{breaker_open_error, is_breaker_open};
 use crate::ai::workers::CallFailure;
 
@@ -312,6 +316,7 @@ async fn an_open_breaker_costs_zero_calls() {
         },
         5,
         &gate,
+        None,
         &mut billed,
     )
     .await;
@@ -355,6 +360,7 @@ async fn a_half_open_breaker_admits_the_trial_call() {
         },
         5,
         &gate,
+        None,
         &mut billed,
     )
     .await;
@@ -393,6 +399,7 @@ async fn a_trial_run_ignores_the_configured_in_attempt_retries() {
         },
         5,
         &gate,
+        None,
         &mut billed,
     )
     .await
@@ -433,6 +440,7 @@ async fn a_non_trial_attempt_keeps_its_configured_retries() {
         },
         2,
         &gate,
+        None,
         &mut billed,
     )
     .await;
@@ -468,6 +476,7 @@ async fn a_closed_breaker_does_not_interfere_with_the_retry_loop() {
         },
         2,
         &gate,
+        None,
         &mut billed,
     )
     .await;
@@ -512,6 +521,7 @@ async fn a_breaker_refusal_carries_the_failure_that_fired_it() {
         },
         2,
         &gate,
+        None,
         &mut billed,
     )
     .await
@@ -563,6 +573,7 @@ async fn an_exhausted_retry_budget_returns_no_hold_evidence() {
         || async { Err::<(), anyhow::Error>(transient()) },
         0,
         &gate,
+        None,
         &mut billed,
     )
     .await
@@ -615,6 +626,7 @@ async fn a_breaker_that_opens_during_the_backoff_stops_before_the_next_call() {
         },
         5,
         &gate,
+        None,
         &mut billed,
     )
     .await;
@@ -687,6 +699,7 @@ async fn the_last_failure_of_a_chunk_is_recorded_too() {
         },
         0, // no in-attempt retries: exactly ONE attempt, which must be counted
         &gate,
+        None,
         &mut billed,
     )
     .await;
@@ -723,6 +736,7 @@ async fn a_generic_service_outage_never_moves_the_counter() {
         },
         2,
         &gate,
+        None,
         &mut billed,
     )
     .await;
@@ -752,7 +766,7 @@ async fn a_successful_call_is_recorded_as_success() {
     // The billed-call ledger sink of this attempt (issue #970).
     let mut billed: Vec<breakdown_core::ai::LlmCallUsage> = Vec::new();
     let _: Result<(), CallFailure> =
-        retry_bounded(|| async { Ok(()) }, 2, &gate, &mut billed).await;
+        retry_bounded(|| async { Ok(()) }, 2, &gate, None, &mut billed).await;
     assert_eq!(queue.recorded(), vec![("success", false)]);
     assert_eq!(
         queue.failures.load(Ordering::SeqCst),
@@ -812,6 +826,7 @@ async fn a_failure_that_opens_the_breaker_stops_the_loop_at_once() {
         },
         5,
         &gate,
+        None,
         &mut billed,
     )
     .await;
@@ -860,6 +875,7 @@ async fn a_failure_that_opens_on_the_last_permitted_attempt_holds_the_job() {
         },
         1,
         &gate,
+        None,
         &mut billed,
     )
     .await;
@@ -926,6 +942,7 @@ where
         },
         max_retries,
         &gate,
+        None,
         &mut billed,
     )
     .await;
@@ -1035,6 +1052,7 @@ async fn a_quota_exhausted_provider_failure_is_terminal_and_does_not_move_the_br
         },
         2, // a retry budget that must NOT be spent
         &gate,
+        None,
         &mut billed,
     )
     .await
@@ -1112,6 +1130,7 @@ async fn a_failing_vision_pair_does_not_close_the_assistant_pair() {
         || async { Err::<(), _>(transient()) },
         0,
         &vision_gate,
+        None,
         &mut billed,
     )
     .await;
@@ -1131,6 +1150,7 @@ async fn a_failing_vision_pair_does_not_close_the_assistant_pair() {
         || async { Err::<(), _>(transient()) },
         0,
         &text_gate,
+        None,
         &mut billed,
     )
     .await;
@@ -1215,7 +1235,7 @@ async fn a_garbled_200_body_is_retried_and_counted_not_dead_lettered() {
 
     // ONE in-attempt retry: the pre-fix classification (`validation`) granted
     // ZERO, which is exactly how the job dead-lettered on its first garbled body.
-    let failure = super::retry_chat(&client, chat_request_for("glm-5.3"), 1, &gate)
+    let failure = super::retry_chat(&client, chat_request_for("glm-5.3"), 1, &gate, None)
         .await
         .expect_err("a body that is not JSON can never decode");
 
@@ -1241,4 +1261,124 @@ async fn a_garbled_200_body_is_retried_and_counted_not_dead_lettered() {
         "the terminal error must name the PROVIDER, not our own input: {}",
         failure.error
     );
+}
+
+// ---------------------------------------------------------------------------
+// Issue #1092: the claim is re-checked BETWEEN tries.
+//
+// The breaker and the job claim are different facts. The breaker lives in its
+// own table and can stay closed while the job row is already re-owned, so
+// `gate.admits()` cannot answer "may I still spend on THIS job?". Before this
+// guard the loop only asked the breaker: a lease that lapsed during the backoff
+// bought a second paid request, and the ledger fence (`ensure_claim_owned`)
+// refused its write — after the provider had charged for a call nobody recorded.
+// ---------------------------------------------------------------------------
+
+/// A worker whose claim was reclaimed while its first paid request was in flight
+/// starts NO second request, and reports the claim, not the provider.
+///
+/// The assertion is a **count** (AGENTS.md §4): the clock is paused, so the only
+/// thing measured is how many paid requests the fake client saw.
+#[tokio::test(start_paused = true)]
+async fn a_reclaimed_job_starts_no_second_paid_call() {
+    let queue = BreakerQueue::new(ProviderBreakerState::Closed);
+    let gate = ProviderGate {
+        queue: queue.as_ref(),
+        provider: LlmProvider::Neuralwatt,
+        model: "glm-5.3",
+        // Never opens: the breaker must not be the reason the loop stops.
+        threshold: 99,
+        enabled: true,
+        trial: false,
+    };
+    let calls = AtomicUsize::new(0);
+    // The fake queue's claim. It is handed to another worker mid-attempt, which
+    // is exactly what a renewal answering `Conflict` does in production
+    // (`heartbeat::tests::conflict_renewal_flags_the_claim_as_lost_and_stops`).
+    let claimed_here = AtomicBool::new(true);
+    let job_id = AiImportJobId::new();
+    let claim = || {
+        if claimed_here.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err(claim_lost_error(job_id, "worker-a"))
+        }
+    };
+    let mut billed: Vec<breakdown_core::ai::LlmCallUsage> = Vec::new();
+    let failure = retry_bounded(
+        || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            // The reclaim happens while this paid request is in flight.
+            claimed_here.store(false, Ordering::SeqCst);
+            Err::<(), _>(transient())
+        },
+        // Three retries are on offer: only the lost claim may end the loop.
+        3,
+        &gate,
+        Some(&claim),
+        &mut billed,
+    )
+    .await
+    .expect_err("a lost claim is a failure, not a success");
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "a worker that no longer holds the job must not buy a second request — the \
+         ledger fence would only refuse its write after the provider charged it"
+    );
+    assert!(
+        failure.claim_lost,
+        "the loop must report the claim, not a provider verdict: {}",
+        failure.error
+    );
+    assert_eq!(
+        failure.error.code().code,
+        "domain.conflict",
+        "a lost claim must surface as a conflict, not as `ai-import.llm-provider-*`: {}",
+        failure.error
+    );
+    assert!(
+        failure.evidence.is_none(),
+        "a claim loss is our own state — no provider narrative may be attached to it"
+    );
+}
+
+/// …and a claim that is ALREADY gone costs zero paid requests: the guard is
+/// consulted at the top of the iteration too, not only before the sleep.
+#[tokio::test(start_paused = true)]
+async fn an_already_lost_claim_costs_zero_paid_calls() {
+    let queue = BreakerQueue::new(ProviderBreakerState::Closed);
+    let gate = ProviderGate {
+        queue: queue.as_ref(),
+        provider: LlmProvider::Neuralwatt,
+        model: "glm-5.3",
+        threshold: 99,
+        enabled: true,
+        trial: false,
+    };
+    let calls = AtomicUsize::new(0);
+    let job_id = AiImportJobId::new();
+    let claim = || Err(claim_lost_error(job_id, "worker-a"));
+    let mut billed: Vec<breakdown_core::ai::LlmCallUsage> = Vec::new();
+    let failure = retry_bounded(
+        || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok::<(), anyhow::Error>(())
+        },
+        3,
+        &gate,
+        Some(&claim),
+        &mut billed,
+    )
+    .await
+    .expect_err("a lost claim is a failure, not a success");
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "the claim is asked BEFORE the first paid request, exactly like the breaker"
+    );
+    assert!(failure.claim_lost);
+    assert_eq!(failure.error.code().code, "domain.conflict");
 }

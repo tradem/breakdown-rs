@@ -17,6 +17,27 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.98.5] - Unreleased
+### Fixed (issue #1092)
+
+- **A worker that lost the job during a retry backoff no longer starts another paid request.**
+  `workers::retry_bounded` consulted the provider breaker before every try but never the job claim,
+  so the window the loop opens by itself was unguarded: `ATTEMPT_BACKOFF` (raised to
+  `MAX_IN_ATTEMPT_HINT_SECS` by a `Retry-After` hint) can outlast a lease whose renewal is stuck —
+  the permit survives the database, the lease does not — another worker reclaims the `running` row,
+  `gate.admits()` still answers yes (the breaker is a different table), and the retry is sent and
+  charged while the ledger fence (`ensure_claim_owned`) refuses the write afterwards. The loop now
+  takes one optional claim hook (`Fn() -> Result<(), DomainError>`) and consults it at the same two
+  points it consults the breaker — the top of every iteration and before each backoff sleep. One
+  seam, three callers: the primary chunk extraction and the #1081 summary repair (`retry_chat`), the
+  flat schedule extraction (`retry_schedule`) and the page-streaming one (`retry_schedule_page`),
+  each wiring it to `ensure_claim_holds(&heartbeat, …)`. A lost claim stops the loop with the claim's
+  own `domain.conflict` (never `ai-import.llm-provider-*`, never a provider narrative) and the call
+  sites abandon the job instead of holding or failing it — `fail` would charge the new owner's
+  attempt a retry for a job this worker never lost, and both are fence-rejected anyway. Measured by
+  a call COUNT, not by time: a reclaimed job answers exactly one paid request, an already-lost claim
+  zero.
+
 ## [0.98.2] - Unreleased
 ### Fixed (issue #1080)
 
