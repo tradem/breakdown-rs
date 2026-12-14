@@ -29,6 +29,27 @@ use uuid::Uuid;
 use super::events::AiJobEventHub;
 use crate::db_time::{PgRowTimeExt, sql_ts};
 
+/// One ledger entry AS STORED: the domain call plus the `ledger_key` that
+/// appended it (issue #1093).
+///
+/// The key is the DURABLE half of the append guard. `progress->>'partial_usage_key'`
+/// remembers only the most recent key, so it cannot make a REPLAYED OLDER key a
+/// no-op — and a replay of an older key is exactly what the durable usage spool
+/// performs after a PostgreSQL outage (a parked entry is drained on a later
+/// attempt, and a release that failed presents it again).
+///
+/// The key is a storage concern, so it is added here instead of on
+/// [`breakdown_core::ai::BilledCall`] — the domain DTO stays attribution +
+/// usage, and the read path is unchanged because serde ignores the extra field
+/// when it decodes an entry back into the DTO.
+#[derive(serde::Serialize)]
+struct LedgerEntry<'a> {
+    #[serde(flatten)]
+    call: &'a breakdown_core::ai::BilledCall,
+    #[serde(rename = "ledger_key")]
+    ledger_key: String,
+}
+
 /// How many expired holds one sweeper tick dead-letters (issue #871).
 ///
 /// A bound, not a horizon: the next tick continues where this one stopped. It also
@@ -2548,12 +2569,38 @@ impl AiImportQueue for PgAiImportQueue {
         // Idempotent per key (issue #970, CodeRabbit review PR #967 round 12):
         // ONE statement both guards and applies — a retry after a lost
         // acknowledgement re-evaluates the key the first commit stored and
-        // appends NOTHING the second time. The key rides the (transient,
-        // claim-owned) `progress` JSONB, so no schema change is needed and the
-        // claim reset clears it for the next attempt.
-        let appended = serde_json::to_value(calls).map_err(|error| {
-            DomainError::validation(format!("billed-call ledger is not serializable: {error}"))
-        })?;
+        // appends NOTHING the second time.
+        //
+        // Issue #1093: every stored entry carries the key that appended it
+        // (`ledger_key`), and the guard asks the LEDGER before the transient
+        // `progress` slot. The progress slot only ever remembers the LAST key,
+        // so it could not make a REPLAYED OLDER key a no-op — and exactly that
+        // replay is what the durable usage spool does after a PostgreSQL
+        // outage (a spooled entry is re-appended under its original key, and a
+        // failed release may present it again on the next drain). The key is
+        // added at serialization time only: [`breakdown_core::ai::BilledCall`]
+        // stays a pure domain DTO, and `recorded_billed_calls` keeps decoding
+        // the entries because serde ignores the extra field.
+        let ledger_key = key.to_string();
+        let appended: Vec<serde_json::Value> = calls
+            .iter()
+            .map(|call| {
+                serde_json::to_value(LedgerEntry {
+                    call,
+                    ledger_key: ledger_key.clone(),
+                })
+                .map_err(|error| {
+                    DomainError::validation(format!(
+                        "billed-call ledger is not serializable: {error}"
+                    ))
+                })
+            })
+            .collect::<Result<_, DomainError>>()?;
+        // A bare `Vec<Value>` would bind as `jsonb[]` — sqlx keys the encoder off
+        // the container — and the `$4::jsonb` cast would then fail at runtime.
+        // The integration test `an_append_replaying_an_older_key_appends_nothing`
+        // caught exactly that.
+        let appended = serde_json::Value::Array(appended);
         let result = sqlx::query(
             r#"
             UPDATE ai_import.ai_import_job
@@ -2564,9 +2611,18 @@ impl AiImportQueue for PgAiImportQueue {
                     -- bind then fails to decode (SQLSTATE 22P03) — the
                     -- integration test `an_append_is_idempotent_per_key`
                     -- caught exactly that.
+                    --
+                    -- The `EXISTS` arm is the durable half of the guard
+                    -- (issue #1093): it asks the ledger itself, so ANY earlier
+                    -- key — not only the most recent one — appends nothing.
                     WHEN COALESCE(progress->>'partial_usage_key', '') = ($3::text)
+                      OR EXISTS (
+                            SELECT 1
+                            FROM jsonb_array_elements(COALESCE(billed_calls, '[]'::jsonb)) AS entry
+                            WHERE entry->>'ledger_key' = ($3::text)
+                         )
                         THEN billed_calls
-                    ELSE billed_calls || $4
+                    ELSE billed_calls || $4::jsonb
                 END,
                 progress = jsonb_set(
                     COALESCE(progress, '{}'::jsonb),

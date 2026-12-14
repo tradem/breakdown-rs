@@ -11,6 +11,11 @@
 //! Key layout (adapter-internal, never exposed via the port):
 //! - Source documents: `ai-import/{job_id}/source`
 //! - Preview payloads: `ai-import/{job_id}/preview`
+//! - Parked billed calls (issue #1093): `ai-import/{job_id}/usage-spool/{key}.json`
+//!
+//! The usage spool is the ONE artifact here that must survive a PostgreSQL
+//! outage: it holds the billed calls of a paid request whose ledger write
+//! failed, until the next attempt of the job drains them into the ledger.
 
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
@@ -19,6 +24,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: mimo-v2.5 (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 use std::path::Path;
 use std::sync::Arc;
@@ -29,8 +35,11 @@ use breakdown_core::error::DomainError;
 use opendal::Operator;
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
+use uuid::Uuid;
 
-use super::preview_store::{AiDocumentSource, AiDocumentStore, AiPreviewStore};
+use super::preview_store::{
+    AiDocumentSource, AiDocumentStore, AiPreviewStore, AiUsageSpool, SpooledUsage,
+};
 
 /// OpenDAL-backed AI payload storage adapter.
 ///
@@ -183,6 +192,22 @@ impl OpenDalAiPayloadStorage {
     fn preview_key(job_id: AiImportJobId) -> String {
         format!("ai-import/{}/preview", job_id.as_uuid())
     }
+
+    /// Build the internal storage key of ONE parked usage entry (issue #1093).
+    ///
+    /// One object per idempotency key, deliberately: [`AiUsageSpool::spool`]
+    /// must be idempotent per key, and re-spooling an entry the drain could not
+    /// append is a plain overwrite. A single JSON array per job would need a
+    /// read-modify-write and open a lost-update window between the (three)
+    /// writers of the same job.
+    fn usage_spool_key(job_id: AiImportJobId, key: Uuid) -> String {
+        format!("ai-import/{}/usage-spool/{key}.json", job_id.as_uuid())
+    }
+
+    /// The object-key prefix of one job's spooled entries.
+    fn usage_spool_prefix(job_id: AiImportJobId) -> String {
+        format!("ai-import/{}/usage-spool/", job_id.as_uuid())
+    }
 }
 
 #[async_trait]
@@ -222,6 +247,77 @@ impl AiPreviewStore for OpenDalAiPayloadStorage {
                 Ok(())
             }
             Err(e) => Err(map_storage_error(handle, &e)),
+        }
+    }
+
+    fn usage_spool(&self) -> &dyn AiUsageSpool {
+        self
+    }
+}
+
+#[async_trait]
+impl AiUsageSpool for OpenDalAiPayloadStorage {
+    async fn spool(&self, job_id: AiImportJobId, usage: SpooledUsage) -> Result<(), DomainError> {
+        let key = Self::usage_spool_key(job_id, usage.key);
+        let encoded = serde_json::to_vec(&usage).map_err(|error| {
+            DomainError::validation(format!("spooled usage is not serializable: {error}"))
+        })?;
+        let op = self.operator().await?;
+        op.write(&key, encoded)
+            .await
+            .map_err(|e| map_storage_error(&key, &e))?;
+        // `warn`, not `debug`: this line is the only trace of a paid call whose
+        // ledger write did not commit, and the operator must be able to grep
+        // for it during an incident (issue #1093).
+        warn!(
+            job_id = %job_id.as_uuid(),
+            key = %key,
+            calls = usage.calls.len(),
+            "parked a paid call's usage outside PostgreSQL; the next attempt drains it into the ledger"
+        );
+        Ok(())
+    }
+
+    async fn spooled(&self, job_id: AiImportJobId) -> Result<Vec<SpooledUsage>, DomainError> {
+        let prefix = Self::usage_spool_prefix(job_id);
+        let op = self.operator().await?;
+        let mut lister = op
+            .lister(&prefix)
+            .await
+            .map_err(|e| map_storage_error(&prefix, &e))?;
+        let mut entries = Vec::new();
+        while let Some(entry) = futures::StreamExt::next(&mut lister).await {
+            let entry = entry.map_err(|e| map_storage_error(&prefix, &e))?;
+            let path = entry.path().to_owned();
+            if !path.ends_with(".json") {
+                continue;
+            }
+            let bytes = op
+                .read(&path)
+                .await
+                .map_err(|e| map_storage_error(&path, &e))?;
+            let bytes = bytes.to_vec();
+            entries.push(
+                serde_json::from_slice::<SpooledUsage>(&bytes).map_err(|error| {
+                    DomainError::validation(format!("{path} is not a spooled usage: {error}"))
+                })?,
+            );
+        }
+        // The drain appends in billing order, and the keys are UUIDv7 — the
+        // object store's listing order is not a contract.
+        entries.sort_by_key(|entry| entry.key);
+        Ok(entries)
+    }
+
+    async fn release(&self, job_id: AiImportJobId, key: Uuid) -> Result<(), DomainError> {
+        let handle = Self::usage_spool_key(job_id, key);
+        let op = self.operator().await?;
+        match op.delete(&handle).await {
+            Ok(()) => Ok(()),
+            // A missing entry is a no-op: the drain may race a release that
+            // already succeeded, and both describe the same committed append.
+            Err(e) if is_not_found(&e) => Ok(()),
+            Err(e) => Err(map_storage_error(&handle, &e)),
         }
     }
 }

@@ -75,7 +75,7 @@ use super::heartbeat::LeaseHeartbeat;
 use super::mapping_metrics::scope_mapping_writes;
 use super::pdf_inspector::PdfInspectorExtractor;
 use super::pg_concurrency::{PgAiConcurrencyLimiter, PgAiConcurrencyPermit};
-use super::preview_store::{AiDocumentSource, AiPreviewStore};
+use super::preview_store::{AiDocumentSource, AiPreviewStore, AiUsageSpool, SpooledUsage};
 use super::provider_registry::default_reasoning_effort;
 
 /// The `reasoning_effort` ONE request carries (2026-11-20 output-budget
@@ -845,6 +845,7 @@ where
                     if let Some(calls) = error.billed_usage() {
                         append_zoning_usage(
                             self.queue.as_ref(),
+                            self.previews.usage_spool(),
                             job,
                             worker_id,
                             vision.provider,
@@ -861,6 +862,7 @@ where
             // of the pages before it.
             append_zoning_usage(
                 self.queue.as_ref(),
+                self.previews.usage_spool(),
                 job,
                 worker_id,
                 vision.provider,
@@ -1030,6 +1032,18 @@ where
         // A FAILED read propagates BEFORE any paid work: continuing from zero
         // would lose the persisted accounting (CodeRabbit review, PR #967
         // round 8) — the failed read is not evidence of zero.
+        // Issue #1093: a paid call whose ledger write failed during an earlier
+        // attempt is parked in the durable spool. It is a paid request of THIS
+        // job, so it is drained into the ledger BEFORE the seed is read —
+        // otherwise the completion telemetry and the cost snapshot of this
+        // attempt would omit it for good.
+        drain_usage_spool(
+            self.queue.as_ref(),
+            self.previews.usage_spool(),
+            job.id,
+            worker_id,
+        )
+        .await?;
         let prior_calls = self.queue.recorded_billed_calls(job.id).await?;
         extraction_usage.record_all(&BilledCall::usages(&prior_calls));
         let mut decision_usage = UsageAccumulator::default();
@@ -1308,6 +1322,7 @@ where
                     // chunk whose accounting the ledger never received.
                     append_billed_calls_with_retry(
                         self.queue.as_ref(),
+                        self.previews.usage_spool(),
                         job.id,
                         worker_id,
                         &attributed(self.provider, &self.model, &call_calls),
@@ -1533,6 +1548,7 @@ where
                                     let ledger_key = Uuid::now_v7();
                                     if let Err(error) = append_billed_calls_with_retry(
                                         self.queue.as_ref(),
+                                        self.previews.usage_spool(),
                                         job.id,
                                         worker_id,
                                         &attributed(self.provider, &self.model, &retried_calls),
@@ -1542,11 +1558,14 @@ where
                                     {
                                         record_attempt_usage(
                                             self.queue.as_ref(),
+                                            self.previews.usage_spool(),
                                             job.id,
                                             worker_id,
-                                            self.provider,
-                                            &self.model,
-                                            Some(retried_calls.clone()),
+                                            attributed_billable(
+                                                self.provider,
+                                                &self.model,
+                                                Some(retried_calls.clone()),
+                                            ),
                                             ledger_key,
                                         )
                                         .await;
@@ -1621,6 +1640,7 @@ where
                                         let ledger_key = Uuid::now_v7();
                                         if let Err(error) = append_billed_calls_with_retry(
                                             self.queue.as_ref(),
+                                            self.previews.usage_spool(),
                                             job.id,
                                             worker_id,
                                             &attributed(self.provider, &self.model, &billed),
@@ -1641,11 +1661,14 @@ where
                                             // number unrecorded was this one.
                                             record_attempt_usage(
                                                 self.queue.as_ref(),
+                                                self.previews.usage_spool(),
                                                 job.id,
                                                 worker_id,
-                                                self.provider,
-                                                &self.model,
-                                                Some(billed.clone()),
+                                                attributed_billable(
+                                                    self.provider,
+                                                    &self.model,
+                                                    Some(billed.clone()),
+                                                ),
                                                 ledger_key,
                                             )
                                             .await;
@@ -2323,11 +2346,10 @@ where
                         // are stored), so persist them on the row.
                         record_attempt_usage(
                             self.queue.as_ref(),
+                            self.previews.usage_spool(),
                             job.id,
                             worker_id,
-                            self.provider,
-                            &self.model,
-                            failure.usage.take(),
+                            attributed_billable(self.provider, &self.model, failure.usage.take()),
                             Uuid::now_v7(),
                         )
                         .await;
@@ -2349,11 +2371,10 @@ where
                     // still 'running', the fence holds).
                     record_attempt_usage(
                         self.queue.as_ref(),
+                        self.previews.usage_spool(),
                         job.id,
                         worker_id,
-                        self.provider,
-                        &self.model,
-                        failure.usage.take(),
+                        attributed_billable(self.provider, &self.model, failure.usage.take()),
                         Uuid::now_v7(),
                     )
                     .await;
@@ -3514,6 +3535,7 @@ fn source_text_len(chunk: &breakdown_core::ai::SceneChunk) -> usize {
 /// (`warn`), exactly like [`record_attempt_usage`].
 async fn append_zoning_usage<Q: AiImportQueue + ?Sized>(
     queue: &Q,
+    spool: &dyn AiUsageSpool,
     job: &AiImportJob,
     worker_id: &str,
     provider: LlmProvider,
@@ -3525,6 +3547,7 @@ async fn append_zoning_usage<Q: AiImportQueue + ?Sized>(
     }
     if let Err(error) = append_billed_calls_with_retry(
         queue,
+        spool,
         job.id,
         worker_id,
         &attributed(provider, model, calls),
@@ -3749,6 +3772,18 @@ where
         // A FAILED read propagates BEFORE any paid work: continuing from zero
         // would lose the persisted accounting (CodeRabbit review, PR #967
         // round 8) — the failed read is not evidence of zero.
+        // Issue #1093: a paid call whose ledger write failed during an earlier
+        // attempt is parked in the durable spool. It is a paid request of THIS
+        // job, so it is drained into the ledger BEFORE the seed is read —
+        // otherwise the completion telemetry and the cost snapshot of this
+        // attempt would omit it for good.
+        drain_usage_spool(
+            self.queue.as_ref(),
+            self.previews.usage_spool(),
+            job.id,
+            worker_id,
+        )
+        .await?;
         let prior_calls = self.queue.recorded_billed_calls(job.id).await?;
         extraction_usage.record_all(&BilledCall::usages(&prior_calls));
         // Issue #970 round 14: this attempt's own requests, priced with this
@@ -3834,12 +3869,15 @@ where
                         // re-drive's accounting resumes instead of restarting.
                         record_attempt_usage(
                             self.queue.as_ref(),
+                            self.previews.usage_spool(),
                             job.id,
                             worker_id,
                             // Issue #1013: the pages billed before the hold belong to the PAGE pair.
-                            extraction_provider,
-                            extraction_model,
-                            failure.usage.take(),
+                            attributed_billable(
+                                extraction_provider,
+                                extraction_model,
+                                failure.usage.take(),
+                            ),
                             Uuid::now_v7(),
                         )
                         .await;
@@ -3870,12 +3908,15 @@ where
                         // 'running', before the failure path.
                         record_attempt_usage(
                             self.queue.as_ref(),
+                            self.previews.usage_spool(),
                             job.id,
                             worker_id,
                             // Issue #1013: the page ledger is the vision pair's.
-                            extraction_provider,
-                            extraction_model,
-                            failure.usage.take(),
+                            attributed_billable(
+                                extraction_provider,
+                                extraction_model,
+                                failure.usage.take(),
+                            ),
                             Uuid::now_v7(),
                         )
                         .await;
@@ -3960,11 +4001,10 @@ where
                     Err(mut failure) if is_breaker_open(&failure.error) => {
                         record_attempt_usage(
                             self.queue.as_ref(),
+                            self.previews.usage_spool(),
                             job.id,
                             worker_id,
-                            self.provider,
-                            &self.model,
-                            failure.usage.take(),
+                            attributed_billable(self.provider, &self.model, failure.usage.take()),
                             Uuid::now_v7(),
                         )
                         .await;
@@ -3992,11 +4032,10 @@ where
                         // the page-loop arm above.
                         record_attempt_usage(
                             self.queue.as_ref(),
+                            self.previews.usage_spool(),
                             job.id,
                             worker_id,
-                            self.provider,
-                            &self.model,
-                            failure.usage.take(),
+                            attributed_billable(self.provider, &self.model, failure.usage.take()),
                             Uuid::now_v7(),
                         )
                         .await;
@@ -4006,6 +4045,7 @@ where
                 };
                 append_billed_calls_with_retry(
                     self.queue.as_ref(),
+                    self.previews.usage_spool(),
                     job.id,
                     worker_id,
                     &attributed(self.provider, &self.model, &call_calls),
@@ -4297,6 +4337,7 @@ where
             // document cannot lose them, and the next attempt seeds from them.
             append_billed_calls_with_retry(
                 self.queue.as_ref(),
+                self.previews.usage_spool(),
                 job.id,
                 worker_id,
                 // Issue #1013: the page's requests belong to the pair that
@@ -7368,6 +7409,28 @@ fn attributed(provider: LlmProvider, model: &str, calls: &[LlmCallUsage]) -> Vec
         .collect()
 }
 
+/// The billable calls of a failed attempt or a hold, attributed to the pair that
+/// billed them — and `None` when there is nothing to record.
+///
+/// Two filters live here so [`record_attempt_usage`] can stay a plain
+/// "write these and warn if that failed" seam (and under the
+/// `too_many_arguments` lint): no usage carried at all means the request never
+/// reached the provider, and a response that reported no usage metadata
+/// contributes nothing to the accounting — appending an all-zero entry would
+/// only grow the ledger. Deliberately NOT used by the success paths, where an
+/// all-zero entry is a **billed** call (`append_zoning_usage` documents it).
+fn attributed_billable(
+    provider: LlmProvider,
+    model: &str,
+    calls: Option<Vec<LlmCallUsage>>,
+) -> Option<Vec<BilledCall>> {
+    let calls: Vec<LlmCallUsage> = calls?
+        .into_iter()
+        .filter(|call| *call != LlmCallUsage::default())
+        .collect();
+    (!calls.is_empty()).then(|| attributed(provider, model, &calls))
+}
+
 /// Append billed requests with a bounded retry and ONE stable key (issue #970,
 /// CodeRabbit review PR #967 round 14).
 ///
@@ -7376,8 +7439,18 @@ fn attributed(provider: LlmProvider, model: &str, calls: &[LlmCallUsage]) -> Vec
 /// written. The key is created once and reused on every retry, so a commit whose
 /// acknowledgement was lost cannot add the same requests twice (the storage-side
 /// guard keys on it).
+///
+/// Issue #1093: the retry cannot survive an outage longer than itself, and the
+/// ledger lives in the SAME PostgreSQL as the job row — so the final failure
+/// parks the calls in `spool`, a durable store in a different service. That is
+/// the one write path for every billed-request append site, which is why the
+/// summary repair (#1081), the orphaned usage before a hold (#970) and the
+/// zoning pass (#1013) need no special case. The error still propagates: a
+/// worker that cannot write its ledger cannot do its other writes either, and
+/// no caller's control flow depends on the spool.
 async fn append_billed_calls_with_retry<Q: AiImportQueue + ?Sized>(
     queue: &Q,
+    spool: &dyn AiUsageSpool,
     id: AiImportJobId,
     worker_id: &str,
     calls: &[BilledCall],
@@ -7400,9 +7473,35 @@ async fn append_billed_calls_with_retry<Q: AiImportQueue + ?Sized>(
             }
         }
     }
-    Err(last_error.unwrap_or_else(|| {
+    let error = last_error.unwrap_or_else(|| {
         DomainError::service_unavailable("billed-call ledger append failed (test sentinel)")
-    }))
+    });
+    // Issue #1093: park the usage outside PostgreSQL under the SAME key, so the
+    // next attempt of this job drains it into the ledger exactly once. A spool
+    // write that fails too is logged with both errors — that is the honest last
+    // resort, and it is the only case in which the accounting is really lost.
+    let spooled = SpooledUsage {
+        key,
+        calls: calls.to_vec(),
+    };
+    match spool.spool(id, spooled).await {
+        Ok(()) => tracing::warn!(
+            job_id = %id.as_uuid(),
+            calls = calls.len(),
+            %error,
+            "billed-call ledger append failed after retries; parked the usage in the durable \
+             spool, the next attempt drains it (issue #1093)"
+        ),
+        Err(spool_error) => tracing::error!(
+            job_id = %id.as_uuid(),
+            calls = calls.len(),
+            %error,
+            %spool_error,
+            "billed-call ledger append failed after retries AND the usage could not be parked \
+             outside PostgreSQL; the accounting of this paid call is lost (issue #1093)"
+        ),
+    }
+    Err(error)
 }
 
 /// Append an attempt's orphaned billed requests to the running job row's
@@ -7416,25 +7515,18 @@ async fn append_billed_calls_with_retry<Q: AiImportQueue + ?Sized>(
 /// that protects the provider — but the result is never silently discarded.
 async fn record_attempt_usage<Q: AiImportQueue + ?Sized>(
     queue: &Q,
+    spool: &dyn AiUsageSpool,
     id: AiImportJobId,
     worker_id: &str,
-    provider: LlmProvider,
-    model: &str,
-    calls: Option<Vec<LlmCallUsage>>,
+    calls: Option<Vec<BilledCall>>,
     key: Uuid,
 ) {
+    // The caller pre-attributes through [`attributed_billable`], which also drops
+    // the all-zero entries and answers `None` when nothing is left to record —
+    // so an absent usage never reaches this seam in the first place.
     let Some(calls) = calls else {
         return;
     };
-    // A response that reported no usage metadata contributes nothing to the
-    // accounting, and appending an all-zero entry would only grow the ledger.
-    let calls: Vec<LlmCallUsage> = calls
-        .into_iter()
-        .filter(|call| *call != LlmCallUsage::default())
-        .collect();
-    if calls.is_empty() {
-        return;
-    }
     // Bounded retry (issue #970, CodeRabbit review PR #967 round 11): a
     // transient write failure must not silently lose the accounting note.
     // After the bound the warning is the honest last resort — the hold (or
@@ -7447,22 +7539,65 @@ async fn record_attempt_usage<Q: AiImportQueue + ?Sized>(
     // The KEY is a parameter (review round 3): the caller may already have tried
     // this exact write under it, and a second window with a FRESH key would append
     // the same usage twice if the first commit's acknowledgement was lost.
-    if let Err(error) = append_billed_calls_with_retry(
-        queue,
-        id,
-        worker_id,
-        &attributed(provider, model, &calls),
-        key,
-    )
-    .await
+    if let Err(error) =
+        append_billed_calls_with_retry(queue, spool, id, worker_id, &calls, key).await
     {
+        // The append helper has already parked the calls in the durable spool
+        // or reported that it could not (issue #1093) — this line records what
+        // the CALLER does next, which is unchanged: hold or fail anyway.
         tracing::warn!(
             job_id = %id.as_uuid(),
             %error,
-            "could not persist the attempt's orphaned billed requests after retries; \
-             the re-drive restarts the accounting without them"
+            "the hold/failure proceeds without this attempt's orphaned billed requests in the \
+             ledger; the spool verdict above decides whether a later attempt still counts them"
         );
     }
+}
+
+/// Drain the durable usage spool into the job row's ledger (issue #1093).
+///
+/// Runs at the TOP of an attempt, before
+/// [`AiImportQueue::recorded_billed_calls`] seeds the accumulator: an entry
+/// parked by an earlier attempt is a paid request OF THIS JOB, and the
+/// completion-time telemetry and cost snapshot must count it. Without this the
+/// one case the ledger cannot cover stays uncovered — a PostgreSQL outage that
+/// outlived the bounded append retry — and the job's cost is silently too low.
+///
+/// Each entry is appended under ITS OWN key, which the ledger's per-entry guard
+/// makes a permanent no-op on a replay, and is released only after the append
+/// committed. A failed release is a warning, not an error: the entry is simply
+/// re-appended (and dropped) by the next drain.
+///
+/// Fails closed on the READ and the APPEND — an attempt that cannot write the
+/// ledger cannot perform its other writes either, so swallowing the error would
+/// only postpone the same failure to a less informative place.
+async fn drain_usage_spool<Q: AiImportQueue + ?Sized>(
+    queue: &Q,
+    spool: &dyn AiUsageSpool,
+    id: AiImportJobId,
+    worker_id: &str,
+) -> Result<(), DomainError> {
+    for entry in spool.spooled(id).await? {
+        let calls = entry.calls.len();
+        append_billed_calls_with_retry(queue, spool, id, worker_id, &entry.calls, entry.key)
+            .await?;
+        if let Err(error) = spool.release(id, entry.key).await {
+            tracing::warn!(
+                job_id = %id.as_uuid(),
+                key = %entry.key,
+                %error,
+                "could not release a drained usage entry; the next drain re-appends it and the \
+                 ledger's per-entry key guard drops it (issue #1093)"
+            );
+        }
+        tracing::info!(
+            job_id = %id.as_uuid(),
+            key = %entry.key,
+            calls,
+            "drained a parked paid-call usage entry into the ledger (issue #1093)"
+        );
+    }
+    Ok(())
 }
 
 pub(super) async fn hold_job<Q: AiImportQueue + ?Sized>(

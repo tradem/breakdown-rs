@@ -648,6 +648,13 @@ struct FakeQueueState {
     /// The idempotency key the last successful append stored (the row's
     /// `progress->>'partial_usage_key'`).
     partial_usage_key: Option<Uuid>,
+    /// EVERY key that appended calls, not only the last one (issue #1093).
+    ///
+    /// The production adapter writes the key into each ledger entry and asks
+    /// the LEDGER, because `partial_usage_key` forgets every key but the most
+    /// recent — so a REPLAYED OLDER key (the shape the durable usage spool
+    /// produces after a hard failure) would append the same usage twice.
+    appended_keys: Vec<Uuid>,
     /// How often the append was ATTEMPTED (retries included).
     append_attempts: usize,
     /// The evidence carried by each hold, index-aligned with `holds` (issue
@@ -700,9 +707,12 @@ impl AiImportQueue for FakeQueue {
                 "the ledger append failed (test switch)",
             ));
         }
-        // The production adapter's key guard (issue #970 round 12): a repeat with the
-        // key the row already carries appends NOTHING.
-        let already_appended = state.partial_usage_key == Some(key);
+        // The production adapter's key guard (issue #970 round 12, extended by
+        // issue #1093): a repeat with a key the ledger already carries appends
+        // NOTHING — the LAST key via `partial_usage_key`, and every older one via
+        // the per-entry ledger keys the production adapter stores.
+        let already_appended =
+            state.partial_usage_key == Some(key) || state.appended_keys.contains(&key);
         let lost_ack = state.lose_acks_after_commit > 0;
         if lost_ack {
             state.lose_acks_after_commit -= 1;
@@ -713,6 +723,7 @@ impl AiImportQueue for FakeQueue {
                 .extend(calls.iter().map(|call| call.usage));
             state.appended_calls.extend(calls.iter().cloned());
             state.partial_usage_key = Some(key);
+            state.appended_keys.push(key);
         }
         if lost_ack {
             // Committed, but the caller never learns it.
@@ -2542,6 +2553,9 @@ async fn a_guard_nulled_summary_is_reported_when_no_scoring_pass_explains_it() {
 enum LedgerFault {
     /// All three attempts fail before committing.
     RefuseWrites,
+    /// All SIX attempts fail before committing: the repair's own window AND the
+    /// `record_attempt_usage` window that follows it (issue #1093).
+    RefuseEveryWrite,
     /// The write commits and the acknowledgement is lost.
     LoseAcks,
 }
@@ -2579,6 +2593,7 @@ impl LlmClient for FakeLlmClientFailsRepairWhileTheLedgerRefusesWrites {
             let mut state = self.queue.state.lock().unwrap();
             match self.arm {
                 LedgerFault::RefuseWrites => state.fail_appends = 3,
+                LedgerFault::RefuseEveryWrite => state.fail_appends = 6,
                 LedgerFault::LoseAcks => state.lose_acks_after_commit = 3,
             }
         }
@@ -2629,6 +2644,97 @@ async fn a_billed_repair_survives_a_ledger_that_refuses_the_write() {
         recorded.iter().map(|call| call.tokens_in).sum::<u64>(),
         77,
         "the repair's billed usage reaches the row through its own write window: {recorded:?}"
+    );
+}
+
+/// Issue #1093: a paid call is counted even when BOTH of its ledger write windows
+/// fail, because the usage is parked outside PostgreSQL and drained later.
+///
+/// The round-4 review of PR #1091 accepted this risk, and the issue generalises
+/// it beyond the summary repair: the ledger (`ai_import.billed_calls`) lives in
+/// the SAME database as the job row, so a PostgreSQL outage longer than the
+/// bounded retry leaves nothing behind — not even a flag, which would need the
+/// same unavailable database. The attempt then fails (correct), but the retry
+/// resumes its accounting from that row and reports a cost that is too low,
+/// silently.
+///
+/// The fake ledger refuses all SIX writes (three per window). The paid call must
+/// end up in the durable spool instead of nowhere, and a SECOND attempt with a
+/// healthy ledger must count it exactly once — the drain runs before the seed,
+/// so the resumed cost covers it.
+#[tokio::test]
+async fn a_paid_call_whose_ledger_writes_all_failed_is_counted_by_the_next_attempt() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let job = script_job(AiImportJobId::new());
+    let client = FakeLlmClientFailsRepairWhileTheLedgerRefusesWrites {
+        queue: Arc::clone(&queue),
+        calls: Arc::new(AtomicUsize::new(0)),
+        arm: LedgerFault::RefuseEveryWrite,
+    };
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+
+    let result = worker
+        .process_text(&job, "test-worker", PROSE_SCENE_SCRIPT)
+        .await;
+    assert!(
+        result.is_err(),
+        "an unrecordable paid call still fails the attempt"
+    );
+    assert!(
+        queue
+            .partial_usage()
+            .iter()
+            .all(|call| call.tokens_in != 77),
+        "the repair's usage reached no ledger write: {:?}",
+        queue.partial_usage()
+    );
+    assert_eq!(
+        queue.state.lock().unwrap().append_attempts,
+        7,
+        "one committed append for the extraction, then three tries per write window: \
+         the repair's own and the `record_attempt_usage` window after it"
+    );
+    let parked = previews.spooled_for_test(job.id).await;
+    assert_eq!(
+        parked.len(),
+        1,
+        "the paid call is parked outside the primary database instead of lost: {parked:?}"
+    );
+    assert_eq!(
+        parked[0]
+            .calls
+            .iter()
+            .map(|call| call.usage.tokens_in)
+            .sum::<u64>(),
+        77,
+        "the parked entry IS the repair's paid request: {parked:?}"
+    );
+
+    // Second attempt, healthy ledger: the drain runs before the seed, so the
+    // parked call is part of the job's accounting again.
+    let resumed = script_worker_with_client(
+        Arc::clone(&queue),
+        Arc::clone(&previews),
+        FakeLlmClientSummarisesOnRetry::default(),
+    );
+    resumed
+        .process_text(&job, "test-worker-2", PROSE_SCENE_SCRIPT)
+        .await
+        .expect("the second attempt completes");
+    assert_eq!(
+        queue
+            .partial_usage()
+            .iter()
+            .filter(|call| call.tokens_in == 77)
+            .count(),
+        1,
+        "the parked call reaches the ledger exactly once: {:?}",
+        queue.partial_usage()
+    );
+    assert!(
+        previews.spooled_for_test(job.id).await.is_empty(),
+        "the drained entry is released after its append committed"
     );
 }
 
