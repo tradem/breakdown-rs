@@ -346,8 +346,11 @@ into column cells before merging continuations (see the adapter list below).
   Beyond the declared scene count, the declared labels, "every gap names a scene
   that was written" and an idempotent replay, the corpus gate now asserts the
   five things a costume department actually works from, on the READ MODEL rather
-  than on the apply's opinion of itself: (a) `SceneView.summary` non-blank,
-  (b) `synopsis_score` present and in `0.0..=1.0` (the star rating), (c) every
+  than on the apply's opinion of itself: (a) `SceneView.summary` non-blank, or the
+  apply's completeness verdict names the blank under `field = "synopsis"` (the
+  #1081/#1106 accepted stub rule), (b) `synopsis_score` present and in `0.0..=1.0` on
+  every scene that HAS a synopsis (the star rating; a blank stub has nothing to
+  score), (c) every
   figure the manifest's `cast=` column declares present **with its declared
   category** (`CharacterView.category`), (d) every figure a scene casts wears at
   least one look in that scene (`outfit_beats`), (e) exactly one shooting day per
@@ -1064,10 +1067,13 @@ Rules that must not drift:
   whole apply for one incomplete row would discard the complete ones and re-charge a paid
   import. `ensure_script_applyable` keeps the pre-review gate (unresolved *uncertainties*).
   The CORPUS GATE is the deliberate exception (2026-12-10): `tests/features_corpus_live`
-  asserts the same fields on the READ MODEL as blocking conditions, because the corpus is
-  curated and a gate that stays green while 101 of 126 cast links stay undressed is not a
-  gate. The two stances do not conflict — the API keeps accepting an incomplete apply, the
-  acceptance suite refuses to call it good.
+  asserts cast, looks and shooting day on the READ MODEL as blocking conditions, because the
+  corpus is curated and a gate that stays green while 101 of 126 cast links stay undressed is
+  not a gate. For `Synopsis` it instead states the API's own accepted rule (issue #1106, the
+  #1081 stub class): a blank synopsis is accepted exactly when the apply's verdict names the
+  scene under `field = "synopsis"`, never silently; a scene WITH a synopsis must carry a
+  `synopsis_score` in `0.0..=1.0`. The two stances do not conflict — the API keeps accepting an
+  incomplete apply, and the acceptance suite refuses to call it good.
 - **Never infer completeness from `unapplied_outfits`.** Branch on
   `ApplyImportSummary::is_complete()` (both lists empty), and let an acceptance test assert
   `unresolved_completeness` is empty *and* that the public API reads agree.
@@ -1232,10 +1238,15 @@ Rules that must not drift:
   bounded re-request for that chunk — once per affected chunk, not once per attempt: the repair is
   stored with the chunk (`StoredChunk::repair`) and replayed by the next attempt.
 - **The residual is the stub class, and it is deliberate.** `292.pdf` scenes 10, 14, 27 and 39 (the
-  ones the field report saw in every run) are cross-cut stubs: the corpus gate's
-  "(a) every scene carries a non-blank synopsis" cannot pass for them, and the only way to make it
-  pass would be a fabricated summary — which is a lie the #607/#668 prompt work exists to prevent.
-  The gate's failure for those scenes is the correct, documented outcome.
+  ones the field report saw in every run) are cross-cut stubs, and the only way to give them a
+  synopsis would be a fabricated summary — which is a lie the #607/#668 prompt work exists to
+  prevent. Since issue #1106 the corpus gate states the SAME accepted rule as the API instead of
+  failing a state the API accepts by design: a blank synopsis is accepted **only when the apply's
+  `unresolved_completeness` verdict names the scene under `field = "synopsis"`** (#1081's
+  summary gap). A blank the verdict does NOT name is still a blocking failure (the silent loss),
+  and a scene that HAS a synopsis must carry a `synopsis_score` in `0.0..=1.0` — a blank stub has
+  nothing to score, so its absent rating is accepted by the same rule
+  (`corpus::blank_synopsis_is_reported`, pinned by `ai_import_corpus_manifest`).
 
 #### The answer references its own cast list (issue #1089, lever 1)
 

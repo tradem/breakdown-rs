@@ -90,6 +90,11 @@ struct DocReport {
     /// gaps name (reported, never asserted — see the feature file).
     verdict_clean: bool,
     gap_fields: Vec<String>,
+    /// The scene numbers the apply's completeness verdict names with
+    /// `field = "synopsis"` — the accepted-rule half of the synopsis gate
+    /// (issue #1106): a blank synopsis is legitimate exactly when this list
+    /// names the scene.
+    synopsis_gap_scenes: Vec<i64>,
     /// The shooting days the apply created.
     created_days: u64,
     /// The planned costume shoots the READ MODEL carries for the applied episode,
@@ -407,7 +412,13 @@ async fn every_script_is_applied_twice(world: &mut World) {
             .map(|scene| scene.get("scene_number").and_then(Value::as_i64))
             .collect();
         let gaps_naming_a_missing_scene = gaps_naming_a_missing_scene(&document.file, &second);
-        let gaps = second.gaps().len();
+        let verdict_gaps = second.gaps();
+        let gaps = verdict_gaps.len();
+        let synopsis_gap_scenes: Vec<i64> = verdict_gaps
+            .iter()
+            .filter(|gap| gap.get("field").and_then(Value::as_str) == Some("synopsis"))
+            .filter_map(|gap| gap.get("scene_number").and_then(Value::as_i64))
+            .collect();
         let verdict_clean = second.is_complete();
         let gap_fields = second.gap_fields();
         let created_days = first.created_days();
@@ -452,6 +463,7 @@ async fn every_script_is_applied_twice(world: &mut World) {
             gaps_naming_a_missing_scene,
             verdict_clean,
             gap_fields,
+            synopsis_gap_scenes,
             created_days,
             planned_shoots_in_read_model,
             planned_shoots_reported,
@@ -594,62 +606,107 @@ fn tally(offenders: &[String], total: usize, ok: &str) -> String {
     }
 }
 
-/// (a) Every applied scene carries a non-blank synopsis.
+/// (a) Every applied scene carries a non-blank synopsis, OR the apply's own
+/// completeness verdict names the blank (issue #1106).
 ///
 /// The read model's `summary` is the TL;DR the reviewer sees as the synopsis
-/// (`scene_detail_screen.dart`, `scene-synopsis-text`); a scene without one is a
-/// row the apply accepted but a human cannot review.
-#[then("every scene carries a non-blank synopsis")]
+/// (`scene_detail_screen.dart`, `scene-synopsis-text`). Since #1081 a blank is
+/// ACCEPTED for the cross-cut stub class — there is no prose to summarise, and a
+/// fabricated TL;DR would be a lie — but never SILENT: the API's apply verdict
+/// (`unresolved_completeness`) names the scene under `field = "synopsis"`. The
+/// gate applies exactly that same rule instead of failing a state the API accepts
+/// by design; a blank the verdict does NOT name stays a blocking failure.
+#[then("every scene carries a non-blank synopsis or is named by the apply verdict")]
 async fn every_scene_has_a_synopsis(world: &mut World) {
     let mut offenders = Vec::new();
     for report in &world.reports {
-        let blank: Vec<String> = report
+        let blank_total = report
             .scenes
             .iter()
             .filter(|scene| scene.synopsis_blank)
+            .count();
+        let unreported: Vec<String> = report
+            .scenes
+            .iter()
+            .filter(|scene| {
+                scene.synopsis_blank
+                    && !corpus::blank_synopsis_is_reported(scene.label, &report.synopsis_gap_scenes)
+            })
             .map(SceneFacts::id)
             .collect();
+        let accepted = blank_total - unreported.len();
         println!(
-            "{REPORT} {}: {}",
+            "{REPORT} {}: {}/{} synopsis non-blank, {accepted} blank named by the apply verdict \
+             (accepted, #1081){}",
             report.file,
-            tally(&blank, report.scenes.len(), "synopsis non-blank")
+            report.scenes.len() - blank_total,
+            report.scenes.len(),
+            if unreported.is_empty() {
+                String::new()
+            } else {
+                format!(" — {} unreported blank(s)", unreported.join(", "))
+            }
         );
-        if !blank.is_empty() {
-            offenders.push(format!("{}: scenes {}", report.file, blank.join(", ")));
+        if !unreported.is_empty() {
+            offenders.push(format!("{}: scenes {}", report.file, unreported.join(", ")));
         }
     }
     world
         .end_parameter_failures
         .extend(offenders.into_iter().map(|line| {
-            format!("(a) synopsis: {line} — the reviewer cannot approve what has no TL;DR")
+            format!(
+                "(a) synopsis: {line} — blank and NOT named by the apply's completeness verdict \
+                 (silent loss, issue #1081)"
+            )
         }));
 }
 
-/// (b) Every synopsis carries a Decision Model star rating.
+/// (b) Every scene that CARRIES a synopsis carries a Decision Model star rating
+/// (issue #1106).
 ///
 /// `SceneView.synopsis_score` is `0.0..=1.0` and the client renders it as 1–5
 /// stars (`aiScoreStarsFor`); `None` is the documented "unscored" absence, which
 /// is why the harness REQUIRES a decision binding rather than accepting `None`.
 /// Two distinct failures are reported apart: an out-of-range score is a contract
-/// breach, an absent one is the best-effort pass having missed a chunk.
-#[then("every scene's synopsis carries a star rating")]
+/// breach, an absent one on a scene that HAS a synopsis is the best-effort pass
+/// having missed a chunk. A scene with no synopsis (the #1081 stub class) has
+/// nothing to score, so its absent rating is accepted by the same rule as (a); a
+/// guard-nulled summary that legitimately scored `Some(0.0)` stays in range.
+#[then("every scene with a synopsis carries a star rating")]
 async fn every_synopsis_carries_a_rating(world: &mut World) {
     let mut absent = Vec::new();
     let mut out_of_range = Vec::new();
     for report in &world.reports {
+        let with_synopsis = report
+            .scenes
+            .iter()
+            .filter(|scene| !scene.synopsis_blank)
+            .count();
         let mut unscored = Vec::new();
         let mut off_range = Vec::new();
         let mut lowest: Option<f64> = None;
         for scene in &report.scenes {
             match scene.synopsis_score {
                 Some(score) if (0.0..=1.0).contains(&score) => {
-                    lowest = Some(lowest.map_or(score, |current: f64| current.min(score)));
+                    if !scene.synopsis_blank {
+                        lowest = Some(lowest.map_or(score, |current: f64| current.min(score)));
+                    }
                 }
                 Some(score) => off_range.push(format!("{} ({score})", scene.id())),
-                None => unscored.push(scene.id()),
+                None if !scene.synopsis_blank => unscored.push(scene.id()),
+                None => {}
             }
         }
-        let scored = report.scenes.len() - unscored.len() - off_range.len();
+        let scored = report
+            .scenes
+            .iter()
+            .filter(|scene| {
+                !scene.synopsis_blank
+                    && scene
+                        .synopsis_score
+                        .is_some_and(|score| (0.0..=1.0).contains(&score))
+            })
+            .count();
         // Reported next to the synopsis rating, never asserted: the scene score is
         // the same rubric's opinion of the scene body, so it cannot fail where the
         // synopsis score passed, and a red gate should not have to be read twice to
@@ -661,20 +718,22 @@ async fn every_synopsis_carries_a_rating(world: &mut World) {
             .fold(None, |current: Option<f64>, score| {
                 Some(current.map_or(score, |lowest: f64| lowest.min(score)))
             });
+        let blank = report.scenes.len() - with_synopsis;
         println!(
-            "{REPORT} {}: {scored}/{} synopsis scored{}",
+            "{REPORT} {}: {scored}/{with_synopsis} scene(s) with a synopsis scored{} ({} blank \
+             scene(s) have no synopsis to score)",
             report.file,
-            report.scenes.len(),
             match (lowest, lowest_scene) {
                 (None, _) => String::new(),
                 (Some(synopsis), Some(scene)) =>
                     format!(" (lowest synopsis {synopsis:.2}, lowest scene {scene:.2})"),
                 (Some(synopsis), None) => format!(" (lowest synopsis {synopsis:.2})"),
-            }
+            },
+            blank
         );
         if !unscored.is_empty() {
             absent.push(format!(
-                "{}: {} unscored scene(s) {}",
+                "{}: {} scene(s) with a synopsis but no rating: {}",
                 report.file,
                 unscored.len(),
                 unscored.join(", ")
@@ -694,8 +753,8 @@ async fn every_synopsis_carries_a_rating(world: &mut World) {
         .extend(absent.into_iter().map(|line| {
             format!(
                 "(b) stars: {line} — `synopsis_score` is produced by the Decision Model pass \
-             (issue #722), so absent means the slot is unset or that chunk's best-effort pass \
-             failed"
+             (issue #722), so absence on a scene that HAS a synopsis means the slot is unset or \
+             that chunk's best-effort pass failed"
             )
         }));
 }
