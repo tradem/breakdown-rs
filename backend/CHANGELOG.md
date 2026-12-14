@@ -34,6 +34,38 @@ generated notes are never used.
 
 ### Changed
 
+- **AI import: a paid call's usage survives a PostgreSQL outage (issue #1093, ASD-ST100).** The
+  billed-call ledger (`ai_import.ai_import_job.billed_calls`) and the job row it belongs to are the
+  SAME database, so the two write windows the #1081 summary repair gave its usage (its own append,
+  then `record_attempt_usage` under the same idempotency key) could both fail during an outage that
+  outlives the bounded retry — and then nothing recorded that a request was paid for. The attempt
+  still failed (correct), but the retry resumed its accounting from a ledger that never saw the call,
+  so the job's cost snapshot was silently too low. The issue generalises beyond the repair: the same
+  window exists wherever a paid request's usage is written after the money was spent, so the fix is
+  one write path, not a special case. `append_billed_calls_with_retry` now parks the calls in a
+  **durable usage spool outside PostgreSQL** when its last retry fails — the AI import's existing
+  OpenDAL/S3 (Garage) payload store, which is a different service and mandatory for the feature
+  anyway (`main.rs` refuses to boot with `AI_IMPORT_ENABLED` and no payload storage) — and every
+  attempt DRAINS that spool into the ledger **before** it seeds the cost accumulator
+  (`workers::drain_usage_spool`, at the top of both workers, ahead of `recorded_billed_calls`). The
+  spool is reached through the existing port (`AiPreviewStore::usage_spool` → `AiUsageSpool`:
+  `spool`/`spooled`/`release`), so no worker gained a field. Second, the idempotency guard moved
+  from one transient slot to the ledger itself: `progress->>'partial_usage_key'` remembers only the
+  LAST key, so it could not make a REPLAYED OLDER key a no-op — and a replay of an older key is
+  exactly what a drain performs (a parked entry is drained by a later attempt, and a release that
+  failed presents it twice). Each stored entry now carries the key that appended it
+  (`ledger_key`, written at serialization time so `BilledCall` stays a pure domain DTO), and the
+  append asks the ledger (`EXISTS … entry->>'ledger_key' = $3`) before falling back to the transient
+  slot; the two-arm guard keeps pre-change rows working with no schema change. A spool write that
+  fails too is `tracing::error!`-logged with both errors — that, and only that, loses the accounting.
+  Two tests: the worker test arms the fake ledger to refuse all six writes (three per window),
+  asserts the call is parked (77 tokens, one entry, nothing in the ledger) and then runs a SECOND
+  attempt that counts it exactly once and releases the entry; the Postgres test
+  `an_append_replaying_an_older_key_appends_nothing` moves the transient slot two appends past a
+  parked key and shows the replay still appends nothing. Versions: `infra` 0.98.5 → 0.99.0;
+  `api`, `integration-tests` and `test_support` keep their versions and only re-pin it. No wire
+  change, so `openapi.yaml` is untouched.
+
 - **AI import: a worker that lost its job during a retry backoff no longer starts another paid
   request (issue #1092).** The bounded in-attempt retry loop (`workers::retry_bounded`, the seam every
   paid call runs through since #871) consulted the provider BREAKER before each try but never the job

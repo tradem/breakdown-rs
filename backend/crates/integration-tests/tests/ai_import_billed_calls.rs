@@ -166,6 +166,45 @@ async fn an_append_is_idempotent_per_key() -> Result<()> {
     Ok(())
 }
 
+/// Issue #1093: the request-only guard is not enough.
+///
+/// `progress->>'partial_usage_key'` remembers the LAST key, so it deduped a retry
+/// of the newest append and nothing older. The durable usage spool replays a key
+/// that may be several appends old (a parked entry is drained on a LATER attempt,
+/// and a release that failed presents it twice), and that replay must append
+/// nothing. Each ledger entry therefore carries the key that appended it.
+#[tokio::test]
+async fn an_append_replaying_an_older_key_appends_nothing() -> Result<()> {
+    let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let queue = PgAiImportQueue::new(pool.clone());
+    let id = claimed_job(&queue, "d2b", "w1").await;
+
+    let parked_key = Uuid::now_v7();
+    queue
+        .append_billed_calls(id, "w1", &[call(300, 3)], parked_key)
+        .await?;
+    // Two later appends move `partial_usage_key` past the parked key, so the
+    // transient slot can no longer recognise it.
+    queue
+        .append_billed_calls(id, "w1", &[call(1_000, 100)], Uuid::now_v7())
+        .await?;
+    queue
+        .append_billed_calls(id, "w1", &[call(10, 5_000)], Uuid::now_v7())
+        .await?;
+
+    // The drain re-presenting the parked entry under ITS OWN key.
+    queue
+        .append_billed_calls(id, "w1", &[call(300, 3)], parked_key)
+        .await?;
+
+    assert_eq!(
+        queue.recorded_billed_calls(id).await?,
+        vec![call(300, 3), call(1_000, 100), call(10, 5_000)],
+        "a replayed OLDER key appends nothing — the usage is counted once"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_completion_telemetry_does_not_touch_the_ledger() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;

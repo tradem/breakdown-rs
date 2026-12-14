@@ -1151,12 +1151,30 @@ Rules that must not drift:
   COMMITTED write whose acknowledgement is lost, and a fresh key in the second window would append
   the same usage twice (test:
   `a_lost_ledger_acknowledgement_does_not_double_count_the_repair`).
-- **The residual of the two windows is that a call can still go unaccounted, and it is accepted.**
-  When BOTH windows fail before committing — a Postgres outage outlasting six attempts — the number
-  is gone: the attempt fails loudly, but a later retry or reclaim completes without that repair's
-  usage in the cost. The only real fix is a durable store outside the primary database (the job row
-  and its ledger are the same Postgres), or an explicit "accounting incomplete" flag; tracked in
-  #1093. The same shape exists for an in-flight chunk's orphaned usage before a hold (#970).
+- **When BOTH windows fail before committing, the usage is parked, not lost (issue #1093).** The
+  job row and its ledger are the same Postgres, so a `append_billed_calls_with_retry` whose last
+  retry fails hands the calls to the **durable usage spool** — `AiUsageSpool` (reached through
+  `AiPreviewStore::usage_spool`), one object per idempotency key under
+  `ai-import/{job_id}/usage-spool/` in the SAME object store as the payloads, i.e. a different
+  service. Every attempt drains it into the ledger (`workers::drain_usage_spool`) BEFORE it seeds
+  the accumulator from `recorded_billed_calls`, appends each entry under ITS OWN key, and releases
+  it only after that append committed. Idempotency is therefore per ENTRY, not per "last key":
+  each stored ledger entry carries the `ledger_key` that appended it and the append asks the ledger
+  (`EXISTS … entry->>'ledger_key' = $3`) before the transient `progress->>'partial_usage_key'`
+  slot — the slot alone could not make a REPLAYED OLDER key a no-op, which is exactly what a drain
+  after a hard outage produces (and a failed release produces it a second time). A dead-lettered
+  job is never claimed again, so the drain also runs once, best-effort, immediately AFTER a park
+  (`record_attempt_usage`): the three append retries carry no backoff, and a PostgreSQL that
+  recovers before the caller's terminal `mark_failed` would otherwise leave the entry spooled
+  forever (test: `a_ledger_that_recovers_inside_the_attempt_receives_the_parked_usage_at_once`).
+  When an append window has an UNFILTERED sibling under the same key, the second window must pass
+  the same list — a zero-usage response is still a billed call, and the key guard makes a shorter
+  second write permanent. Do not regress
+  either half: a ledger append that skips the spool loses accounting silently, and a spool drain
+  that skips the per-entry key double-counts a paid call. A spool write that fails too is the only
+  remaining loss, and it is `tracing::error!`-logged with both errors. The same seam carries an
+  in-flight chunk's orphaned usage before a hold (#970) and the zoning pass (#1013) — one write
+  path, no special case.
 - **The reply is folded under the RECONCILED flag** (`identity_reconciled`, not `one_scene_per_block`):
   folding merges extra rows into the chunk's own row — including their SUMMARIES — so on an
   unreconciled chunk the fold itself could hand A the summary of B and the identity match would then

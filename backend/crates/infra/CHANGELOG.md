@@ -17,6 +17,37 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.99.0] - Unreleased
+### Added (issue #1093)
+
+- **A durable usage spool outside PostgreSQL, so a paid call's accounting cannot be lost with the
+  database that refused the write.** `AiUsageSpool` (`spool`/`spooled`/`release`, plus
+  `SpooledUsage { key, calls }`) lives next to the payload ports and is reached through
+  `AiPreviewStore::usage_spool`, whose default is a `NullUsageSpool` — a spool that REFUSES the
+  write loudly and answers the read/release with "nothing parked". Two implementations:
+  `OpenDalAiPayloadStorage` (one object per idempotency key under
+  `ai-import/{job_id}/usage-spool/{key}.json`, listed and sorted by key — the keys are UUIDv7, i.e.
+  billing order) and `MemoryAiPreviewStore` (the double every worker harness already uses, with a
+  map of its own so `handle_count_for_test` keeps counting payload blobs only). One object per key,
+  not one array per job: `spool` must be idempotent per key (the drain may re-park the entry it could
+  not append), and a read-modify-write of a shared object would open a lost-update window.
+
+### Fixed (issue #1093)
+
+- **`append_billed_calls` is idempotent per ENTRY, not only for the most recent key, and a failed
+  append keeps the usage.** Every stored ledger entry now carries the key that appended it
+  (`ledger_key`, added at serialization time — `breakdown_core::ai::BilledCall` is untouched, and
+  `recorded_billed_calls` keeps decoding because serde ignores the extra field), and the guard asks
+  the ledger (`EXISTS (… entry->>'ledger_key' = $3)`) before the transient
+  `progress->>'partial_usage_key'` slot. The old slot only remembered the LAST key, so a REPLAYED
+  OLDER key appended the same usage a second time — the shape the spool produces whenever a drain
+  runs on a later attempt or a release failed. Keeping both arms means a row written before this
+  change still dedupes with no migration. `workers::append_billed_calls_with_retry` parks the calls
+  in the spool under the SAME key when its last retry fails (and still returns the error, so no
+  caller's control flow changes); `workers::drain_usage_spool` appends each parked entry under its
+  own key at the TOP of an attempt, before `recorded_billed_calls` seeds the cost accumulator, and
+  releases it only after the append committed. Fails closed on the read and the append; a failed
+  release is a warning (the entry is re-appended, and the per-entry guard drops it).
 ## [0.98.5] - Unreleased
 ### Fixed (issue #1092)
 

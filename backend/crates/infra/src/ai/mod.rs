@@ -90,8 +90,8 @@ pub use pg_concurrency::{
     RECLAIM_ATTEMPTS, RECLAIM_LOCK_TIMEOUT, permit_renewal_interval, reclaim_retry_budget,
 };
 pub use preview_store::{
-    AiDocumentSource, AiDocumentStore, AiPreviewStore, MemoryAiPreviewStore,
-    UnconfiguredAiPayloadStore,
+    AiDocumentSource, AiDocumentStore, AiPreviewStore, AiUsageSpool, MemoryAiPreviewStore,
+    SpooledUsage, UnconfiguredAiPayloadStore,
 };
 pub use pricing::PgAiModelPricingRepository;
 pub use pricing_refresh::{AiPricingRefreshWorker, PricingRefreshConfig};
