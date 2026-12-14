@@ -56,9 +56,12 @@ generated notes are never used.
   `ai-import.apply-duplicate-mapping` still refuses a genuinely duplicated decision (two decisions
   for one row), which remains a client bug. Regression tests:
   `script_worker_keeps_two_rows_of_one_heading_apart` and
-  `script_apply_reaches_the_read_model_for_two_rows_of_one_heading` in `infra`
-  (both fail on the pre-fix code — the apply created ONE scene) and three `ensure_unique_draft_refs`
-  cases in `core`. Versions: `core` 0.88.0 → 0.89.0 (new public function), `infra` 0.98.3 → 0.98.4;
+  `script_apply_dispatches_two_create_commands_for_two_rows_of_one_heading` in `infra`
+  (both fail on the pre-fix code — the apply dispatched ONE create command) and three
+  `ensure_unique_draft_refs` cases in `core`. The read model itself is asserted by the tier-4
+  `script_apply_keeps_two_rows_of_one_heading_apart` in `crates/integration-tests` (real
+  `SceneCommandsImpl` + scene projector + read adapter, both `projection_scene` rows queried).
+  Versions: `core` 0.88.0 → 0.89.0 (new public function), `infra` 0.98.3 → 0.98.4;
   `api` keeps its version and only re-pins both.
 
 - **AI import: the extraction answer references its OWN cast list (issue #1089 lever 1, ASD-ST100).**

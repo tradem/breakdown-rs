@@ -1417,11 +1417,16 @@ async fn script_worker_keeps_two_rows_of_one_heading_apart() {
     );
 }
 
-/// The same shape end to end: one decision per preview row — the only payload a
-/// client can send — reaches the read model as TWO scenes, not as one row
-/// carrying the union and not as a `409`.
+/// The same shape through the apply worker: one decision per preview row — the
+/// only payload a client can send — is accepted as TWO create commands (not as a
+/// `409`, and not as one row carrying the union).
+///
+/// This asserts COMMAND DISPATCH against the fake ports, not the read model; the
+/// projection half of the acceptance criterion is
+/// `script_apply_keeps_two_rows_of_one_heading_apart` in `crates/integration-tests`
+/// (real `SceneCommandsImpl` + scene projector + read adapter).
 #[tokio::test]
-async fn script_apply_reaches_the_read_model_for_two_rows_of_one_heading() {
+async fn script_apply_dispatches_two_create_commands_for_two_rows_of_one_heading() {
     let queue = Arc::new(FakeQueue::default());
     let mappings = Arc::new(FakeMappings::default());
     let commands = Arc::new(FakeSceneCommands::default());
@@ -1466,11 +1471,19 @@ async fn script_apply_reaches_the_read_model_for_two_rows_of_one_heading() {
         })
         .await
         .expect("an accept-everything apply must succeed");
-    assert_eq!(result.applied.len(), 2, "both rows reach the read model");
+    assert_eq!(
+        result.applied.len(),
+        2,
+        "both rows are applied, not merged into one"
+    );
     assert_eq!(
         commands.created.lock().unwrap().len(),
         2,
         "two scenes, not one row carrying the union"
+    );
+    assert_ne!(
+        result.applied[0].aggregate_id, result.applied[1].aggregate_id,
+        "each decision must create its own scene"
     );
 }
 

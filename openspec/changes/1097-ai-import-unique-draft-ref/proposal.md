@@ -101,8 +101,12 @@ refusal is correct for its case (two decisions for one row is a client bug).
 - [x] `core` tests: the `293.pdf` shape (two rows, one ref, one figure each), a
       three-way repeat with idempotence, and the healthy zero-rename case.
 - [x] `infra` tests: the same shape through the production extraction worker
-      (references stay apart) and end to end through the apply (two scenes reach
-      the read model). Both fail on the pre-fix code.
+      (references stay apart) and through the apply worker (two CREATE COMMANDS,
+      not one row carrying the union, not a `409`). Both fail on the pre-fix code.
+- [x] `integration-tests` tier-4: the same shape through the real
+      `SceneCommandsImpl` + scene projector, asserting BOTH `projection_scene`
+      rows through the read adapter — the only layer that can establish "reaches
+      the read model".
 - [x] `CHANGELOG.md` `[Unreleased]`, version bumps `core` 0.88.0 → 0.89.0 (new
       public function), `infra` 0.98.3 → 0.98.4; `api` only re-pins both.
 
@@ -118,10 +122,16 @@ refusal is correct for its case (two decisions for one row is a client bug).
 
 | AC | Evidence |
 |---|---|
-| A preview with two rows on one `draft_ref` applies, and **both** rows reach the read model | `script_apply_reaches_the_read_model_for_two_rows_of_one_heading` (2 scenes created, was 1) |
-| Regression test at the fix's layer, 293.pdf shape, not a synthetic duplicate decision | the two `infra` tests above: two chunks with one heading, one figure per row, one decision per row |
+| A preview with two rows on one `draft_ref` applies, and **both** rows reach the read model | two layers, because one cannot prove both: `script_apply_dispatches_two_create_commands_for_two_rows_of_one_heading` (`infra`, fake ports — two create commands, distinct aggregate ids, was one command before the fix) and `script_apply_keeps_two_rows_of_one_heading_apart` (tier-4, real command adapter + projector — both `projection_scene` rows found through `SceneRepositoryImpl`) |
+| Regression test at the fix's layer, 293.pdf shape, not a synthetic duplicate decision | `script_worker_keeps_two_rows_of_one_heading_apart` (`infra`): two chunks with one heading through the production extraction worker, one decision per row |
 | `apply-duplicate-mapping` still fires; `apply_rejects_a_duplicate_mapping_with_its_own_code` keeps passing | handler untouched; the API test passes |
 | The full-corpus sweep gets past `293.pdf` | **not locally verifiable** — needs the out-of-tree PDF corpus plus a paid model run (`AI_EVAL_CORPUS_LIMIT=2`); the acceptance is the nightly/`workflow_dispatch` round trip |
+
+**Note on test scope.** The `infra` apply test injects `FakeSceneCommands`, which
+records dispatched commands and performs no persistence or projection; it is named
+`…dispatches_two_create_commands…` for exactly that reason. Claiming read-model
+reach from it was a CodeRabbit finding on PR #1100 and is what the tier-4 test was
+added for.
 
 ## Out of scope
 
