@@ -18,6 +18,22 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.91.0] - Unreleased
+### Added (issue #1107)
+
+- **`ai::recover_declared_cast`: the cast sheet restores a declared figure the
+  extraction omitted.** The `CastDirectory` (issue #961) was authoritative for a
+  figure's CATEGORY but was only consulted for figures the model happened to
+  return, so a `KOMPARSEN` extra printed on a scene's own cast-list line vanished
+  when the model left it out of `characters` — `293.pdf`'s `Monika Koch` and
+  `Drehbuch_1.pdf`'s `Heiko Neubert` were both absent from the read model after
+  the live sweep. The new guard scans the chunk's own cast/cue lines and appends
+  an entry the directory declares (with its declared category) only when the
+  block names it on a line of its own; prose mentions never add a figure and an
+  existing cue in any spelling suppresses the duplicate. The worker runs it
+  before `verify_draft_outfits_with_normalized` so a look the model attached to
+  that figure is kept too.
+
 ## [0.90.0] - Unreleased
 ### Added (issue #1089, lever 5)
 

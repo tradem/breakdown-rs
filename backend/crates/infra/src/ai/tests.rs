@@ -3161,6 +3161,102 @@ async fn script_worker_surfaces_document_global_category_conflicts() {
     assert_eq!(conflicts[0].suggested_value.as_deref(), Some("guest"));
 }
 
+#[derive(Clone, Default)]
+struct FakeLlmClientReturnsTwoUnnumberedRows;
+
+#[async_trait]
+impl LlmClient for FakeLlmClientReturnsTwoUnnumberedRows {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        Ok(LlmCallOutcome::new(
+            ScriptContext {
+                title: Some("fixture".to_owned()),
+                scenes: vec![
+                    DraftScene {
+                        draft_ref: "A".to_owned(),
+                        summary: Some("Heiko geht über den Hof.".to_owned()),
+                        ..DraftScene::default()
+                    },
+                    DraftScene {
+                        draft_ref: "B".to_owned(),
+                        summary: Some("Heiko wartet vor der Tür.".to_owned()),
+                        ..DraftScene::default()
+                    },
+                ],
+                ..ScriptContext::default()
+            },
+            LlmCallUsage::default(),
+        ))
+    }
+}
+
+/// Issue #1107 — the cast directory restores a declared figure the extraction
+/// omitted when the scene block itself names it, so the figure reaches the
+/// preview row (and therefore the read model on apply) with its declared
+/// category instead of vanishing with the model's oversight.
+#[tokio::test]
+async fn script_worker_recovers_a_declared_cast_entry_the_model_omitted() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let worker = script_worker(Arc::clone(&queue), Arc::clone(&previews), 4);
+    let job = script_job(AiImportJobId::new());
+    let preview = extract_preview(
+        &worker,
+        &previews,
+        &job,
+        "KOMPARSEN\nMonika Koch\n1. INT. KLINIKUM - DAY\nMONIKA KOCH (OT)\nA",
+    )
+    .await;
+    let monika = preview.scenes[0]
+        .characters
+        .iter()
+        .find(|character| character.name == "Monika Koch")
+        .expect("the declared cast-list entry is in the preview row");
+    assert_eq!(
+        monika.category,
+        breakdown_core::character::CharacterCategory::Extra
+    );
+}
+
+/// Issue #1107 (CodeRabbit review, PR #1109): a chunk that retains two rows
+/// has no row-specific source text here, so the chunk-wide cast scan must not
+/// attach the same names to both rows.
+#[tokio::test]
+async fn script_worker_does_not_distribute_chunk_wide_cast_recovery_to_two_rows() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = FakeLlmClientReturnsTwoUnnumberedRows;
+    let worker = script_worker_with_client(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = script_job(AiImportJobId::new());
+    let handle = worker
+        .process_text(
+            &job,
+            "test-worker",
+            "KOMPARSEN\nHeiko Neubert\nI/T - KLINIKUM / OP\nHEIKO NEUBERT (OT)\nHeiko geht.",
+        )
+        .await
+        .unwrap();
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(
+        preview.scenes.len(),
+        2,
+        "the unnumbered chunk retains both model rows"
+    );
+    for scene in &preview.scenes {
+        assert!(
+            scene
+                .characters
+                .iter()
+                .all(|character| character.name != "Heiko Neubert"),
+            "the chunk-wide cast line must not be attached to every row: {:?}",
+            scene.characters
+        );
+    }
+}
+
 #[tokio::test]
 async fn script_worker_backfills_scene_number_from_chunk_heading() {
     // Issue #581: the model omitted `scene_number` although the document

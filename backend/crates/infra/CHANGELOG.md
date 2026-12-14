@@ -17,6 +17,17 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.100.1] - Unreleased
+### Fixed (issue #1107)
+
+- **A declared `KOMPARSEN` extra the model omitted now reaches the preview and
+  the read model.** The script worker runs `recover_declared_cast` on every scene
+  row before category resolution and outfit grounding, so `Monika Koch`
+  (`293.pdf`, scene 40, p. 93) and `Heiko Neubert` (`Drehbuch_1.pdf`, scene 39,
+  p. 96) — both declared under `KOMPARSEN` on page 2 and printed on their scene's
+  cast-list line — are restored with category `extra` instead of being dropped by
+  the extraction. Dependency pin: `core` 0.90.0 → 0.91.0.
+
 ## [0.100.0] - Unreleased
 ### Added (issue #1089, lever 5)
 

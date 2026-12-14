@@ -34,6 +34,22 @@ generated notes are never used.
 
 ### Changed
 
+- **AI import: the cast sheet restores a declared figure the extraction omitted (issue #1107,
+  ASD-ST100).** The live corpus sweep reported two declared `extra` figures absent from the read
+  model: `Monika Koch` (`293.pdf`) and `Heiko Neubert` (`Drehbuch_1.pdf`). Both documents DO declare
+  them — `KOMPARSEN` on page 2 — and both print them on the cast-list line of their scene (293 p. 93
+  scene 40 `MONIKA KOCH (OT)`; `Drehbuch_1` p. 96 scene 39 `HEIKO NEUBERT (OT)`), and the parsed
+  `CastDirectory` already carries both as `extra`. The live model omitted them from the preview rows,
+  and the #961 ladder only classified names the model returned: nothing ever added a declared entry.
+  New `core::ai::recover_declared_cast` scans the chunk's cast/cue lines and appends a declared
+  directory entry (with its declared category) when the block names it; prose mentions never add a
+  figure and an existing row suppresses the duplicate. The worker calls it before category
+  resolution and outfit grounding, so the figure survives into the preview and the apply creates it
+  in the season read model. Versions: `core` 0.90.0 → 0.91.0 (MINOR: new public function); `infra`
+  0.100.0 → 0.100.1 (PATCH: worker behaviour, no public API change); `api`, `integration-tests`,
+  `fuzz-targets` and `test_support` keep their versions and only re-pin it. No wire change, so
+  `openapi.yaml` is untouched.
+
 - **AI import: an extraction model measured outside the band is refused at config save (issue #1089,
   lever 5, ASD-ST100).** The band (`docs/ai/model-parity-band.md`) measured three curated pairs on the
   same document at their pinned effort: both GLM pairs inside it, `deepseek-v4.1-flash` outside in
