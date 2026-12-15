@@ -21,7 +21,7 @@ part 'completeness_gap.g.dart';
 /// * [draftRef] - The preview row's stable mapping reference ([`super::preview::draft_row_ref`]).
 /// * [field]
 /// * [offeredCandidates] - For [`CompletenessField::CastLook`]: the candidate kinds the preview offered for this gap, in offer order. Empty means the server had nothing script-grounded to offer, so the reviewer could not have resolved it — the distinction between \"left unselected\" and \"unresolvable\" is what makes the gap actionable instead of an accusation.
-/// * [offeredForReview] - Whether the preview offered this gap for review at all (i.e. the scene carries plausible action and the figure has no extracted look). `false` with [`CompletenessField::CastLook`] means the extraction silently lost the look instead of surfacing a gap — the failure mode of issue #1045.
+/// * [offeredForReview] - Whether the preview offered this gap for review at all (the figure has no extracted look). Since issue #1108 every undressed cast figure is surfaced, so `false` with [`CompletenessField::CastLook`] means the preview and the plan row set drifted apart — the failure mode of issue #1045. An empty `offered_candidates` list on an offered gap is still the unresolvable signal (no prior look and no scene location to derive one from).
 /// * [sceneNumber] - The document's own scene number, when the row carries one.
 @BuiltValue()
 abstract class CompletenessGap
@@ -42,7 +42,7 @@ abstract class CompletenessGap
   @BuiltValueField(wireName: r'offered_candidates')
   BuiltList<OutfitContinuityCandidate>? get offeredCandidates;
 
-  /// Whether the preview offered this gap for review at all (i.e. the scene carries plausible action and the figure has no extracted look). `false` with [`CompletenessField::CastLook`] means the extraction silently lost the look instead of surfacing a gap — the failure mode of issue #1045.
+  /// Whether the preview offered this gap for review at all (the figure has no extracted look). Since issue #1108 every undressed cast figure is surfaced, so `false` with [`CompletenessField::CastLook`] means the preview and the plan row set drifted apart — the failure mode of issue #1045. An empty `offered_candidates` list on an offered gap is still the unresolvable signal (no prior look and no scene location to derive one from).
   @BuiltValueField(wireName: r'offered_for_review')
   bool? get offeredForReview;
 

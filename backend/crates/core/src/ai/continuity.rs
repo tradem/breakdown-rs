@@ -97,14 +97,16 @@ pub fn has_plausible_action(scene: &DraftScene) -> bool {
     }
 }
 
-/// Every gap Pass 2 may evaluate, in preview order (design D1).
+/// Every `(scene, character)` pair the preview leaves undressed, in preview
+/// order — the dressing contract's gap set (issue #1108).
+///
+/// Unlike [`outfit_continuity_gaps`], this keeps scenes without plausible
+/// action: a figure a scene casts must still wear a look or be offered a
+/// script-grounded candidate, even when the scene's summary is a stub.
 #[must_use]
-pub fn outfit_continuity_gaps(preview: &ScriptContext) -> Vec<OutfitContinuityGap> {
+pub fn undressed_cast_gaps(preview: &ScriptContext) -> Vec<OutfitContinuityGap> {
     let mut gaps = Vec::new();
     for (scene_index, scene) in preview.scenes.iter().enumerate() {
-        if !has_plausible_action(scene) {
-            continue;
-        }
         let dressed: Vec<String> = scene
             .outfits
             .iter()
@@ -130,6 +132,16 @@ pub fn outfit_continuity_gaps(preview: &ScriptContext) -> Vec<OutfitContinuityGa
         }
     }
     gaps
+}
+
+/// Every gap Pass 2 may evaluate with a paid decision (design D1), in preview
+/// order.
+#[must_use]
+pub fn outfit_continuity_gaps(preview: &ScriptContext) -> Vec<OutfitContinuityGap> {
+    undressed_cast_gaps(preview)
+        .into_iter()
+        .filter(|gap| has_plausible_action(&preview.scenes[gap.scene_index]))
+        .collect()
 }
 
 /// The figure's most recent EARLIER scene carrying an outfit (design D2).
@@ -191,10 +203,12 @@ fn context_changed(prior: &PriorOutfit<'_>, scene: &DraftScene) -> bool {
     location_changed || day_changed
 }
 
-/// The looks the script actually supports for a gap (design D4).
+/// The looks the script actually supports for a gap (design D4, issue #1108).
 ///
 /// Continuation first (the prior outfit, when there is one), then a context look
-/// when the scene's location or day moved away from the prior appearance. Empty
+/// when the scene's location or day moved away from the prior appearance. A
+/// first appearance has no prior to continue, so its scene context is the only
+/// script-grounded candidate (the scene's own location yields the label). Empty
 /// when neither is derivable — an invented option is never offered.
 #[must_use]
 pub fn continuity_candidates(
@@ -202,6 +216,16 @@ pub fn continuity_candidates(
     prior: Option<PriorOutfit<'_>>,
     scene: &DraftScene,
 ) -> Vec<DraftOutfitCandidate> {
+    let context_candidate = || {
+        context_look_name(scene).map(|name| DraftOutfitCandidate {
+            origin: DraftOutfitOrigin::InferredFromContext,
+            name,
+            source_draft_ref: gap.draft_ref.clone(),
+            source_scene_number: gap.scene_number,
+            confidence: CONTINUITY_MIN_CONFIDENCE,
+            character_identity: Some(gap.character_identity.clone()),
+        })
+    };
     let mut candidates = Vec::new();
     if let Some(prior) = prior {
         let source_ref = draft_row_ref(prior.scene, prior.scene_index);
@@ -211,20 +235,17 @@ pub fn continuity_candidates(
             source_draft_ref: source_ref,
             source_scene_number: prior.scene.scene_number,
             confidence: CONTINUITY_MIN_CONFIDENCE,
+            character_identity: Some(gap.character_identity.clone()),
         });
         // A context look is only derivable when the scene moved away from the
         // prior appearance AND its own location yields a label.
         if context_changed(&prior, scene)
-            && let Some(name) = context_look_name(scene)
+            && let Some(candidate) = context_candidate()
         {
-            candidates.push(DraftOutfitCandidate {
-                origin: DraftOutfitOrigin::InferredFromContext,
-                name,
-                source_draft_ref: gap.draft_ref.clone(),
-                source_scene_number: gap.scene_number,
-                confidence: CONTINUITY_MIN_CONFIDENCE,
-            });
+            candidates.push(candidate);
         }
+    } else if let Some(candidate) = context_candidate() {
+        candidates.push(candidate);
     }
     candidates
 }

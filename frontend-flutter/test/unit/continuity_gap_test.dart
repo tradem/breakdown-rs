@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 // Co-authored-by: glm-5.4 (opencode-go)
 
 // Tier-1 unit tests for the wardrobe-gap derivation (issue #745, OpenSpec
@@ -48,13 +49,15 @@ DraftOutfitCandidate _candidate(
   required String sourceDraftRef,
   int? sourceSceneNumber,
   double confidence = 0.6,
+  String? characterIdentity,
 }) => DraftOutfitCandidate(
   (b) => b
     ..origin = origin
     ..name = name
     ..sourceDraftRef = sourceDraftRef
     ..confidence = confidence
-    ..sourceSceneNumber = sourceSceneNumber,
+    ..sourceSceneNumber = sourceSceneNumber
+    ..characterIdentity = characterIdentity,
 );
 
 Uncertainty _gap(
@@ -241,6 +244,101 @@ void main() {
 
       expect(continuityGapsOf(context), isEmpty);
     });
+
+    test('an inferred-only offer with a figure identity is selectable', () {
+      // Issue #1108: a first appearance has no prior look to continue, so its
+      // scene-context candidate is the only offer — and the candidate's own
+      // identity addresses the figure.
+      final context = _context(
+        [
+          _scene('row-5', number: 5, characters: ['BEN']),
+        ],
+        uncertainties: [
+          _gap(
+            0,
+            note: 'no outfit for BEN in a scene without actionable text',
+            candidates: [
+              _candidate(
+                DraftOutfitOrigin.inferredFromContext,
+                'Kontext-Look (OP-SAAL)',
+                sourceDraftRef: 'row-5',
+                characterIdentity: 'ben',
+              ),
+            ],
+          ),
+        ],
+      );
+
+      final gap = continuityGapsOf(context).single;
+      expect(gap.characterIdentity, 'ben');
+      expect(gap.characterName, 'BEN');
+      expect(gap.continued, isNull);
+      expect(gap.inferred?.name, 'Kontext-Look (OP-SAAL)');
+    });
+
+    test('two undressed figures resolve to their own inferred offers', () {
+      final context = _context(
+        [
+          _scene('row-5', number: 5, characters: ['BEN', 'ANNA']),
+        ],
+        uncertainties: [
+          _gap(
+            0,
+            note: 'first',
+            candidates: [
+              _candidate(
+                DraftOutfitOrigin.inferredFromContext,
+                'Kontext-Look (OP-SAAL)',
+                sourceDraftRef: 'row-5',
+                characterIdentity: 'ben',
+              ),
+            ],
+          ),
+          _gap(
+            0,
+            note: 'second',
+            candidates: [
+              _candidate(
+                DraftOutfitOrigin.inferredFromContext,
+                'Kontext-Look (OP-SAAL)',
+                sourceDraftRef: 'row-5',
+                characterIdentity: 'anna',
+              ),
+            ],
+          ),
+        ],
+      );
+
+      final gaps = continuityGapsOf(context);
+      expect(gaps.map((gap) => gap.characterIdentity), ['ben', 'anna']);
+    });
+
+    test(
+      'a candidate identity the scene does not leave undressed is ignored',
+      () {
+        final context = _context(
+          [
+            _scene('row-5', number: 5, characters: ['BEN']),
+          ],
+          uncertainties: [
+            _gap(
+              0,
+              note: 'stale',
+              candidates: [
+                _candidate(
+                  DraftOutfitOrigin.inferredFromContext,
+                  'Kontext-Look (OP-SAAL)',
+                  sourceDraftRef: 'row-5',
+                  characterIdentity: 'anna',
+                ),
+              ],
+            ),
+          ],
+        );
+
+        expect(continuityGapsOf(context), isEmpty);
+      },
+    );
 
     test('a gap without candidates stays a plain notice', () {
       final context = _context(

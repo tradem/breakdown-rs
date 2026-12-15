@@ -84,7 +84,7 @@ echo "  gen  : openapi-generator-cli (JAR ${GENERATOR_VERSION} from openapitools
 # change — a field's description is part of the generated package even when no
 # shape moved, e.g. issue #1080) in the same commit that changes `openapi.yaml`,
 # so two client builds stay tellable apart.
-CLIENT_VERSION="1.15.0"
+CLIENT_VERSION="1.16.1"
 
 # Clean the previous output so removed operations/models disappear from the tree.
 rm -rf "${OUT}"

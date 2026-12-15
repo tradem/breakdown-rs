@@ -3955,6 +3955,37 @@ fn an_uncertainty_without_candidates_keeps_the_wire_shape() {
 }
 
 #[test]
+fn a_candidate_stored_before_the_character_identity_field_still_loads() {
+    // Issue #1108: the additive optional field is skipped when absent, so a
+    // preview stored before it loads with `None` and keeps its old shape.
+    let stored = serde_json::json!({
+        "origin": "inferred_from_context",
+        "name": "Kontext-Look (OP-SAAL)",
+        "source_draft_ref": "row-5",
+        "source_scene_number": 5,
+        "confidence": 0.5,
+    });
+    let candidate: DraftOutfitCandidate =
+        serde_json::from_value(stored.clone()).expect("stored candidate loads");
+    assert_eq!(candidate.character_identity, None);
+    assert_eq!(
+        serde_json::to_value(&candidate).expect("serializes"),
+        stored,
+        "an absent identity must not appear on the wire"
+    );
+    let addressed: DraftOutfitCandidate = serde_json::from_value(serde_json::json!({
+        "origin": "inferred_from_context",
+        "name": "Kontext-Look (OP-SAAL)",
+        "source_draft_ref": "row-5",
+        "source_scene_number": 5,
+        "confidence": 0.5,
+        "character_identity": "ben",
+    }))
+    .expect("addressed candidate loads");
+    assert_eq!(addressed.character_identity.as_deref(), Some("ben"));
+}
+
+#[test]
 fn a_beat_ordinal_comes_from_the_preview_not_the_review_decisions() {
     // Review finding: the beat mapping address must be the figure's position in
     // the IMMUTABLE preview. A plan-derived position would shift as soon as the

@@ -196,9 +196,10 @@ fn a_cast_member_without_a_look_is_reported() {
                 identity: "ben".to_owned(),
                 name: "BEN".to_owned(),
             }),
-            // A first appearance has no prior look to continue and the script
-            // states no garment for the gap, so the preview offers nothing.
-            offered_candidates: Vec::new(),
+            // A first appearance has no prior look to continue, so the
+            // scene's own context is the script-grounded candidate offered
+            // (issue #1108).
+            offered_candidates: vec![OutfitContinuityCandidate::Inferred],
             offered_for_review: true,
         }]
     );
@@ -264,6 +265,85 @@ fn resolving_the_offered_gap_removes_the_cast_look_gap() {
 }
 
 #[test]
+fn resolving_a_first_appearances_context_offer_removes_the_cast_look_gap() {
+    // Issue #1108: a figure the extraction never dressed in its first scene is
+    // offered the scene-context candidate, and selecting it plans the look.
+    let mut first = complete_row("1. INT. KLINIK", 1);
+    first.outfits = Vec::new();
+    let preview = preview_of(vec![first]);
+    let decisions = create_decisions(&preview);
+    let selection = OutfitContinuitySelection {
+        scene_index: 0,
+        character_identity: "ben".to_owned(),
+        candidate: OutfitContinuityCandidate::Inferred,
+    };
+    let plan = plan(
+        &preview,
+        &decisions,
+        &[ShootingDayPlan {
+            day_ref: "day:1".to_owned(),
+            accepted: true,
+        }],
+        std::slice::from_ref(&selection),
+    );
+    assert_eq!(scene_completeness(&plan), Vec::new());
+    assert_eq!(plan.scenes[0].outfits.len(), 1);
+    assert!(plan.scenes[0].outfits[0].name.starts_with("Kontext-Look"));
+    assert!(plan.scenes[0].outfits[0].from_continuity_selection);
+}
+
+#[test]
+fn a_stub_scenes_cast_member_is_offered_and_resolvable() {
+    // Issue #1108: a blank synopsis stub keeps its cast, so the figure must
+    // still be offered a script-grounded look instead of staying undressed.
+    let mut row = complete_row("1. INT. KLINIK", 1);
+    row.summary = None;
+    row.outfits = Vec::new();
+    let preview = preview_of(vec![row]);
+    let decisions = create_decisions(&preview);
+    let without_selection = plan(
+        &preview,
+        &decisions,
+        &[ShootingDayPlan {
+            day_ref: "day:1".to_owned(),
+            accepted: true,
+        }],
+        &[],
+    );
+    let cast_look = scene_completeness(&without_selection)
+        .into_iter()
+        .find(|gap| gap.field == CompletenessField::CastLook)
+        .expect("cast look gap");
+    assert_eq!(
+        cast_look.offered_candidates,
+        vec![OutfitContinuityCandidate::Inferred]
+    );
+    assert!(cast_look.offered_for_review);
+
+    let selection = OutfitContinuitySelection {
+        scene_index: 0,
+        character_identity: "ben".to_owned(),
+        candidate: OutfitContinuityCandidate::Inferred,
+    };
+    let resolved = plan(
+        &preview,
+        &decisions,
+        &[ShootingDayPlan {
+            day_ref: "day:1".to_owned(),
+            accepted: true,
+        }],
+        std::slice::from_ref(&selection),
+    );
+    assert_eq!(
+        scene_completeness(&resolved)
+            .into_iter()
+            .filter(|gap| gap.field == CompletenessField::CastLook)
+            .count(),
+        0
+    );
+}
+
+#[test]
 fn the_reported_offers_are_exactly_what_the_gate_accepts() {
     // Anti-drift guard: the report must never advertise a candidate the apply
     // refuses. A gap whose offer list is empty refuses every selection, and a gap
@@ -285,7 +365,10 @@ fn the_reported_offers_are_exactly_what_the_gate_accepts() {
         .into_iter()
         .find(|gap| gap.field == CompletenessField::CastLook)
         .expect("cast look gap");
-    assert_eq!(gap.offered_candidates, Vec::new());
+    assert_eq!(
+        gap.offered_candidates,
+        vec![OutfitContinuityCandidate::Inferred]
+    );
 
     let refused = plan_scene_apply(
         &preview,
@@ -479,10 +562,11 @@ fn a_second_row_sharing_the_draft_ref_keeps_its_own_offers() {
         .collect();
     assert_eq!(cast_looks.len(), 2, "two undressed rows: {cast_looks:?}");
 
-    // Row 0 has no earlier dressed row, so the script offers nothing for it.
+    // Row 0 has no earlier dressed row, so it offers only its own scene
+    // context (issue #1108) — never a continuation.
     assert_eq!(
         cast_looks[0].offered_candidates,
-        Vec::new(),
+        vec![OutfitContinuityCandidate::Inferred],
         "the first repeated row has no prior look to continue"
     );
     assert!(

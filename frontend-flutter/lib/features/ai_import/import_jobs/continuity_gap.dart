@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 // Co-authored-by: glm-5.4 (opencode-go)
 
 import 'package:breakdown_api/breakdown_api.dart';
@@ -17,13 +18,16 @@ import 'package:breakdown_api/breakdown_api.dart';
 ///
 /// * a **gap figure** is a character the scene names for whom the scene carries
 ///   no outfit (compared by [characterIdentity], the preview-wide matching key);
-/// * the uncertainty is paired with that figure by resolving its `continued`
-///   candidate's `source_draft_ref` back to the source row and asking WHICH
-///   gap figure of this scene that row dresses (the candidate's look name is
-///   the tie-breaker) — never by reading the `note` prose;
-/// * an inferred-only candidate list is an Option-B **notice** (the pass already
-///   attached that look, so the server no longer reports the figure as a gap)
-///   and is therefore never offered as a pick.
+/// * the uncertainty is paired with that figure by the candidate's own
+///   `character_identity` (issue #1108, which makes an inferred-only offer
+///   selectable for a figure's first appearance); a preview stored before that
+///   field existed falls back to resolving its `continued` candidate's
+///   `source_draft_ref` back to the source row and asking WHICH gap figure of
+///   this scene that row dresses (the candidate's look name is the tie-breaker)
+///   — never by reading the `note` prose;
+/// * a legacy inferred-only candidate list (no `character_identity`) stays an
+///   Option-B **notice** for a figure the pass already attached a look to, and
+///   is therefore never offered as a pick.
 ///
 /// Nothing here invents a gap: an uncertainty whose figure cannot be resolved
 /// from the preview is dropped, and the plain notice keeps rendering instead of
@@ -151,9 +155,8 @@ List<ContinuityGap> continuityGapsOf(ScriptContext context) {
       draftRowRef(scene, index): scene,
   };
   // Per scene: the figures the scene names but does not dress, in document
-  // order — the backend's `outfit_continuity_gaps` shape restricted to what a
-  // stored preview can still tell (the plausible-action gate decided which
-  // gaps were evaluated at all; a reported gap therefore passed it).
+  // order — the backend's `undressed_cast_gaps` shape (issue #1108); every
+  // undressed figure of a scene is a candidate gap.
   final gapIdentities = <int, List<String>>{
     for (final (index, scene) in scenes.indexed)
       index: _undressedIdentities(scene),
@@ -208,6 +211,13 @@ String? _identityOfGap({
   required List<String> undressed,
   required Map<String, DraftScene> sceneByDraftRef,
 }) {
+  // Issue #1108: a candidate carries the gap figure's identity key, so an
+  // inferred-only offer (a first appearance's scene context) addresses the
+  // figure directly without parsing the note.
+  for (final candidate in candidates) {
+    final identity = candidate.characterIdentity;
+    if (identity != null && undressed.contains(identity)) return identity;
+  }
   DraftOutfitCandidate? continued;
   for (final candidate in candidates) {
     if (candidate.origin == DraftOutfitOrigin.continuedFromScene) {
@@ -215,9 +225,10 @@ String? _identityOfGap({
       break;
     }
   }
-  // An inferred-only list is the Option-B notice of a figure the pass already
-  // dressed: the server's gap list no longer carries it, so offering the pick
-  // would earn a 409 at the apply.
+  // A legacy inferred-only list (a preview stored before `character_identity`
+  // existed) is the Option-B notice of a figure the pass already dressed: the
+  // server's gap list no longer carries it, so offering the pick would earn a
+  // 409 at the apply.
   if (continued == null) return null;
 
   final source = sceneByDraftRef[continued.sourceDraftRef];

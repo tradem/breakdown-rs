@@ -2531,21 +2531,22 @@ where
         // is stored either way (the extraction is already paid for). It runs
         // BEFORE the storing announcement so the progress stage never claims
         // "storing" while a paid request is still outstanding.
-        let continuity = match self.decision.as_ref().and_then(DecisionResolution::pass) {
-            Some(decision) => {
-                super::outfit_continuity::run_outfit_continuity_pass(
-                    decision,
-                    &mut context,
-                    // Pass 2 is a Decision-Model pass too (#768): its calls
-                    // belong to the decision component.
-                    &mut decision_usage,
-                    &scene_neighbors,
-                    || super::heartbeat::claim_lost(heartbeat.as_ref()),
-                )
-                .await
-            }
-            None => super::outfit_continuity::ContinuityPassReport::default(),
-        };
+        let continuity = super::outfit_continuity::run_outfit_continuity_pass(
+            // No Decision Model configured (or its resolution failed) still
+            // runs deterministic gap reporting, so the reviewer can resolve
+            // the offers completeness advertises (issue #1108).
+            self.decision
+                .as_ref()
+                .and_then(DecisionResolution::pass)
+                .map(Arc::as_ref),
+            &mut context,
+            // Pass 2 is a Decision-Model pass too (#768): its calls belong to
+            // the decision component.
+            &mut decision_usage,
+            &scene_neighbors,
+            || super::heartbeat::claim_lost(heartbeat.as_ref()),
+        )
+        .await;
 
         // Storing boundary (issue #664): the last visibility gap is the
         // preview upload, not a silent stall at "extracting".

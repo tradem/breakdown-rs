@@ -1022,6 +1022,11 @@ pub struct DraftOutfitCandidate {
     /// reports [`super::continuity::CONTINUITY_MIN_CONFIDENCE`] as the floor; the
     /// Pass-2 runner stamps the probability the model actually reported.
     pub confidence: f32,
+    /// The preview-wide identity key of the gap figure this candidate belongs
+    /// to (issue #1108). `None` for a preview stored before the field existed;
+    /// the client then pairs an inferred-only list the way it always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character_identity: Option<String>,
 }
 
 /// One outfit extracted for a character of a draft scene.
@@ -4346,7 +4351,7 @@ fn validate_continuity_selections<'a>(
     if selections.is_empty() {
         return Ok(HashMap::new());
     }
-    let gaps = super::continuity::outfit_continuity_gaps(preview);
+    let gaps = super::continuity::undressed_cast_gaps(preview);
     // Cheap rejection before any indexing: more selections than gaps can only be
     // a stale or hand-built request, and the excess names no gap at all.
     if let Some(unknown) = selections.get(gaps.len()) {
@@ -4922,7 +4927,7 @@ fn offered_continuity_gaps(
     preview: &ScriptContext,
     resolved: &HashMap<usize, Vec<&OutfitContinuitySelection>>,
 ) -> Vec<OfferedContinuityGap> {
-    let gaps = super::continuity::outfit_continuity_gaps(preview);
+    let gaps = super::continuity::undressed_cast_gaps(preview);
     let mut offered = Vec::with_capacity(gaps.len());
     // Sweep in scene order so each figure's most recent EARLIER dressed row is
     // known in O(1) — the same prior `validate_continuity_selections` computes,

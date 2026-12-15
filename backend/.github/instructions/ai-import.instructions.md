@@ -1089,6 +1089,54 @@ Rules that must not drift:
   `SceneDetails`, so skipping updates would pass exactly the rows a corpus harness re-reads.
 - **A schedule apply reports `[]`**: a merge writes no scenes of its own.
 
+#### Every undressed cast figure is offered a look (issue #1108, ASD-ST100)
+
+The live corpus sweep left 23–28 of 40–43 scenes with an undressed cast figure
+in every document, even after the reviewer picked every offered candidate. Two
+classes were invisible: a first appearance has no prior outfit, so
+`continuity_candidates` offered nothing for it, and `outfit_continuity_gaps`
+skipped scenes without plausible action while `scene_completeness` still
+counted their cast as undressed.
+
+- **`undressed_cast_gaps` is the complete dressing gap set**, in preview order,
+  with no action filter. `outfit_continuity_gaps` stays the paid Decision-Model
+  eligibility subset (`has_plausible_action`) and is derived from it.
+- **A first appearance offers its scene context.** With no prior outfit, the
+  only script-grounded candidate is the scene's own `Kontext-Look (<location>)`
+  (the same look Option B produces — no pieces). With no location the list
+  stays empty; an invented option is never offered.
+- **Pass 2 pays only for plausible-action scenes.** A scene without action gets
+  a non-blocking `outfits` uncertainty carrying the deterministic candidates
+  (or the no-location note) with no Decision-Model call. The runner is called
+  even when no Decision Model is configured or its initialization failed, and
+  after a paid failure or lost claim it still emits those deterministic offers
+  for every remaining undressed gap — the picker never goes empty while
+  `offered_gaps` advertises a candidate.
+- **Every stored offer is rebuilt against the FINAL preview** (after this
+  pass's confident continuations/inferences attached), because that is the
+  state `validate_continuity_selections` derives `undressed_cast_gaps` and
+  `continuity_candidates` from. Paid decisions keep the original pre-attachment
+  evidence; a paid Option-C confidence is carried onto the rebuilt candidates.
+- **The preview report and the apply gate share one derivation.**
+  `validate_continuity_selections` and `offered_continuity_gaps` both read
+  `undressed_cast_gaps` + `continuity_candidates`, so a candidate the
+  completeness verdict reports is exactly one the apply accepts.
+- **`DraftOutfitCandidate.character_identity` addresses the gap figure**
+  (additive, serde-default; `None` on previews stored before it). The client
+  pairs an inferred-only offer directly by that key; a legacy inferred-only
+  list without it stays an Option-B notice. Client version 1.16.1.
+
+Rules that must not drift:
+
+- **The corpus gate stays the oracle:** after the reviewer picks the first
+  offered candidate of every gap, every figure in every scene wears a look —
+  do not weaken `every figure in every scene wears at least one look` to make a
+  run green.
+- **The paid gate is still design D1:** an outline stub must never trigger a
+  Decision-Model request; its candidates are deterministic only.
+- **`offered_candidates: []` on a `cast_look` gap is the unresolvable signal**
+  (no prior look and no scene location); never fill it with a fabricated option.
+
 #### A scene that arrives without a TL;DR or a cast (issues #1081, #1089, ASD-ST100)
 
 The extraction used to accept a scene with no `summary` in silence: the row reached the preview with

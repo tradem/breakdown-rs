@@ -86,10 +86,13 @@ pub struct CompletenessGap {
     /// the gap actionable instead of an accusation.
     #[serde(default)]
     pub offered_candidates: Vec<OutfitContinuityCandidate>,
-    /// Whether the preview offered this gap for review at all (i.e. the scene
-    /// carries plausible action and the figure has no extracted look). `false`
-    /// with [`CompletenessField::CastLook`] means the extraction silently lost
-    /// the look instead of surfacing a gap — the failure mode of issue #1045.
+    /// Whether the preview offered this gap for review at all (the figure has
+    /// no extracted look). Since issue #1108 every undressed cast figure is
+    /// surfaced, so `false` with [`CompletenessField::CastLook`] means the
+    /// preview and the plan row set drifted apart — the failure mode of issue
+    /// #1045. An empty `offered_candidates` list on an offered gap is still the
+    /// unresolvable signal (no prior look and no scene location to derive one
+    /// from).
     #[serde(default)]
     pub offered_for_review: bool,
 }

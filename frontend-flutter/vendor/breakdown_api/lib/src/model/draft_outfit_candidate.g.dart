@@ -8,6 +8,8 @@ part of 'draft_outfit_candidate.dart';
 
 class _$DraftOutfitCandidate extends DraftOutfitCandidate {
   @override
+  final String? characterIdentity;
+  @override
   final double confidence;
   @override
   final String name;
@@ -23,7 +25,8 @@ class _$DraftOutfitCandidate extends DraftOutfitCandidate {
       (DraftOutfitCandidateBuilder()..update(updates))._build();
 
   _$DraftOutfitCandidate._(
-      {required this.confidence,
+      {this.characterIdentity,
+      required this.confidence,
       required this.name,
       required this.origin,
       required this.sourceDraftRef,
@@ -42,6 +45,7 @@ class _$DraftOutfitCandidate extends DraftOutfitCandidate {
   bool operator ==(Object other) {
     if (identical(other, this)) return true;
     return other is DraftOutfitCandidate &&
+        characterIdentity == other.characterIdentity &&
         confidence == other.confidence &&
         name == other.name &&
         origin == other.origin &&
@@ -52,6 +56,7 @@ class _$DraftOutfitCandidate extends DraftOutfitCandidate {
   @override
   int get hashCode {
     var _$hash = 0;
+    _$hash = $jc(_$hash, characterIdentity.hashCode);
     _$hash = $jc(_$hash, confidence.hashCode);
     _$hash = $jc(_$hash, name.hashCode);
     _$hash = $jc(_$hash, origin.hashCode);
@@ -64,6 +69,7 @@ class _$DraftOutfitCandidate extends DraftOutfitCandidate {
   @override
   String toString() {
     return (newBuiltValueToStringHelper(r'DraftOutfitCandidate')
+          ..add('characterIdentity', characterIdentity)
           ..add('confidence', confidence)
           ..add('name', name)
           ..add('origin', origin)
@@ -76,6 +82,11 @@ class _$DraftOutfitCandidate extends DraftOutfitCandidate {
 class DraftOutfitCandidateBuilder
     implements Builder<DraftOutfitCandidate, DraftOutfitCandidateBuilder> {
   _$DraftOutfitCandidate? _$v;
+
+  String? _characterIdentity;
+  String? get characterIdentity => _$this._characterIdentity;
+  set characterIdentity(String? characterIdentity) =>
+      _$this._characterIdentity = characterIdentity;
 
   double? _confidence;
   double? get confidence => _$this._confidence;
@@ -106,6 +117,7 @@ class DraftOutfitCandidateBuilder
   DraftOutfitCandidateBuilder get _$this {
     final $v = _$v;
     if ($v != null) {
+      _characterIdentity = $v.characterIdentity;
       _confidence = $v.confidence;
       _name = $v.name;
       _origin = $v.origin;
@@ -132,6 +144,7 @@ class DraftOutfitCandidateBuilder
   _$DraftOutfitCandidate _build() {
     final _$result = _$v ??
         _$DraftOutfitCandidate._(
+          characterIdentity: characterIdentity,
           confidence: BuiltValueNullFieldError.checkNotNull(
               confidence, r'DraftOutfitCandidate', 'confidence'),
           name: BuiltValueNullFieldError.checkNotNull(

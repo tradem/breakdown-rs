@@ -52,7 +52,7 @@ pub use continuity::{
     CONTINUITY_MIN_CONFIDENCE, ContinuityOutcome, OutfitContinuityGap, PriorOutfit,
     PriorOutfitOwned, context_look_name, continuity_candidates, continuity_questions,
     continuity_state, has_plausible_action, outfit_continuity_gaps, prior_outfit,
-    resolve_continuity_outcome,
+    resolve_continuity_outcome, undressed_cast_gaps,
 };
 pub use decision::{
     ChoiceOption, DecisionAnswer, DecisionCallOutcome, DecisionClient, DecisionQuestion,

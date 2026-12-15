@@ -14,6 +14,7 @@ part 'draft_outfit_candidate.g.dart';
 /// One look the script actually supports for a wardrobe gap (design D4).  Surfaced on a gap [`Uncertainty`] so the reviewer can pick a candidate — or leave the scene without an outfit. Deliberately limited to what the preview itself can derive: a continuation of the figure's most recent outfit, or a context look naming the scene's own location. Never an invented option.
 ///
 /// Properties:
+/// * [characterIdentity] - The preview-wide identity key of the gap figure this candidate belongs to (issue #1108). `None` for a preview stored before the field existed; the client then pairs an inferred-only list the way it always did.
 /// * [confidence] - Confidence of the underlying decision, `0.0..=1.0`. The pure derivation reports [`super::continuity::CONTINUITY_MIN_CONFIDENCE`] as the floor; the Pass-2 runner stamps the probability the model actually reported.
 /// * [name] - Display name of the candidate look.
 /// * [origin] - Where the candidate comes from (the badge the reviewer sees).
@@ -22,6 +23,10 @@ part 'draft_outfit_candidate.g.dart';
 @BuiltValue()
 abstract class DraftOutfitCandidate
     implements Built<DraftOutfitCandidate, DraftOutfitCandidateBuilder> {
+  /// The preview-wide identity key of the gap figure this candidate belongs to (issue #1108). `None` for a preview stored before the field existed; the client then pairs an inferred-only list the way it always did.
+  @BuiltValueField(wireName: r'character_identity')
+  String? get characterIdentity;
+
   /// Confidence of the underlying decision, `0.0..=1.0`. The pure derivation reports [`super::continuity::CONTINUITY_MIN_CONFIDENCE`] as the floor; the Pass-2 runner stamps the probability the model actually reported.
   @BuiltValueField(wireName: r'confidence')
   double get confidence;
@@ -72,6 +77,13 @@ class _$DraftOutfitCandidateSerializer
     DraftOutfitCandidate object, {
     FullType specifiedType = FullType.unspecified,
   }) sync* {
+    if (object.characterIdentity != null) {
+      yield r'character_identity';
+      yield serializers.serialize(
+        object.characterIdentity,
+        specifiedType: const FullType.nullable(String),
+      );
+    }
     yield r'confidence';
     yield serializers.serialize(
       object.confidence,
@@ -124,6 +136,14 @@ class _$DraftOutfitCandidateSerializer
       final key = serializedList[i] as String;
       final value = serializedList[i + 1];
       switch (key) {
+        case r'character_identity':
+          final valueDes = serializers.deserialize(
+            value,
+            specifiedType: const FullType.nullable(String),
+          ) as String?;
+          if (valueDes == null) continue;
+          result.characterIdentity = valueDes;
+          break;
         case r'confidence':
           final valueDes = serializers.deserialize(
             value,
