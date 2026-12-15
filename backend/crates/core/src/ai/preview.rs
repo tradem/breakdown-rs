@@ -7583,21 +7583,77 @@ pub fn parse_location_from_heading(line: &str) -> Option<String> {
     // ASCII uppercase preserves byte offsets, so the prefix offsets found in
     // the folded copy slice the verbatim heading.
     let folded = heading.to_ascii_uppercase();
-    let place = if let Some((_, _, token_end)) = short_form_prefix(&folded) {
+    // Long forms first: `I/E. HOUSE - DAY` also starts with the short-form
+    // shape `I/E`, and must not be split there (CodeRabbit review, PR #1114).
+    let place = if let Some(prefix_len) = long_heading_prefix_len(&folded) {
+        long_form_location(&heading[prefix_len..])?
+    } else if let Some((_, _, token_end)) = short_form_prefix(&folded) {
         heading[token_end..]
             .trim_start()
             .trim_start_matches(['-', '.', '/'])
             .trim_start()
     } else {
-        let prefix_len = long_heading_prefix_len(&folded)?;
-        let rest = heading[prefix_len..].trim_start();
-        rest.split_once(" - ").map_or(rest, |(place, _)| place)
+        return None;
     };
     let place = place.trim();
     if place.is_empty() || place.chars().count() > 120 {
         return None;
     }
     Some(place.to_owned())
+}
+
+/// The place part of a long-form heading's remainder, after stripping a
+/// recognised trailing time-of-day segment.
+///
+/// The separator spacing varies in exported scripts (`KITCHEN - DAY`,
+/// `KITCHEN-DAY`, `KITCHEN–DAY` normalized to a hyphen, `KITCHEN -DAY`, …), and
+/// a trailing parenthetical (`NIGHT (FLASHBACK)`) follows the time token. The
+/// time token is matched as a whole word so a place whose own name contains a
+/// hyphen (`WOHNUNG-HINTERHAUS`) or a time word (`TAG DER OFFENEN TÜR`) is
+/// preserved; when removing the tail leaves no place (`INT. - DAY`), the heading
+/// states none and `None` is returned.
+fn long_form_location(rest: &str) -> Option<&str> {
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let mut tokens = Vec::new();
+    let mut token_start = None;
+    for (index, character) in rest.char_indices() {
+        if character.is_alphabetic() {
+            if token_start.is_none() {
+                token_start = Some(index);
+            }
+        } else if let Some(start) = token_start.take() {
+            tokens.push((start, index));
+        }
+    }
+    if let Some(start) = token_start {
+        tokens.push((start, rest.len()));
+    }
+    for (start, end) in tokens.into_iter().rev() {
+        let token = &rest[start..end];
+        if time_shorthand(token).is_none() {
+            continue;
+        }
+        let suffix = rest[end..]
+            .trim()
+            .trim_matches(['.', ',', ';', ':', '!', '?']);
+        let day_word = matches!(token.to_lowercase().as_str(), "tag" | "day");
+        let tail_only = suffix.is_empty()
+            || (suffix.starts_with('(') && suffix.ends_with(')'))
+            || (day_word && suffix.chars().all(|c| c.is_ascii_digit() || c == ' '));
+        if !tail_only {
+            continue;
+        }
+        let before = rest[..start].trim_end();
+        let place = before.strip_suffix('-').unwrap_or(before).trim_end();
+        if place.is_empty() {
+            return None;
+        }
+        return Some(place);
+    }
+    Some(rest)
 }
 
 /// Byte length of a long-form interior/exterior heading prefix at the start of
