@@ -9873,14 +9873,22 @@ async fn a_resumed_script_job_pays_only_for_the_missing_chunks() {
     let calls = worker.client.calls();
     assert_eq!(calls.len(), 2, "4 chunks - 2 stored = 2 paid calls");
     for call in &calls {
+        // The chunk's own heading is its first line; `<document-context>`
+        // legitimately names the neighbouring scene's location (issue #1113),
+        // so the neighbour bracket is not the chunk identity.
+        let heading = call.lines().next().unwrap_or_default();
         assert!(
-            !call.contains("SCENE 1") && !call.contains("SCENE 2"),
+            !heading.contains("SCENE 1") && !heading.contains("SCENE 2"),
             "a stored chunk must never be re-requested: {call}"
         );
     }
     // The new chunks are the ones that were missing.
-    assert!(calls.iter().any(|call| call.contains("SCENE 3")));
-    assert!(calls.iter().any(|call| call.contains("SCENE 4")));
+    let headings: Vec<&str> = calls
+        .iter()
+        .map(|call| call.lines().next().unwrap_or_default())
+        .collect();
+    assert!(headings.iter().any(|heading| heading.contains("SCENE 3")));
+    assert!(headings.iter().any(|heading| heading.contains("SCENE 4")));
     // Merge completeness: every scene of the document reaches the preview.
     let payload = previews.get(&handle).await.unwrap().unwrap();
     let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
@@ -12951,4 +12959,118 @@ async fn script_worker_drops_a_cast_value_that_names_nobody() {
         ),
         "the fragment's look is reported as dropped, not silently lost"
     );
+}
+
+#[tokio::test]
+async fn script_worker_backfills_location_from_chunk_heading() {
+    // Issue #1113: the extraction answered `location: null` for scenes whose
+    // heading states the place, so first-appearance figures offered no
+    // candidate at all. The heading is server-side truth (same doctrine as the
+    // scene number and mood backfills), including a heading without a leading
+    // scene number.
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let worker = ScriptImportWorker {
+        chunks: None,
+        queue: Arc::clone(&queue),
+        client: Arc::new(FakeLlmClientWithoutSceneNumber),
+        previews: Arc::clone(&previews) as Arc<dyn AiPreviewStore>,
+        extractor: PdfInspectorExtractor::default(),
+        provider: LlmProvider::Neuralwatt,
+        model: "deepseek-v4-flash".to_owned(),
+        prompt: "fixture prompt".to_owned(),
+        reasoning_effort: breakdown_core::ai::ReasoningEffortChoice::Auto,
+        bounds: AiImportBounds {
+            max_chunks_per_script: 4,
+            ..AiImportBounds::default()
+        },
+        pricing: None,
+        decision: None,
+        vision: None,
+    };
+    let job = script_job(AiImportJobId::new());
+    let handle = worker
+        .process_text(
+            &job,
+            "test-worker",
+            "11 I/T - KLINIKUM / MAGISTRALE / TREPPE\nFrida sitzt im Rollstuhl.\n\n\
+             I/T - NOTAUFNAHME / SCHOCKBOX 1\nViktoria räumt die Schockbox auf.",
+        )
+        .await
+        .unwrap();
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(preview.scenes.len(), 2);
+    assert_eq!(
+        preview.scenes[0].location.as_deref(),
+        Some("KLINIKUM / MAGISTRALE / TREPPE")
+    );
+    assert_eq!(
+        preview.scenes[1].location.as_deref(),
+        Some("NOTAUFNAHME / SCHOCKBOX 1")
+    );
+    let state = queue.state.lock().unwrap();
+    assert_eq!(state.succeeded, vec![job.id]);
+}
+
+#[tokio::test]
+async fn script_worker_keeps_the_models_extracted_location() {
+    // Issue #1113: the deterministic heading scan is a BACKFILL — a model that
+    // answered a location keeps it (same rule as mood).
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let worker = ScriptImportWorker {
+        chunks: None,
+        queue: Arc::clone(&queue),
+        client: Arc::new(FakeLlmClientWithLocation),
+        previews: Arc::clone(&previews) as Arc<dyn AiPreviewStore>,
+        extractor: PdfInspectorExtractor::default(),
+        provider: LlmProvider::Neuralwatt,
+        model: "deepseek-v4-flash".to_owned(),
+        prompt: "fixture prompt".to_owned(),
+        reasoning_effort: breakdown_core::ai::ReasoningEffortChoice::Auto,
+        bounds: AiImportBounds {
+            max_chunks_per_script: 4,
+            ..AiImportBounds::default()
+        },
+        pricing: None,
+        decision: None,
+        vision: None,
+    };
+    let job = script_job(AiImportJobId::new());
+    let handle = worker
+        .process_text(
+            &job,
+            "test-worker",
+            "11 I/T - KLINIKUM / MAGISTRALE / TREPPE\nFrida sitzt im Rollstuhl.",
+        )
+        .await
+        .unwrap();
+    let payload = previews.get(&handle).await.unwrap().unwrap();
+    let preview: ScriptContext = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(preview.scenes[0].location.as_deref(), Some("MODELLORT"));
+}
+
+#[derive(Clone, Default)]
+struct FakeLlmClientWithLocation;
+
+#[async_trait]
+impl LlmClient for FakeLlmClientWithLocation {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        Ok(LlmCallOutcome::new(
+            ScriptContext {
+                title: Some("fixture".to_owned()),
+                scenes: vec![DraftScene {
+                    draft_ref: "fixture-scene".to_owned(),
+                    location: Some("MODELLORT".to_owned()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            LlmCallUsage::default(),
+        ))
+    }
 }

@@ -34,6 +34,16 @@ generated notes are never used.
 
 ### Changed
 
+- **AI import: a blank extracted `location` is backfilled from the scene
+  heading (issue #1113, ASD-ST100).** `core::ai::parse_location_from_heading`
+  reads the place from the German short form and the long forms; the script
+  worker fills a blank model `location` for the chunk's heading-owned row, so
+  a first-appearance figure with no prior outfit still gets its
+  `Kontext-Look (<location>)` candidate instead of `offered_candidates = []`.
+  `neighbor_brackets` shares the parser (a long-form `- DAY` tail is no longer
+  read as a location). Versions: `core` 0.92.0 → 0.93.0 (MINOR), `infra`
+  0.100.2 → 0.100.3 (PATCH), `api` 0.78.0 → 0.78.1 (PATCH).
+
 - **AI import: every cast figure is dressed, offered a candidate, or named by
   the completeness gap (issue #1108, ASD-ST100).** The live corpus sweep left
   23–28 of 40–43 scenes with an undressed cast figure even after the reviewer

@@ -126,19 +126,11 @@ fn day_label(scene: &SceneChunk) -> Option<String> {
 }
 
 /// The location part of a scene heading (`"3 I/T - WOHNUNG ZOE"` →
-/// `"WOHNUNG ZOE"`). Only used for the compact neighbour bracket; the
-/// model's `location` field on the draft row stays authoritative.
+/// `"WOHNUNG ZOE"`). Used for the compact neighbour bracket and, when the
+/// extraction omitted the field, as the server-truth backfill of the preview
+/// row (issue #1113); the model's non-blank `location` stays authoritative.
 fn chunk_location(scene: &SceneChunk) -> Option<String> {
-    let location = scene
-        .heading
-        .split_once(" - ")
-        .map_or(scene.heading.as_str(), |(_, location)| location)
-        .trim();
-    if location.is_empty() || location.chars().count() > 120 {
-        None
-    } else {
-        Some(location.to_owned())
-    }
+    parse_location_from_heading(&scene.heading)
 }
 
 fn neighbor_brief(scene: &SceneChunk, current_day_key: Option<&str>) -> NeighborSceneBrief {
@@ -7566,6 +7558,68 @@ pub fn parse_mood_from_heading(line: &str) -> Option<String> {
     }
     let time = time?;
     Some(format!("{location}/{time}"))
+}
+
+/// The place part of a scene heading (issue #1113).
+///
+/// `"11 I/T - KLINIKUM / MAGISTRALE / TREPPE"` → `"KLINIKUM / MAGISTRALE /
+/// TREPPE"`, `"I/T - NOTAUFNAHME / SCHOCKBOX 1"` → `"NOTAUFNAHME /
+/// SCHOCKBOX 1"`, `"INT. KITCHEN - DAY"` → `"KITCHEN"`, `"INNEN WOHNUNG -
+/// NACHT"` → `"WOHNUNG"`. Only the place a heading states yields one: the
+/// long form's time-of-day tail is never read as a location, and a heading
+/// without a recognised prefix or place yields `None`.
+///
+/// Deterministic server-side truth for the preview row's `location` when the
+/// extraction omitted it — the same doctrine as the heading's `scene_number`
+/// and `mood` (the script worker backfills only a blank model value).
+#[must_use]
+pub fn parse_location_from_heading(line: &str) -> Option<String> {
+    let normalized = normalize_for_heading_detection(line);
+    let stripped = strip_leading_scene_label(&normalized);
+    let heading = stripped.trim();
+    if heading.is_empty() {
+        return None;
+    }
+    // ASCII uppercase preserves byte offsets, so the prefix offsets found in
+    // the folded copy slice the verbatim heading.
+    let folded = heading.to_ascii_uppercase();
+    let place = if let Some((_, _, token_end)) = short_form_prefix(&folded) {
+        heading[token_end..]
+            .trim_start()
+            .trim_start_matches(['-', '.', '/'])
+            .trim_start()
+    } else {
+        let prefix_len = long_heading_prefix_len(&folded)?;
+        let rest = heading[prefix_len..].trim_start();
+        rest.split_once(" - ").map_or(rest, |(place, _)| place)
+    };
+    let place = place.trim();
+    if place.is_empty() || place.chars().count() > 120 {
+        return None;
+    }
+    Some(place.to_owned())
+}
+
+/// Byte length of a long-form interior/exterior heading prefix at the start of
+/// an uppercased, label-stripped heading.
+fn long_heading_prefix_len(folded: &str) -> Option<usize> {
+    const PREFIXES: [&str; 11] = [
+        "INNENAUFNAHME",
+        "AUSSENAUFNAHME",
+        "INT./EXT.",
+        "INT/EXT.",
+        "I/E.",
+        "INT.",
+        "EXT.",
+        "INNEN.",
+        "AUSSEN.",
+        "INNEN ",
+        "AUSSEN ",
+    ];
+    PREFIXES
+        .iter()
+        .find(|prefix| folded.starts_with(**prefix))
+        .map(|prefix| prefix.len())
 }
 
 /// The full leading scene label of a heading: the leading digits PLUS any
