@@ -23,8 +23,11 @@
 # It also holds every document to its END PARAMETERS — the state a costume
 # department actually works from, asserted on the read model rather than on the
 # apply's own opinion of itself:
-#   (a) every scene carries a non-blank synopsis             (`SceneView.summary`)
-#   (b) every synopsis carries a Decision Model star rating   (`synopsis_score`)
+#   (a) every scene carries a non-blank synopsis, or the apply's completeness
+#       verdict names the blank (`field = "synopsis"`; issues #1081, #1106),
+#       asserted on `SceneView.summary`
+#   (b) every scene WITH a synopsis carries a Decision Model star rating
+#       (`synopsis_score`; a blank stub has nothing to score)
 #   (c) every figure the document declares is present with
 #       the category it declares                             (manifest `cast=`)
 #   (d) every figure a scene casts wears a look in that scene (`outfit_beats`)
@@ -43,7 +46,10 @@
 #
 # These are HARD assertions on a CURATED corpus (deliberate, 2026-12-10): a
 # document whose figures stay undressed or whose scenes lose their day is a
-# finding, not the provider's honesty. The apply's completeness verdict is still
+# finding, not the provider's honesty — except (a)/(b), which since issue #1106
+# state the API's own accepted rule: a blank synopsis is allowed when the apply's
+# completeness verdict names it (the #1081 stub class), and a scene with a
+# synopsis must carry its star rating. The apply's completeness verdict is still
 # reported as well, so a red gate shows both what was written and what the apply
 # thought about it.
 Feature: The Golden Corpus round-trips through the public API
@@ -54,8 +60,8 @@ Feature: The Golden Corpus round-trips through the public API
     Given the live provider and the golden corpus
     When every corpus script is imported, reviewed, gap-resolved and replayed
     Then every document persists exactly its declared scenes
-    And every scene carries a non-blank synopsis
-    And every scene's synopsis carries a star rating
+    And every scene carries a non-blank synopsis or is named by the apply verdict
+    And every scene with a synopsis carries a star rating
     And every expected cast member is present with its category
     And every figure in every scene wears at least one look
     And every scene is scheduled on exactly one shooting day

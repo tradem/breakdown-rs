@@ -165,6 +165,25 @@ fn a_declared_figure_is_absent_or_wrongly_categorised_in_words() {
     );
 }
 
+/// The corpus gate's synopsis rule is the API's own (#1081, #1106): a blank
+/// synopsis is accepted only when the apply's completeness verdict names the
+/// scene under `field = "synopsis"`; a blank the verdict does not name is the
+/// silent loss the gate still refuses.
+#[test]
+fn a_blank_synopsis_is_accepted_only_when_the_apply_verdict_names_the_scene() {
+    let reported = [10_i64, 14, 39];
+    assert!(
+        corpus::blank_synopsis_is_reported(Some(10), &reported),
+        "a blank the verdict names is the accepted stub state"
+    );
+    assert!(!corpus::blank_synopsis_is_reported(Some(2), &reported));
+    assert!(!corpus::blank_synopsis_is_reported(Some(2), &[]));
+    assert!(
+        !corpus::blank_synopsis_is_reported(None, &reported),
+        "an unnumbered scene can never be named by the verdict"
+    );
+}
+
 #[test]
 fn the_committed_manifest_is_where_the_runner_looks_for_it_and_it_parses() {
     let path = corpus::committed_manifest_path();

@@ -89,6 +89,21 @@ pub struct CastAssertion {
     pub category: String,
 }
 
+/// Whether a blank synopsis on `scene_number` is the state the API accepts by
+/// design (issues #1081, #1106).
+///
+/// The apply's completeness verdict (`unresolved_completeness`) is the API's
+/// statement that a scene applies without a synopsis: a cross-cut stub carries no
+/// prose to summarise, so its blank is correct and never silent — the verdict
+/// names the scene under `field = "synopsis"`. The corpus gate uses exactly this
+/// rule instead of failing a state the API accepts by design, and still refuses a
+/// blank the verdict does NOT name (the silent loss #1081 removed). A row without
+/// a number can never be named, so its blank stays a blocking failure.
+#[must_use]
+pub fn blank_synopsis_is_reported(scene_number: Option<i64>, synopsis_gap_scenes: &[i64]) -> bool {
+    scene_number.is_some_and(|number| synopsis_gap_scenes.contains(&number))
+}
+
 /// What one declared figure looks like in the read model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CastFinding {
