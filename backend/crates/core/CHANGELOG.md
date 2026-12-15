@@ -18,6 +18,19 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.93.0] - Unreleased
+### Added (issue #1113, ASD-ST100)
+
+- **`ai::parse_location_from_heading`: deterministic place of a scene
+  heading.** Parses the German short form (`"11 I/T - KLINIKUM / MAGISTRALE /
+  TREPPE"` → `"KLINIKUM / MAGISTRALE / TREPPE"`) and the long forms (`"INT.
+  KITCHEN - DAY"` → `"KITCHEN"`, `"INNEN WOHNUNG - NACHT"` → `"WOHNUNG"`)
+  without ever reading the time-of-day tail as a location. The script worker
+  backfills a blank model `location` from it (same server-truth doctrine as
+  `scene_number`/`mood`), and `neighbor_brackets` now uses the same parser, so
+  a first-appearance figure in a scene whose extraction omitted `location`
+  still offers its `Kontext-Look (<location>)`.
+
 ## [0.92.0] - Unreleased
 ### Fixed (issue #1108)
 

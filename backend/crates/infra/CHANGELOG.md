@@ -17,6 +17,18 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.100.3] - Unreleased
+### Fixed (issue #1113, ASD-ST100)
+
+- **A preview row's `location` is backfilled from its chunk heading when the
+  extraction left it blank.** The worker treated the model's `location` as the
+  only source, so a scene whose heading states the place (`292.pdf` #11, `293.pdf`
+  #2) reached `continuity_candidates` with no location and a first-appearance
+  figure had no script-grounded candidate (`offered_candidates = []`). The
+  heading parser (`parse_location_from_heading`) now fills a blank/whitespace
+  `location` for the first, heading-owned row of a chunk and never overrides a
+  non-blank model value. Dependency pin: `core` 0.92.0 → 0.93.0.
+
 ## [0.100.2] - Unreleased
 ### Fixed (issue #1108)
 

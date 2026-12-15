@@ -510,7 +510,10 @@ is borrowed by every chunk.
   (number, location, mood, script day, `same_script_day`) from ordered chunks;
   Pass 1 renders them with the cast summary, Pass 2 adds the same pair to the
   `continuity_state` decision payload. A model split of one chunk gives every
-  resulting preview row the same bracket.
+  resulting preview row the same bracket. Both the bracket and the worker's
+  blank-`location` backfill read `parse_location_from_heading`, which parses
+  the place out of the short/long heading forms and never reads the long
+  form's time-of-day tail as a location (issue #1113).
 
 #### Page-streaming multimodal schedule extraction (ADR-041 `D2`/`D5`, issue #960)
 
@@ -1136,6 +1139,12 @@ Rules that must not drift:
   Decision-Model request; its candidates are deterministic only.
 - **`offered_candidates: []` on a `cast_look` gap is the unresolvable signal**
   (no prior look and no scene location); never fill it with a fabricated option.
+- **A blank extracted `location` is backfilled from its chunk heading (issue
+  #1113).** The heading states the place (`I/T - NOTAUFNAHME / SCHOCKBOX 1`),
+  so the worker fills a blank/whitespace model `location` on the first,
+  heading-owned row of a chunk (`parse_location_from_heading`). A non-blank
+  model value is never overridden; a heading stating no place stays `None` (the
+  gap stays the honest unresolvable signal above).
 
 #### A scene that arrives without a TL;DR or a cast (issues #1081, #1089, ASD-ST100)
 

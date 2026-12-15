@@ -8485,3 +8485,95 @@ fn a_stored_preview_fragment_plans_no_character() {
         ]
     );
 }
+
+// ===========================================================================
+// parse_location_from_heading — the deterministic location of a scene heading
+// (issue #1113, ASD-ST100)
+// ===========================================================================
+
+#[test]
+fn the_two_corpus_headings_state_their_location() {
+    // The exact headings of the two scenes that left first-appearance figures
+    // without a look (issue #1113): the chunk states the place even when the
+    // extraction answered `location: null`.
+    assert_eq!(
+        parse_location_from_heading("11 I/T - KLINIKUM / MAGISTRALE / TREPPE").as_deref(),
+        Some("KLINIKUM / MAGISTRALE / TREPPE")
+    );
+    assert_eq!(
+        parse_location_from_heading("I/T - NOTAUFNAHME / SCHOCKBOX 1").as_deref(),
+        Some("NOTAUFNAHME / SCHOCKBOX 1")
+    );
+}
+
+#[test]
+fn every_heading_form_yields_its_place_and_never_the_time_token() {
+    for (heading, expected) in [
+        ("3 I/T - WOHNUNG ZOE", Some("WOHNUNG ZOE")),
+        (
+            "3 A+I/T - STRASSE + KLINIKUM / EINGANG / FLUR",
+            Some("STRASSE + KLINIKUM / EINGANG / FLUR"),
+        ),
+        ("12A I/AB - KÜCHE/THEKE", Some("KÜCHE/THEKE")),
+        ("INT. KITCHEN - DAY", Some("KITCHEN")),
+        ("EXT. STREET - NIGHT (FLASHBACK)", Some("STREET")),
+        ("INT./EXT. WORKSHOP - DAY", Some("WORKSHOP")),
+        ("I/E. HOUSE - DAY", Some("HOUSE")),
+        ("I/E. HOUSE", Some("HOUSE")),
+        ("INNEN WOHNUNG - NACHT", Some("WOHNUNG")),
+        ("INNENAUFNAHME KÜCHE - NACHT", Some("KÜCHE")),
+        // Word→PDF artifacts: NBSP + en dash normalize before parsing.
+        (
+            "11\u{a0}I/T\u{2013}KLINIKUM\u{a0}/\u{a0}OP",
+            Some("KLINIKUM / OP"),
+        ),
+        // Separator spacing must not matter for the time tail, while a hyphen
+        // inside a place name survives.
+        ("1 INT. KITCHEN\u{2013}DAY", Some("KITCHEN")),
+        ("INT. KITCHEN-DAY", Some("KITCHEN")),
+        ("INT. KITCHEN -DAY", Some("KITCHEN")),
+        ("INT. KITCHEN- DAY", Some("KITCHEN")),
+        ("INT. KITCHEN - NIGHT (FLASHBACK)", Some("KITCHEN")),
+        ("INT. KITCHEN - TAG 1", Some("KITCHEN")),
+        ("INT. WOHNUNG-HINTERHAUS", Some("WOHNUNG-HINTERHAUS")),
+        ("INT. TAG DER OFFENEN TÜR", Some("TAG DER OFFENEN TÜR")),
+        // A heading that states no place yields none; a time word is never a place.
+        ("1 I/T", None),
+        ("1 INT. - DAY", None),
+        ("1 INT. - TAG", None),
+        ("1 INT. DAY", None),
+        ("3 A/I - STRASSE", None),
+        ("", None),
+    ] {
+        assert_eq!(
+            parse_location_from_heading(heading).as_deref(),
+            expected,
+            "location of {heading:?}"
+        );
+    }
+    let too_long = format!("1 I/T - {}", "X".repeat(121));
+    assert_eq!(parse_location_from_heading(&too_long), None);
+}
+
+#[test]
+fn the_neighbor_bracket_reads_the_place_not_the_time_token() {
+    let chunks = SceneChunk::extract_scenes(
+        "1 INT. KITCHEN - DAY\nAlice enters.\n\n2 I/T - FLUR\nBen wartet.\n",
+    );
+    let brackets = neighbor_brackets(&chunks);
+    assert_eq!(
+        brackets[0]
+            .next_scene
+            .as_ref()
+            .and_then(|scene| scene.location.as_deref()),
+        Some("FLUR")
+    );
+    assert_eq!(
+        brackets[1]
+            .previous_scene
+            .as_ref()
+            .and_then(|scene| scene.location.as_deref()),
+        Some("KITCHEN"),
+        "the long form's `DAY` tail is never read as a location"
+    );
+}

@@ -29,9 +29,9 @@ use breakdown_core::ai::{
     block_body_states_prose, category_conflict_uncertainties, character_mapping_ref, draft_row_ref,
     ensure_merge_applyable, ensure_unique_draft_refs, extract_scenes_with_zones, has_summary,
     is_scene_heading, mapping_kind, max_rendered_total_bytes_from_env, merge_schedule_to_scenes,
-    neighbor_brackets, normalize_kerning, parse_script_day, plan_scene_apply,
-    recover_declared_cast, recover_unplaced_declared_cast, render_document_context,
-    render_schedule_carry_over_context, render_schedule_page_spatial_hint,
+    neighbor_brackets, normalize_kerning, parse_location_from_heading, parse_script_day,
+    plan_scene_apply, recover_declared_cast, recover_unplaced_declared_cast,
+    render_document_context, render_schedule_carry_over_context, render_schedule_page_spatial_hint,
     resolve_character_category, resolve_outfit_character_refs, sanitize_meta_summary,
     scene_beat_lanes, scene_completeness, scene_heading_key, stable_draft_ref,
     verify_draft_characters, verify_draft_outfits_with_normalized, zero_dialogue_generic_roles,
@@ -1916,6 +1916,22 @@ where
                         // server-truth doctrine as `scene_number` above).
                         if scene.mood.is_none() && index_in_chunk == 0 {
                             scene.mood.clone_from(&chunk.mood);
+                        }
+
+                        // Location (issue #1113): the heading states the place,
+                        // so a model that left `location` blank must not strip
+                        // a first-appearance scene of its only script-grounded
+                        // look (`Kontext-Look (<location>)`). Same server-truth
+                        // doctrine as `scene_number`/`mood` — scoped to the
+                        // first scene of the chunk (the heading is that scene's
+                        // heading) and never overriding a non-blank model value.
+                        if index_in_chunk == 0
+                            && scene
+                                .location
+                                .as_deref()
+                                .is_none_or(|location| location.trim().is_empty())
+                        {
+                            scene.location = parse_location_from_heading(&chunk.heading);
                         }
 
                         // Episode metadata: the deterministic `Ep.:` scan of the

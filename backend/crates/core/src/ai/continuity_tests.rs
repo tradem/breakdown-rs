@@ -421,3 +421,29 @@ fn an_exact_tie_prefers_the_conservative_option() {
     );
     assert!(matches!(outcome, Some(ContinuityOutcome::Gap { .. })));
 }
+
+#[test]
+fn a_heading_backfilled_location_restores_a_first_appearance_look() {
+    // Issue #1113: the extraction answered `location: null` for a scene whose
+    // heading states the place. With the heading backfill the first-appearance
+    // figure is offered its `Kontext-Look (<location>)` instead of nothing.
+    let mut gap_scene = scene(
+        "s1",
+        &["FLORIAN OSTERWALD"],
+        Some("Frida sitzt im Rollstuhl."),
+    );
+    gap_scene.location =
+        crate::ai::preview::parse_location_from_heading("11 I/T - KLINIKUM / MAGISTRALE / TREPPE");
+    let preview = preview(vec![gap_scene]);
+    let gap = outfit_continuity_gaps(&preview).remove(0);
+    let candidates = continuity_candidates(&gap, None, &preview.scenes[0]);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(
+        candidates[0].name,
+        "Kontext-Look (KLINIKUM / MAGISTRALE / TREPPE)"
+    );
+    assert_eq!(
+        candidates[0].character_identity.as_deref(),
+        Some("florian osterwald")
+    );
+}

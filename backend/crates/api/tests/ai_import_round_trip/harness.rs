@@ -115,7 +115,7 @@ mod preview_days;
 /// `adopt`) live in that module so the FAST job tests them without a container.
 pub use applied_episodes::AppliedEpisode;
 
-use projection_floor::{ProjectedRows, ProjectionFloor};
+use projection_floor::{ProjectedRows, ProjectionFloor, beats_have_outfit_names};
 
 /// The page size the list routes are read with. Above the routes' own defaults, and
 /// small enough that `offset` paging stays cheap on a loaded runner.
@@ -2504,7 +2504,8 @@ impl RoundTrip {
                             .as_ref()
                             .is_none_or(|beats| array_len(scene, "outfit_beats") == beats[index])
                             && (!expected.scheduled || array_len(scene, "shooting_day_ids") == 1)
-                    });
+                    })
+                    && beats_have_outfit_names(&scenes);
             let snapshot = snapshot_of(&scenes, &shooting_days, &characters);
             if snapshot == previous {
                 stable_reads += 1;
