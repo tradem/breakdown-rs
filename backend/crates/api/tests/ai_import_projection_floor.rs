@@ -105,6 +105,30 @@ impl ProjectedRows {
     }
 }
 
+/// Whether every readable outfit beat carries its joined `projection_outfit`
+/// row.
+///
+/// The scene projector writes the assignment while the outfit projector writes
+/// `projection_outfit`; the scene query `LEFT JOIN`s the latter, so a beat can
+/// be readable with `outfit_name: null` before that projector runs. The beat
+/// COUNT alone therefore settles a read whose outfit names the replay can no
+/// longer reproduce (issue #1113 CI: a first apply read settled with a null
+/// name, the re-apply read carried the name, and the fingerprint comparison
+/// called the idempotent replay a change).
+#[must_use]
+pub fn beats_have_outfit_names(scenes: &[serde_json::Value]) -> bool {
+    scenes.iter().all(|scene| {
+        scene
+            .get("outfit_beats")
+            .and_then(serde_json::Value::as_array)
+            .is_none_or(|beats| {
+                beats
+                    .iter()
+                    .all(|beat| beat.get("outfit_name").is_some_and(|name| !name.is_null()))
+            })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     // No `use super::…` here on purpose: this module is ALSO pulled into the two
@@ -205,5 +229,28 @@ mod tests {
             figures: 9,
         };
         assert!(rows.reached(floor), "the read model only grows");
+    }
+
+    #[test]
+    fn a_beat_without_its_joined_outfit_name_has_not_caught_up() {
+        let unprojected = vec![serde_json::json!({
+            "outfit_beats": [
+                { "outfit_id": "o-1", "outfit_name": null },
+            ],
+        })];
+        assert!(
+            !super::beats_have_outfit_names(&unprojected),
+            "the beat COUNT is already met while projection_outfit still lags"
+        );
+        let projected = vec![serde_json::json!({
+            "outfit_beats": [
+                { "outfit_id": "o-1", "outfit_name": "Standard-Look" },
+            ],
+        })];
+        assert!(super::beats_have_outfit_names(&projected));
+        assert!(
+            super::beats_have_outfit_names(&[serde_json::json!({ "outfit_beats": [] })]),
+            "a scene without beats has nothing left to project"
+        );
     }
 }
