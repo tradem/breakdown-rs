@@ -1816,8 +1816,11 @@ async fn script_worker_retries_a_chunk_that_answered_without_a_summary() {
         "the re-request's summary reaches the row"
     );
     assert!(
-        preview.uncertainties.is_empty(),
-        "a repaired row is not a gap: {:?}",
+        preview
+            .uncertainties
+            .iter()
+            .all(|uncertainty| uncertainty.field != "summary" && uncertainty.field != "characters"),
+        "a repaired row is not a summary/cast gap (issue #1108 deterministically offers the outfit gap): {:?}",
         preview.uncertainties
     );
 }
@@ -2081,8 +2084,11 @@ async fn script_worker_repairs_the_cast_from_the_same_bounded_re_request() {
         "the same re-request's cast reaches the row"
     );
     assert!(
-        preview.uncertainties.is_empty(),
-        "a row repaired on both fields is not a gap: {:?}",
+        preview
+            .uncertainties
+            .iter()
+            .all(|uncertainty| uncertainty.field != "summary" && uncertainty.field != "characters"),
+        "a row repaired on both fields is not a summary/cast gap (issue #1108 deterministically offers the outfit gap): {:?}",
         preview.uncertainties
     );
 }

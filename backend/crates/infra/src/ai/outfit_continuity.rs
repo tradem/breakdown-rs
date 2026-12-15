@@ -18,9 +18,18 @@
 //! - **Option C / low confidence** — record a non-blocking gap uncertainty that
 //!   carries only the candidates the script actually supports (design D4).
 //!
-//! The pass is **best-effort**: a provider failure logs and ends it, leaving the
-//! extracted preview untouched. Nothing here may fail a job that already paid
-//! for its extraction.
+//! Every undressed cast figure that stays unresolved — an actionless scene, a
+//! figure the paid pass did not reach, or any gap left when no Decision Model is
+//! configured, its initialization failed or a paid request stopped the pass —
+//! receives a deterministic gap uncertainty rebuilt against the FINAL preview,
+//! so the reviewer's picker offers exactly what the apply will accept (issue
+//! #1108).
+//!
+//! The paid half is **best-effort**: a provider failure logs and ends it,
+//! leaving the extracted preview untouched. Nothing here may fail a job that
+//! already paid for its extraction.
+
+use std::collections::HashMap;
 
 use breakdown_core::ai::{
     ContinuityOutcome, DecisionRequest, DraftOutfit, DraftOutfitCandidate, DraftOutfitOrigin,
@@ -45,20 +54,38 @@ pub struct ContinuityPassReport {
     pub continued: usize,
     /// Gaps resolved to Option B (a context look).
     pub inferred: usize,
-    /// Gaps surfaced as a non-blocking uncertainty (Option C / low confidence).
+    /// Gaps surfaced as a non-blocking uncertainty (paid Option C / low
+    /// confidence, or the deterministic fallback offer).
     pub gaps_reported: usize,
     /// Gaps whose decision request failed or was never sent (claim lost).
     pub undecided: usize,
 }
 
 impl ContinuityPassReport {
-    /// Gaps that produced no row and no uncertainty — only a stopped pass has
-    /// any (claim lost, provider failure, or an answer without choice mass).
+    /// Gaps that produced no row and no uncertainty. The deterministic fallback
+    /// covers every undressed gap, so a completed pass reports 0 here; a nonzero
+    /// value would name a gap neither the paid pass nor the fallback accounted
+    /// for.
     #[must_use]
     pub fn unresolved(&self) -> usize {
         self.gaps
             .saturating_sub(self.continued + self.inferred + self.gaps_reported)
     }
+}
+
+/// What the paid half left for one gap. Attached looks are applied before any
+/// uncertainty is stored, so unresolved offers carry the evidence needed to
+/// rebuild their candidates against the final preview.
+enum PaidGapOutcome {
+    /// An inferred context look was attached; this uncertainty is the
+    /// informational notice, not a selectable gap offer.
+    Notice(Uncertainty),
+    /// The gap stayed unresolved; `confidence` is the paid decision's reported
+    /// probability when the candidates came from an Option-C answer.
+    Rebuild {
+        note: String,
+        confidence: Option<f32>,
+    },
 }
 
 /// Run Pass 2 over the merged preview.
@@ -67,7 +94,10 @@ impl ContinuityPassReport {
 /// must stop rather than spend on a job another worker now owns. The pass never
 /// returns an error — the caller stores the preview either way.
 pub async fn run_outfit_continuity_pass(
-    pass: &DecisionPass,
+    // `None` when no Decision Model is configured or its resolution failed:
+    // deterministic gap reporting still runs so the picker matches the apply's
+    // candidates (issue #1108).
+    pass: Option<&DecisionPass>,
     preview: &mut ScriptContext,
     // The Decision Model's own accumulator (issue #768): it counts the calls as
     // well as their usage, so a 2xx answer that reports no usage is still a
@@ -89,34 +119,22 @@ pub async fn run_outfit_continuity_pass(
     }
     let questions = continuity_questions();
     // Rows and uncertainties are collected first and written afterwards: every
-    // request must see the SAME evidence, so a look this pass attached can never
-    // become the source of a later gap in the same run.
+    // paid request must see the SAME evidence, so a look this pass attached can
+    // never become the source of a later gap in the same run.
     let mut attached: Vec<(usize, DraftOutfit)> = Vec::new();
-    let mut uncertainties: Vec<Uncertainty> = Vec::new();
+    let mut paid: Vec<Option<PaidGapOutcome>> = (0..gaps.len()).map(|_| None).collect();
     for (position, gap) in gaps.iter().enumerate() {
         let scene = &preview.scenes[gap.scene_index];
-        let prior = prior_outfit(preview, gap.scene_index, &gap.character_identity);
-        // A scene without plausible action never buys a paid decision (design
-        // D1), but a figure it casts still needs a script-grounded offer: the
-        // deterministic candidates are reported without a model call (issue
-        // #1108).
+        // An actionless scene never buys a paid decision (design D1) and an
+        // unavailable model has no pass to ask; both leave the deterministic
+        // offer to the final-preview loop below.
+        let Some(pass) = pass else {
+            continue;
+        };
         if !has_plausible_action(scene) {
-            let candidates = continuity_candidates(gap, prior, scene);
-            let note = if candidates.is_empty() {
-                format!(
-                    "no outfit for {} and the scene gives no location to derive one from",
-                    gap.character_name
-                )
-            } else {
-                format!(
-                    "no outfit for {} in a scene without actionable text; pick a look or leave the scene empty",
-                    gap.character_name
-                )
-            };
-            uncertainties.push(gap_uncertainty(gap, candidates, note));
-            report.gaps_reported += 1;
             continue;
         }
+        let prior = prior_outfit(preview, gap.scene_index, &gap.character_identity);
         if claim_lost() {
             tracing::warn!(
                 remaining = gaps.len() - position,
@@ -154,7 +172,6 @@ pub async fn run_outfit_continuity_pass(
             report.undecided += 1;
             continue;
         };
-        let candidates = continuity_candidates(gap, prior, scene);
         match resolved {
             ContinuityOutcome::Continue {
                 prior: source,
@@ -214,53 +231,44 @@ pub async fn run_outfit_continuity_pass(
                     ));
                     // The reviewer must see that wardrobe was INFERRED rather
                     // than extracted, and can replace or drop it.
-                    uncertainties.push(gap_uncertainty(
-                    gap,
-                    vec![DraftOutfitCandidate {
-                        origin: DraftOutfitOrigin::InferredFromContext,
-                        name,
-                        source_draft_ref: draft_row_ref(scene, gap.scene_index),
-                        source_scene_number: gap.scene_number,
-                        confidence,
-                        character_identity: Some(gap.character_identity.clone()),
-                    }],
-                    format!(
-                        "outfit of {} was inferred from the scene context (confidence {confidence:.2}); review it",
-                        gap.character_name
-                    ),
-                ));
+                    paid[position] = Some(PaidGapOutcome::Notice(gap_uncertainty(
+                        gap,
+                        vec![DraftOutfitCandidate {
+                            origin: DraftOutfitOrigin::InferredFromContext,
+                            name,
+                            source_draft_ref: draft_row_ref(scene, gap.scene_index),
+                            source_scene_number: gap.scene_number,
+                            confidence,
+                            character_identity: Some(gap.character_identity.clone()),
+                        }],
+                        format!(
+                            "outfit of {} was inferred from the scene context (confidence {confidence:.2}); review it",
+                            gap.character_name
+                        ),
+                    )));
                     report.inferred += 1;
                 } else {
-                    uncertainties.push(gap_uncertainty(
-                        gap,
-                        candidates,
-                        format!(
+                    paid[position] = Some(PaidGapOutcome::Rebuild {
+                        note: format!(
                             "no outfit for {} and the scene gives no location to derive one from",
                             gap.character_name
                         ),
-                    ));
+                        confidence: None,
+                    });
                     report.gaps_reported += 1;
                 }
             }
             ContinuityOutcome::Gap { confidence } => {
-                // The candidates are derived without a decision; stamp each with
+                // The candidates are derived from the final preview below; keep
                 // the probability the model just reported, so the reviewer sees
                 // the actual confidence of the choice they are offered.
-                let candidates = candidates
-                    .into_iter()
-                    .map(|candidate| DraftOutfitCandidate {
-                        confidence,
-                        ..candidate
-                    })
-                    .collect();
-                uncertainties.push(gap_uncertainty(
-                    gap,
-                    candidates,
-                    format!(
+                paid[position] = Some(PaidGapOutcome::Rebuild {
+                    note: format!(
                         "no certain wardrobe state for {} (confidence {confidence:.2}); pick a look or leave the scene empty",
                         gap.character_name
                     ),
-                ));
+                    confidence: Some(confidence),
+                });
                 report.gaps_reported += 1;
             }
         }
@@ -280,6 +288,45 @@ pub async fn run_outfit_continuity_pass(
         }
         scene.outfits.push(outfit);
     }
+    // Rebuild every stored offer against the FINAL preview: the apply validates
+    // a selection with `undressed_cast_gaps` and `continuity_candidates` on
+    // exactly this state, so an offer derived before the attachments landed
+    // could name a candidate kind the apply rejects (issue #1108 review).
+    let final_gaps: HashMap<(usize, String), OutfitContinuityGap> = undressed_cast_gaps(preview)
+        .into_iter()
+        .map(|gap| ((gap.scene_index, gap.character_identity.clone()), gap))
+        .collect();
+    let mut uncertainties: Vec<Uncertainty> = Vec::with_capacity(gaps.len());
+    for (position, gap) in gaps.iter().enumerate() {
+        match paid[position].take() {
+            Some(PaidGapOutcome::Notice(uncertainty)) => {
+                uncertainties.push(uncertainty);
+            }
+            Some(PaidGapOutcome::Rebuild { note, confidence }) => {
+                let Some(final_gap) =
+                    final_gaps.get(&(gap.scene_index, gap.character_identity.clone()))
+                else {
+                    continue;
+                };
+                let candidates = final_gap_candidates(preview, final_gap, confidence);
+                uncertainties.push(gap_uncertainty(final_gap, candidates, note));
+            }
+            None => {
+                let Some(final_gap) =
+                    final_gaps.get(&(gap.scene_index, gap.character_identity.clone()))
+                else {
+                    // A confident continuation or inference dressed the gap and
+                    // needs no selectable offer.
+                    continue;
+                };
+                let actionless = !has_plausible_action(&preview.scenes[final_gap.scene_index]);
+                let candidates = final_gap_candidates(preview, final_gap, None);
+                let note = deterministic_gap_note(final_gap, &candidates, actionless);
+                uncertainties.push(gap_uncertainty(final_gap, candidates, note));
+                report.gaps_reported += 1;
+            }
+        }
+    }
     preview.uncertainties.extend(uncertainties);
     if report.gaps > 0 {
         tracing::info!(
@@ -292,6 +339,48 @@ pub async fn run_outfit_continuity_pass(
         );
     }
     report
+}
+
+/// The script-grounded candidates for one gap in the FINAL preview, stamped
+/// with the paid decision's confidence when the paid pass left the gap open.
+fn final_gap_candidates(
+    preview: &ScriptContext,
+    gap: &OutfitContinuityGap,
+    confidence: Option<f32>,
+) -> Vec<DraftOutfitCandidate> {
+    let prior = prior_outfit(preview, gap.scene_index, &gap.character_identity);
+    let mut candidates = continuity_candidates(gap, prior, &preview.scenes[gap.scene_index]);
+    if let Some(confidence) = confidence {
+        for candidate in &mut candidates {
+            candidate.confidence = confidence;
+        }
+    }
+    candidates
+}
+
+/// The note of a deterministic gap offer (no paid answer exists), naming the
+/// unresolvable case when the script supports no candidate at all.
+fn deterministic_gap_note(
+    gap: &OutfitContinuityGap,
+    candidates: &[DraftOutfitCandidate],
+    actionless: bool,
+) -> String {
+    if candidates.is_empty() {
+        format!(
+            "no outfit for {} and the scene gives no location to derive one from",
+            gap.character_name
+        )
+    } else if actionless {
+        format!(
+            "no outfit for {} in a scene without actionable text; pick a look or leave the scene empty",
+            gap.character_name
+        )
+    } else {
+        format!(
+            "no certain wardrobe state for {}; pick a look or leave the scene empty",
+            gap.character_name
+        )
+    }
 }
 
 /// One gap uncertainty — always non-blocking: a gap is information, not a

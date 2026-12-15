@@ -57,6 +57,10 @@ source row.
   produces). No location ⇒ the list stays empty and the completeness gap carries the unresolvable
   signal (`offered_candidates: []`, `offered_for_review: true`).
 - **Pass 2 reports deterministic gap offers for actionless scenes without a Decision-Model call.**
+  The worker invokes the pass even when no Decision Model is configured or its initialization
+  failed, and a paid failure / lost claim still leaves deterministic offers for every remaining
+  gap. Every stored offer is rebuilt against the final preview after attachments, so its
+  candidates match what `validate_continuity_selections` derives from that stored preview.
 - **`DraftOutfitCandidate.character_identity`** (additive optional wire field, `serde(default)`)
   names the gap figure a candidate belongs to, so the client addresses an inferred-only offer
   directly instead of parsing the note. A stored preview without the field keeps the old pairing.

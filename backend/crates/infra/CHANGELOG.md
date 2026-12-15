@@ -25,7 +25,12 @@ commits (ADR-020 D5).
   `undressed_cast_gaps`; a scene without plausible action still buys no
   Decision-Model call (design D1) but emits a non-blocking `outfits` gap with
   the deterministic candidates, so its cast figures are no longer silently
-  left without a look. Dependency pin: `core` 0.91.0 → 0.92.0.
+  left without a look. The worker now calls the pass even when no Decision
+  Model is configured or its resolution failed, and a paid failure / lost claim
+  still leaves deterministic offers for every remaining gap; all stored offers
+  are rebuilt against the final preview after attachments, so the picker's
+  candidates match what `validate_continuity_selections` accepts. Dependency
+  pin: `core` 0.91.0 → 0.92.0.
 
 ## [0.100.1] - Unreleased
 ### Fixed (issue #1107)

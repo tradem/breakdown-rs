@@ -1107,7 +1107,16 @@ counted their cast as undressed.
   stays empty; an invented option is never offered.
 - **Pass 2 pays only for plausible-action scenes.** A scene without action gets
   a non-blocking `outfits` uncertainty carrying the deterministic candidates
-  (or the no-location note) with no Decision-Model call.
+  (or the no-location note) with no Decision-Model call. The runner is called
+  even when no Decision Model is configured or its initialization failed, and
+  after a paid failure or lost claim it still emits those deterministic offers
+  for every remaining undressed gap — the picker never goes empty while
+  `offered_gaps` advertises a candidate.
+- **Every stored offer is rebuilt against the FINAL preview** (after this
+  pass's confident continuations/inferences attached), because that is the
+  state `validate_continuity_selections` derives `undressed_cast_gaps` and
+  `continuity_candidates` from. Paid decisions keep the original pre-attachment
+  evidence; a paid Option-C confidence is carried onto the rebuilt candidates.
 - **The preview report and the apply gate share one derivation.**
   `validate_continuity_selections` and `offered_continuity_gaps` both read
   `undressed_cast_gaps` + `continuity_candidates`, so a candidate the

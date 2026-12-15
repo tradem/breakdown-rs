@@ -124,13 +124,13 @@ fn continuous_preview() -> ScriptContext {
 async fn a_continuation_attaches_a_continued_from_scene_outfit() {
     let mut preview = continuous_preview();
     let report = run_outfit_continuity_pass(
-        &pass(Arc::new(ChoiceClient {
+        Some(&pass(Arc::new(ChoiceClient {
             distribution: vec![
                 (question_keys::CONTINUITY_CONTINUE_PREVIOUS, 0.9),
                 (question_keys::CONTINUITY_INFER_NEW_OUTFIT, 0.05),
                 (question_keys::CONTINUITY_REPORT_GAP, 0.05),
             ],
-        })),
+        }))),
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
@@ -160,13 +160,13 @@ async fn a_continuation_attaches_a_continued_from_scene_outfit() {
 async fn an_inference_attaches_a_context_look_and_a_review_entry() {
     let mut preview = continuous_preview();
     let report = run_outfit_continuity_pass(
-        &pass(Arc::new(ChoiceClient {
+        Some(&pass(Arc::new(ChoiceClient {
             distribution: vec![
                 (question_keys::CONTINUITY_CONTINUE_PREVIOUS, 0.05),
                 (question_keys::CONTINUITY_INFER_NEW_OUTFIT, 0.9),
                 (question_keys::CONTINUITY_REPORT_GAP, 0.05),
             ],
-        })),
+        }))),
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
@@ -190,13 +190,13 @@ async fn an_inference_attaches_a_context_look_and_a_review_entry() {
 async fn a_gap_answer_records_the_script_derivable_candidates_only() {
     let mut preview = continuous_preview();
     let report = run_outfit_continuity_pass(
-        &pass(Arc::new(ChoiceClient {
+        Some(&pass(Arc::new(ChoiceClient {
             distribution: vec![
                 (question_keys::CONTINUITY_CONTINUE_PREVIOUS, 0.2),
                 (question_keys::CONTINUITY_INFER_NEW_OUTFIT, 0.1),
                 (question_keys::CONTINUITY_REPORT_GAP, 0.7),
             ],
-        })),
+        }))),
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
@@ -219,13 +219,13 @@ async fn a_first_appearance_offers_no_candidates() {
     gap_scene.location = None;
     let mut preview = preview(vec![gap_scene]);
     let report = run_outfit_continuity_pass(
-        &pass(Arc::new(ChoiceClient {
+        Some(&pass(Arc::new(ChoiceClient {
             distribution: vec![
                 (question_keys::CONTINUITY_CONTINUE_PREVIOUS, 0.1),
                 (question_keys::CONTINUITY_INFER_NEW_OUTFIT, 0.1),
                 (question_keys::CONTINUITY_REPORT_GAP, 0.8),
             ],
-        })),
+        }))),
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
@@ -237,11 +237,11 @@ async fn a_first_appearance_offers_no_candidates() {
 }
 
 #[tokio::test]
-async fn a_decision_failure_leaves_the_preview_untouched() {
+async fn a_decision_failure_keeps_extraction_and_offers_deterministic_candidates() {
     let mut before = continuous_preview();
     let mut preview = before.clone();
     let report = run_outfit_continuity_pass(
-        &pass(Arc::new(FailingClient)),
+        Some(&pass(Arc::new(FailingClient))),
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
@@ -249,8 +249,21 @@ async fn a_decision_failure_leaves_the_preview_untouched() {
     )
     .await;
     assert_eq!(report.undecided, 1);
-    assert_eq!(preview.scenes[1].outfits, before.scenes[1].outfits);
-    assert!(preview.uncertainties.is_empty());
+    assert_eq!(report.gaps_reported, 1);
+    assert_eq!(report.unresolved(), 0);
+    assert_eq!(
+        preview.scenes[1].outfits, before.scenes[1].outfits,
+        "a failed decision never attaches an outfit"
+    );
+    // Issue #1108 review: the paid failure must not starve the picker — the
+    // same script-grounded candidates the apply accepts are still offered.
+    assert_eq!(preview.uncertainties.len(), 1);
+    let uncertainty = &preview.uncertainties[0];
+    assert_eq!(uncertainty.scene_index, 1);
+    assert_eq!(uncertainty.kind, UncertaintyKind::DroppedRow);
+    assert_eq!(uncertainty.candidates.len(), 2);
+    assert!(uncertainty.candidates[0].origin.is_continuation());
+    assert_eq!(uncertainty.candidates[1].name, "Kontext-Look (OP-SAAL)");
     // The extraction itself is never discarded.
     before.scenes[0].outfits.clear();
     assert!(!preview.scenes[0].outfits.is_empty());
@@ -265,32 +278,45 @@ async fn a_lost_claim_stops_before_the_next_paid_request() {
         scene("target", "OP-SAAL", &["BEN"]),
         scene("target2", "OP-SAAL", &["ANNA"]),
     ]);
+    let mut usage = UsageAccumulator::default();
     let report = run_outfit_continuity_pass(
-        &pass(Arc::new(ChoiceClient {
+        Some(&pass(Arc::new(ChoiceClient {
             distribution: vec![
                 (question_keys::CONTINUITY_CONTINUE_PREVIOUS, 0.9),
                 (question_keys::CONTINUITY_INFER_NEW_OUTFIT, 0.05),
                 (question_keys::CONTINUITY_REPORT_GAP, 0.05),
             ],
-        })),
+        }))),
         &mut preview,
-        &mut UsageAccumulator::default(),
+        &mut usage,
         &[],
         || true,
     )
     .await;
     assert_eq!(report.gaps, 2);
     assert_eq!(report.continued, 0);
-    assert_eq!(report.unresolved(), 2);
-    assert!(preview.uncertainties.is_empty());
+    assert_eq!(report.gaps_reported, 2);
+    assert_eq!(report.unresolved(), 0);
+    assert_eq!(usage.calls, 0, "no paid decision after the claim is lost");
     assert!(preview.scenes[1].outfits.is_empty());
+    assert!(preview.scenes[2].outfits.is_empty());
+    // Issue #1108 review: stopping the paid half still surfaces deterministic
+    // offers for every gap it did not resolve.
+    assert_eq!(preview.uncertainties.len(), 2);
+    assert!(
+        preview
+            .uncertainties
+            .iter()
+            .all(|uncertainty| uncertainty.field == "outfits"
+                && uncertainty.kind == UncertaintyKind::DroppedRow)
+    );
 }
 
 #[tokio::test]
 async fn a_preview_without_gaps_is_a_no_op() {
     let mut preview = preview(vec![scene("s1", "OP", &[])]);
     let report = run_outfit_continuity_pass(
-        &pass(Arc::new(FailingClient)),
+        Some(&pass(Arc::new(FailingClient))),
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
@@ -305,13 +331,13 @@ async fn pass_two_telemetry_accumulates_into_the_job_usage() {
     let mut preview = continuous_preview();
     let mut usage = UsageAccumulator::default();
     run_outfit_continuity_pass(
-        &pass(Arc::new(ChoiceClient {
+        Some(&pass(Arc::new(ChoiceClient {
             distribution: vec![
                 (question_keys::CONTINUITY_CONTINUE_PREVIOUS, 0.9),
                 (question_keys::CONTINUITY_INFER_NEW_OUTFIT, 0.05),
                 (question_keys::CONTINUITY_REPORT_GAP, 0.05),
             ],
-        })),
+        }))),
         &mut preview,
         &mut usage,
         &[],
@@ -331,7 +357,7 @@ async fn a_stub_scenes_cast_member_is_offered_a_context_candidate_without_a_paid
     stub.summary = None;
     let mut preview = preview(vec![stub]);
     let report = run_outfit_continuity_pass(
-        &pass(Arc::new(FailingClient)),
+        Some(&pass(Arc::new(FailingClient))),
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
@@ -358,13 +384,13 @@ async fn a_first_appearance_gap_offers_its_scene_context_candidate() {
     // candidate the reviewer can pick.
     let mut preview = preview(vec![scene("only", "OP-SAAL", &["BEN"])]);
     let report = run_outfit_continuity_pass(
-        &pass(Arc::new(ChoiceClient {
+        Some(&pass(Arc::new(ChoiceClient {
             distribution: vec![
                 (question_keys::CONTINUITY_CONTINUE_PREVIOUS, 0.1),
                 (question_keys::CONTINUITY_INFER_NEW_OUTFIT, 0.1),
                 (question_keys::CONTINUITY_REPORT_GAP, 0.8),
             ],
-        })),
+        }))),
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
@@ -386,13 +412,13 @@ async fn a_first_appearance_gap_offers_its_scene_context_candidate() {
 async fn an_inferred_look_carries_the_gap_figures_identity() {
     let mut preview = preview(vec![scene("only", "OP-SAAL", &["BEN"])]);
     run_outfit_continuity_pass(
-        &pass(Arc::new(ChoiceClient {
+        Some(&pass(Arc::new(ChoiceClient {
             distribution: vec![
                 (question_keys::CONTINUITY_CONTINUE_PREVIOUS, 0.05),
                 (question_keys::CONTINUITY_INFER_NEW_OUTFIT, 0.9),
                 (question_keys::CONTINUITY_REPORT_GAP, 0.05),
             ],
-        })),
+        }))),
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
@@ -405,4 +431,126 @@ async fn an_inferred_look_carries_the_gap_figures_identity() {
             .as_deref(),
         Some("ben")
     );
+}
+
+#[tokio::test]
+async fn deterministic_offers_are_reported_without_a_decision_model() {
+    // Issue #1108 review: the worker must call the pass even when no Decision
+    // Model is configured, so the picker offers the candidates completeness
+    // advertises.
+    let mut stub = scene("stub", "OP-SAAL", &["BEN"]);
+    stub.summary = None;
+    let mut preview = preview(vec![scene("action", "FLUR", &["ANNA"]), stub]);
+    let mut usage = UsageAccumulator::default();
+    let report = run_outfit_continuity_pass(None, &mut preview, &mut usage, &[], || false).await;
+    assert_eq!(report.gaps, 2);
+    assert_eq!(report.gaps_reported, 2);
+    assert_eq!(report.undecided, 0);
+    assert_eq!(report.unresolved(), 0);
+    assert_eq!(usage.calls, 0, "no Decision Model means no paid call");
+    assert!(preview.scenes[0].outfits.is_empty());
+    assert!(preview.scenes[1].outfits.is_empty());
+    assert_eq!(preview.uncertainties.len(), 2);
+    let action = preview
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.scene_index == 0)
+        .expect("the actionable gap is offered");
+    assert_eq!(action.candidates.len(), 1);
+    assert_eq!(action.candidates[0].name, "Kontext-Look (FLUR)");
+    assert_eq!(
+        action.candidates[0].character_identity.as_deref(),
+        Some("anna")
+    );
+    let stub = preview
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.scene_index == 1)
+        .expect("the actionless gap is offered");
+    assert!(stub.note.contains("without actionable text"));
+    assert_eq!(stub.candidates[0].name, "Kontext-Look (OP-SAAL)");
+}
+
+#[tokio::test]
+async fn a_failed_paid_request_still_offers_a_later_actionless_gap() {
+    // Issue #1108 review: an earlier paid-request failure stops the paid loop
+    // but must not swallow the deterministic offers of later actionless gaps.
+    let mut stub = scene("stub", "OP-SAAL", &["ANNA"]);
+    stub.summary = None;
+    let mut preview = preview(vec![scene("action", "OP-SAAL", &["BEN"]), stub]);
+    let report = run_outfit_continuity_pass(
+        Some(&pass(Arc::new(FailingClient))),
+        &mut preview,
+        &mut UsageAccumulator::default(),
+        &[],
+        || false,
+    )
+    .await;
+    assert_eq!(report.gaps, 2);
+    assert_eq!(report.undecided, 1);
+    assert_eq!(report.gaps_reported, 2);
+    assert_eq!(report.unresolved(), 0);
+    assert_eq!(preview.uncertainties.len(), 2);
+    let stub = preview
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.scene_index == 1)
+        .expect("the later actionless gap is still offered");
+    assert_eq!(stub.candidates.len(), 1);
+    assert_eq!(stub.candidates[0].name, "Kontext-Look (OP-SAAL)");
+    assert_eq!(
+        stub.candidates[0].character_identity.as_deref(),
+        Some("anna")
+    );
+}
+
+#[tokio::test]
+async fn offers_are_rebuilt_against_the_final_preview_after_an_inferred_outfit_attaches() {
+    // Issue #1108 review: the first scene infers an outfit for BEN at FLUR;
+    // the second scene (actionless) stays undressed. Offers collected before
+    // the attachment would advertise an `Inferred` candidate for scene 2, but
+    // the apply derives a same-context prior from scene 1 and accepts only
+    // `Continued` — the displayed pick would answer 409.
+    let mut stub = scene("second", "FLUR", &["BEN"]);
+    stub.summary = None;
+    let mut preview = preview(vec![scene("first", "FLUR", &["BEN"]), stub]);
+    let report = run_outfit_continuity_pass(
+        Some(&pass(Arc::new(ChoiceClient {
+            distribution: vec![
+                (question_keys::CONTINUITY_CONTINUE_PREVIOUS, 0.05),
+                (question_keys::CONTINUITY_INFER_NEW_OUTFIT, 0.9),
+                (question_keys::CONTINUITY_REPORT_GAP, 0.05),
+            ],
+        }))),
+        &mut preview,
+        &mut UsageAccumulator::default(),
+        &[],
+        || false,
+    )
+    .await;
+    assert_eq!(report.inferred, 1);
+    assert_eq!(report.gaps_reported, 1);
+    assert_eq!(preview.scenes[0].outfits.len(), 1);
+    assert_eq!(preview.scenes[0].outfits[0].name, "Kontext-Look (FLUR)");
+    let stored = preview
+        .uncertainties
+        .iter()
+        .find(|uncertainty| uncertainty.scene_index == 1)
+        .expect("the actionless gap is offered");
+    assert_eq!(stored.candidates.len(), 1);
+    assert_eq!(
+        stored.candidates[0].origin,
+        DraftOutfitOrigin::ContinuedFromScene
+    );
+    assert_eq!(stored.candidates[0].name, "Kontext-Look (FLUR)");
+    assert_eq!(stored.candidates[0].source_draft_ref, "first");
+    // Independent restatement of the apply's validation authority: the final
+    // gap offers exactly this candidate list.
+    let final_gap = undressed_cast_gaps(&preview)
+        .into_iter()
+        .find(|gap| gap.scene_index == 1)
+        .expect("scene 2 is still undressed");
+    let final_prior = prior_outfit(&preview, 1, "ben");
+    let accepted = continuity_candidates(&final_gap, final_prior, &preview.scenes[1]);
+    assert_eq!(stored.candidates, accepted);
 }

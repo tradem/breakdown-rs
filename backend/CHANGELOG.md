@@ -43,7 +43,10 @@ generated notes are never used.
   now the complete dressing gap set; `continuity_candidates` offers the
   scene's context look for a first appearance when the scene states a location;
   Pass 2 emits deterministic candidate offers for the stub scenes it never
-  spends a paid call on; and `DraftOutfitCandidate.character_identity` lets the
+  spends a paid call on, runs those offers even without a configured Decision
+  Model or after a paid failure, and rebuilds every stored offer against the
+  final preview after attachments; and
+  `DraftOutfitCandidate.character_identity` lets the
   client address an inferred-only offer to its figure. Versions: `core`
   0.91.0 → 0.92.0 (MINOR: new public function + additive wire field), `infra`
   0.100.1 → 0.100.2 (PATCH: worker behaviour), `api` 0.77.0 → 0.78.0 (MINOR:
