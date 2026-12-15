@@ -3220,6 +3220,34 @@ async fn script_worker_recovers_a_declared_cast_entry_the_model_omitted() {
     );
 }
 
+/// Issue #1107 follow-up (corpus run 49402933236): a declared `KOMPARSEN`
+/// entry described only in a scene's action line — never printed as a cast/cue
+/// line — still reaches the preview row when the model omitted every figure,
+/// so `292.pdf`'s `Mutter mit Kind` is in the read model with category `extra`.
+#[tokio::test]
+async fn script_worker_recovers_a_declared_cast_entry_named_only_in_scene_prose() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let worker = script_worker(Arc::clone(&queue), Arc::clone(&previews), 4);
+    let job = script_job(AiImportJobId::new());
+    let preview = extract_preview(
+        &worker,
+        &previews,
+        &job,
+        "KOMPARSEN\nMutter mit Kind\n1. INT. KLINIKUM - DAY\nEine junge Mutter mit einem Kind geht vorbei.\nA",
+    )
+    .await;
+    let mother = preview.scenes[0]
+        .characters
+        .iter()
+        .find(|character| character.name == "Mutter mit Kind")
+        .expect("the declared entry described in the action line is in the preview row");
+    assert_eq!(
+        mother.category,
+        breakdown_core::character::CharacterCategory::Extra
+    );
+}
+
 /// Issue #1107 (CodeRabbit review, PR #1109): a chunk that retains two rows
 /// has no row-specific source text here, so the chunk-wide cast scan must not
 /// attach the same names to both rows.

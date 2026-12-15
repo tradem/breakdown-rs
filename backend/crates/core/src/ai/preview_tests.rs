@@ -4998,6 +4998,106 @@ fn a_recovered_cast_entry_rebinds_an_outfit_that_uses_the_cue_spelling() {
 }
 
 #[test]
+fn a_declared_extra_described_only_in_one_scene_is_recovered() {
+    let directory = parse_cast_directory_from_text("KOMPARSEN\nMutter mit Kind\n", |_| false);
+    let mut scenes = vec![DraftScene::default(), DraftScene::default()];
+    let scene_texts = [
+        "Vor der Tür geht eine junge Mutter mit einem Kind vorbei.",
+        "Eine andere Szene ohne den Begriff.",
+    ];
+    let added = recover_unplaced_declared_cast(&mut scenes, &scene_texts, &directory);
+    assert_eq!(added, vec!["Mutter mit Kind".to_owned()]);
+    let mother = scenes[0]
+        .characters
+        .iter()
+        .find(|character| character.name == "Mutter mit Kind")
+        .expect("the declared entry is attached to the unique scene describing it");
+    assert_eq!(mother.category, CharacterCategory::Extra);
+    assert!(scenes[1].characters.is_empty());
+    assert!(
+        recover_unplaced_declared_cast(&mut scenes, &scene_texts, &directory).is_empty(),
+        "a restored figure is not added twice"
+    );
+}
+
+#[test]
+fn an_already_present_declared_extra_is_not_added_again() {
+    let directory = parse_cast_directory_from_text("KOMPARSEN\nMutter mit Kind\n", |_| false);
+    let mut scenes = vec![DraftScene {
+        characters: vec![DraftCharacter::from("MUTTER MIT KIND (OT)")],
+        ..DraftScene::default()
+    }];
+    let added = recover_unplaced_declared_cast(
+        &mut scenes,
+        &["Eine Mutter mit einem Kind geht vorbei."],
+        &directory,
+    );
+    assert!(added.is_empty());
+    assert_eq!(scenes[0].characters.len(), 1);
+}
+
+#[test]
+fn a_single_word_declared_role_is_not_recovered_from_prose() {
+    let directory = parse_cast_directory_from_text("KOMPARSEN\nSchwester\n", |_| false);
+    let mut scenes = vec![DraftScene::default()];
+    let added =
+        recover_unplaced_declared_cast(&mut scenes, &["Eine Schwester kommt herein."], &directory);
+    assert!(
+        added.is_empty(),
+        "a single distinctive word is too common to identify a figure in prose"
+    );
+    assert!(scenes[0].characters.is_empty());
+}
+
+#[test]
+fn a_declared_name_in_several_scenes_is_not_attached_to_one() {
+    let directory = parse_cast_directory_from_text("KOMPARSEN\nMutter mit Kind\n", |_| false);
+    let mut scenes = vec![DraftScene::default(), DraftScene::default()];
+    let added = recover_unplaced_declared_cast(
+        &mut scenes,
+        &[
+            "Eine Mutter mit einem Kind geht vorbei.",
+            "Wieder eine Mutter mit einem Kind.",
+        ],
+        &directory,
+    );
+    assert!(added.is_empty());
+    assert!(scenes.iter().all(|scene| scene.characters.is_empty()));
+}
+
+#[test]
+fn a_declared_name_needs_every_distinctive_word_in_the_scene() {
+    let directory = parse_cast_directory_from_text("KOMPARSEN\nMutter mit Kind\n", |_| false);
+    let mut scenes = vec![DraftScene::default()];
+    let added = recover_unplaced_declared_cast(
+        &mut scenes,
+        &["Eine junge Mutter kommt herein."],
+        &directory,
+    );
+    assert!(
+        added.is_empty(),
+        "one distinctive word is not the declared name"
+    );
+    assert!(scenes[0].characters.is_empty());
+}
+
+#[test]
+fn a_declared_name_with_an_honorific_matches_its_plain_word_tokens() {
+    let directory = parse_cast_directory_from_text("HAUPTCAST\nDr. Kai Hoffmann (44)\n", |_| false);
+    let mut scenes = vec![DraftScene::default()];
+    let added = recover_unplaced_declared_cast(
+        &mut scenes,
+        &["Kai Hoffmann betritt den Raum."],
+        &directory,
+    );
+    assert_eq!(added, vec!["Dr. Kai Hoffmann".to_owned()]);
+    assert_eq!(
+        scenes[0].characters[0].category,
+        CharacterCategory::MainCast
+    );
+}
+
+#[test]
 fn a_parenthetical_cue_hits_duplicate_exact_directory_entries() {
     let entry = |section: &str, category: CharacterCategory| CastDirectoryEntry {
         canonical_name: "Jonas Weber".to_owned(),

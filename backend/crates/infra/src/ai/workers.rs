@@ -30,11 +30,11 @@ use breakdown_core::ai::{
     ensure_merge_applyable, ensure_unique_draft_refs, extract_scenes_with_zones, has_summary,
     is_scene_heading, mapping_kind, max_rendered_total_bytes_from_env, merge_schedule_to_scenes,
     neighbor_brackets, normalize_kerning, parse_script_day, plan_scene_apply,
-    recover_declared_cast, render_document_context, render_schedule_carry_over_context,
-    render_schedule_page_spatial_hint, resolve_character_category, resolve_outfit_character_refs,
-    sanitize_meta_summary, scene_beat_lanes, scene_completeness, scene_heading_key,
-    stable_draft_ref, verify_draft_characters, verify_draft_outfits_with_normalized,
-    zero_dialogue_generic_roles,
+    recover_declared_cast, recover_unplaced_declared_cast, render_document_context,
+    render_schedule_carry_over_context, render_schedule_page_spatial_hint,
+    resolve_character_category, resolve_outfit_character_refs, sanitize_meta_summary,
+    scene_beat_lanes, scene_completeness, scene_heading_key, stable_draft_ref,
+    verify_draft_characters, verify_draft_outfits_with_normalized, zero_dialogue_generic_roles,
 };
 use breakdown_core::character::commands::CreateCharacter;
 use breakdown_core::character::ports::CharacterCommands;
@@ -937,11 +937,21 @@ where
         // for this extraction and borrowed by every chunk. No `Arc`, no
         // repository lookup in the loop, no re-parse per scene.
         let cast_directory = &segmented.cast_directory;
+        // The normalized view is computed once per chunk and reused by the
+        // document-level cast fallback after the chunk loop (issue #1107).
+        let normalized_chunk_texts: Vec<String> = chunks
+            .iter()
+            .map(|chunk| normalize_kerning(&chunk.text, cast_directory))
+            .collect();
         let chunk_neighbors = neighbor_brackets(chunks);
         let zero_dialogue_roles = zero_dialogue_generic_roles(chunks);
         // Aligned with the preview rows the chunk loop pushes; Pass 2 indexes it
         // by `gap.scene_index` (one preview row may come from a model split).
         let mut scene_neighbors: Vec<SceneNeighbors> = Vec::new();
+        // Which chunk text produced each preview row, aligned with
+        // `scene_neighbors`; the after-loop cast fallback reads the scene's own
+        // text through it.
+        let mut scene_chunk_indices: Vec<usize> = Vec::new();
         // The block the DOCUMENT states (issue #827), from the deterministic
         // `Block:` page-header scan — zero extra LLM tokens. Deliberately
         // separate from the job's import TARGET (`job.target`): "the script
@@ -1239,7 +1249,9 @@ where
             // the check accepts BOTH that view and the verbatim chunk, never an
             // arbitrary paraphrase, and never the trailing context block.
             let raw_scene_text = format!("{}\n{}", chunk.heading, chunk.text);
-            let normalized_text = normalize_kerning(&chunk.text, cast_directory);
+            let normalized_text = normalized_chunk_texts
+                .get(chunk_index)
+                .map_or("", String::as_str);
             let normalized_scene_text = format!("{}\n{}", chunk.heading, normalized_text);
             // The context is trailing metadata, not scene prose: the heading
             // stays the first line and the prompt marks the block as reference
@@ -1991,7 +2003,7 @@ where
                         // prose; the category ladder below classifies it like any
                         // other figure.
                         if single_retained_row {
-                            recover_declared_cast(&mut scene, &normalized_text, cast_directory);
+                            recover_declared_cast(&mut scene, normalized_text, cast_directory);
                         }
                         // The binding itself now happens EARLIER, in
                         // `fold_chunk_rows`, on each ORIGINAL row — resolving here,
@@ -2350,6 +2362,10 @@ where
                             scene_neighbors.push(neighbors.clone());
                         }
                     }
+                    let pushed_rows = context.scenes.len().saturating_sub(chunk_first_scene);
+                    for _ in 0..pushed_rows {
+                        scene_chunk_indices.push(chunk_index);
+                    }
                 }
                 Err(mut failure) => {
                     // Issue #1092: a lost claim is neither a hold nor a failure.
@@ -2436,6 +2452,31 @@ where
                 super::workers::publish_progress(&*self.queue, job.id, worker_id, &progress)
                     .await?;
             }
+        }
+        // Issue #1107 follow-up (corpus run 49402933236): a `KOMPARSEN` entry
+        // like `292.pdf`'s `Mutter mit Kind` is declared on page 2 and described
+        // only in a scene's action line, never printed as a cast/cue line, so
+        // `recover_declared_cast` cannot see it and the model sometimes omits it.
+        // The document-level fallback restores it only when the whole preview
+        // lacks the figure and exactly one scene's own text names all of its
+        // distinctive words (`Mutter` + `Kind` → scene 28) — every other case is
+        // left alone rather than guessed.
+        let scene_texts: Vec<&str> = scene_chunk_indices
+            .iter()
+            .map(|&chunk_index| {
+                normalized_chunk_texts
+                    .get(chunk_index)
+                    .map_or("", String::as_str)
+            })
+            .collect();
+        let unplaced =
+            recover_unplaced_declared_cast(&mut context.scenes, &scene_texts, cast_directory);
+        if !unplaced.is_empty() {
+            tracing::info!(
+                job_id = %job.id.as_uuid(),
+                figures = ?unplaced,
+                "ai-extraction: restored declared cast figures no row carried (issue #1107)"
+            );
         }
         // Issue #1097: a preview row's `draft_ref` is the apply's mapping KEY, so
         // the row set must be 1:1 with the decisions a client can send. A repeated
