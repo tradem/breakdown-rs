@@ -322,3 +322,87 @@ async fn pass_two_telemetry_accumulates_into_the_job_usage() {
     assert_eq!(usage.usage.energy_millijoules, 3);
     assert_eq!(usage.calls, 1, "one recorded Decision-Model call");
 }
+
+#[tokio::test]
+async fn a_stub_scenes_cast_member_is_offered_a_context_candidate_without_a_paid_call() {
+    // Issue #1108: a scene without plausible action never buys a decision, but
+    // its cast figure must still be offered a script-grounded candidate.
+    let mut stub = scene("stub", "OP-SAAL", &["BEN"]);
+    stub.summary = None;
+    let mut preview = preview(vec![stub]);
+    let report = run_outfit_continuity_pass(
+        &pass(Arc::new(FailingClient)),
+        &mut preview,
+        &mut UsageAccumulator::default(),
+        &[],
+        || false,
+    )
+    .await;
+    assert_eq!(report.gaps, 1);
+    assert_eq!(report.gaps_reported, 1);
+    assert_eq!(report.undecided, 0, "no paid request was made");
+    assert!(preview.scenes[0].outfits.is_empty(), "nothing was invented");
+    let uncertainty = &preview.uncertainties[0];
+    assert_eq!(uncertainty.kind, UncertaintyKind::DroppedRow);
+    assert_eq!(uncertainty.candidates.len(), 1);
+    assert_eq!(
+        uncertainty.candidates[0].character_identity.as_deref(),
+        Some("ben")
+    );
+    assert_eq!(uncertainty.candidates[0].name, "Kontext-Look (OP-SAAL)");
+}
+
+#[tokio::test]
+async fn a_first_appearance_gap_offers_its_scene_context_candidate() {
+    // Issue #1108: no prior outfit, but the scene's own location yields a
+    // candidate the reviewer can pick.
+    let mut preview = preview(vec![scene("only", "OP-SAAL", &["BEN"])]);
+    let report = run_outfit_continuity_pass(
+        &pass(Arc::new(ChoiceClient {
+            distribution: vec![
+                (question_keys::CONTINUITY_CONTINUE_PREVIOUS, 0.1),
+                (question_keys::CONTINUITY_INFER_NEW_OUTFIT, 0.1),
+                (question_keys::CONTINUITY_REPORT_GAP, 0.8),
+            ],
+        })),
+        &mut preview,
+        &mut UsageAccumulator::default(),
+        &[],
+        || false,
+    )
+    .await;
+    assert_eq!(report.gaps_reported, 1);
+    assert!(preview.scenes[0].outfits.is_empty(), "nothing was invented");
+    let uncertainty = &preview.uncertainties[0];
+    assert_eq!(uncertainty.candidates.len(), 1);
+    assert_eq!(uncertainty.candidates[0].name, "Kontext-Look (OP-SAAL)");
+    assert_eq!(
+        uncertainty.candidates[0].character_identity.as_deref(),
+        Some("ben")
+    );
+}
+
+#[tokio::test]
+async fn an_inferred_look_carries_the_gap_figures_identity() {
+    let mut preview = preview(vec![scene("only", "OP-SAAL", &["BEN"])]);
+    run_outfit_continuity_pass(
+        &pass(Arc::new(ChoiceClient {
+            distribution: vec![
+                (question_keys::CONTINUITY_CONTINUE_PREVIOUS, 0.05),
+                (question_keys::CONTINUITY_INFER_NEW_OUTFIT, 0.9),
+                (question_keys::CONTINUITY_REPORT_GAP, 0.05),
+            ],
+        })),
+        &mut preview,
+        &mut UsageAccumulator::default(),
+        &[],
+        || false,
+    )
+    .await;
+    assert_eq!(
+        preview.uncertainties[0].candidates[0]
+            .character_identity
+            .as_deref(),
+        Some("ben")
+    );
+}

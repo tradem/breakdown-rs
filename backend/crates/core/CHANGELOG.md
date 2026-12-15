@@ -18,6 +18,22 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.92.0] - Unreleased
+### Fixed (issue #1108)
+
+- **Every undressed cast figure is now a candidate gap, and a first appearance
+  offers its scene context.** `undressed_cast_gaps` is the complete dressing
+  gap set (it keeps scenes without plausible action); `outfit_continuity_gaps`
+  stays the paid Decision-Model eligibility subset. `continuity_candidates`
+  now offers the scene's `Kontext-Look (<location>)` for a first appearance
+  (no prior outfit) whenever the scene states a location, so the preview can
+  offer a script-grounded look instead of silently leaving the figure
+  undressed. `DraftOutfitCandidate` gains an additive optional
+  `character_identity` naming the gap figure a candidate belongs to (client
+  1.15.0 → 1.16.1; `openapi.yaml` gains the field), so an inferred-only offer
+  is addressable by the reviewer and the apply. Dependency pins only:
+  `infra` 0.100.1 → 0.100.2, `api` 0.77.0 → 0.78.0.
+
 ## [0.91.0] - Unreleased
 ### Added (issue #1107)
 

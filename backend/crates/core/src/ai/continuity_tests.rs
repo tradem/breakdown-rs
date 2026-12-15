@@ -68,7 +68,7 @@ fn choice(pairs: &[(&str, f32)]) -> DecisionAnswer {
 }
 
 #[test]
-fn a_scene_without_action_is_never_a_gap() {
+fn a_scene_without_action_is_never_a_paid_inference_gap() {
     // Design D1: outline stubs and meta-summaries must not trigger inference.
     let preview = preview(vec![
         scene("s1", &["BEN"], None),
@@ -81,6 +81,25 @@ fn a_scene_without_action_is_never_a_gap() {
     assert_eq!(gaps[0].scene_index, 3);
     assert_eq!(gaps[0].character_identity, "ben");
     assert_eq!(gaps[0].draft_ref, "s4");
+}
+
+#[test]
+fn a_scene_without_action_is_still_a_dressing_gap() {
+    // Issue #1108: a figure the preview casts must be dressed or offered a
+    // candidate even when the scene's summary is a stub.
+    let preview = preview(vec![
+        scene("s1", &["BEN"], None),
+        scene("s2", &["ANNA"], Some("Keine Handlung im Block")),
+        scene("s3", &["CARL"], Some("Carl sucht den Schlüssel.")),
+    ]);
+    let gaps = undressed_cast_gaps(&preview);
+    assert_eq!(gaps.len(), 3, "every undressed cast figure is a gap");
+    assert_eq!(
+        gaps.iter()
+            .map(|gap| gap.character_identity.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ben", "anna", "carl"]
+    );
 }
 
 #[test]
@@ -130,9 +149,26 @@ fn a_look_later_in_the_document_is_never_evidence() {
 }
 
 #[test]
-fn candidates_are_empty_without_a_prior_outfit() {
-    // Design D4 C2: a first appearance offers no choice at all.
+fn a_first_appearance_offers_its_scene_context() {
+    // Issue #1108: a first appearance has no prior to continue, but the
+    // scene's own location is a script-grounded look name.
     let preview = preview(vec![scene("s1", &["BEN"], Some("Ben wartet."))]);
+    let gap = outfit_continuity_gaps(&preview).remove(0);
+    let candidates = continuity_candidates(&gap, None, &preview.scenes[0]);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].name, "Kontext-Look (FLUR)");
+    assert!(!candidates[0].origin.is_continuation());
+    assert_eq!(candidates[0].source_draft_ref, "s1");
+    assert_eq!(candidates[0].character_identity.as_deref(), Some("ben"));
+}
+
+#[test]
+fn a_first_appearance_without_a_location_offers_nothing() {
+    // Design D4 C2 keeps its no-invention rule: no prior and no location
+    // derives no candidate at all.
+    let mut gap_scene = scene("s1", &["BEN"], Some("Ben wartet."));
+    gap_scene.location = None;
+    let preview = preview(vec![gap_scene]);
     let gap = outfit_continuity_gaps(&preview).remove(0);
     let candidates = continuity_candidates(&gap, None, &preview.scenes[0]);
     assert!(candidates.is_empty());
@@ -156,6 +192,7 @@ fn a_location_shift_offers_continuation_and_a_context_look() {
     assert_eq!(candidates[1].name, "Kontext-Look (OP-SAAL)");
     assert!(!candidates[1].origin.is_continuation());
     assert_eq!(candidates[1].source_draft_ref, "s2");
+    assert_eq!(candidates[1].character_identity.as_deref(), Some("ben"));
 }
 
 #[test]

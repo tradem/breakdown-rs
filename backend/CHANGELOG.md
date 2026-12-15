@@ -34,6 +34,22 @@ generated notes are never used.
 
 ### Changed
 
+- **AI import: every cast figure is dressed, offered a candidate, or named by
+  the completeness gap (issue #1108, ASD-ST100).** The live corpus sweep left
+  23–28 of 40–43 scenes with an undressed cast figure even after the reviewer
+  picked every offered wardrobe candidate, because `outfit_continuity_gaps`
+  only offered a first-appearance figure nothing (no prior look) and skipped
+  scenes without plausible action entirely. `core::ai::undressed_cast_gaps` is
+  now the complete dressing gap set; `continuity_candidates` offers the
+  scene's context look for a first appearance when the scene states a location;
+  Pass 2 emits deterministic candidate offers for the stub scenes it never
+  spends a paid call on; and `DraftOutfitCandidate.character_identity` lets the
+  client address an inferred-only offer to its figure. Versions: `core`
+  0.91.0 → 0.92.0 (MINOR: new public function + additive wire field), `infra`
+  0.100.1 → 0.100.2 (PATCH: worker behaviour), `api` 0.77.0 → 0.78.0 (MINOR:
+  additive OpenAPI field), client 1.15.0 → 1.16.1. `integration-tests`,
+  `fuzz-targets` and `test_support` keep their versions and only re-pin.
+
 - **AI import: the cast sheet restores a declared figure the extraction omitted (issue #1107,
   ASD-ST100).** The live corpus sweep reported two declared `extra` figures absent from the read
   model: `Monika Koch` (`293.pdf`) and `Heiko Neubert` (`Drehbuch_1.pdf`). Both documents DO declare

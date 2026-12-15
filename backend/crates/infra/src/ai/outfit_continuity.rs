@@ -27,7 +27,8 @@ use breakdown_core::ai::{
     DraftOutfitProvenance, OutfitContinuityGap, SceneNeighbors, ScriptContext, Uncertainty,
     UncertaintyKind, UsageAccumulator, character_identity, context_look_name,
     continuity_candidates, continuity_questions, continuity_state, draft_row_ref,
-    outfit_continuity_gaps, prior_outfit, question_keys, resolve_continuity_outcome,
+    has_plausible_action, prior_outfit, question_keys, resolve_continuity_outcome,
+    undressed_cast_gaps,
 };
 
 use super::workers::DecisionPass;
@@ -78,7 +79,7 @@ pub async fn run_outfit_continuity_pass(
     neighbors: &[SceneNeighbors],
     claim_lost: impl Fn() -> bool,
 ) -> ContinuityPassReport {
-    let gaps = outfit_continuity_gaps(preview);
+    let gaps = undressed_cast_gaps(preview);
     let mut report = ContinuityPassReport {
         gaps: gaps.len(),
         ..Default::default()
@@ -93,6 +94,29 @@ pub async fn run_outfit_continuity_pass(
     let mut attached: Vec<(usize, DraftOutfit)> = Vec::new();
     let mut uncertainties: Vec<Uncertainty> = Vec::new();
     for (position, gap) in gaps.iter().enumerate() {
+        let scene = &preview.scenes[gap.scene_index];
+        let prior = prior_outfit(preview, gap.scene_index, &gap.character_identity);
+        // A scene without plausible action never buys a paid decision (design
+        // D1), but a figure it casts still needs a script-grounded offer: the
+        // deterministic candidates are reported without a model call (issue
+        // #1108).
+        if !has_plausible_action(scene) {
+            let candidates = continuity_candidates(gap, prior, scene);
+            let note = if candidates.is_empty() {
+                format!(
+                    "no outfit for {} and the scene gives no location to derive one from",
+                    gap.character_name
+                )
+            } else {
+                format!(
+                    "no outfit for {} in a scene without actionable text; pick a look or leave the scene empty",
+                    gap.character_name
+                )
+            };
+            uncertainties.push(gap_uncertainty(gap, candidates, note));
+            report.gaps_reported += 1;
+            continue;
+        }
         if claim_lost() {
             tracing::warn!(
                 remaining = gaps.len() - position,
@@ -100,8 +124,6 @@ pub async fn run_outfit_continuity_pass(
             );
             break;
         }
-        let scene = &preview.scenes[gap.scene_index];
-        let prior = prior_outfit(preview, gap.scene_index, &gap.character_identity);
         let request = DecisionRequest {
             provider: pass.provider,
             model: pass.model.clone(),
@@ -200,6 +222,7 @@ pub async fn run_outfit_continuity_pass(
                         source_draft_ref: draft_row_ref(scene, gap.scene_index),
                         source_scene_number: gap.scene_number,
                         confidence,
+                        character_identity: Some(gap.character_identity.clone()),
                     }],
                     format!(
                         "outfit of {} was inferred from the scene context (confidence {confidence:.2}); review it",

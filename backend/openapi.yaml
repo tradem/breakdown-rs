@@ -2162,10 +2162,13 @@ components:
           type: array
         offered_for_review:
           description: |-
-            Whether the preview offered this gap for review at all (i.e. the scene
-            carries plausible action and the figure has no extracted look). `false`
-            with [`CompletenessField::CastLook`] means the extraction silently lost
-            the look instead of surfacing a gap — the failure mode of issue #1045.
+            Whether the preview offered this gap for review at all (the figure has
+            no extracted look). Since issue #1108 every undressed cast figure is
+            surfaced, so `false` with [`CompletenessField::CastLook`] means the
+            preview and the plan row set drifted apart — the failure mode of issue
+            #1045. An empty `offered_candidates` list on an offered gap is still the
+            unresolvable signal (no prior look and no scene location to derive one
+            from).
           type: boolean
         scene_number:
           description: The document's own scene number, when the row carries one.
@@ -3075,6 +3078,14 @@ components:
         itself can derive: a continuation of the figure's most recent outfit, or a
         context look naming the scene's own location. Never an invented option.
       properties:
+        character_identity:
+          description: |-
+            The preview-wide identity key of the gap figure this candidate belongs
+            to (issue #1108). `None` for a preview stored before the field existed;
+            the client then pairs an inferred-only list the way it always did.
+          type:
+          - string
+          - 'null'
         confidence:
           description: |-
             Confidence of the underlying decision, `0.0..=1.0`. The pure derivation

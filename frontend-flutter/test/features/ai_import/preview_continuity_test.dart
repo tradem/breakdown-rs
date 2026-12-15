@@ -114,13 +114,15 @@ DraftOutfitCandidate _candidate(
   required String sourceDraftRef,
   int? sourceSceneNumber,
   double confidence = 0.6,
+  String? characterIdentity,
 }) => DraftOutfitCandidate(
   (b) => b
     ..origin = origin
     ..name = name
     ..sourceDraftRef = sourceDraftRef
     ..confidence = confidence
-    ..sourceSceneNumber = sourceSceneNumber,
+    ..sourceSceneNumber = sourceSceneNumber
+    ..characterIdentity = characterIdentity,
 );
 
 Uncertainty _gap(
@@ -532,6 +534,52 @@ void main() {
       // The picker replaces the plain notice: the two never render together
       // for the same uncertainty.
       expect(find.byKey(const Key('ai-preview-gap-1-ben')), findsNothing);
+    });
+
+    testWidgets('a first appearance offers its context look as a pickable '
+        'candidate (issue #1108)', (tester) async {
+      await setupContainer(
+        payload: _scriptPayload(
+          [
+            _scene('row-5', number: 5, characters: ['BEN']),
+          ],
+          uncertainties: [
+            _gap(
+              0,
+              note: 'no outfit for BEN in a scene without actionable text',
+              candidates: [
+                _candidate(
+                  DraftOutfitOrigin.inferredFromContext,
+                  'Kontext-Look (OP-SAAL)',
+                  sourceDraftRef: 'row-5',
+                  characterIdentity: 'ben',
+                ),
+              ],
+            ),
+          ],
+        ),
+        applyQueue: [Right(_outcome())],
+      );
+      await pumpPreview(tester);
+
+      const keyBase = '0-ben';
+      expect(find.byKey(const Key('ai-preview-gap-$keyBase')), findsOneWidget);
+      expect(
+        find.byKey(const Key('ai-preview-gap-pick-$keyBase-inferred')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const Key('ai-preview-gap-pick-$keyBase-inferred')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ChoiceChip>(
+              find.byKey(const Key('ai-preview-gap-pick-$keyBase-inferred')),
+            )
+            .selected,
+        isTrue,
+      );
     });
 
     testWidgets('two gaps in ONE scene render two distinct cards, even with '
