@@ -486,6 +486,14 @@ is borrowed by every chunk.
   two-section conflict; a missing signal and a marker are never doubts. The
   worker overwrites the model's category AFTER each chunk — the prompt is
   context, never the authority (zero hedging, zero `(OT)` → `guest` promotions).
+- **Declared cast recovery:** `preview::recover_declared_cast` runs per row
+  before category resolution and restores a `CastDirectory` entry the block
+  prints on a cast/cue line of its own (issue #1107). After every chunk,
+  `preview::recover_unplaced_declared_cast` restores a declared entry that no
+  row carries when exactly one scene's text contains all of its distinctive
+  words (honorifics and function words dropped, at least two), so a
+  cast-sheet-only `KOMPARSEN` role such as `292.pdf`'s `Mutter mit Kind` still
+  reaches the preview and the season read model.
 - **Season cast boundary:** `WorkerDeps.character_repo` is
   `CharacterRepositoryImpl` **by value** (its `PgPool` is already an internal
   `Arc`). `script_worker_tick` calls `list_by_season` once for

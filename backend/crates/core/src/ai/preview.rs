@@ -1613,6 +1613,129 @@ pub fn recover_declared_cast(
     added
 }
 
+/// Honorifics and function words that never identify a figure on their own.
+/// Used only by [`recover_unplaced_declared_cast`]'s prose fallback, where the
+/// distinctive words of a declared cast name must ALL occur in one scene's
+/// text before that scene can claim the figure.
+const DECLARED_NAME_HONORIFICS: &[&str] = &["dr", "prof", "med", "dipl", "ing", "van", "von", "de"];
+const DECLARED_NAME_FUNCTION_WORDS: &[&str] = &[
+    "mit", "und", "der", "die", "das", "dem", "den", "des", "ein", "eine", "einer", "einem",
+    "einen", "am", "an", "im", "in", "zu", "zur", "zum", "auf", "für", "bei", "aus", "vor",
+];
+
+/// Lower-case alphanumeric words of a name or of a scene's text.
+fn cast_name_words(text: &str) -> Vec<String> {
+    text.split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// The words of a declared cast name that actually distinguish it: honorifics,
+/// articles and prepositions are dropped so `Mutter mit Kind` reduces to
+/// `["mutter", "kind"]` and `Dr. Kai Hoffmann` to `["kai", "hoffmann"]`.
+fn distinctive_declared_name_words(name: &str) -> Vec<String> {
+    cast_name_words(name_without_parenthetical(name))
+        .into_iter()
+        .filter(|word| word.chars().count() >= 2)
+        .filter(|word| {
+            !DECLARED_NAME_HONORIFICS.contains(&word.as_str())
+                && !DECLARED_NAME_FUNCTION_WORDS.contains(&word.as_str())
+        })
+        .collect()
+}
+
+/// Recover a declared cast-directory figure that NO preview row carries, when
+/// EXACTLY ONE scene's own text names every distinctive word of it (issue #1107
+/// follow-up, corpus run 49402933236).
+///
+/// [`recover_declared_cast`] restores a figure the block prints on a cast/cue
+/// line of its own. A `KOMPARSEN` role that the script only describes in an
+/// action line — `292.pdf` declares `Mutter mit Kind` on page 2 and its scene 28
+/// passes "eine junge Mutter mit einem kleinen, fröhlichen Mädchen" — never has
+/// such a line, so when the model omits it the read model loses a figure the
+/// document declares. This document-level fallback considers ONLY a directory
+/// entry that is absent from EVERY row, requires at least two distinctive words
+/// (so one-word generic roles like `Schwester` never match prose noise), and
+/// attaches it only when exactly one scene contains ALL of those words; an
+/// ambiguous or unmatched figure is left alone rather than guessed.
+///
+/// Returns each restored figure's row, canonical name and category conflict
+/// uncertainty. Idempotent: an entry any row already resolves to is skipped.
+pub fn recover_unplaced_declared_cast(
+    scenes: &mut [DraftScene],
+    scene_texts: &[&str],
+    directory: &CastDirectory,
+) -> Vec<RecoveredDeclaredCast> {
+    if directory.is_empty() || scenes.is_empty() || scene_texts.len() != scenes.len() {
+        return Vec::new();
+    }
+    let mut present: Vec<String> = Vec::new();
+    for scene in scenes.iter() {
+        for character in &scene.characters {
+            if !names_a_figure(&character.name) {
+                continue;
+            }
+            for entry in cast_directory_matches(&character.name, directory) {
+                if !present.contains(&entry.normalized_identity) {
+                    present.push(entry.normalized_identity.clone());
+                }
+            }
+        }
+    }
+    let scene_words: Vec<Vec<String>> = scene_texts
+        .iter()
+        .map(|text| cast_name_words(text))
+        .collect();
+    let mut added = Vec::new();
+    for entry in &directory.entries {
+        if !names_a_figure(&entry.canonical_name) || present.contains(&entry.normalized_identity) {
+            continue;
+        }
+        let words = distinctive_declared_name_words(&entry.canonical_name);
+        if words.len() < 2 {
+            continue;
+        }
+        let mut matching_scenes: Vec<usize> = Vec::new();
+        for (index, words_in_scene) in scene_words.iter().enumerate() {
+            if words.iter().all(|word| words_in_scene.contains(word)) {
+                matching_scenes.push(index);
+            }
+        }
+        let [index] = matching_scenes.as_slice() else {
+            continue;
+        };
+        let (category, uncertainty) =
+            resolve_character_category(&entry.canonical_name, *index, directory, &[], &[]);
+        let Some(scene) = scenes.get_mut(*index) else {
+            continue;
+        };
+        scene.characters.push(DraftCharacter {
+            name: entry.canonical_name.clone(),
+            category,
+        });
+        present.push(entry.normalized_identity.clone());
+        added.push(RecoveredDeclaredCast {
+            scene_index: *index,
+            name: entry.canonical_name.clone(),
+            uncertainty,
+        });
+    }
+    added
+}
+
+/// One figure restored by [`recover_unplaced_declared_cast`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecoveredDeclaredCast {
+    /// Row index the figure was attached to.
+    pub scene_index: usize,
+    /// Canonical declared name added to that row.
+    pub name: String,
+    /// Category-conflict uncertainty from [`resolve_character_category`], if
+    /// the directory declares the same figure under conflicting categories.
+    pub uncertainty: Option<Uncertainty>,
+}
+
 fn has_background_marker(name: &str) -> bool {
     let folded = name.to_uppercase().replace(['.', '(', ')'], " ");
     folded.split_whitespace().any(|token| {

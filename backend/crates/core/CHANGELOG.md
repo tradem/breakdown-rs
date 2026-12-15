@@ -33,6 +33,16 @@ commits (ADR-020 D5).
   existing cue in any spelling suppresses the duplicate. The worker runs it
   before `verify_draft_outfits_with_normalized` so a look the model attached to
   that figure is kept too.
+- **`ai::recover_unplaced_declared_cast`: a declared `KOMPARSEN` figure named
+  only in a scene's action line still reaches the read model.** Corpus run
+  49402933236 showed `292.pdf`'s `Mutter mit Kind` absent after the line guard:
+  the entry is declared under `KOMPARSEN` on page 2, the scene 28 action line
+  describes a mother with a child, but no cast/cue line ever prints the name.
+  This document-level fallback runs once after every chunk, considers only an
+  entry absent from every preview row, requires at least two distinctive name
+  words (honorifics and function words dropped) and attaches the figure only
+  when exactly one scene contains all of them; ambiguous or unmatched entries
+  stay untouched rather than guessed.
 
 ## [0.90.0] - Unreleased
 ### Added (issue #1089, lever 5)

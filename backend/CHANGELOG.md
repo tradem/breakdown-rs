@@ -45,7 +45,12 @@ generated notes are never used.
   directory entry (with its declared category) when the block names it; prose mentions never add a
   figure and an existing row suppresses the duplicate. The worker calls it before category
   resolution and outfit grounding, so the figure survives into the preview and the apply creates it
-  in the season read model. Versions: `core` 0.90.0 → 0.91.0 (MINOR: new public function); `infra`
+  in the season read model. Corpus run 49402933236 then left `292.pdf`'s `Mutter mit Kind` absent:
+  declared on p. 2 `KOMPARSEN` and described only in scene 28's action line, never on a cast/cue
+  line. The new after-chunk `core::ai::recover_unplaced_declared_cast` restores such an entry only
+  when no row carries it and exactly one scene contains all of its distinctive words (at least two,
+  honorifics/function words dropped), so the figure reaches the preview and read model with the
+  declared category without guessing at ambiguous mentions. Versions: `core` 0.90.0 → 0.91.0 (MINOR: new public function); `infra`
   0.100.0 → 0.100.1 (PATCH: worker behaviour, no public API change); `api`, `integration-tests`,
   `fuzz-targets` and `test_support` keep their versions and only re-pin it. No wire change, so
   `openapi.yaml` is untouched.

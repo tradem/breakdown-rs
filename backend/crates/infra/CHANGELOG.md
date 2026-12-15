@@ -26,7 +26,11 @@ commits (ADR-020 D5).
   (`293.pdf`, scene 40, p. 93) and `Heiko Neubert` (`Drehbuch_1.pdf`, scene 39,
   p. 96) — both declared under `KOMPARSEN` on page 2 and printed on their scene's
   cast-list line — are restored with category `extra` instead of being dropped by
-  the extraction. Dependency pin: `core` 0.90.0 → 0.91.0.
+  the extraction. The after-chunk `recover_unplaced_declared_cast` fallback also
+  restores a declared entry named only in a scene's action line when exactly one
+  scene contains all of its distinctive words, which puts `292.pdf`'s
+  `Mutter mit Kind` (declared p. 2 `KOMPARSEN`, scene 28 action line) into the
+  preview and read model. Dependency pin: `core` 0.90.0 → 0.91.0.
 
 ## [0.100.0] - Unreleased
 ### Added (issue #1089, lever 5)
