@@ -5005,8 +5005,16 @@ fn a_declared_extra_described_only_in_one_scene_is_recovered() {
         "Vor der Tür geht eine junge Mutter mit einem Kind vorbei.",
         "Eine andere Szene ohne den Begriff.",
     ];
-    let added = recover_unplaced_declared_cast(&mut scenes, &scene_texts, &directory);
-    assert_eq!(added, vec!["Mutter mit Kind".to_owned()]);
+    let restored = recover_unplaced_declared_cast(&mut scenes, &scene_texts, &directory);
+    assert_eq!(
+        restored
+            .iter()
+            .map(|recovered| recovered.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Mutter mit Kind"]
+    );
+    assert_eq!(restored[0].scene_index, 0);
+    assert!(restored[0].uncertainty.is_none());
     let mother = scenes[0]
         .characters
         .iter()
@@ -5027,12 +5035,12 @@ fn an_already_present_declared_extra_is_not_added_again() {
         characters: vec![DraftCharacter::from("MUTTER MIT KIND (OT)")],
         ..DraftScene::default()
     }];
-    let added = recover_unplaced_declared_cast(
+    let restored = recover_unplaced_declared_cast(
         &mut scenes,
         &["Eine Mutter mit einem Kind geht vorbei."],
         &directory,
     );
-    assert!(added.is_empty());
+    assert!(restored.is_empty());
     assert_eq!(scenes[0].characters.len(), 1);
 }
 
@@ -5040,10 +5048,10 @@ fn an_already_present_declared_extra_is_not_added_again() {
 fn a_single_word_declared_role_is_not_recovered_from_prose() {
     let directory = parse_cast_directory_from_text("KOMPARSEN\nSchwester\n", |_| false);
     let mut scenes = vec![DraftScene::default()];
-    let added =
+    let restored =
         recover_unplaced_declared_cast(&mut scenes, &["Eine Schwester kommt herein."], &directory);
     assert!(
-        added.is_empty(),
+        restored.is_empty(),
         "a single distinctive word is too common to identify a figure in prose"
     );
     assert!(scenes[0].characters.is_empty());
@@ -5053,7 +5061,7 @@ fn a_single_word_declared_role_is_not_recovered_from_prose() {
 fn a_declared_name_in_several_scenes_is_not_attached_to_one() {
     let directory = parse_cast_directory_from_text("KOMPARSEN\nMutter mit Kind\n", |_| false);
     let mut scenes = vec![DraftScene::default(), DraftScene::default()];
-    let added = recover_unplaced_declared_cast(
+    let restored = recover_unplaced_declared_cast(
         &mut scenes,
         &[
             "Eine Mutter mit einem Kind geht vorbei.",
@@ -5061,7 +5069,7 @@ fn a_declared_name_in_several_scenes_is_not_attached_to_one() {
         ],
         &directory,
     );
-    assert!(added.is_empty());
+    assert!(restored.is_empty());
     assert!(scenes.iter().all(|scene| scene.characters.is_empty()));
 }
 
@@ -5069,13 +5077,13 @@ fn a_declared_name_in_several_scenes_is_not_attached_to_one() {
 fn a_declared_name_needs_every_distinctive_word_in_the_scene() {
     let directory = parse_cast_directory_from_text("KOMPARSEN\nMutter mit Kind\n", |_| false);
     let mut scenes = vec![DraftScene::default()];
-    let added = recover_unplaced_declared_cast(
+    let restored = recover_unplaced_declared_cast(
         &mut scenes,
         &["Eine junge Mutter kommt herein."],
         &directory,
     );
     assert!(
-        added.is_empty(),
+        restored.is_empty(),
         "one distinctive word is not the declared name"
     );
     assert!(scenes[0].characters.is_empty());
@@ -5085,15 +5093,48 @@ fn a_declared_name_needs_every_distinctive_word_in_the_scene() {
 fn a_declared_name_with_an_honorific_matches_its_plain_word_tokens() {
     let directory = parse_cast_directory_from_text("HAUPTCAST\nDr. Kai Hoffmann (44)\n", |_| false);
     let mut scenes = vec![DraftScene::default()];
-    let added = recover_unplaced_declared_cast(
+    let restored = recover_unplaced_declared_cast(
         &mut scenes,
         &["Kai Hoffmann betritt den Raum."],
         &directory,
     );
-    assert_eq!(added, vec!["Dr. Kai Hoffmann".to_owned()]);
+    assert_eq!(
+        restored
+            .iter()
+            .map(|recovered| recovered.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Dr. Kai Hoffmann"]
+    );
     assert_eq!(
         scenes[0].characters[0].category,
         CharacterCategory::MainCast
+    );
+}
+
+#[test]
+fn a_recovered_declared_figure_keeps_its_category_conflict_uncertainty() {
+    let directory =
+        parse_cast_directory_from_text("HAUPTCAST\nAnna Weber\nKOMPARSEN\nAnna Weber\n", |_| false);
+    let mut scenes = vec![DraftScene::default()];
+    let restored =
+        recover_unplaced_declared_cast(&mut scenes, &["Anna Weber betritt den Raum."], &directory);
+    assert_eq!(restored.len(), 1);
+    assert_eq!(
+        scenes[0].characters[0].category,
+        CharacterCategory::MainCast,
+        "the first declaration wins, exactly as resolve_character_category decides"
+    );
+    let uncertainty = restored[0]
+        .uncertainty
+        .as_ref()
+        .expect("two declared categories are a conflict the reviewer must see");
+    assert_eq!(uncertainty.scene_index, 0);
+    assert_eq!(uncertainty.field, UNCERTAINTY_FIELD_CHARACTERS);
+    assert_eq!(uncertainty.kind, UncertaintyKind::FieldAmbiguity);
+    assert!(
+        uncertainty.note.contains("anna weber") && uncertainty.note.contains("main_cast vs extra"),
+        "got: {}",
+        uncertainty.note
     );
 }
 

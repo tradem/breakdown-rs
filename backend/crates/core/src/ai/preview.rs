@@ -1660,13 +1660,13 @@ fn distinctive_declared_name_words(name: &str) -> Vec<String> {
 /// attaches it only when exactly one scene contains ALL of those words; an
 /// ambiguous or unmatched figure is left alone rather than guessed.
 ///
-/// Returns the canonical names added. Idempotent: an entry any row already
-/// resolves to is skipped.
+/// Returns each restored figure's row, canonical name and category conflict
+/// uncertainty. Idempotent: an entry any row already resolves to is skipped.
 pub fn recover_unplaced_declared_cast(
     scenes: &mut [DraftScene],
     scene_texts: &[&str],
     directory: &CastDirectory,
-) -> Vec<String> {
+) -> Vec<RecoveredDeclaredCast> {
     if directory.is_empty() || scenes.is_empty() || scene_texts.len() != scenes.len() {
         return Vec::new();
     }
@@ -1705,17 +1705,35 @@ pub fn recover_unplaced_declared_cast(
         let [index] = matching_scenes.as_slice() else {
             continue;
         };
+        let (category, uncertainty) =
+            resolve_character_category(&entry.canonical_name, *index, directory, &[], &[]);
         let Some(scene) = scenes.get_mut(*index) else {
             continue;
         };
         scene.characters.push(DraftCharacter {
             name: entry.canonical_name.clone(),
-            category: entry.declared_category,
+            category,
         });
         present.push(entry.normalized_identity.clone());
-        added.push(entry.canonical_name.clone());
+        added.push(RecoveredDeclaredCast {
+            scene_index: *index,
+            name: entry.canonical_name.clone(),
+            uncertainty,
+        });
     }
     added
+}
+
+/// One figure restored by [`recover_unplaced_declared_cast`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecoveredDeclaredCast {
+    /// Row index the figure was attached to.
+    pub scene_index: usize,
+    /// Canonical declared name added to that row.
+    pub name: String,
+    /// Category-conflict uncertainty from [`resolve_character_category`], if
+    /// the directory declares the same figure under conflicting categories.
+    pub uncertainty: Option<Uncertainty>,
 }
 
 fn has_background_marker(name: &str) -> bool {

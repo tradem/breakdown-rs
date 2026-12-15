@@ -2469,14 +2469,40 @@ where
                     .map_or("", String::as_str)
             })
             .collect();
-        let unplaced =
+        let restored =
             recover_unplaced_declared_cast(&mut context.scenes, &scene_texts, cast_directory);
-        if !unplaced.is_empty() {
+        if !restored.is_empty() {
+            for recovered in &restored {
+                if let Some(uncertainty) = &recovered.uncertainty
+                    && !conflict_notified.contains(&uncertainty.note)
+                {
+                    conflict_notified.push(uncertainty.note.clone());
+                    context.uncertainties.push(uncertainty.clone());
+                }
+            }
+            let restored_names: Vec<&str> = restored
+                .iter()
+                .map(|recovered| recovered.name.as_str())
+                .collect();
             tracing::info!(
                 job_id = %job.id.as_uuid(),
-                figures = ?unplaced,
+                figures = ?restored_names,
                 "ai-extraction: restored declared cast figures no row carried (issue #1107)"
             );
+            for recovered in &restored {
+                let before = context.uncertainties.len();
+                context.uncertainties.retain(|uncertainty| {
+                    !(uncertainty.scene_index == recovered.scene_index
+                        && uncertainty.field == UNCERTAINTY_FIELD_CHARACTERS
+                        && uncertainty.kind == UncertaintyKind::DroppedRow
+                        && uncertainty
+                            .note
+                            .ends_with("applies with no cast member (issue #1089)"))
+                });
+                if context.uncertainties.len() < before {
+                    character_gaps = character_gaps.saturating_sub(1);
+                }
+            }
         }
         // Issue #1097: a preview row's `draft_ref` is the apply's mapping KEY, so
         // the row set must be 1:1 with the decisions a client can send. A repeated
