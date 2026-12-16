@@ -39,6 +39,15 @@ tasks:
     cmds:
       - python3 -m devtool check-graph-freshness {{.CLI_ARGS}}
 
+  # Dev Vault enablement (replaces backend/scripts/enable-dev-vault.sh).
+  enable-dev-vault:
+    desc: 'Boot/provision dev Vault overlay + write .env.dev-vault.local (--finalize skips docker)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool enable-dev-vault {{.CLI_ARGS}}
+
   # Disk hygiene (replaces backend/scripts/reclaim-disk.sh).
   reclaim-disk:
     desc: 'Report/sweep local Cargo artifacts (use: -- --apply; report is default)'

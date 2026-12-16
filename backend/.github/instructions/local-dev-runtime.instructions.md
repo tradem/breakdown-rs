@@ -117,7 +117,7 @@ projectors that subscribe to SierraDB and update the Postgres projections.
 - `SIERRADB_URL` – SierraDB RESP3 connection string (default: `redis://127.0.0.1:9090/?protocol=resp3`). SierraDB speaks RESP3 only — keep `?protocol=resp3` (ADR-016). In production this is `rediss://stunnel:9091/?protocol=resp3` (TLS via the stunnel sidecar, ADR-024).
 - `SIERRADB_TLS_ROOT_CERT` – optional PEM path of the pinned root CA for the SierraDB link (the internal step-ca root in production). When set, the redis client is built with `Client::build_with_tls` and the URL must use `rediss://`.
 - `VAULT_ADDR` – base URL of the secrets vault (ADR-027). Default `http://127.0.0.1:8200` (the dev overlay URL); production uses `https://vault:8200` (internal DNS, ADR-024). The `VaultClient` is built lazily: endpoints that need a credential return `503` until the Vault is reachable.
-- `VAULT_APP_TOKEN_FILE` – path to a least-privilege Vault app token file (`breakdown-app` policy, 24 h). The dev overlay (`scripts/enable-dev-vault.sh` + `docker-compose.dev.vault.yml`, issue #468) writes it under `.vault-dev/app-token/app.token` (git-ignored).
+- `VAULT_APP_TOKEN_FILE` – path to a least-privilege Vault app token file (`breakdown-app` policy, 24 h). The dev overlay (`task dev:enable-dev-vault` + `docker-compose.dev.vault.yml`, issue #468) writes it under `.vault-dev/app-token/app.token` (git-ignored).
 - `VAULT_TLS_ROOT_CERT` – optional PEM path of the pinned root CA for an `https://` `VAULT_ADDR` (the internal step-ca root in production).
 - `BIND_ADDR` – HTTP bind address (default: `0.0.0.0:3000`)
 - `REQUIRE_IN_TRANSIT_TLS` – startup gate (default off). When `true`/`1`, the composition root refuses a production config whose `DATABASE_URL`/`MIGRATOR_DATABASE_URL` lack `sslmode=verify-full` + `sslrootcert`, whose `SIERRADB_URL` is not `rediss://`, whose `S3_ENDPOINT`/`REPORT_BACKUP_*_ENDPOINT`/`AI_PAYLOAD_S3_ENDPOINT` are not `https://`, or whose `AI_PAYLOAD_S3_ENDPOINT` uses `https://` without `AI_PAYLOAD_S3_TLS_ROOT_CERT` set (ADR-024). Set by `docker-compose.prod.yml`; never inferred from `OIDC_ISS` because the local IdP overlay must keep working against plaintext dev URLs.
@@ -194,7 +194,7 @@ AI-config `vault_key_id` flows need, so those endpoints return `503`. One
 command provisions a local Vault for the host-run API:
 
 ```bash
-./scripts/enable-dev-vault.sh
+task dev:enable-dev-vault
 ```
 
 This boots the Vault overlay (`docker-compose.dev.vault.yml`, mirroring the
@@ -218,7 +218,7 @@ re-provisioning). Reset: `docker compose -f docker-compose.dev.vault.yml down
 > survives while the API or a bootstrap re-run renews it inside the TTL; past
 > that, `GET /v1/health` shows `vault: Unhealthy` (everything else green — Vault
 > is reachable, so the env is fine). Repair in place:
-> `./scripts/enable-dev-vault.sh` mints a root token via `generate-root` from
+> `task dev:enable-dev-vault` mints a root token via `generate-root` from
 > the persisted unseal share, issues a fresh app token, revokes root again — no
 > restart, no state loss. The dev seed is never a token.
 
@@ -271,7 +271,7 @@ gate flows need (issue #468), and the dev credential-role bootstrap:
 
 The script:
 
-1. Enables the Vault overlay first (`scripts/enable-dev-vault.sh` + the
+1. Enables the Vault overlay first (`task dev:enable-dev-vault` + the
    `docker-compose.dev.vault.yml` overlay, see above) — init/unseal/engines/
    policy/app-token persisting into `.vault-dev/`, `VAULT_ADDR` +
    `VAULT_APP_TOKEN_FILE` written to `.env.dev-vault.local`.

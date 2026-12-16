@@ -13,6 +13,7 @@ from . import (
     bootstrap_credential_role,
     build_tokens,
     design_diagrams,
+    enable_dev_vault,
     flutter_apk,
     generate_dev_certs,
     graph_freshness,
@@ -54,6 +55,7 @@ Commands
   bootstrap-dev-credential-role  Grant dev user credential role via API
   release-notes <api-vX.Y.Z>  Render the GitHub release body for an image tag
   reclaim-disk [options]      Report/sweep local Cargo build artifacts
+  enable-dev-vault [--finalize]  Boot/provision dev Vault overlay + env file
 
 Run 'devtool <command> --help' for command-specific options.
 """
@@ -134,6 +136,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return release_notes.run(rest, repo_root)
     if command in ("reclaim-disk", "reclaim_disk"):
         return reclaim_disk.run(rest, repo_root)
+    if command in ("enable-dev-vault", "enable_dev_vault"):
+        return enable_dev_vault.run(rest, repo_root)
     sys.stderr.write(f"error: unknown command: {command}\n\n")
     sys.stderr.write(USAGE)
     return 2

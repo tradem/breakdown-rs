@@ -15,7 +15,7 @@ set -euo pipefail
 # and the dev user needs an active credential role to reach the AUTHZ-GATED
 # endpoints. This script performs the whole sequence:
 #
-#   1. Enables the Vault overlay (scripts/enable-dev-vault.sh + the
+#   1. Enables the Vault overlay (task dev:enable-dev-vault + the
 #      docker-compose.dev.vault.yml overlay), publisher of Vault's HTTP API on
 #      loopback 127.0.0.1:8200 — dev-only plaintext, same `vault-bootstrap`
 #      one-shot + `breakdown-app` policy as prod.
@@ -84,7 +84,7 @@ docker compose "${COMPOSE_ARGS[@]}" run --rm vault-bootstrap
 # Shared post-provision step (ownership, reachability, .env.dev-vault.local) —
 # no docker calls, so the combined compose invocation set stays the single
 # source of truth for the project's containers/networks (issue #468).
-./scripts/enable-dev-vault.sh --finalize
+PYTHONPATH="$REPO_ROOT/scripts" python3 -m devtool enable-dev-vault --finalize
 
 # Re-render the Garage config one-shot and restart Garage against it, so the
 # rendered TOML always matches the current dev defaults.
@@ -165,7 +165,7 @@ AI_PAYLOAD_S3_SECRET_KEY=$SECRET_KEY
 AI_PAYLOAD_S3_BUCKET=ai-import-payloads
 DATABASE_URL=postgres://postgres:postgres@localhost:5432/breakdown
 SIERRADB_URL=redis://127.0.0.1:9090/?protocol=resp3
-# Dev Vault (issue #468) — merged from scripts/enable-dev-vault.sh.
+# Dev Vault (issue #468) — merged from task dev:enable-dev-vault.
 VAULT_ADDR=$(sed -n 's/^VAULT_ADDR=//p' .env.dev-vault.local)
 VAULT_APP_TOKEN_FILE=$(sed -n 's/^VAULT_APP_TOKEN_FILE=//p' .env.dev-vault.local)
 # Photo storage (Garage / S3, ADR-019) — same single-node dev Garage and key

@@ -250,7 +250,7 @@ KV reads answer `403`, which is now classified as
 `vault` entry `Unhealthy` ("Vault app token is invalid or expired"). Repair by
 re-running the bootstrap one-shot — prod: `docker compose -f
 ./docker-compose.prod.yml run --rm vault-bootstrap`; dev:
-`./scripts/enable-dev-vault.sh`. Vault never revives an expired token, so the
+`task dev:enable-dev-vault`. Vault never revives an expired token, so the
 bootstrap always *issues a new* one; the administrative credential comes from
 the first source that works:
 
