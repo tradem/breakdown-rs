@@ -41,7 +41,7 @@ a server-owned concern (API shape, error surface, auth), the backend wins.
 > never the wrong one of the two.
 >
 > The index is **machine-local and gitignored**, so CI cannot keep it fresh:
-> run `scripts/check-graph-freshness.sh` when a lookup comes back suspiciously
+> run `task dev:check-graph-freshness` when a lookup comes back suspiciously
 > empty, then `scripts/reindex-graph.sh --if-stale`. The `post-merge`,
 > `post-checkout` and `post-rewrite` hooks in `backend/git-hooks/` refresh it in
 > the background **once activated per clone** — run

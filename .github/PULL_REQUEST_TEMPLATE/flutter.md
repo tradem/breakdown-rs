@@ -16,7 +16,7 @@
      This bullet list is the CANONICAL copy: the issue-implementation skills (backend and
      frontend) point here instead of pasting it, so there is one place to change it. -->
 
-- Index: project `breakdown-rs`; `scripts/check-graph-freshness.sh` → fresh (or stale → reindexed)
+- Index: project `breakdown-rs`; `task dev:check-graph-freshness` → fresh (or stale → reindexed)
 - Graph (meaning): `search_code("…")` → `path:Symbol (Label)`, in/out; `trace_path … inbound` → N edges
 - Text (occurrence): `rg -n "…"` for <ARB key / widget key / problem code / prose>
 - Coverage: `check_index_coverage(paths=[…])` → clean, or gaps: `path:ranges` verified by <read/rg of those ranges>

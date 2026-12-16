@@ -263,14 +263,14 @@ if [ -n "$graph_lines" ]; then
 elif [ -n "$failed" ]; then
     # A FAILED lookup is not an empty index.
     echo "  (lookup failed for: ${failed% } — the index may be stale or the CLI"
-    echo "   unavailable; run scripts/check-graph-freshness.sh before concluding"
+    echo "   unavailable; run task dev:check-graph-freshness before concluding"
     echo "   that no such symbol exists)"
 else
     # An empty section must say WHY: "no definition named X" and "stale index"
     # look identical otherwise, and that ambiguity is what makes the graph feel
     # broken (see AGENTS.md §2).
     echo "  (no definition named ${FAMILY} / ${PASCAL} — try the hand-written family"
-    echo "   name, or check freshness: scripts/check-graph-freshness.sh)"
+    echo "   name, or check freshness: task dev:check-graph-freshness)"
 fi
 
 # Inbound edges the graph DOES model (function-style providers only; a class
