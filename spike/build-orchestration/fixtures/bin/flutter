@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+#
+# Deterministic fake `flutter` for the issue #1010 spike contract tests.
+# Records argv/cwd/selected environment into $SPIKE_FAKE_LOG. On a
+# `build apk` invocation it creates the expected raw APK output in the cwd
+# unless SPIKE_FAKE_FLUTTER_NO_APK=1 (output-detection negative test).
+
+set -euo pipefail
+: "${SPIKE_FAKE_LOG:?SPIKE_FAKE_LOG must point at the fake-tool log file}"
+
+{
+  printf 'flutter|cwd=%s' "${PWD}"
+  for arg in "$@"; do printf '|arg=%s' "${arg}"; done
+  printf '|env_PUB_CACHE=%s' "${PUB_CACHE:-}"
+  printf '\n'
+} >> "${SPIKE_FAKE_LOG}"
+
+printf 'fake-flutter stdout\n'
+printf 'fake-flutter stderr\n' >&2
+
+status="${SPIKE_FAKE_FLUTTER_EXIT:-0}"
+if [[ "${status}" != "0" && -n "${SPIKE_FAKE_FLUTTER_FAIL_SUBCOMMAND:-}" && "${1:-}" != "${SPIKE_FAKE_FLUTTER_FAIL_SUBCOMMAND}" ]]; then
+  status=0
+fi
+if [[ "${status}" == "0" && "${1:-}" == "build" && "${2:-}" == "apk" && "${SPIKE_FAKE_FLUTTER_NO_APK:-0}" != "1" ]]; then
+  mkdir -p build/app/outputs/flutter-apk
+  printf 'fake-apk-bytes\n' > build/app/outputs/flutter-apk/app-dev-release.apk
+fi
+exit "${status}"

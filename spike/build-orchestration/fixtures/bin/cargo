@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+#
+# Deterministic fake `cargo` for the issue #1010 spike contract tests. Records
+# argv, cwd and selected environment into $SPIKE_FAKE_LOG; never compiles.
+
+set -euo pipefail
+: "${SPIKE_FAKE_LOG:?SPIKE_FAKE_LOG must point at the fake-tool log file}"
+
+{
+  printf 'cargo|cwd=%s' "${PWD}"
+  for arg in "$@"; do printf '|arg=%s' "${arg}"; done
+  printf '|env_CARGO_TERM_COLOR=%s' "${CARGO_TERM_COLOR:-}"
+  printf '\n'
+} >> "${SPIKE_FAKE_LOG}"
+
+printf 'fake-cargo stdout\n'
+printf 'fake-cargo stderr\n' >&2
+exit "${SPIKE_FAKE_CARGO_EXIT:-0}"

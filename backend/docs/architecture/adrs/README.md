@@ -73,6 +73,7 @@ and their consequences.
 | [040](ADR-040-jiff-replaces-chrono.md) | `jiff` replaces `chrono` as the workspace time library (`RUSTSEC-2026-0543`) | Accepted | 2026-11-18 | Tobias Rademacher (@tradem); glm-5.3 (neuralwatt) |
 | [041](ADR-041-pluggable-document-structure-and-zone-aware-vlm-import.md) | Pluggable Document Structure Extraction, Zone-Aware Script Segmentation, and Multimodal Schedule Parsing | Proposed | 2026-11-22 | Tobias Rademacher (@tradem); gemini-4-carbon (google) |
 | [042](ADR-042-projection-foreign-keys-follow-projector-ownership.md) | A Projection Foreign Key May Only Assert a Relation One Projector Owns | Accepted | 2026-12-10 | Tobias Rademacher (@tradem); deepseek-v4.1-flash (opencode-go) |
+| [043](ADR-043-task-for-build-and-developer-task-orchestration.md) | Task as the Command Entrypoint, Native Tools as the Build System, a Tested CLI for Procedural Logic | Proposed | 2026-12-16 | Tobias Rademacher (@tradem); deepseek-v4.1-flash (opencode-go) |
 
 ## Creating a New ADR
 

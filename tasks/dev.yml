@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# Non-destructive developer-system commands (issue #1010 spike). The stateful
+# behaviour stays in the existing wrapper script (and, after approval, in a
+# tested developer CLI); Task only forwards arguments from the repository root.
+#
+# Safe examples:
+#   task dev:reset -- plan --level business
+#   task dev:reset -- --help
+# Never run a destructive reset during the spike.
+
+version: '3'
+
+vars:
+  BACKEND_DIR: backend
+
+tasks:
+  # Raw argument forwarding keeps the command surface open for the script's own
+  # subcommands (plan|imports|business|verify|--help). The script resolves its
+  # own repository root from BASH_SOURCE, so it is invoked in place, never
+  # copied into a build directory.
+  reset:
+    desc: 'Forward arguments to backend/scripts/reset-dev-data.sh (use: task dev:reset -- plan --level business)'
+    dir: '{{.BACKEND_DIR}}'
+    cmds:
+      - ./scripts/reset-dev-data.sh {{.CLI_ARGS}}
+
+  # Convenience wrapper for the only non-destructive subcommand the spike
+  # exercises; it fixes the level and forwards any remaining CLI_ARGS.
+  reset-plan:
+    desc: Print the business-level reset plan without touching data (dry run)
+    dir: '{{.BACKEND_DIR}}'
+    cmds:
+      - ./scripts/reset-dev-data.sh plan --level business {{.CLI_ARGS}}

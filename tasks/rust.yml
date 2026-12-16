@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# Rust task library (issue #1010 spike). Cargo stays authoritative for crates,
+# features, patches, proc macros, build scripts and dependency resolution; the
+# task only fixes the working directory, command construction and environment.
+
+version: '3'
+
+vars:
+  BACKEND_DIR: backend
+  DEFAULT_CRATE: breakdown_core
+
+tasks:
+  # Internal precondition helper: Cargo must be on PATH before anything runs.
+  require-cargo:
+    internal: true
+    preconditions:
+      - sh: 'command -v cargo >/dev/null 2>&1'
+        msg: 'cargo not found on PATH — required for backend builds/tests.'
+
+  test:
+    desc: Run one bounded Rust test target (CRATE=breakdown_core by default; extra ARGS)
+    dir: '{{.BACKEND_DIR}}'
+    deps: [require-cargo]
+    vars:
+      CRATE: '{{.CRATE | default .DEFAULT_CRATE}}'
+      ARGS: '{{.ARGS | default ""}}'
+    env:
+      CARGO_TERM_COLOR: '{{.CARGO_TERM_COLOR | default "always"}}'
+    cmds:
+      - cargo test -p {{.CRATE}}{{if .ARGS}} {{.ARGS}}{{end}}

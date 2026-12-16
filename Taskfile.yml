@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# Spike candidate (issue #1010): root Taskfile for the build/developer-task
+# orchestration evaluation. NOT referenced by any production workflow yet; see
+# spike/build-orchestration/report.md for the evaluation and the proposed
+# adoption path.
+#
+# Namespaces map 1:1 to the repository areas; a future `web:*` namespace is
+# added the same way (a `tasks/web.yml` include), without touching the others:
+#   rust:*    -> backend/ (Cargo remains the build tool)
+#   flutter:* -> frontend-flutter/ (Flutter/Gradle remain the build tools)
+#   docker:*  -> local container image builds (Docker remains the build tool)
+#   dev:*     -> non-destructive developer-system commands
+
+version: '3'
+
+# Optional gitignored developer config for the dev APK build. Task's dotenv
+# loader only fills variables that are not already present in the process
+# environment, which matches build-test-apk.sh's precedence (env > file >
+# defaults). The file is never committed; a missing file is tolerated.
+# Task only allows dotenv at the root Taskfile level (included Taskfiles reject
+# it), which is why it lives here rather than in tasks/flutter.yml.
+dotenv: ['./frontend-flutter/.env.build-test']
+
+includes:
+  rust: ./tasks/rust.yml
+  flutter: ./tasks/flutter.yml
+  docker: ./tasks/docker.yml
+  dev: ./tasks/dev.yml
