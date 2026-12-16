@@ -100,10 +100,11 @@ format had no type for it before issue #991.
 
 ## Build
 
-`scripts/build-tokens.sh` (monorepo root) is the single entry point:
+`task dev:build-tokens` (monorepo root; `devtool build-tokens`) is the single
+entry point:
 
 ```bash
-bash scripts/build-tokens.sh
+task dev:build-tokens
 ```
 
 It validates the DTCG conformance of this directory, runs Style Dictionary

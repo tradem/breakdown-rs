@@ -480,4 +480,4 @@ source at `design/tokens/` (monorepo root) — see its README and the
 German copy keys); the token source governs *values* (`color`,
 `dimension`) and their generated Flutter artifact
 (`frontend-flutter/lib/design/gen/design_tokens.g.dart`, rebuild-only via
-`bash scripts/build-tokens.sh`).
+`task dev:build-tokens`).
