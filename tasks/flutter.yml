@@ -2,43 +2,20 @@
 # Copyright (C) 2024-2026 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-# Flutter/Dart task library (issue #1010 spike). Flutter, Dart and Gradle stay
-# authoritative; these tasks formalize working directory, command construction,
-# the explicit variable contract and the safety preconditions that
-# scripts/dev/build-test-apk.sh enforces.
+# Flutter/Dart task library (issue #1010 spike, wired to devtool by #1116).
+# Flutter, Dart and Gradle stay authoritative; these tasks formalize working
+# directory, command construction and the explicit variable contract.
 #
-# Deliberately procedural behaviour that stays out of this Taskfile (owned by a
-# future tested developer CLI, see report.md):
-#   - .env.build-test KEY=VALUE parsing (Task's dotenv loader is used instead,
-#     which for KEY=VALUE files has the same precedence: process env wins),
-#   - automatic `DEV-<n>` marker selection, artifact stamping and naming,
-#   - SHA-256 reporting of the stamped APK.
+# `.env.build-test` parsing/precedence, the `DEV-<n>` marker, artifact
+# stamping/naming, SHA-256 reporting and the pinned-CA check live in the tested
+# `devtool flutter apk` command (scripts/devtool/), never in YAML or shell.
 
 version: '3'
 
 vars:
   FLUTTER_DIR: frontend-flutter
-  PLACEHOLDER_CA_CN: breakdown-dev-ca
 
 tasks:
-  # Internal reusable precondition: the dev flavor pins
-  # assets/certs/dev/ca.pem as its exclusive trust anchor, so a
-  # missing/placeholder/unparseable bundled CA must fail *before* Gradle starts
-  # (spec flutter-dev-ca). The path is fixed because that exact asset is what
-  # the APK embeds.
-  check-dev-ca:
-    internal: true
-    dir: '{{.FLUTTER_DIR}}'
-    preconditions:
-      - sh: 'command -v openssl >/dev/null 2>&1'
-        msg: 'openssl not found on PATH — required to validate assets/certs/dev/ca.pem.'
-      - sh: 'test -f "assets/certs/dev/ca.pem"'
-        msg: 'assets/certs/dev/ca.pem not found — the dev flavor pins this CA exclusively (spec flutter-dev-ca).'
-      - sh: 'openssl x509 -in "assets/certs/dev/ca.pem" -noout -subject -nameopt RFC2253 >/dev/null 2>&1'
-        msg: 'assets/certs/dev/ca.pem does not parse as an X.509 certificate.'
-      - sh: '! openssl x509 -in "assets/certs/dev/ca.pem" -noout -subject -nameopt RFC2253 2>/dev/null | grep -q "CN={{.PLACEHOLDER_CA_CN}}"'
-        msg: 'assets/certs/dev/ca.pem is still the committed placeholder (CN={{.PLACEHOLDER_CA_CN}}).'
-
   analyze:
     desc: Analyze the Flutter app (info diagnostics are non-fatal)
     dir: '{{.FLUTTER_DIR}}'
@@ -60,46 +37,14 @@ tasks:
       - flutter test{{if .ARGS}} {{.ARGS}}{{end}}
 
   # Development test APK (dev flavor, debug-signed Gradle fallback, never
-  # published). Mirrors the declarative half of scripts/dev/build-test-apk.sh.
-  # The dev flavor and lib/main.dart entrypoint are fixed, and the pre-build CA
-  # check validates the exact asset the APK embeds.
-  # Usage (pass values as environment assignments; process env wins over file):
+  # published). The command, value precedence, marker/stamping and safety
+  # checks live in `devtool flutter apk`; this target only forwards CLI args.
+  # Usage:
   #   DEV_AUTH_SUB=<sub> DEFAULT_PROJECT_ID=<id> \
   #     [API_BASE=https://...] [APP_VERSION=...] task flutter:apk
   # or put the values in the gitignored frontend-flutter/.env.build-test.
-  # API_BASE and APP_VERSION are environment values too.
   apk:
     desc: Build the development test APK (dev flavor; never a release artifact)
-    dir: '{{.FLUTTER_DIR}}'
-    deps:
-      - check-dev-ca
-    vars:
-      APK_DIR: '{{.APK_DIR | default "build/app/outputs/flutter-apk"}}'
-      APK_NAME: '{{.APK_NAME | default "app-dev-release.apk"}}'
-    requires:
-      vars: [DEV_AUTH_SUB, DEFAULT_PROJECT_ID]
-    preconditions:
-      - sh: 'command -v flutter >/dev/null 2>&1'
-        msg: 'flutter not found on PATH — required to build the dev test APK.'
-      # `requires.vars` is evaluated on Task's template variables, where a
-      # dotenv value can shadow a process variable — the shell checks below
-      # preserve the script's exact precedence (process env, even empty, wins).
-      - sh: 'test -n "${DEV_AUTH_SUB:-}"'
-        msg: 'DEV_AUTH_SUB is empty — set it in frontend-flutter/.env.build-test or the calling environment.'
-      - sh: 'test -n "${DEFAULT_PROJECT_ID:-}"'
-        msg: 'DEFAULT_PROJECT_ID is empty — set it in frontend-flutter/.env.build-test or the calling environment.'
+    dir: '{{.ROOT_DIR}}/scripts'
     cmds:
-      # Dart defines are expanded by the shell from the process environment
-      # (which dotenv only fills when unset), never from a Task template var:
-      # a Task var would take the dotenv value over an explicit process env.
-      - >-
-        flutter build apk --release --flavor dev -t lib/main.dart
-        "--dart-define=API_BASE=${API_BASE:-http://10.0.2.2:3000}"
-        "--dart-define=DEV_AUTH_SUB=${DEV_AUTH_SUB}"
-        "--dart-define=DEFAULT_PROJECT_ID=${DEFAULT_PROJECT_ID}"
-        "--dart-define=APP_VERSION=${APP_VERSION:-}"
-      - >-
-        if [ ! -f "{{.APK_DIR}}/{{.APK_NAME}}" ]; then
-          echo "error: build produced no {{.APK_NAME}} under {{.APK_DIR}}" >&2;
-          exit 1;
-        fi
+      - python3 -m devtool flutter apk {{.CLI_ARGS}}

@@ -535,7 +535,7 @@ CI runs:
   `pubspec.yaml` so `build_runner` succeeds. Revisit this override if the
   generator is ever upgraded past 7.25.0.
 
-- **After a backend data reset:** `backend/scripts/reset-dev-data.sh` (issue
+- **After a backend data reset:** `task dev:reset --` (`devtool reset`, issue
   #770) resets the server-side data set. Both levels **keep** the AI config
   (`ai_config` stream, its id and the credential bindings in `settings`), so the
   remembered AI-config id and the remembered provider credentials stay valid —

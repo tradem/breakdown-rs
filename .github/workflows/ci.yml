@@ -113,15 +113,30 @@ jobs:
   # (issue #810): a failure after the SierraDB volume drop must restore the
   # keep-list instead of leaving an empty event store. Daemon-free — the test
   # stubs docker/cargo through PATH shims and `RESET_DEV_DATA_BIN`, so it needs
-  # only bash + python3 (both preinstalled on ubuntu-latest).
+  # only python3 (preinstalled on ubuntu-latest) and the pinned Task binary.
   reset-dev-data-wrapper:
     name: Dev data reset wrapper (issue #810)
     runs-on: ubuntu-latest
+    env:
+      TASK_VERSION: "3.55.0"
+      TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: bash scripts/tests/reset-dev-data-wrapper-test.sh
+      - name: Install Task (pinned, checksummed)
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
+      - name: Devtool reset parity tests
+        run: task -x dev:test
+        working-directory: .
 
   # Dev-machine disk hygiene (AGENTS.md §8 / issue #631): `scripts/reclaim-disk.sh`
   # deletes build artifacts, so its "nothing happens without --apply" contract and

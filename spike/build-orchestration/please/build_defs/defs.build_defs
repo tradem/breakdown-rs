@@ -280,23 +280,36 @@ def docker_image(
 
 def dev_command(
         name: str,
-        script: str,
+        script: str = "",
+        python_module: str = "",
         srcs: list = None,
         visibility: list = ["PUBLIC"]):
-    """Build a `plz run` launcher for a non-hermetic developer-script command.
+    """Build a `plz run` launcher for a non-hermetic developer command.
 
     Explicitly NOT a hermetic build rule: `plz run` executes the launcher on
-    the host from the repository root. The launcher `exec`s the original script
-    in place, so its BASH_SOURCE-based repository-root resolution and all of
-    its own safety guards (local-Docker check, backups, confirmation) keep
-    working unchanged.
+    the host from the repository root. The launcher `exec`s the command in
+    place, so its repository-root resolution and all of its own safety guards
+    (local-Docker check, backups, confirmation) keep working unchanged. A
+    command may be a checked-in script path or a `python3 -m <module>`
+    invocation from the scripts/ directory (the devtool CLI).
     """
-    launcher = (
-        "#!/usr/bin/env bash\n"
-        "set -euo pipefail\n"
-        "repo_root=\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"\n"
-        f"exec \"$repo_root/{script}\" \"$@\"\n"
-    )
+    if python_module:
+        launcher = (
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "repo_root=\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"\n"
+            "cd \"$repo_root/scripts\"\n"
+            f"exec python3 -m {python_module} \"$@\"\n"
+        )
+        default_srcs = srcs or []
+    else:
+        launcher = (
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "repo_root=\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"\n"
+            f"exec \"$repo_root/{script}\" \"$@\"\n"
+        )
+        default_srcs = srcs or [script]
     cmd = (
         "cat > \"$OUT\" <<'SPIKE_LAUNCHER_EOF'\n"
         f"{launcher}"
@@ -305,7 +318,7 @@ def dev_command(
     )
     return build_rule(
         name = name,
-        srcs = srcs or [script],
+        srcs = default_srcs,
         outs = [f"{name}.sh"],
         cmd = cmd,
         binary = True,

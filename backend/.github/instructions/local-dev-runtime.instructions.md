@@ -333,15 +333,15 @@ on `(user_id, dedup_key)`), and the import target is the ambient
 reset the data set without losing the configuration:
 
 ```bash
-./scripts/reset-dev-data.sh plan --level imports     # dry run: keep/reset plan
-./scripts/reset-dev-data.sh imports                  # dedup + payloads + imported
-                                                    # aggregates (API must run)
-./scripts/reset-dev-data.sh plan --level business     # full reset, configuration kept
-./scripts/reset-dev-data.sh business                 # export → volume drop → wipe → replay
-./scripts/reset-dev-data.sh verify                   # post-conditions + projector health
+task dev:reset -- plan --level imports     # dry run: keep/reset plan
+task dev:reset -- imports                  # dedup + payloads + imported
+                                           # aggregates (API must run)
+task dev:reset -- plan --level business    # full reset, configuration kept
+task dev:reset -- business                 # export → volume drop → wipe → replay
+task dev:reset -- verify                   # post-conditions + projector health
 ```
 
-`scripts/reset-dev-data.sh` wraps the maintenance binary
+`scripts/devtool/` (`devtool reset`) wraps the maintenance binary
 `cargo run -p api --bin reset-dev-data` (engine in `crates/infra/src/dev_reset/`,
 **no HTTP route**). It refuses non-loopback targets, non-development `APP_ENV`,
 `REQUIRE_IN_TRANSIT_TLS=true` and a remote docker daemon. **`imports` needs the
@@ -362,7 +362,7 @@ counts before the volume drop, the wrapper restores the keep-list automatically
 when any step after the volume drop fails (a SIGTERM/SIGHUP in that window counts
 as a failure), and `--phase replay` asserts its own result and records it in
 `<backup>/replay-report.json` (compared by `verify`). The failure path is tested
-by `scripts/tests/reset-dev-data-wrapper-test.sh` (CI job `reset-dev-data-wrapper`)
+by `scripts/devtool/tests/test_reset_parity.py` (CI job `reset-dev-data-wrapper`)
 and `crates/integration-tests/tests/dev_reset_replay.rs`.
 
 After a reset, also clear the client state (Drift DB + secure storage: config
