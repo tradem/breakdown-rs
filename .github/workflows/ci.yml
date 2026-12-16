@@ -138,18 +138,34 @@ jobs:
         run: task -x dev:test
         working-directory: .
 
-  # Dev-machine disk hygiene (AGENTS.md §8 / issue #631): `scripts/reclaim-disk.sh`
+  # Dev-machine disk hygiene (AGENTS.md §8 / issue #631): `devtool reclaim-disk`
   # deletes build artifacts, so its "nothing happens without --apply" contract and
-  # its missing-tool reporting are tested here. Daemon-free — no Rust toolchain,
-  # no docker, no database, no network.
+  # its missing-tool reporting are tested here. Daemon-free — python3
+  # (preinstalled on ubuntu-latest) and the pinned Task binary only, no Rust
+  # toolchain, no docker, no database, no network.
   disk-hygiene:
     name: Disk hygiene script (dry-run contract)
     runs-on: ubuntu-latest
+    env:
+      TASK_VERSION: "3.55.0"
+      TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: bash scripts/tests/reclaim-disk-test.sh
+      - name: Install Task (pinned, checksummed)
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
+      - name: Reclaim-disk guards
+        run: task -x dev:reclaim-disk-test
+        working-directory: .
 
   # The issue #900 M4 apply-attribution benchmark (backend/scripts/
   # bench-apply-attribution.py) drives real `/v1/...` mutations, so it must never
@@ -201,21 +217,36 @@ jobs:
 
   # Release notes are DERIVED, not generated (ADR-020 D9): `api-v0.71.0` shipped a
   # `--generate-notes` body — a 223-line squash-merge list — while the curated prose
-  # sat in `backend/CHANGELOG.md`. `scripts/release-notes.sh` renders the release body
-  # from the tag's cut section and is run by `release-image.yml`, so its four promises
+  # sat in `backend/CHANGELOG.md`. `devtool release-notes` renders the release body
+  # from the tag's cut section and is run by `docs.yml`, so its four promises
   # are guarded here: the section renders verbatim without its neighbours, a missing
   # section fails closed (exit 2, never a commit list), the mechanical preamble derives
   # the moving tags and the changelog link from the tag, and owner/repo is derivable
-  # (GITHUB_REPOSITORY, ssh/https origin, RELEASE_REPO). Daemon-free — bash + git + a
-  # mktemp fixture: no Rust toolchain, no docker, no database, no network, no gh.
+  # (GITHUB_REPOSITORY, ssh/https origin, RELEASE_REPO). Daemon-free — python3 + git
+  # + a temp fixture: no Rust toolchain, no docker, no database, no network, no gh.
   release-notes:
     name: Release notes script (changelog is the source of truth)
     runs-on: ubuntu-latest
+    env:
+      TASK_VERSION: "3.55.0"
+      TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: bash scripts/tests/release-notes-test.sh
+      - name: Install Task (pinned, checksummed)
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
+      - name: Release-notes guards
+        run: task -x dev:release-notes-test
+        working-directory: .
 
   # SPDX header discipline (AGENTS.md §2, backend/AGENTS.md §7,
   # frontend-flutter/AGENTS.md §10 / issue #814). The rule was prose-only until

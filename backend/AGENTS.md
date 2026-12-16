@@ -176,7 +176,7 @@ graph links a handful of times, not 30+:
   case file as a `#[path]` module in the matching harness — never as a new
   top-level test target.
 - **Artifact/container hygiene:** after heavy local runs,
-  `./scripts/reclaim-disk.sh` (report; `--apply` sweeps artifacts older than
+  `task dev:reclaim-disk -- --apply` (report; sweeps artifacts older than
   30 days with `cargo sweep`), or `cargo clean` for the full reset, plus
   `docker container prune` and `docker volume prune`. On btrfs the metadata
   chunk can exhaust long before data space; a periodic

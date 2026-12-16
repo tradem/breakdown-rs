@@ -127,12 +127,12 @@ Reclaim (safe — a rebuild follows the profile change anyway):
 
 ```bash
 cd backend
-./scripts/reclaim-disk.sh              # report only: target/, backups/, docker leftovers
-./scripts/reclaim-disk.sh --apply      # cargo sweep: delete artifacts older than 30 days
-./scripts/reclaim-disk.sh --apply -t 7 # ... older than a week (heavy iteration phase)
-./scripts/reclaim-disk.sh --apply --maxsize 200GB   # hard ceiling instead of an age window
-./scripts/reclaim-disk.sh --with-docker             # report + flag oversized containers
-./scripts/reclaim-disk.sh --apply --with-docker     # ... and prune stopped containers
+task dev:reclaim-disk                  # report only: target/, backups/, docker leftovers
+task dev:reclaim-disk -- --apply       # cargo sweep: delete artifacts older than 30 days
+task dev:reclaim-disk -- --apply -t 7  # ... older than a week (heavy iteration phase)
+task dev:reclaim-disk -- --apply --maxsize 200GB   # hard ceiling instead of an age window
+task dev:reclaim-disk -- --with-docker              # report + flag oversized containers
+task dev:reclaim-disk -- --apply --with-docker      # ... and prune stopped containers
 cargo clean                         # nuclear option: ALL artifacts, a full rebuild follows
 docker container prune
 docker volume prune                 # testcontainers leaves volumes after interrupted runs
@@ -145,7 +145,7 @@ sudo btrfs balance start -musage=50 /   # root; reclaims metadata chunks (add -d
 cargo install cargo-sweep --locked --version 0.8.0
 ```
 
-`reclaim-disk.sh` **reports by default and only deletes with `--apply`** — the
+`task dev:reclaim-disk` **reports by default and only deletes with `--apply`** — the
 same discipline as `devtool reset` (`--dry-run` / `--no-backup`). It also
 refuses to prune docker *volumes*, because the dev stack's data lives there
 (`--with-docker` prunes stopped *containers* only).
@@ -162,7 +162,7 @@ runners are ephemeral and do not benefit from incremental state.
 interrupted `docker run`, a timing-out `docker cp`/`cp -a`) keeps running and its
 writable layer stays on disk: a `python:3.12-slim` container that had copied a
 build tree into itself held **601 GB** while `df` blamed the Rust build. `docker
-ps --size` / `docker system df` show it; `reclaim-disk.sh` flags any container
+ps --size` / `docker system df` show it; `devtool reclaim-disk` flags any container
 above `CONTAINER_WARN_GB` (default 20 GB).
 
 ## Measurement note

@@ -39,6 +39,36 @@ tasks:
     cmds:
       - python3 -m devtool check-graph-freshness {{.CLI_ARGS}}
 
+  # Disk hygiene (replaces backend/scripts/reclaim-disk.sh).
+  reclaim-disk:
+    desc: 'Report/sweep local Cargo artifacts (use: -- --apply; report is default)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool reclaim-disk {{.CLI_ARGS}}
+
+  reclaim-disk-test:
+    desc: Run the devtool reclaim-disk guard tests
+    dir: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m unittest discover -s devtool/tests -p 'test_reclaim_disk.py' -v
+
+  # Release-body renderer (replaces backend/scripts/release-notes.sh).
+  release-notes:
+    desc: 'Render the GitHub release body (use: task dev:release-notes -- <api-vX.Y.Z>)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool release-notes {{.CLI_ARGS}}
+
+  release-notes-test:
+    desc: Run the devtool release-notes guard tests
+    dir: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m unittest discover -s devtool/tests -p 'test_release_notes.py' -v
+
   # ProblemCode registry scanner (replaces backend/scripts/check-problem-code-registry.sh).
   check-problem-code-registry:
     desc: 'Shared ProblemCode registry guardrail (use: -- crates/ or --self-test)'

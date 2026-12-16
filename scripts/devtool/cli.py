@@ -21,7 +21,9 @@ from . import (
     patch_cbmem_extension,
     problem_code_registry,
     provision_garage,
+    reclaim_disk,
     reindex_graph,
+    release_notes,
     reset,
     seed_logto_dev,
     spdx,
@@ -50,6 +52,8 @@ Commands
   generate-dev-certs     Generate backend/dev-certs CA + leaf certificates
   provision-garage       Provision Garage S3 key/buckets for dev
   bootstrap-dev-credential-role  Grant dev user credential role via API
+  release-notes <api-vX.Y.Z>  Render the GitHub release body for an image tag
+  reclaim-disk [options]      Report/sweep local Cargo build artifacts
 
 Run 'devtool <command> --help' for command-specific options.
 """
@@ -126,6 +130,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "bootstrap_dev_credential_role",
     ):
         return bootstrap_credential_role.run(rest, repo_root)
+    if command in ("release-notes", "release_notes"):
+        return release_notes.run(rest, repo_root)
+    if command in ("reclaim-disk", "reclaim_disk"):
+        return reclaim_disk.run(rest, repo_root)
     sys.stderr.write(f"error: unknown command: {command}\n\n")
     sys.stderr.write(USAGE)
     return 2

@@ -74,7 +74,7 @@ the only order that still works now that a published release is immutable
 
 ### Where the release body comes from
 
-`backend/scripts/release-notes.sh` resolves the body from two **reviewed** sources,
+`devtool release-notes` (`task dev:release-notes`) resolves the body from two **reviewed** sources,
 in this order (nothing else is accepted):
 
 1. **`backend/RELEASE-NOTES/<tag>.md`** — the curated file, used **verbatim** (minus
@@ -98,10 +98,10 @@ this — it is a file the owner sizes).
 Locally:
 
 ```bash
-bash backend/scripts/release-notes.sh api-vX.Y.Z --out /tmp/notes.md
+task dev:release-notes -- api-vX.Y.Z --out /tmp/notes.md
 ```
 
-Both paths are guarded by `backend/scripts/tests/release-notes-test.sh` (CI job
+Both paths are guarded by `scripts/devtool/tests/test_release_notes.py` (CI job
 `release-notes`, 50 assertions): curated-wins-verbatim, section extraction without
 leaking `[Unreleased]` or the previous release, the fail-closed exit 2, the derived
 preamble, slug derivation, and the truncation path.
