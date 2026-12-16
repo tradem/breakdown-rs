@@ -53,7 +53,7 @@ a server-owned concern (API shape, error surface, auth), the backend wins.
 > The `graph-first-nudge` advisory (it annotates symbol-shaped `rg`/`grep` and
 > cold whole-file reads) is a **global** extension: project-local extensions
 > only load for sessions started at *their* directory, so an area session like
-> this one needs `scripts/install-pi-extensions.sh` once per clone (it links
+> this one needs `task dev:install-pi-extensions` once per clone (it links
 > the monorepo's `.pi/extensions/*.ts` into `~/.pi/agent/extensions/`, or
 > `$PI_CODING_AGENT_DIR`). `/reload` activates it in a running session. No
 > `── code-aware (… )` block after a symbol-shaped grep means it is not

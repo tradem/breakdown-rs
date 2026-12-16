@@ -27,7 +27,7 @@
 # change — because a destructive call must name its target.
 #
 # The file is GENERATED and rewritten on every codebase-memory-mcp install or
-# update, so this patch is re-applied by `scripts/install-pi-extensions.sh`
+# update, so this patch is re-applied by `devtool install-pi-extensions`
 # instead of being a one-off edit. Re-running the script is a no-op.
 #
 # Usage:

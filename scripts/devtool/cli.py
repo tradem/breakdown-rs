@@ -15,6 +15,7 @@ from . import (
     flutter_apk,
     graph_freshness,
     install_git_hooks,
+    install_pi_extensions,
     reindex_graph,
     reset,
     spdx,
@@ -34,6 +35,7 @@ Commands
   check-graph-freshness   Report how far the local graph index lags HEAD
   reindex-graph [opts]    Refresh the local codebase-memory graph index
   install-git-hooks       Link repo hooks into the git hooks directory
+  install-pi-extensions  Link repo pi extensions into ~/.pi/agent/extensions
 
 Run 'devtool <command> --help' for command-specific options.
 """
@@ -80,6 +82,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return reindex_graph.run(rest, repo_root)
     if command in ("install-git-hooks", "install_git_hooks"):
         return install_git_hooks.run(rest, repo_root)
+    if command in (
+        "install-pi-extensions",
+        "install_pi_extensions",
+    ):
+        return install_pi_extensions.run(rest, repo_root)
     sys.stderr.write(f"error: unknown command: {command}\n\n")
     sys.stderr.write(USAGE)
     return 2
