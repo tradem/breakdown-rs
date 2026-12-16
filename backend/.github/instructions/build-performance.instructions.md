@@ -146,7 +146,7 @@ cargo install cargo-sweep --locked --version 0.8.0
 ```
 
 `reclaim-disk.sh` **reports by default and only deletes with `--apply`** — the
-same discipline as `reset-dev-data.sh` (`--dry-run` / `--no-backup`). It also
+same discipline as `devtool reset` (`--dry-run` / `--no-backup`). It also
 refuses to prune docker *volumes*, because the dev stack's data lives there
 (`--with-docker` prunes stopped *containers* only).
 

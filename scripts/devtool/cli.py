@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+"""Top-level CLI dispatch for ``devtool``."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Sequence
+
+from . import flutter_apk, reset
+
+USAGE = """Usage: devtool <command> [options]
+
+Developer commands for the breakdown-rs monorepo (ADR-043). Each command is
+also exposed as a Task target so local and CI use the same definition.
+
+Commands
+  flutter apk [--help]    Build and stamp the dev-flavor test APK
+  reset <command> [...]   Dev data reset wrapper (plan|imports|business|verify)
+
+Run 'devtool <command> --help' for command-specific options.
+"""
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    # The package lives at <repo>/scripts/devtool; the repository root is two
+    # levels above the package directory regardless of the caller's cwd.
+    repo_root = Path(__file__).resolve().parents[2]
+    if not args or args[0] in ("-h", "--help", "help"):
+        sys.stdout.write(USAGE)
+        return 0
+    command = args[0]
+    rest = args[1:]
+    if command == "flutter":
+        if not rest or rest[0] in ("-h", "--help", "help"):
+            if rest:
+                sys.stdout.write(flutter_apk.USAGE)
+                return 0
+            sys.stderr.write("error: missing flutter subcommand (expected: apk)\n")
+            sys.stderr.write(flutter_apk.USAGE)
+            return 2
+        subcommand = rest[0]
+        if subcommand == "apk":
+            return flutter_apk.run(rest[1:], repo_root)
+        sys.stderr.write(f"error: unknown flutter subcommand: {subcommand}\n")
+        return 2
+    if command == "reset":
+        return reset.run(rest, repo_root)
+    sys.stderr.write(f"error: unknown command: {command}\n\n")
+    sys.stderr.write(USAGE)
+    return 2

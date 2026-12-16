@@ -160,10 +160,10 @@ def populate_minimal_sources(repo: IsolatedRepo) -> None:
     )
     (backend / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
     (backend / "scripts").mkdir(parents=True, exist_ok=True)
-    shutil.copy2(
-        REPO_ROOT / "backend" / "scripts" / "reset-dev-data.sh",
-        backend / "scripts" / "reset-dev-data.sh",
-    )
+    scripts_dst = repo.root / "scripts" / "devtool"
+    if scripts_dst.exists():
+        shutil.rmtree(scripts_dst)
+    shutil.copytree(REPO_ROOT / "scripts" / "devtool", scripts_dst)
     (repo.root / "home").mkdir(exist_ok=True)
 
 

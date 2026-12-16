@@ -15,6 +15,12 @@
 # requires the `ld.lld` executable specifically: `-fuse-ld=lld` makes the
 # driver look up `ld.lld`, not `lld`, so selecting it when only `lld` exists
 # would fail the link. Override the driver with `CC` (e.g. `CC=clang`) if needed.
+#
+# ADR-043 exception (issue #1116): this is the only permitted hand-maintained
+# shell script under scripts/, backend/scripts/ and frontend-flutter/scripts/.
+# Cargo's `linker` config invokes this executable from every rustc link step,
+# so it stays a tiny shell shim (exec + PATH lookup) instead of paying a
+# Python/Rust process start on each link invocation.
 
 set -euo pipefail
 

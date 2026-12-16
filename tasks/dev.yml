@@ -2,9 +2,9 @@
 # Copyright (C) 2024-2026 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-# Non-destructive developer-system commands (issue #1010 spike). The stateful
-# behaviour stays in the existing wrapper script (and, after approval, in a
-# tested developer CLI); Task only forwards arguments from the repository root.
+# Developer-system commands (issue #1010 spike, wired to devtool by #1116).
+# Task forwards arguments; all procedural and stateful behaviour lives in the
+# tested `devtool` CLI (scripts/devtool/).
 #
 # Safe examples:
 #   task dev:reset -- plan --level business
@@ -13,24 +13,26 @@
 
 version: '3'
 
-vars:
-  BACKEND_DIR: backend
-
 tasks:
-  # Raw argument forwarding keeps the command surface open for the script's own
-  # subcommands (plan|imports|business|verify|--help). The script resolves its
-  # own repository root from BASH_SOURCE, so it is invoked in place, never
-  # copied into a build directory.
+  # Raw argument forwarding keeps the command surface open for devtool's own
+  # subcommands (plan|imports|business|verify|--help).
   reset:
-    desc: 'Forward arguments to backend/scripts/reset-dev-data.sh (use: task dev:reset -- plan --level business)'
-    dir: '{{.BACKEND_DIR}}'
+    desc: 'Forward arguments to devtool reset (use: task dev:reset -- plan --level business)'
+    dir: '{{.ROOT_DIR}}/scripts'
     cmds:
-      - ./scripts/reset-dev-data.sh {{.CLI_ARGS}}
+      - python3 -m devtool reset {{.CLI_ARGS}}
 
   # Convenience wrapper for the only non-destructive subcommand the spike
   # exercises; it fixes the level and forwards any remaining CLI_ARGS.
   reset-plan:
     desc: Print the business-level reset plan without touching data (dry run)
-    dir: '{{.BACKEND_DIR}}'
+    dir: '{{.ROOT_DIR}}/scripts'
     cmds:
-      - ./scripts/reset-dev-data.sh plan --level business {{.CLI_ARGS}}
+      - python3 -m devtool reset plan --level business {{.CLI_ARGS}}
+
+  # Unit and parity tests for the devtool CLI (standard library only).
+  test:
+    desc: Run the devtool unit and parity tests (python3 -m unittest)
+    dir: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m unittest discover -s devtool/tests -p 'test_*.py' -v

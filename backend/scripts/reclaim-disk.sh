@@ -20,7 +20,7 @@
 #   ./scripts/reclaim-disk.sh --apply --with-docker    # ... and prune stopped containers
 #
 # The default is a dry run: nothing is deleted without `--apply` (mirrors the
-# `--dry-run`/`--no-backup` discipline of `reset-dev-data.sh`). `--with-docker`
+# `--dry-run`/`--no-backup` discipline of `devtool reset`). `--with-docker`
 # on its own only *reports* — pruning stopped containers needs `--apply` too.
 #
 # `cargo sweep` (cargo-sweep) is the tool that does the actual work; it is a

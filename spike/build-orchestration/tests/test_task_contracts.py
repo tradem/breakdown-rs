@@ -323,7 +323,7 @@ class TaskContractTest(unittest.TestCase):
     def test_dev_reset_forwards_help_and_never_runs_the_binary(self) -> None:
         result = self.task("dev:reset", "--", "--help", **self._reset_env())
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("reset-dev-data.sh", result.stdout)
+        self.assertIn("Usage: devtool reset", result.stdout)
         self.assertEqual(self.repo.calls("reset-dev-data"), [])
 
     def test_dev_reset_plan_convenience_is_dry_run_only(self) -> None:

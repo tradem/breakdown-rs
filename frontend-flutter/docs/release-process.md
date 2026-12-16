@@ -248,9 +248,9 @@ place, no uninstall.
 - The dev IdP client registration must allowlist the derived dev URI
   `breakdown-dev://auth/callback` — see `self-hosting.md` §4.
 
-#### Building a dev test APK (`scripts/dev/build-test-apk.sh`, issue #475)
+#### Building a dev test APK (`task flutter:apk` / `devtool flutter apk`, issue #475)
 
-`scripts/dev/build-test-apk.sh` is the one-command way to produce an
+`task flutter:apk` (the Task target over `devtool flutter apk`) is the one-command way to produce an
 installable test APK for a real device or emulator — it encodes what the
 local-testing sessions kept as tribal knowledge (flavor + entrypoint, the
 `--dart-define` set, the pinned-CA sanity check, the per-build version
@@ -260,12 +260,12 @@ flavor is dev-runtime-only and is never published (spec
 `flutter-release-artifacts`).
 
 ```bash
-cd frontend-flutter
-# one-time: create a gitignored .env.build-test with your values
+# one-time: create a gitignored frontend-flutter/.env.build-test with your values
 #   API_BASE=https://<lan-ip>:3000
 #   DEV_AUTH_SUB=<dev-subject>
 #   DEFAULT_PROJECT_ID=<project-id>
-./scripts/dev/build-test-apk.sh          # --help documents every define
+task flutter:apk                         # flux-dev build + stamp + sha256
+task flutter:apk -- --help               # documents every define
 ```
 
 Preconditions (hard fail before any build work, so misconfiguration never

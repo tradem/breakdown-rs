@@ -110,6 +110,12 @@ docker_image(
 #   plz run //:dev_reset -- --help
 dev_command(
     name = "dev_reset",
-    script = "backend/scripts/reset-dev-data.sh",
-    srcs = ["backend/scripts/reset-dev-data.sh"],
+    python_module = "devtool reset",
+    srcs = glob(
+        ["scripts/devtool/**"],
+        exclude = [
+            "scripts/devtool/**/__pycache__/**",
+            "scripts/devtool/tests/**",
+        ],
+    ),
 )

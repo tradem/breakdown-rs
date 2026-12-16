@@ -979,7 +979,7 @@ The tooling is a maintenance **binary**, never an HTTP route:
 
 - `crates/api/src/bin/reset-dev-data.rs` — CLI (parse, render, exit code)
 - `crates/infra/src/dev_reset/` — the engine (plan, guards, export/replay)
-- `scripts/reset-dev-data.sh` — wrapper that owns the container/volume steps
+- `scripts/devtool/reset.py` (`task dev:reset --`) — wrapper that owns the container/volume steps
 
 ### Levels
 
@@ -991,8 +991,8 @@ The tooling is a maintenance **binary**, never an HTTP route:
 ### Plan first (always)
 
 ```bash
-./scripts/reset-dev-data.sh plan --level imports
-./scripts/reset-dev-data.sh plan --level business
+task dev:reset -- plan --level imports
+task dev:reset -- plan --level business
 ```
 
 `plan` is `--dry-run`: it prints every keep/reset category with its row count,
@@ -1015,8 +1015,8 @@ The API must be **running** — the delete events are projected by the running
 projectors.
 
 ```bash
-./scripts/reset-dev-data.sh imports            # prompts for the target name
-./scripts/reset-dev-data.sh imports --yes      # non-interactive
+task dev:reset -- imports            # prompts for the target name
+task dev:reset -- imports --yes      # non-interactive
 ```
 
 Backups are on by default (`backups/reset-<timestamp>/imports.json`, holding
@@ -1057,14 +1057,14 @@ exported → wiped → replayed around that:
 
 ```bash
 # 1. stop the API (the script refuses to run while /v1/health answers)
-./scripts/reset-dev-data.sh business        # export → pg_dump + volume tarball
+task dev:reset -- business        # export → pg_dump + volume tarball
                                             # → drop volume → wipe → replay
 # 2. start the API again
 set -a; . ./.env.local; set +a; cargo run -p api
 # 3. assert the post-conditions (fails unless the API is reachable and the
 #    projector health is green — set OPS_ADMIN_SUBS=<sub> if the ops endpoint
 #    answers 403 for your dev user, see below)
-./scripts/reset-dev-data.sh verify
+task dev:reset -- verify
 ```
 
 The script's phases map onto the binary one-to-one:
@@ -1114,7 +1114,7 @@ independent defects combined; all four guards that close them are below.
   replaying it would append nothing. The check runs **per category** — an
   eventless `ai_config` next to a non-empty `settings` is refused just as well.
   The override is explicit —
-  `./scripts/reset-dev-data.sh business --allow-empty-keep-list` — and an
+  `task dev:reset -- business --allow-empty-keep-list` — and an
   **interactive** run then asks for the stricter phrase `business-empty`
   instead of `business` (`--yes` skips every prompt, by design).
 - **An export never overwrites a keep-list that still holds events.** After a
@@ -1142,7 +1142,7 @@ independent defects combined; all four guards that close them are below.
   trap actually sees a failure) — triggers one automatic restore: the volume is
   recreated, the keep-list is replayed again, and the script still exits non-zero
   telling the operator the reset did **not** complete. An empty event store is
-  never a state `reset-dev-data.sh business` leaves behind silently.
+  never a state `task dev:reset -- business` leaves behind silently.
 
 #### Manual fallback: replay `<backup>/keep-list.json` by hand
 
@@ -1164,7 +1164,7 @@ The replay needs a **genuinely fresh** store (strict versioning rejects a stream
 that already has events), so drop the volume again if a partial replay already
 appended something. Starting the API afterwards rebuilds the keep projections
 from the replayed events, and
-`./scripts/reset-dev-data.sh verify --backup-dir backups/reset-<timestamp>`
+`task dev:reset -- verify --backup-dir backups/reset-<timestamp>`
 asserts the post-conditions — including the comparison against the recorded
 `replay-report.json`.
 
@@ -1396,7 +1396,7 @@ WHERE id = '<job-id>';
   target needs a **new import**. Do not move it with SQL — the episode rows and
   the apply idempotency mapping are bound to the old block.
 
-**Dev data reset interaction:** `backend/scripts/reset-dev-data.sh` clears the
+**Dev data reset interaction:** `task dev:reset --` (`devtool reset`) clears the
 business scope (season/block/episode ids) and any remembered import job ids, so
 a job referenced by an old client screen answers `404`. The *keep* rules are
 unchanged (AI config + credential bindings stay), and the reset never

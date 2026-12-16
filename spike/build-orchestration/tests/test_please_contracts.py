@@ -5,7 +5,7 @@
 
 Drives the real `.plzconfig` + local build_defs library + root BUILD targets
 from an isolated temporary repository with fake cargo/flutter/docker and the
-real reset-dev-data.sh wrapper over its documented RESET_DEV_DATA_BIN seam.
+real devtool reset command over the documented RESET_DEV_DATA_BIN seam.
 """
 
 from __future__ import annotations
@@ -359,7 +359,7 @@ class PleaseContractTest(unittest.TestCase):
             "run", "//:dev_reset", "--", "--help", **self._reset_env()
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("reset-dev-data.sh", result.stdout)
+        self.assertIn("Usage: devtool reset", result.stdout)
         self.assertEqual(self.repo.calls("reset-dev-data"), [])
 
 

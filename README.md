@@ -81,10 +81,9 @@ keys on the document digest), so replaying imports needs a data reset that keeps
 the configuration. Use the dev-only reset tooling — never an HTTP route:
 
 ```bash
-cd backend
-./scripts/reset-dev-data.sh plan --level imports   # dry run: keep/reset plan
-./scripts/reset-dev-data.sh imports                # undo the imports, keep the config
-./scripts/reset-dev-data.sh business               # full business reset incl. the event store
+task dev:reset -- plan --level imports   # dry run: keep/reset plan
+task dev:reset -- imports                # undo the imports, keep the config
+task dev:reset -- business               # full business reset incl. the event store
 ```
 
 Procedure, phase table and post-conditions:
