@@ -700,4 +700,4 @@ spec's Markdown sections and tests). Use the `design-wireframe-salt`
 skill (`.pi/skills/design-wireframe-salt/`) to author, modify, and
 review specs and wireframes; CI validates that every PlantUML block
 under `docs/design/` compiles
-(`scripts/check-design-diagrams.sh` → `.github/workflows/docs-design-lint.yml`).
+(`task dev:check-design-diagrams` → `.github/workflows/docs-design-lint.yml`).

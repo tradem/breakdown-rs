@@ -115,7 +115,7 @@ screen change must author or update its screen spec **before** the
 implementation tasks; the `design-wireframe-salt` pi skill
 (`frontend-flutter/.pi/skills/design-wireframe-salt/`) drives the
 format, and CI validates that all PlantUML blocks compile
-(`scripts/check-design-diagrams.sh` → `.github/workflows/docs-design-lint.yml`).
+(`task dev:check-design-diagrams` / `devtool check-design-diagrams` → `.github/workflows/docs-design-lint.yml`).
 
 ## Self-hosting
 
