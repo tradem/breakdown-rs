@@ -46,7 +46,9 @@ set -euo pipefail
 # no high-entropy literal is committed). Never reuse these outside a local
 # dev Garage; production provisiones real keys via the ops runbook.
 
-cd "$(dirname "$0")/.."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+cd "${SCRIPT_DIR}/.."
 
 COMPOSE_ARGS=(-f docker-compose.dev.yml -f docker-compose.dev.ai.yml -f docker-compose.dev.vault.yml)
 ADMIN_TOKEN="${GARAGE_ADMIN_TOKEN:-garage_admin_dev}"
@@ -130,7 +132,7 @@ fi
 
 echo "==> Provisioning buckets + S3 key (dev)"
 # Idempotency: existing buckets/keys error out on re-create; that is the
-# expected path on re-runs, matching scripts/provision-garage.sh behavior.
+# expected path on re-runs, matching devtool provision-garage behavior.
 gcli bucket create costume-photos 2>/dev/null || true
 gcli bucket create ai-import-payloads 2>/dev/null || true
 gcli key import "$ACCESS_KEY" "$SECRET_KEY" -n breakdown-api --yes 2>/dev/null || true
@@ -239,11 +241,11 @@ if [ "${1:-}" = "--run" ]; then
 
     echo "==> Bootstrapping the dev credential role (block → CostumeAssistant)"
     if DEV_AUTH_SUB="$DEV_AUTH_SUB" API_URL="$API_URL" \
-        ./scripts/bootstrap-dev-credential-role.sh; then
+        PYTHONPATH="$REPO_ROOT/scripts" python3 -m devtool bootstrap-dev-credential-role; then
         :
     else
         echo "ERROR: credential-role bootstrap failed — the AUTHZ-GATED AI-import/settings endpoints stay unavailable." >&2
-        echo "       Re-run ./scripts/bootstrap-dev-credential-role.sh against the running API, or restart with --run." >&2
+        echo "       Re-run task dev:bootstrap-dev-credential-role against the running API, or restart with --run." >&2
         exit 1
     fi
 

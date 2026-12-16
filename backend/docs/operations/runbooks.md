@@ -1181,7 +1181,7 @@ keep-list, but it is block-scoped and the blocks are business data — after a
 `business` reset the replayed membership rows point at block ids that no longer
 exist. They keep the dev user's *credential role* gate satisfied, but an import
 still needs a real block: create a season + block (or re-run
-`scripts/bootstrap-dev-credential-role.sh` once a block exists) before
+`task dev:bootstrap-dev-credential-role` once a block exists) before
 uploading. Membership for a *new* block has to be granted again.
 
 `--phase verify` is read-only and never prompts. It **fails** (non-zero exit)

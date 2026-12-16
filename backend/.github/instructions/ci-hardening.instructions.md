@@ -30,7 +30,7 @@ applyTo:
   `ast-grep-ignore: problem-code-registry` directive, because a suppressed
   standalone declaration would compile unregistered (issue #232). The
   `problem-code-registry` job (issue #232) runs the
-  shared, syntax-aware scanner `backend/scripts/check-problem-code-registry.sh`
+  shared, syntax-aware scanner `devtool check-problem-code-registry` (`task dev:check-problem-code-registry`)
   (rule `backend/rules/problem-code-registry.yml`, rule tests in
   `backend/rules-tests/`): every `pub const …: ProblemCode` must be declared
   through the `problem_codes!` macro in `error_registry.rs` — a standalone

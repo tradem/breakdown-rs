@@ -10,13 +10,17 @@ from pathlib import Path
 from typing import Sequence
 
 from . import (
+    bootstrap_credential_role,
     build_tokens,
     design_diagrams,
     flutter_apk,
+    generate_dev_certs,
     graph_freshness,
     install_git_hooks,
     install_pi_extensions,
     patch_cbmem_extension,
+    problem_code_registry,
+    provision_garage,
     reindex_graph,
     reset,
     seed_logto_dev,
@@ -42,6 +46,10 @@ Commands
   patch-cbmem-extension  Make `project` optional in generated cbmem.ts
   seed-logto-dev         Seed local Logto dev config into .env.idp
   who-watches <provider> Graph + ref.watch/ref.read call sites for a provider
+  check-problem-code-registry  Shared ProblemCode registry guardrail
+  generate-dev-certs     Generate backend/dev-certs CA + leaf certificates
+  provision-garage       Provision Garage S3 key/buckets for dev
+  bootstrap-dev-credential-role  Grant dev user credential role via API
 
 Run 'devtool <command> --help' for command-specific options.
 """
@@ -103,6 +111,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         return seed_logto_dev.run(rest, repo_root)
     if command in ("who-watches", "who_watches"):
         return who_watches.run(rest, repo_root)
+    if command in (
+        "check-problem-code-registry",
+        "check_problem_code_registry",
+        "problem-code-registry",
+    ):
+        return problem_code_registry.run(rest, repo_root)
+    if command in ("generate-dev-certs", "generate_dev_certs", "dev-certs"):
+        return generate_dev_certs.run(rest, repo_root)
+    if command in ("provision-garage", "provision_garage"):
+        return provision_garage.run(rest, repo_root)
+    if command in (
+        "bootstrap-dev-credential-role",
+        "bootstrap_dev_credential_role",
+    ):
+        return bootstrap_credential_role.run(rest, repo_root)
     sys.stderr.write(f"error: unknown command: {command}\n\n")
     sys.stderr.write(USAGE)
     return 2

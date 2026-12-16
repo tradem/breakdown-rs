@@ -158,7 +158,7 @@ For auth-related work, you can boot a self-hosted Logto IdP using the IdP overla
 
 ```bash
 # Generate the dev CA + leaf certs (IdP + API) — creates dev-certs/
-./scripts/generate-dev-certs.sh
+task dev:generate-dev-certs
 
 # Boot the full stack with IdP
 docker compose -f docker-compose.dev.yml -f docker-compose.idp.yml up -d
@@ -179,7 +179,7 @@ After seeding, the `.env.idp` file contains:
 
 **Dev IdP TLS (D1 primary):** The IdP serves HTTPS on `:3301` with a leaf cert signed by the dev CA (`dev-certs/ca.pem`). The same CA signs the API cert (`dev-certs/api.pem`), so the Flutter client pins one CA set for both hosts. The leaf certs include `10.0.2.2` as a SAN for Android emulator reachability — the emulator connects to the IdP at `https://10.0.2.2:3301`.
 
-> **First-time setup:** Run `./scripts/generate-dev-certs.sh` before booting the IdP overlay — `docker-compose.idp.yml` mounts `dev-certs/idp.{pem,key}` into the Logto container. The generated certs are git-ignored (see `.gitignore`).
+> **First-time setup:** Run `task dev:generate-dev-certs` before booting the IdP overlay — `docker-compose.idp.yml` mounts `dev-certs/idp.{pem,key}` into the Logto container. The generated certs are git-ignored (see `.gitignore`).
 
 **Dev ≠ Prod IdP:** The backend validates standard OIDC JWTs and is IdP-agnostic. Dev uses self-hosted Logto for convenience; production may use Logto Cloud or Zitadel per ADR-010. No code changes are needed to switch IdPs — only the environment variables change.
 
@@ -248,7 +248,7 @@ up (dev auth), one command drives `series → season → block` and waits for th
 membership projector:
 
 ```bash
-DEV_AUTH_SUB=dev-user ./scripts/bootstrap-dev-credential-role.sh
+DEV_AUTH_SUB=dev-user task dev:bootstrap-dev-credential-role
 ```
 
 It exits early when the role is already active (idempotent). The same step is
@@ -301,7 +301,7 @@ set -a; . ./.env.local; . ./.env.dev-ai.local; set +a; cargo run --bin api
 ```
 
 With `--run`, the script starts the API in the background, waits for it, and
-then runs `scripts/bootstrap-dev-credential-role.sh` so the AUTHZ-GATED
+then runs `task dev:bootstrap-dev-credential-role` so the AUTHZ-GATED
 `/v1/ai-import/*` + `/settings*` endpoints are reachable. From there the
 app's settings UI (or `curl`) stores a real provider key via
 `POST /v1/settings/credentials` and the AI-config wizard references its

@@ -43,6 +43,8 @@ on:
       - "backend/rules/reqwest-no-hardcoded-auth.yml"
       - "backend/rules-tests/**"
       - "backend/scripts/**"
+      - "scripts/devtool/**"
+      - "tasks/dev.yml"
       - "backend/sgconfig.yml"
       - "backend/git-hooks/pre-commit"
       - ".gitleaks.toml"
@@ -347,6 +349,9 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    env:
+      TASK_VERSION: "3.55.0"
+      TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
 
     steps:
       - name: Checkout repository
@@ -354,6 +359,17 @@ jobs:
         with:
           # Read-only job: no authenticated git commands are run after checkout.
           persist-credentials: false
+
+      - name: Install Task (pinned, checksummed)
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
 
       - name: Install ast-grep 0.51.3 (SHA-pinned)
         run: |
@@ -377,10 +393,10 @@ jobs:
           # to the macro's `pub const $name` template; the script fails closed
           # on scanner errors. The in-tree compile-time count assertion
           # (PROBLEM_CODE_COUNT) is an independent build-time guard.
-          bash scripts/check-problem-code-registry.sh crates/
+          task -x dev:check-problem-code-registry -- crates/
           # The checker itself is guarded by its rule test-suite (fixtures for
           # canonical/spaced/multiline/template/malformed inputs).
-          bash scripts/check-problem-code-registry.sh --self-test
+          task -x dev:check-problem-code-registry -- --self-test
 
   rust-security-ast-grep:
     name: Rust security rules (no TLS bypass, no hardcoded auth)

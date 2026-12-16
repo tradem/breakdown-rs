@@ -39,6 +39,42 @@ tasks:
     cmds:
       - python3 -m devtool check-graph-freshness {{.CLI_ARGS}}
 
+  # ProblemCode registry scanner (replaces backend/scripts/check-problem-code-registry.sh).
+  check-problem-code-registry:
+    desc: 'Shared ProblemCode registry guardrail (use: -- crates/ or --self-test)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool check-problem-code-registry {{.CLI_ARGS}}
+
+  # Dev TLS certificates (replaces backend/scripts/generate-dev-certs.sh).
+  generate-dev-certs:
+    desc: Generate backend/dev-certs CA + leaf certificates
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool generate-dev-certs {{.CLI_ARGS}}
+
+  # Garage provisioning (replaces backend/scripts/provision-garage.sh).
+  provision-garage:
+    desc: Provision Garage S3 key and buckets for dev
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool provision-garage {{.CLI_ARGS}}
+
+  # Credential-role bootstrap (replaces backend/scripts/bootstrap-dev-credential-role.sh).
+  bootstrap-dev-credential-role:
+    desc: Bootstrap the dev user credential role via project → season → block
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool bootstrap-dev-credential-role {{.CLI_ARGS}}
+
   # cbmem.ts patch (replaces scripts/patch-cbmem-extension.sh).
   patch-cbmem-extension:
     desc: 'Make `project` optional in generated cbmem.ts (use: --check/--dry-run)'
