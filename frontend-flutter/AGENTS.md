@@ -42,7 +42,7 @@ a server-owned concern (API shape, error surface, auth), the backend wins.
 >
 > The index is **machine-local and gitignored**, so CI cannot keep it fresh:
 > run `task dev:check-graph-freshness` when a lookup comes back suspiciously
-> empty, then `scripts/reindex-graph.sh --if-stale`. The `post-merge`,
+> empty, then `task dev:reindex-graph -- --if-stale`. The `post-merge`,
 > `post-checkout` and `post-rewrite` hooks in `backend/git-hooks/` refresh it in
 > the background **once activated per clone** — run
 > `scripts/install-git-hooks.sh` or set `core.hooksPath=backend/git-hooks`;

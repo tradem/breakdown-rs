@@ -116,7 +116,7 @@ import { posix } from "node:path";
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-/** Binary name (same seam as `scripts/reindex-graph.sh`). */
+/** Binary name (same seam as `devtool reindex-graph`). */
 const DEFAULT_BIN = "codebase-memory-mcp";
 
 /** Text-search binaries this advisory covers. */
@@ -736,7 +736,7 @@ export function formatBlock(args: {
 		out.push(
 			`  absent: check freshness first (\`task dev:check-graph-freshness\`, then`,
 		);
-		out.push(`  \`scripts/reindex-graph.sh --if-stale\`).`);
+		out.push(`  \`task dev:reindex-graph -- --if-stale\`).`);
 		if (symbol.endsWith("Provider")) {
 			out.push(
 				`  Riverpod: the provider VARIABLE is generated — search the family name`,
@@ -910,7 +910,7 @@ export function formatReadBlock(args: {
 			`  outline unavailable right now — check freshness before trusting an empty`,
 		);
 		out.push(
-			`  answer: \`task dev:check-graph-freshness\`, then \`scripts/reindex-graph.sh --if-stale\`.`,
+			`  answer: \`task dev:check-graph-freshness\`, then \`task dev:reindex-graph -- --if-stale\`.`,
 		);
 	} else if (rows.length === 0) {
 		out.push(

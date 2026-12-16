@@ -26,8 +26,8 @@ branch_checkout=${3:-1}
 [ "$prev_head" != "$new_head" ] || exit 0
 
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
-SCRIPT="$ROOT/scripts/reindex-graph.sh"
-[ -f "$SCRIPT" ] || exit 0
+DEVTOOL="$ROOT/scripts/devtool"
+[ -d "$DEVTOOL" ] || exit 0
 
-bash "$SCRIPT" --if-stale --background >/dev/null 2>&1 || true
+PYTHONPATH="$ROOT/scripts" python3 -m devtool reindex-graph --if-stale --background >/dev/null 2>&1 || true
 exit 0
