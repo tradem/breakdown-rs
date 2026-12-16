@@ -97,7 +97,7 @@ the authoritative copy and is edited in place.
   a local duty, never a CI gate: `task dev:check-graph-freshness` to report,
   `task dev:reindex-graph -- --if-stale` to refresh; the `post-merge`,
   `post-checkout` and `post-rewrite` hooks (installed by
-  `scripts/install-git-hooks.sh`, or active via `core.hooksPath=backend/git-hooks`)
+  `task dev:install-git-hooks`, or active via `core.hooksPath=backend/git-hooks`)
   refresh it in the background. An empty
   graph result for code present on disk means *stale index* — reindex before
   falling back to text search — except under `frontend-flutter/vendor/`, which

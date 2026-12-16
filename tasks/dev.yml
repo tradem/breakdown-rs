@@ -39,6 +39,15 @@ tasks:
     cmds:
       - python3 -m devtool check-graph-freshness {{.CLI_ARGS}}
 
+  # Git-hook linker (replaces scripts/install-git-hooks.sh).
+  install-git-hooks:
+    desc: 'Link backend/git-hooks into the git hooks directory (use: --dry-run first)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool install-git-hooks {{.CLI_ARGS}}
+
   # Knowledge-graph refresh (replaces scripts/reindex-graph.sh).
   reindex-graph:
     desc: 'Refresh local knowledge graph (use: task dev:reindex-graph -- --if-stale)'

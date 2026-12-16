@@ -12,7 +12,7 @@
 # when the index already matches, and the refresh is fire-and-forget so it never
 # fails the rewrite.
 #
-# Install: scripts/install-git-hooks.sh
+# Install: task dev:install-git-hooks
 # Opt out: CODEBASE_MEMORY_SKIP_AUTOINDEX=1
 
 set -uo pipefail

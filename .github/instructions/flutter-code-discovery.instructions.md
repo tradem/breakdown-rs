@@ -110,7 +110,7 @@ invisible until a reindex even though the commit matches.
 Git hooks `post-merge` / `post-checkout` / `post-rewrite` (in
 `backend/git-hooks/`) run `task dev:reindex-graph -- --if-stale --background` only
 **after activation**, once per clone: either run
-`scripts/install-git-hooks.sh` (links them into the git hooks directory) or set
+`task dev:install-git-hooks` (links them into the git hooks directory) or set
 `core.hooksPath` to `backend/git-hooks`. Without one of those, nothing refreshes
 the index automatically. Opt out with `CODEBASE_MEMORY_SKIP_AUTOINDEX=1`.
 
