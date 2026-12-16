@@ -22,7 +22,7 @@ Compose overlays add OIDC, Garage S3, and HashiCorp Vault on demand.
   [PostgreSQL 16], [`docker-compose.dev.yml` (`:5432`)], [Init script creates `breakdown_migrator` (DDL) and `breakdown_app` (DML) roles.],
   [SierraDB 0.3.1], [`docker-compose.dev.yml` (`:9090`)], [Speaks RESP3 (`SIERRA_SYNC.IDLE_INTERVAL_MS=4`).],
   [Logto IdP overlay], [`docker-compose.idp.yml` (`:3301` HTTPS)], [Uses local `dev-certs/ca.pem` with `10.0.2.2` SAN for Android emulators.],
-  [Garage AI/photo overlay], [`docker-compose.dev.ai.yml` (`:3900`)], [Started by `./scripts/enable-dev-ai-import.sh` for durable blob storage.],
+  [Garage AI/photo overlay], [`docker-compose.dev.ai.yml` (`:3900`)], [Started by `task dev:enable-dev-ai-import` for durable blob storage.],
   [Vault overlay], [`docker-compose.dev.vault.yml` (`:8200`)], [Started by `task dev:enable-dev-vault` with Transit and KV-v2 engines.],
   [Flutter client (`dev`)], [`flutter run --flavor dev`], [Trusts `assets/certs/dev/ca.pem` and connects to local API and Logto.],
 )

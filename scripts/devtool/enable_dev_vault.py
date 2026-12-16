@@ -236,7 +236,7 @@ class EnableDevVaultRunner:
         print("")
         print("Vault is enabled for the host-run dev API.")
         print("")
-        print("Load the generated env (or let enable-dev-ai-import.sh merge it):")
+        print("Load the generated env (or let task dev:enable-dev-ai-import merge it):")
         print(f"  set -a; . ./{ENV_FILE}; set +a; cargo run --bin api")
         print("")
         print(

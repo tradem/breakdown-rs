@@ -39,6 +39,15 @@ tasks:
     cmds:
       - python3 -m devtool check-graph-freshness {{.CLI_ARGS}}
 
+  # Dev AI-import stack enablement (replaces backend/scripts/enable-dev-ai-import.sh).
+  enable-dev-ai-import:
+    desc: 'Boot/provision Garage+Vault and write .env.dev-ai.local (-- --run starts API)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool enable-dev-ai-import {{.CLI_ARGS}}
+
   # Dev Vault enablement (replaces backend/scripts/enable-dev-vault.sh).
   enable-dev-vault:
     desc: 'Boot/provision dev Vault overlay + write .env.dev-vault.local (--finalize skips docker)'

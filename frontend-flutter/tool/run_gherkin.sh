@@ -28,7 +28,7 @@
 # and then open the job in the app. That needs two more things on the backend:
 #   1. durable AI payload storage — the preview blob must be readable again by
 #      `GET /v1/ai-import/jobs/{id}/preview`. Run
-#      `cd ../backend && bash scripts/enable-dev-ai-import.sh` and export the
+#      `task dev:enable-dev-ai-import` (from repo root) and export the
 #      `AI_PAYLOAD_S3_*` values it writes to `.env.dev-ai.local`.
 #   2. `AI_IMPORT_ENABLED=1` — the job STATUS screen renders from the SSE
 #      stream, which only exists for an enabled import (without it the screen

@@ -85,7 +85,7 @@ cargo run --bin api
 > job's preview (the suite cannot make the AI worker produce one on demand).
 > It is absent from release builds and from `openapi.yaml`, and it is
 > classified `Authenticated` (not block-scoped). Seeding needs durable AI
-> payload storage, so the harness boot is: `scripts/enable-dev-ai-import.sh`
+> payload storage, so the harness boot is: `task dev:enable-dev-ai-import`
 > (Garage env) + `AI_IMPORT_ENABLED` (the job status screen renders from the
 > SSE stream, which only exists for an enabled import) + `cargo run --bin api
 > --features api/test-support`. It also seeds a placeholder *source* document
@@ -252,7 +252,7 @@ DEV_AUTH_SUB=dev-user task dev:bootstrap-dev-credential-role
 ```
 
 It exits early when the role is already active (idempotent). The same step is
-folded into `enable-dev-ai-import.sh --run` (below), so the full one-command
+folded into `task dev:enable-dev-ai-import -- --run` (below), so the full one-command
 stack also bootstraps the role.
 
 ### Optional: AI import for the host-run dev API (issue #428/#468)
@@ -264,8 +264,8 @@ Garage payload storage, the Vault the settings/AI-config credential
 gate flows need (issue #468), and the dev credential-role bootstrap:
 
 ```bash
-./scripts/enable-dev-ai-import.sh            # boot + provision + env file
-# or: ./scripts/enable-dev-ai-import.sh --run   (also starts the API afterwards
+task dev:enable-dev-ai-import                  # boot + provision + env file
+# or: task dev:enable-dev-ai-import -- --run   (also starts the API afterwards
 #                                             and bootstraps the dev role)
 ```
 

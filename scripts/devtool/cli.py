@@ -13,6 +13,7 @@ from . import (
     bootstrap_credential_role,
     build_tokens,
     design_diagrams,
+    enable_dev_ai_import,
     enable_dev_vault,
     flutter_apk,
     generate_dev_certs,
@@ -56,6 +57,7 @@ Commands
   release-notes <api-vX.Y.Z>  Render the GitHub release body for an image tag
   reclaim-disk [options]      Report/sweep local Cargo build artifacts
   enable-dev-vault [--finalize]  Boot/provision dev Vault overlay + env file
+  enable-dev-ai-import [--run]   Boot/provision Garage+Vault and write .env.dev-ai.local
 
 Run 'devtool <command> --help' for command-specific options.
 """
@@ -138,6 +140,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return reclaim_disk.run(rest, repo_root)
     if command in ("enable-dev-vault", "enable_dev_vault"):
         return enable_dev_vault.run(rest, repo_root)
+    if command in ("enable-dev-ai-import", "enable_dev_ai_import"):
+        return enable_dev_ai_import.run(rest, repo_root)
     sys.stderr.write(f"error: unknown command: {command}\n\n")
     sys.stderr.write(USAGE)
     return 2
