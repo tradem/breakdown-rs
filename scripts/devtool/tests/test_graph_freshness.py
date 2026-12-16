@@ -98,7 +98,7 @@ class GraphFreshnessTest(unittest.TestCase):
         self.assertEqual(report.returncode, 0, report.stderr)
         self.assertIn("graph index: none", report.stdout)
         self.assertIn("missing)", report.stdout)
-        self.assertIn("NO INDEX — run scripts/reindex-graph.sh", report.stdout)
+        self.assertIn("NO INDEX — run task dev:reindex-graph", report.stdout)
 
         quiet = self._run("--quiet")
         self.assertEqual(quiet.returncode, 2)
@@ -114,7 +114,7 @@ class GraphFreshnessTest(unittest.TestCase):
         report = self._run()
         self.assertEqual(report.returncode, 0)
         self.assertIn("unreadable artifact", report.stdout)
-        self.assertIn("UNKNOWN — run scripts/reindex-graph.sh", report.stdout)
+        self.assertIn("UNKNOWN — run task dev:reindex-graph", report.stdout)
         quiet = self._run("--quiet")
         self.assertEqual(quiet.returncode, 2)
         self.assertEqual(quiet.stdout, "")
@@ -262,7 +262,7 @@ class GraphFreshnessTest(unittest.TestCase):
         self.assertEqual(report.returncode, 0, report.stderr)
         self.assertIn(
             "STALE — indexed commit is unreachable (rebase/GC); run "
-            "scripts/reindex-graph.sh",
+            "task dev:reindex-graph",
             report.stdout,
         )
         self.assertEqual(self._run("--assert").returncode, 1)

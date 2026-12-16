@@ -71,7 +71,7 @@ The scripts live at the monorepo root, so resolve it first (a session started in
 ```bash
 root=$(git rev-parse --show-toplevel)
 task dev:check-graph-freshness                      # report: fresh / stale
-bash "$root/scripts/reindex-graph.sh" --if-stale    # only when the index lags
+task dev:reindex-graph -- --if-stale               # only when the index lags
 ```
 
 ```bash

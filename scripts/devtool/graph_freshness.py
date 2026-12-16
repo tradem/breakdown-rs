@@ -189,7 +189,7 @@ class GraphFreshnessRunner:
 
         if not Path(artifact).is_file():
             self._emit(f"graph index: none ({artifact} missing)")
-            self._emit("status:      NO INDEX — run scripts/reindex-graph.sh")
+            self._emit("status:      NO INDEX — run task dev:reindex-graph")
             return 0 if self.mode != "quiet" else 2
 
         try:
@@ -201,7 +201,7 @@ class GraphFreshnessRunner:
 
         if not indexed_commit:
             self._emit(f"graph index: unreadable artifact ({artifact})")
-            self._emit("status:      UNKNOWN — run scripts/reindex-graph.sh")
+            self._emit("status:      UNKNOWN — run task dev:reindex-graph")
             return 0 if self.mode != "quiet" else 2
 
         status, out, _ = self._git(["-C", root, "rev-parse", "HEAD"])
@@ -242,7 +242,7 @@ class GraphFreshnessRunner:
                     "change;"
                 )
                 self._emit(
-                    "             run scripts/reindex-graph.sh (or "
+                    "             run task dev:reindex-graph (or "
                     "'index_repository' from a session)"
                 )
                 return 0 if self.mode == "report" else 1
@@ -259,7 +259,7 @@ class GraphFreshnessRunner:
             self._emit(f"HEAD:        {head_commit[:7]}")
             self._emit(
                 "status:      STALE — indexed commit is unreachable "
-                "(rebase/GC); run scripts/reindex-graph.sh"
+                "(rebase/GC); run task dev:reindex-graph"
             )
             return 0 if self.mode == "report" else 1
 
@@ -305,7 +305,7 @@ class GraphFreshnessRunner:
             "from the graph;"
         )
         self._emit(
-            "             run scripts/reindex-graph.sh (or "
+            "             run task dev:reindex-graph (or "
             "'index_repository' from a session)"
         )
         return 0 if self.mode == "report" else 1

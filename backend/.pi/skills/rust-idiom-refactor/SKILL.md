@@ -99,7 +99,7 @@ get_file_outline("<path>")                                  # before reading a w
 ```
 
 Freshness is a local duty: run `task dev:check-graph-freshness` and, if stale,
-`scripts/reindex-graph.sh --if-stale` (repo root) — an empty graph result for code
+`task dev:reindex-graph -- --if-stale` (repo root) — an empty graph result for code
 on disk means *stale index*, not *absent code*. `ast-bro` is the fallback only
 where the graph models nothing (`analyze_ast_surface`, Dart construction sites).
 

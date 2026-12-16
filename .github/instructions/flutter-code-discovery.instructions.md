@@ -98,8 +98,8 @@ monorepo root).
 ```bash
 root=$(git rev-parse --show-toplevel)        # the scripts are monorepo-root assets
 task dev:check-graph-freshness                      # report: fresh / stale / no index
-bash "$root/scripts/reindex-graph.sh" --if-stale    # refresh only when stale
-bash "$root/scripts/reindex-graph.sh" --mode moderate  # faster, filtered + semantic
+task dev:reindex-graph -- --if-stale               # refresh only when stale
+task dev:reindex-graph -- --mode moderate          # faster, filtered + semantic
 ```
 
 "Stale" covers two cases: the index lags HEAD, **and** the working tree holds
@@ -108,7 +108,7 @@ the indexer reads the working tree, not a commit — a symbol you just added is
 invisible until a reindex even though the commit matches.
 
 Git hooks `post-merge` / `post-checkout` / `post-rewrite` (in
-`backend/git-hooks/`) run `reindex-graph.sh --if-stale --background` only
+`backend/git-hooks/`) run `task dev:reindex-graph -- --if-stale --background` only
 **after activation**, once per clone: either run
 `scripts/install-git-hooks.sh` (links them into the git hooks directory) or set
 `core.hooksPath` to `backend/git-hooks`. Without one of those, nothing refreshes

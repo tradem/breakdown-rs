@@ -95,7 +95,7 @@ the authoritative copy and is edited in place.
   For discovery-heavy work pick a model from the upper half, not the cheapest.
   The index is machine-local (`.codebase-memory/` is gitignored), so freshness is
   a local duty, never a CI gate: `task dev:check-graph-freshness` to report,
-  `scripts/reindex-graph.sh [--if-stale]` to refresh; the `post-merge`,
+  `task dev:reindex-graph -- --if-stale` to refresh; the `post-merge`,
   `post-checkout` and `post-rewrite` hooks (installed by
   `scripts/install-git-hooks.sh`, or active via `core.hooksPath=backend/git-hooks`)
   refresh it in the background. An empty
