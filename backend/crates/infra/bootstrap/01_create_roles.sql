@@ -7,7 +7,7 @@
 -- NOT via sqlx::migrate! (chicken-and-egg: roles must exist before the migration
 -- can connect as the migrator user).
 --
--- For local dev, this logic is replicated in scripts/postgres-init-roles.sh
+-- For local dev, this logic is replicated in `task dev:postgres-init-roles`
 -- and mounted as a docker-entrypoint-initdb.d script.
 
 -- Create the migrator role (owns the projection schema; DDL rights).

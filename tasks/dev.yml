@@ -224,6 +224,53 @@ tasks:
     cmds:
       - python3 -m unittest discover -s devtool/tests -p 'test_spdx.py' -v
 
+  # Container runtime helper commands (replaces backend/scripts/*.sh entrypoints).
+  garage-config:
+    desc: 'Render the Garage TOML config (use: -- --output PATH)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool garage-config {{.CLI_ARGS}}
+
+  postgres-init-roles:
+    desc: Bootstrap the dev Postgres roles/schema permissions
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool postgres-init-roles {{.CLI_ARGS}}
+
+  sierradb-healthcheck:
+    desc: Probe SierraDB RESP3 PING over TCP
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool sierradb-healthcheck {{.CLI_ARGS}}
+
+  vault-bootstrap:
+    desc: Idempotent Vault first-boot/repair bootstrap
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool vault-bootstrap {{.CLI_ARGS}}
+
+  mem-watch:
+    desc: 'Backend memory profiler (use: -- --report PATH or -- --help)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool mem-watch {{.CLI_ARGS}}
+
+  bench-apply-test:
+    desc: Run the devtool apply-attribution benchmark guard tests
+    dir: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m unittest discover -s devtool/tests -p 'test_bench_apply_attribution.py' -v
+
   # Unit and parity tests for the devtool CLI (standard library only).
   test:
     desc: Run the devtool unit and parity tests (python3 -m unittest)

@@ -22,7 +22,7 @@
 
 ## 2. Client
 
-- [ ] 2.1 `bash frontend-flutter/scripts/regen-client.sh`; commit the
+- [ ] 2.1 `bash `task flutter:regen-client``; commit the
       generated diff (contract surface only).
 - [ ] 2.2 `app_info` feature: repository method returning `Result`
       (no `throw`), `@riverpod` controller, About screen renders backend

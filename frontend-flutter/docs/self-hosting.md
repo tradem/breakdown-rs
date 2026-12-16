@@ -204,7 +204,7 @@ Notes:
   cleartext would bypass the pinned-CA TLS context).
 - **`OIDC_ISS` and `OIDC_CLIENT_ID` are required.** A prod build without
   them fails closed at startup (`validateStartupConfig`); the CI performs
-  the same check at build time (`scripts/release/check-build-config.sh`).
+  the same check at build time (``task flutter:check-build-config``).
 - **`APP_VERSION`** feeds the About dialog; it falls back to `unknown`
   when omitted. Use your own versioning (`+selfhost` marks the build
   metadata).
@@ -291,5 +291,5 @@ flutter run --flavor dev \
 - Related changes: `add-android-release-workflow` (the release pipeline
   this builds on — archived), `add-fdroid-inclusion` (reproducible
   builds), `add-play-store-release`
-- Build/reference scripts: [`scripts/release/build-release.sh`](../scripts/release/build-release.sh),
-  [`scripts/release/check-build-config.sh`](../scripts/release/check-build-config.sh)
+- Build/reference scripts: [``task flutter:build-release``](../`task flutter:build-release`),
+  [``task flutter:check-build-config``](../`task flutter:check-build-config`)

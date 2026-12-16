@@ -36,7 +36,7 @@ ops-oriented.
 - utoipa path + schema annotations; `backend/openapi.yaml` regenerated via
   the `openapi_drift` test (`UPDATE_OPENAPI=1`).
 - **Client:** regenerate `frontend-flutter/vendor/breakdown_api/` via
-  `scripts/regen-client.sh` and commit the diff. The About screen
+  ``task flutter:regen-client`` and commit the diff. The About screen
   (`AppInfoScreen`, #653) fetches and renders the backend crate versions via
   a repository method returning `Result` (no `throw` in `data/`/`domain/`),
   with a graceful `AsyncValue` error state while loading or on failure.

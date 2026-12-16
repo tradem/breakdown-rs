@@ -8,7 +8,7 @@
 Launcher icon of the Breakdown-RS clients (Android first). This directory
 is the **source of truth** for the icon's construction; the Android raster
 and vector layer artifacts are derived from it and regenerated/verified by
-`frontend-flutter/scripts/gen-app-icon.sh`.
+``task flutter:gen-app-icon``.
 
 ## Motif
 
@@ -44,7 +44,7 @@ Disposition) lives in the neutral wardrobe-on-machinery composition.
 
 1. **Adaptive-icon spec:** all layers are 108dp; OEM masks crop to roughly
    the inner 66dp circle. The glyph's max radius from center is
-   **31.02dp** (pixel-analytically verified by `gen-app-icon.sh` on every
+   **31.02dp** (pixel-analytically verified by `devtool gen-app-icon` on every
    regeneration; limit 33dp) — nothing is clipped by circle or squircle
    masks.
 2. **Layout constants:** checkroom centered at (54, 42), scale 0.06
@@ -52,7 +52,7 @@ Disposition) lives in the neutral wardrobe-on-machinery composition.
    ≥3.5dp clear gap between hanger bar and gear (Material negative-space
    rule: gaps must not collapse at small sizes). The SVGs express these as
    `translate(x y) scale(s) translate(px py)` chains; the VectorDrawable
-   bakes the composed `translateX/translateY/scaleX/scaleY`. `gen-app-icon.sh`
+   bakes the composed `translateX/translateY/scaleX/scaleY`. `devtool gen-app-icon`
    verifies the two forms evaluate to the same affine matrix, so a
    transform-only edit to both SVGs that leaves the VectorDrawable stale
    fails the drift check.
@@ -65,8 +65,8 @@ Disposition) lives in the neutral wardrobe-on-machinery composition.
 ## Regeneration / drift check
 
 ```bash
-bash frontend-flutter/scripts/gen-app-icon.sh          # regenerate + verify
-bash frontend-flutter/scripts/gen-app-icon.sh --check   # committed-tree drift check
+bash `task flutter:gen-app-icon`          # regenerate + verify
+bash `task flutter:gen-app-icon` --check   # committed-tree drift check
 ```
 
 CI enforces the committed-tree drift check on PRs and main

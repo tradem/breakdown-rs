@@ -99,7 +99,7 @@ are issue #545; this change is the data layer it needs.)
 
 ### 5. Contract
 - `UPDATE_OPENAPI=1 cargo test -p api --test openapi_drift`
-- `bash scripts/regen-client.sh` → committed `vendor/breakdown_api/`
+- `bash `task flutter:regen-client`` → committed `vendor/breakdown_api/`
   byte-identical.
 
 ## Acceptance criteria

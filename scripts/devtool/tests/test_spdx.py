@@ -42,7 +42,7 @@ class SpdxTest(unittest.TestCase):
             self._write("backend/openapi.yaml", "components:\n  schemas: {}\n"),
             self._write(
                 "frontend-flutter/vendor/breakdown_api/lib/src/soll_ist_report.dart",
-                "// Vendor artifact — committed output of scripts/regen-client.sh.\n"
+                "// Vendor artifact — committed output of devtool regen-client.\n"
                 "// other content\n",
             ),
             self._write(

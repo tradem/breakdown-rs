@@ -42,7 +42,7 @@ Part 4 of 4 (`[P4]`) of `ai-import-vlm-document-structure` / ADR-041 (`tasks.md`
 4. **Prompt, OpenAPI, Flutter Client & Golden Corpus (`config/default_ai_prompts.toml`, `backend/openapi.yaml`, `frontend-flutter/`):**
    - Update `[schedule]` in `backend/config/default_ai_prompts.toml` for multimodal page-level extraction (`"ROLLEN"` legend, stacked multi-row cells, `"300.37N"` shot suffixes, `"SB7.2"`/`"T3"` verbatim preservation, `"Drehfrei"` skipping, and `<carry-over>` inheritance).
    - Extend `crates/infra/tests/ai_document_eval_corpus.rs` and `config/ai_eval_corpus.tsv` to verify `Drehplan_1.pdf` (8 pages, `"ROLLEN"` legend with `Dummy`/`VoiceOnly`/`ExtraOt`, `"300.33"` stacked cell, `"300.37N"` shot suffix, `"SB7.2"`/`"T3"` unmatched preservation, `"Drehfrei"` exclusion, and page-break day carry-over).
-   - Regenerate `backend/openapi.yaml` (`UPDATE_OPENAPI=1 cargo test -p api --test contract openapi_drift`), run `../scripts/regen-client.sh` + bump `CLIENT_VERSION` minor version, and attach contract tests in an existing `crates/api` test harness (`AGENTS.md` §8).
+   - Regenerate `backend/openapi.yaml` (`UPDATE_OPENAPI=1 cargo test -p api --test contract openapi_drift`), run `../`task flutter:regen-client`` + bump `CLIENT_VERSION` minor version, and attach contract tests in an existing `crates/api` test harness (`AGENTS.md` §8).
 
 ## Guardrails
 
@@ -66,7 +66,7 @@ Part 4 of 4 (`[P4]`) of `ai-import-vlm-document-structure` / ADR-041 (`tasks.md`
 - `cargo test -p infra` → 843 passed (incl. `chat_vision` pre-egress gate tests, the page-streaming worker test with a recording vision client, the legacy-pdftotext rollback test, and the Ollama non-Ollama refusal).
 - `AI_EVAL_CORPUS_DIR=~/Downloads/drive-download cargo test -p infra --test ai_document_eval_corpus -- --nocapture` → pass: 5/5 scripts at their expected scene counts (20/20 cast assertions) and `Drehplan_1.pdf` schedule assertions via the deterministic `extract_schedule_from_structured`: 129 rows, 16 distinct day labels, day-1 date `2021-10-18`, `300.37N` → `(300, 37, "N")` on day 6, `SB7.2`/`T3` non-episode, legend modifiers (`1015`/`1040` `voice_only`, `130`/`150` `dummy`, `33` `extra_ot`), zero `"Drehfrei"` rows.
 - `cargo clippy --workspace --all-targets -- -D warnings` → clean; `cargo test -p architecture_tests` → pass; `flutter analyze` → clean.
-- `UPDATE_OPENAPI=1 cargo test -p api --test contract openapi_drift` → regenerated `backend/openapi.yaml` (+68 lines, additive only); `frontend-flutter/scripts/regen-client.sh` → clean diff with `breakdown_api` 1.10.0; SPDX check → the 4 reported files are pre-existing regenerated artifacts (identical on a clean `main`).
+- `UPDATE_OPENAPI=1 cargo test -p api --test contract openapi_drift` → regenerated `backend/openapi.yaml` (+68 lines, additive only); ``task flutter:regen-client`` → clean diff with `breakdown_api` 1.10.0; SPDX check → the 4 reported files are pre-existing regenerated artifacts (identical on a clean `main`).
 
 ### Version bumps (final)
 

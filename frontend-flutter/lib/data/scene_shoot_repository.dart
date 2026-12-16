@@ -38,7 +38,7 @@ import 'report_models.dart';
 /// client-side capability check lives at the command-DISPATCH layer
 /// (features/domain, `currentMembershipProvider` +
 /// `canUploadContinuityPhotos`), annotated `// AUTHZ-GATE:` there per
-/// `scripts/check-authz-gates.sh` (lib/data/ is deliberately exempt — it
+/// ``task flutter:check-authz-gates`` (lib/data/ is deliberately exempt — it
 /// holds no Riverpod refs). Callers MUST gate before invoking
 /// [linkContinuityPhoto], [listContinuityPhotos], or
 /// [unlinkContinuityPhoto]; a local denial issues zero network calls.

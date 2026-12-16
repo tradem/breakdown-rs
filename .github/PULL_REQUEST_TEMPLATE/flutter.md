@@ -55,7 +55,7 @@ version) before merging.
 - macOS is a later target: no `cocoapods` Dependabot block yet (only when
   native pods are introduced).
 - `vendor/breakdown_api` is intentionally out of scope — it is a path
-  dependency regenerated via `scripts/regen-client.sh`.
+  dependency regenerated via ``task flutter:regen-client``.
 
 ## Verification
 

@@ -215,7 +215,7 @@ To upgrade SierraDB:
 
 - Postgres: `pg_isready -U postgres` (10s interval).
 - SierraDB: RESP3 `PING` over raw TCP via a bash script
-  (`scripts/sierradb-healthcheck.sh`, 10s interval; the image ships no
+  (``task dev:sierradb-healthcheck``, 10s interval; the image ships no
   `redis-cli` — the historical `redis-cli -3 PING` check never worked, fixed
   in issue #156). **Must speak RESP3**; SierraDB does not answer RESP2 `PING`.
 - stunnel: `nc -z 127.0.0.1 9091` (TLS listener reachable).
@@ -238,7 +238,7 @@ To upgrade SierraDB:
 
 ### Vault app token (issue #637)
 
-`scripts/vault-bootstrap.sh` creates a 24 h **periodic** `breakdown-app` token.
+``task dev:vault-bootstrap`` creates a 24 h **periodic** `breakdown-app` token.
 A periodic token stays valid indefinitely only if it is renewed before its
 TTL; the one-shot bootstrap renews it on a re-run, and the API itself now
 renews it in-process (`VaultClient::spawn_token_renewal`, cadence
@@ -1718,7 +1718,7 @@ proven from `/proc/net/tcp` (the child must hold the LISTEN socket *now*, which 
 its shutdown sequence no longer does), every request travels on the single connection opened
 under that ownership, and losing that connection ends the run. The guards are Linux-only by
 construction (`procfs`), which matches the measured host, and they are covered by
-`backend/scripts/tests/bench-apply-attribution-test.sh` (CI job `bench-script-guards`).
+``task dev:bench-apply-test`` (CI job `bench-script-guards`).
 
 ```bash
 cd backend

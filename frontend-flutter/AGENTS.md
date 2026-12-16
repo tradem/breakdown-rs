@@ -238,7 +238,7 @@ The backend type is `ProjectId`; the hierarchy above reads `Project` and the
 client follows. **The wire contract moved with it (issue #599, layer 3):** the
 OpenAPI field and query parameter are `project_id`, so the generated Dart
 accessor is `projectId` and every call site, cache column and Drift schema in
-the client moved in the same PR (`regen-client.sh` diff committed; hand-edits
+the client moved in the same PR (`devtool regen-client` diff committed; hand-edits
 in `vendor/breakdown_api/**` are forbidden). No `/v2` path version was cut:
 nothing had been released against `/v1`, so the rename landed in place
 (ADR-035 B5 outcome). `Season` and the `Series` term are the terms being
@@ -272,7 +272,7 @@ check).
   `lib/`, `pubspec.yaml`, `build.yaml` — and excludes two non-contract
   artifacts: `.dart_tool` (build output) and `pubspec.lock`
   (dependency resolution). The lock is excluded because
-  `scripts/regen-client.sh` wipes the output directory first, so the lock is
+  ``task flutter:regen-client`` wipes the output directory first, so the lock is
   resolved **fresh** on every regen and absorbs whatever transitive versions
   pub.dev published since the last commit — which made the gate fail on
   upstream publishes while `lib/` was byte-identical. The lock stays
@@ -475,7 +475,7 @@ CI runs:
     --dart-define=OIDC_ISS=http://localhost:3301
   ```
 - **Regenerating the Dart client:** The single source of truth is
-  `scripts/regen-client.sh` — run it from anywhere (it resolves the
+  ``task flutter:regen-client`` — run it from anywhere (it resolves the
   frontend-flutter root from its own location). It pins the generator version
   from the committed `frontend-flutter/openapitools.json`, strips generation
   timestamps, injects a `// GENERATED — do not edit` banner, pins `build_runner`,
@@ -491,7 +491,7 @@ CI runs:
   transitive versions on every run).
 
   ```bash
-  bash scripts/regen-client.sh
+  bash `task flutter:regen-client`
   ```
 
   The raw generator invocation it wraps (for reference only — prefer the
@@ -519,7 +519,7 @@ CI runs:
   Dart identifier changes; the JSON wire name stays `Update`). Other
   generator-7.25.0 workarounds (`source_gen`/`built_value` pins, rewriting the
   undefined inline-`oneOf`-enum type `OneOf0Enum` to `String`) live in
-  `scripts/regen-client.sh`, which remains the single source of truth.
+  ``task flutter:regen-client``, which remains the single source of truth.
   ```
   `--skip-validate-spec` is required because four backend PDF report routes
   (`/v1/shooting-days/{id}/report/*.pdf`) declare the `{id}` path parameter
@@ -627,7 +627,7 @@ CI runs:
 - **Header-exempt trees (by design, issue #814):**
   `lib/l10n/generated/**` is `flutter gen-l10n` output — the generator cannot
   emit a header, so adding one by hand breaks the gen-l10n drift gate; the
-  script skips it. Same class: `vendor/breakdown_api/**` (`regen-client.sh`),
+  script skips it. Same class: `vendor/breakdown_api/**` (`devtool regen-client`),
   `*.g.dart` / `*.freezed.dart` / `*.mocks.dart` (`build_runner`), and any file
   whose first line carries a `GENERATED` banner. "Fixing" a missing header in
   one of these is a regression, not a cleanup — if you believe a non-generated

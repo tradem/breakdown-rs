@@ -10,7 +10,7 @@ remaining deferred CI gates (drift check + coverage).
 
 - **Generated client** (`vendor/breakdown_api/`, package `breakdown_api`): Dio-based
   (`dart-dio` generator, built_value serialization), regenerated from
-  `backend/openapi.yaml` via `scripts/regen-client.sh`. The script is
+  `backend/openapi.yaml` via ``task flutter:regen-client``. The script is
   caller-CWD-independent, pins the generator version from `openapitools.json`,
   strips timestamps, injects a `// GENERATED` banner, runs build_runner, and
   drops standalone-package cruft. Consumed as a path dependency; imported via
@@ -40,14 +40,14 @@ remaining deferred CI gates (drift check + coverage).
 - flutter analyze clean (exit 0) on both the parent and the generated package.
 - Full suite 9/9 passing (6 unit + 2 cert-pinning + 1 widget).
 - coverde global coverage 75% (33/44), passes the 60% threshold.
-- Committed tree is byte-identical to scripts/regen-client.sh output
+- Committed tree is byte-identical to `task flutter:regen-client` output
   (excluding the gitignored .dart_tool), satisfying the CI drift check.
 
 ## Notes
 
 - openapi-generator 7.25.0 is the latest release; its generated source_gen
   constraint resolves to 3.1.0, incompatible with the Dart 3.13.x analyzer API
-  (getInvocation undefined). scripts/regen-client.sh injects
+  (getInvocation undefined). `task flutter:regen-client` injects
   dependency_overrides: source_gen: 3.0.0. Revisit if the generator is upgraded.
 - Co-author attribution on previously-edited scaffold files corrected to
   hy3 (opencode-go); new files carry longcat-2.0 (opencode-go).

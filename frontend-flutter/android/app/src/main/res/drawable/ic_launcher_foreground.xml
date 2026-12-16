@@ -4,7 +4,7 @@
   Source of truth: design/app-icon/foreground.svg (repo root).
   The glyph paths here must stay byte-identical to that SVG, and the
   group translate/scale must evaluate to the same affine matrix as the
-  SVG transform chains — frontend-flutter/scripts/gen-app-icon.sh
+  SVG transform chains — `task flutter:gen-app-icon`
   verifies both on every run.
 
   Glyph paths: official Material Symbols "checkroom" and "settings"

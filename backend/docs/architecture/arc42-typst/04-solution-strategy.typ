@@ -98,5 +98,5 @@ aggregates directly.
   [No panics in Rust or `throw` in Dart domain/data], [`clippy` (`unwrap_used`/`expect_used`/`panic` deny) + `breakdown_lints`],
   [No discarded fallible results], [`ast-grep` `discard-result` + `breakdown_lints` `discard_result`],
   [No string-interpolated SQL], [`ast-grep` rule `no-string-interpolation-sql`],
-  [OpenAPI contract matches Rust and Dart code], [`openapi_drift` test + Flutter `regen-client.sh` diff check],
+  [OpenAPI contract matches Rust and Dart code], [`openapi_drift` test + Flutter `devtool regen-client` diff check],
 )

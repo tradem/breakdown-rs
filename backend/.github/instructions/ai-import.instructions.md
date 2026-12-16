@@ -60,7 +60,7 @@ probe into `config/ai_model_parity.tsv`. Lever (5) makes the catalogue enforce i
 - No model is ever removed from the catalogue (#1079 AC5, #1089 non-goals). A model
   leaves `OutOfBand` by a new matrix run, never by renegotiating the ceiling.
 - The generated client (`frontend-flutter/vendor/breakdown_api`) carries the field;
-  regenerate it with `scripts/regen-client.sh` when the wire changes.
+  regenerate it with ``task flutter:regen-client`` when the wire changes.
 
 #### EU vision fallbacks (ADR-041 `D2`, issue #968)
 

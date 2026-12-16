@@ -42,7 +42,7 @@ projections itself), this needs a backend read-model first.
 
 - The per-character appearances read model + projection index — backend
   issue **#621**; the client change consumes the generated type only
-  after it ships (`scripts/regen-client.sh`).
+  after it ships (``task flutter:regen-client``).
 - l10n keys for extract rows/chips — arrive with the backend read model
   (no new user-facing copy in the degraded state; key parity enforced by
   CI).

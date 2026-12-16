@@ -38,7 +38,7 @@
 
 ## 2. Dart client
 
-- [x] 2.1 `scripts/regen-client.sh` — `AiImportTarget` model + the optional
+- [x] 2.1 ``task flutter:regen-client`` — `AiImportTarget` model + the optional
       `xDeclaredSeason` parameter, no other diff.
 - [x] 2.2 `AiImportRepository.upload{Schedule,Script}` accept `declaredSeasonId`
       and send `kDeclaredSeasonHeader`; the header map also carries the document

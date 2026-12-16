@@ -27,7 +27,7 @@ services:
       - postgres_dev_data:/var/lib/postgresql/data
       # Bootstrap: create breakdown_migrator and breakdown_app roles with
       # least-privilege DML permissions. Runs once on first container start.
-      - ./scripts/postgres-init-roles.sh:/docker-entrypoint-initdb.d/01-postgres-init-roles.sh
+      - ./scripts/postgres-init-roles.sql:/docker-entrypoint-initdb.d/01-postgres-init-roles.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 5s
@@ -52,13 +52,12 @@ services:
       - "9090:9090"
     volumes:
       - sierradb_dev_data:/app/data
-      - ./scripts/sierradb-healthcheck.sh:/scripts/sierradb-healthcheck.sh:ro
     healthcheck:
-      # The image ships no redis-cli/perl; the script probes RESP3 PING over
+      # The image ships no redis-cli/perl; the probe sends a RESP3 PING over
       # raw TCP via bash (present in the base). SierraDB answers +PONG to a
       # raw PING. (issue #156: the historical redis-cli check never worked —
       # the binary is absent from tqwewe/sierradb:0.3.1.)
-      test: ["CMD-SHELL", "bash /scripts/sierradb-healthcheck.sh"]
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9090 || exit 1; printf '*1\\r\\n$$4\\r\\nPING\\r\\n' >&3 || exit 1; IFS= read -r -t 2 -u 3 reply || exit 1; case \"$$reply\" in *PONG*) exit 0;; *) exit 1;; esac"]
       interval: 5s
       timeout: 3s
       retries: 5
@@ -100,15 +99,75 @@ services:
     # from a fixed dev-only string — not a production secret.
     image: alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
     restart: "no"
-    entrypoint: ["/bin/sh", "/scripts/garage-config.sh"]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        # SPDX-License-Identifier: AGPL-3.0
+        # Copyright (C) 2024-2026 Breakdown RS Contributors
+        # Co-authored-by: deepseek-v4-flash (opencode-go)
+
+        # One-shot renderer for the Garage TOML config (ADR-019 / issue #156).
+        #
+        # `dxflrs/garage` is a bare static binary: it does not interpolate env vars in
+        # its config file and the image has no shell to generate it. This script runs
+        # inside the `garage-config` compose one-shot (alpine, digest-pinned) and
+        # renders `/config/config.toml` from the $$GARAGE_* env vars into the shared
+        # `garage_config` volume (gitleaks-clean — values come from compose env).
+
+        set -eu
+
+        # One-shot renderer for the Garage TOML config (ADR-019 / issue #156).
+        #
+        # `dxflrs/garage` is a bare static binary: it does not interpolate env vars in
+        # its config file and the image has no shell to generate it. This script runs
+        # inside the `garage-config` compose one-shot (alpine, digest-pinned) and
+        # renders `/config/config.toml` from the $$GARAGE_* env vars into the shared
+        # `garage_config` volume (gitleaks-clean — values come from compose env).
+
+        set -eu
+
+        mkdir -p /config
+
+        # Garage validates rpc_secret as a 32-byte (64 hex chars) value. Production
+        # always passes a real secret via $$GARAGE_RPC_SECRET (docker-compose.prod.yml
+        # makes it required). In dev the base compose passes the token through
+        # unexpanded; when it is unset/empty we derive a deterministic, dev-only
+        # fallback from a fixed string (never a production secret). Deriving instead
+        # of hardcoding the hex blob keeps the compose/script gitleaks-clean.
+        RPC_SECRET="$$GARAGE_RPC_SECRET"
+        if [ -z "$$RPC_SECRET" ]; then
+            RPC_SECRET="$$(printf 'breakdown-dev-only-rpc-secret' | sha256sum | cut -d' ' -f1)"
+        fi
+
+        cat > /config/config.toml <<EOF
+        metadata_dir = "/var/lib/garage/meta"
+        data_dir = "/var/lib/garage/data"
+        db_engine = "lmdb"
+        block_size = 1048576
+        replication_factor = 1
+        rpc_bind_addr = "0.0.0.0:3901"
+        rpc_public_addr = "garage:3901"
+        rpc_secret = "$$RPC_SECRET"
+        [s3_api]
+        s3_region = "garage"
+        api_bind_addr = "0.0.0.0:3900"
+        root_domain = ".s3.garage.localhost"
+        [admin]
+        api_bind_addr = "0.0.0.0:3902"
+        admin_token = "$$GARAGE_ADMIN_TOKEN"
+        metrics_token = "$$GARAGE_METRICS_TOKEN"
+        EOF
+        chmod 644 /config/config.toml
+        # Fail loudly if the render silently produced nothing (e.g. env missing).
+        grep -q "admin_token" /config/config.toml
     environment:
       GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:-garage_admin_dev}
-      # Dev default: unset → garage-config.sh derives a deterministic 32-byte
+      # Dev default: unset → the garage-config one-shot derives a deterministic 32-byte
       # dev-only fallback (a hex literal here would trip gitleaks).
       GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:-}
       GARAGE_METRICS_TOKEN: ${GARAGE_METRICS_TOKEN:-garage_metrics_dev}
     volumes:
-      - ./scripts/garage-config.sh:/scripts/garage-config.sh:ro
       - garage_config:/config
 
 volumes:

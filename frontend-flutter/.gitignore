@@ -49,7 +49,7 @@ app.*.map.json
 # Widget Preview related
 .widget_preview/
 
-# Release artifact staging (frontend-flutter/scripts/release/stage-artifacts.sh)
+# Release artifact staging (`task flutter:stage-artifacts`)
 dist/
 
 # Local dev test-APK config (devtool flutter apk / task flutter:apk, issue #475)

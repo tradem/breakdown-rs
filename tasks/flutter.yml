@@ -36,6 +36,111 @@ tasks:
     cmds:
       - flutter test{{if .ARGS}} {{.ARGS}}{{end}}
 
+  # Flutter review/quality helpers (devtool-backed, ADR-043 issue #1116).
+  check-authz-gates:
+    desc: Check gated-endpoint call sites carry AUTHZ-GATE markers
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool check-authz-gates {{.CLI_ARGS}}
+
+  check-design-tokens:
+    desc: Reject hardcoded Color(...) in widget code
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool check-design-tokens {{.CLI_ARGS}}
+
+  gen-app-icon:
+    desc: 'Regenerate/verify launcher icon rasters (use: -- --check)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool gen-app-icon {{.CLI_ARGS}}
+
+  regen-client:
+    desc: Regenerate vendor/breakdown_api from backend/openapi.yaml
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool regen-client {{.CLI_ARGS}}
+
+  check-flutter-aot-regression:
+    desc: Compile the Dart AOT regression probe against the active SDK
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool check-flutter-aot-regression {{.CLI_ARGS}}
+
+  check-build-config:
+    desc: Guard required prod OIDC build environment variables
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool check-build-config {{.CLI_ARGS}}
+
+  build-release:
+    desc: Build Android prod split APKs and appbundle
+    aliases: [release-build]
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool build-release {{.CLI_ARGS}}
+
+  decode-keystore:
+    desc: Decode the release keystore from KEYSTORE_BASE64
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool decode-keystore {{.CLI_ARGS}}
+
+  publish-release:
+    desc: 'Create/attach the GitHub Release (use: -- --dry-run)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool publish-release {{.CLI_ARGS}}
+
+  stage-artifacts:
+    desc: Stage built Android artifacts under dist/breakdown-*
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool stage-artifacts {{.CLI_ARGS}}
+
+  verify-signatures:
+    desc: Verify release APK/AAB signatures and bundletool round-trip
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool verify-signatures {{.CLI_ARGS}}
+
+  version-gate:
+    desc: Validate release tag/pubspec/versionCode consistency
+    aliases: [release-version-gate]
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool version-gate {{.CLI_ARGS}}
+
+  release-guards-test:
+    desc: Run the ported Flutter release guard unit tests
+    dir: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m unittest discover -s devtool/tests -p 'test_flutter_release_guards.py' -v
+
   # Development test APK (dev flavor, debug-signed Gradle fallback, never
   # published). The command, value precedence, marker/stamping and safety
   # checks live in `devtool flutter apk`; this target only forwards CLI args.

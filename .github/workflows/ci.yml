@@ -172,9 +172,8 @@ jobs:
   # talk to a server it did not start. Three contracts are pinned: an occupied
   # `--api-port` is refused before the child is spawned, readiness needs the
   # child's OWN bind announcement (liveness is not ownership), and a refused
-  # start must not block cleanup on the foreign listener. Daemon-free — bash +
-  # python3 only (both preinstalled on ubuntu-latest), no docker, no database, no
-  # compiled binary, no network.
+  # start must not block cleanup on the foreign listener. Daemon-free — python3 (preinstalled on ubuntu-latest) and the pinned Task
+  # binary only, no docker, no database, no compiled binary, no network.
   bench-script-guards:
     name: Apply-attribution benchmark guards
     runs-on: ubuntu-latest
@@ -182,7 +181,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: bash scripts/tests/bench-apply-attribution-test.sh
+      - name: Install Task (pinned, checksummed)
+        env:
+          TASK_VERSION: "3.55.0"
+          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
+      - name: Apply-attribution benchmark guards
+        run: task -x dev:bench-apply-test
+        working-directory: .
+
 
   # Agent tooling (AGENTS.md §2): `devtool patch-cbmem-extension` rewrites the
   # GENERATED codebase-memory pi extension so `project` defaults to the session's

@@ -101,7 +101,7 @@ and apply approved previews through domain commands.
   table.header([Directory], [Responsibility]),
   [`lib/core/`], [Framework-free `Result`/`Either` pipelines, `ProblemError` routing, and value objects.],
   [`lib/auth/`], [OIDC PKCE client, `flutter_secure_storage` tokens, and `currentMembershipProvider` gates.],
-  [`vendor/breakdown_api/`], [Rebuild-only `dio` client outside `lib/`, generated from `backend/openapi.yaml` (`regen-client.sh`).],
+  [`vendor/breakdown_api/`], [Rebuild-only `dio` client outside `lib/`, generated from `backend/openapi.yaml` (`devtool regen-client`).],
   [`lib/data/`], [Repositories that wrap `breakdown_api` and update the local Drift SQLite read cache.],
   [`lib/domain/`], [Use-case orchestration, optimistic overlays, and bounded-retry projection-lag sync.],
   [`lib/features/`], [One feature folder per aggregate boundary with `@riverpod` controllers and Material 3 screens.],

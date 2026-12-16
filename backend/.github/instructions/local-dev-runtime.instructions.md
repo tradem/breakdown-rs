@@ -31,7 +31,7 @@ docker compose -f docker-compose.dev.yml up -d
 
 This starts:
 - **Postgres** on `localhost:5432` — user `postgres`, password `postgres`, database `breakdown`.
-  An init script (`scripts/postgres-init-roles.sh`) runs on first boot to
+  An init script (``task dev:postgres-init-roles``) runs on first boot to
   create two least-privilege roles: `breakdown_migrator` (DDL, schema owner)
   and `breakdown_app` (DML only).
 - **SierraDB** on `localhost:9090` (RESP3) — pinned to `tqwewe/sierradb:0.3.1`.
@@ -230,7 +230,7 @@ re-provisioning). Reset: `docker compose -f docker-compose.dev.vault.yml down
 
 > **Sealed-restart (found while testing issue #468):** `vault status` exits 2
 > for both a never-initialized and an initialized-but-sealed Vault. The shared
-> `vault-bootstrap.sh` now runs `operator init` only when the report shows
+> `devtool vault-bootstrap` now runs `operator init` only when the report shows
 > `Initialized false`; a sealed restart falls through to the unseal path and
 > renews the app token. Before this, a container restart made the one-shot
 > abort with "Vault is already initialized" in prod and dev.
@@ -316,9 +316,9 @@ re-run the script.
 
 > **Garage config rendering (issue #428 fix):** the base dev compose now
 > renders the Garage TOML via the same `garage-config` one-shot pattern as
-> prod (`scripts/garage-config.sh` mounted into an alpine one-shot, digest
+> prod (``task dev:garage-config`` mounted into an alpine one-shot, digest
 > pinned). The dev RPC secret default is derived deterministically inside
-> `garage-config.sh` when `$GARAGE_RPC_SECRET` is unset (Garage validates a
+> the garage-config one-shot when `$GARAGE_RPC_SECRET` is unset (Garage validates a
 > 32-byte value; a hex literal default would trip gitleaks). Before this, the
 > dev Garage service crash-looped ("Invalid RPC secret key") and its
 > CMD-SHELL healthcheck could never spawn (no shell in the image) — the

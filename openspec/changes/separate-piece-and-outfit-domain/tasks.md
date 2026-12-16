@@ -72,7 +72,7 @@ Clean cut, no legacy shims: `Costume` becomes `Piece` (fundus, no
 ## 7. Contract, docs, verification
 
 - [x] 7.1 Regenerate `backend/openapi.yaml` (`UPDATE_OPENAPI=1 cargo test -p api --test contract openapi_drift`) and review the diff: `/v1/pieces*`, `/v1/outfits*`, `/v1/scenes/{id}/outfits*`, `PieceView`, `OutfitView`, `SceneView.outfit_beats`.
-- [x] 7.2 Regenerate the vendored Flutter client from the updated contract (`scripts/regen-client.sh`, byte-identical on re-run; the drift job passes).
+- [x] 7.2 Regenerate the vendored Flutter client from the updated contract (``task flutter:regen-client``, byte-identical on re-run; the drift job passes).
 - [x] 7.3 Update the docs that name the old model: `backend/AGENTS.md` §2 domain map, `.github/instructions/domain-model.instructions.md`, `docs/design/glossary.md` (Piece/Outfit terms).
 - [x] 7.4 Audit `backend/rules/*.yml` + scripts for stale `costume` references that the rename breaks; update the `cqrs-boundary` / SQL rules only where paths moved.
 - [x] 7.5 Full local gate: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p core`, `cargo test -p infra`, `cargo test -p api`, `cargo test -p architecture_tests`, `cargo deny check bans`.

@@ -1,32 +1,12 @@
-#!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0
 # Copyright (C) 2024-2026 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
-#
-# Endpoint-ownership guards for `scripts/bench-apply-attribution.py` (issue #900 M4).
-#
-# The benchmark drives real `POST /v1/...` mutations, so it must never write into a
-# server it did not start. Daemon-free — no docker, no Postgres, no SierraDB, no
-# compiled API binary; only bash + python3 (stdlib) and a tiny `python3 -c` child
-# that stands in for the API process. Pinned here:
-#
-#   1. an already-occupied `--api-port` is refused BEFORE the child is spawned;
-#   2. ownership is LIVE: the child must hold the LISTEN socket for the port right
-#      now (`/proc`), because a live process can already have released it (the
-#      shutdown sequence after `axum::serve` returns) and because the bind
-#      announcement is history;
-#   3. the run writes on ONE keep-alive connection, opened under that ownership, so
-#      a later child death cannot route a mutation to whoever binds the port next —
-#      and connection loss is terminal (a reconnect would be that window);
-#   4. `stop()` never waits on, or blames, a listener that cannot be the child's.
-#
-# Run from `backend/`: `bash scripts/tests/bench-apply-attribution-test.sh`.
+"""Endpoint-ownership guards for backend/scripts/bench-apply-attribution.py."""
 
-set -euo pipefail
+from __future__ import annotations
 
-cd "$(dirname "$0")/.."   # backend/scripts
+import unittest
 
-python3 - <<'PY'
 import contextlib
 import http.server
 import importlib.util
@@ -42,7 +22,10 @@ import threading
 import time
 from pathlib import Path
 
-SCRIPT = Path("bench-apply-attribution.py").resolve()
+SCRIPT = (
+    Path(__file__).resolve().parents[3]
+    / "backend" / "scripts" / "bench-apply-attribution.py"
+).resolve()
 spec = importlib.util.spec_from_file_location("bench_apply_attribution", SCRIPT)
 bench = importlib.util.module_from_spec(spec)
 # `dataclasses` resolves `cls.__module__` through `sys.modules`, so the module has
@@ -688,15 +671,29 @@ def test_connection_loss_is_terminal():
             proc.wait(timeout=10)
 
 
-print("bench-apply-attribution endpoint-ownership guards")
-test_occupied_port_is_refused_before_spawn()
-test_stop_after_a_lost_bind_race_does_not_wait()
-test_ownership_is_live_not_historical()
-test_a_foreign_api_receives_no_mutation()
-test_connection_loss_is_terminal()
 
-if FAILURES:
-    print(f"\n{len(FAILURES)} check(s) failed: {', '.join(FAILURES)}")
-    sys.exit(1)
-print("\nall checks passed")
-PY
+
+class BenchApplyAttributionTest(unittest.TestCase):
+    def _run_case(self, func):
+        FAILURES.clear()
+        func()
+        self.assertEqual(FAILURES, [])
+
+    def test_occupied_port_is_refused_before_spawn(self):
+        self._run_case(test_occupied_port_is_refused_before_spawn)
+
+    def test_stop_after_a_lost_bind_race_does_not_wait(self):
+        self._run_case(test_stop_after_a_lost_bind_race_does_not_wait)
+
+    def test_ownership_is_live_not_historical(self):
+        self._run_case(test_ownership_is_live_not_historical)
+
+    def test_a_foreign_api_receives_no_mutation(self):
+        self._run_case(test_a_foreign_api_receives_no_mutation)
+
+    def test_connection_loss_is_terminal(self):
+        self._run_case(test_connection_loss_is_terminal)
+
+
+if __name__ == "__main__":
+    unittest.main()
