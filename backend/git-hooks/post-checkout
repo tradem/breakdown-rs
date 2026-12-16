@@ -12,7 +12,7 @@
 # `git checkout -- <path>` file restores (flag=0) do not. Fire-and-forget, and
 # never fails the checkout.
 #
-# Install: scripts/install-git-hooks.sh
+# Install: task dev:install-git-hooks
 # Opt out: CODEBASE_MEMORY_SKIP_AUTOINDEX=1
 
 set -uo pipefail

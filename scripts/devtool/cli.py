@@ -14,6 +14,7 @@ from . import (
     design_diagrams,
     flutter_apk,
     graph_freshness,
+    install_git_hooks,
     reindex_graph,
     reset,
     spdx,
@@ -32,6 +33,7 @@ Commands
   check-design-diagrams   Validate PlantUML blocks in docs/design
   check-graph-freshness   Report how far the local graph index lags HEAD
   reindex-graph [opts]    Refresh the local codebase-memory graph index
+  install-git-hooks       Link repo hooks into the git hooks directory
 
 Run 'devtool <command> --help' for command-specific options.
 """
@@ -76,6 +78,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return graph_freshness.run(rest, repo_root)
     if command in ("reindex-graph", "reindex_graph", "reindex"):
         return reindex_graph.run(rest, repo_root)
+    if command in ("install-git-hooks", "install_git_hooks"):
+        return install_git_hooks.run(rest, repo_root)
     sys.stderr.write(f"error: unknown command: {command}\n\n")
     sys.stderr.write(USAGE)
     return 2

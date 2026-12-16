@@ -13,7 +13,7 @@
 # back to grep. This hook keeps it fresh at zero cost: fire-and-forget, skips
 # when the index is already at HEAD, and never fails the merge.
 #
-# Install: scripts/install-git-hooks.sh
+# Install: task dev:install-git-hooks
 # Opt out: CODEBASE_MEMORY_SKIP_AUTOINDEX=1
 
 set -uo pipefail
