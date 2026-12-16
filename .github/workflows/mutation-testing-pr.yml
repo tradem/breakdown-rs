@@ -35,24 +35,29 @@ jobs:
         with:
           workspaces: "backend"
       - run: cargo install cargo-mutants
+
+      - name: Install Task (pinned, checksummed)
+        env:
+          TASK_VERSION: "3.55.0"
+          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
       - name: Run cargo mutants on core crate (in-diff against base)
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          git diff "$BASE_SHA" > /tmp/changes.diff
-          cargo mutants -p breakdown_core --in-diff /tmp/changes.diff
+        run: task -x rust:mutants-core-in-diff
+        working-directory: .
         continue-on-error: true
       - name: Report surviving mutants
-        run: |
-          if [ -f mutants.out/missed.txt ] && [ -s mutants.out/missed.txt ]; then
-            echo "## ⚠️ Surviving mutants in changed code" >> "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-            cat mutants.out/missed.txt >> "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-            echo "Mutation score: $(python3 -c "import json; o=json.load(open('mutants.out/outcomes.json')); t=o['missed']+o['caught']; print(f'{o[\"caught\"]}/{t} = {o[\"caught\"]/t*100:.0f}%')" 2>/dev/null || echo "N/A")"
-          else
-            echo "✅ No surviving mutants in changed code." >> "$GITHUB_STEP_SUMMARY"
-          fi
+        run: task -x rust:mutants-report-core
+        working-directory: .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
@@ -71,32 +76,28 @@ jobs:
         with:
           workspaces: "backend"
       - run: cargo install cargo-mutants
+
+      - name: Install Task (pinned, checksummed)
+        env:
+          TASK_VERSION: "3.55.0"
+          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
       - name: Run cargo mutants on security-critical paths (in-diff against base)
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          git diff "$BASE_SHA" > /tmp/changes.diff
-          cargo mutants -p breakdown_core -p api \
-            -f 'crates/core/src/membership/**' \
-            -f 'crates/core/src/shared/lex_sort*' \
-            -f 'crates/api/src/auth/**' \
-            --in-diff /tmp/changes.diff
+        run: task -x rust:mutants-security-in-diff
+        working-directory: .
       - name: Check for surviving mutants
-        run: |
-          if [ -f mutants.out/missed.txt ] && [ -s mutants.out/missed.txt ]; then
-            echo "::error::Surviving mutants detected in security-critical code"
-            {
-              echo "## ❌ Surviving mutants in security-critical code"
-              echo ""
-              echo "The following mutants survived on security-critical paths and **must be fixed** or reviewed before this PR can merge:"
-              echo '```'
-              cat mutants.out/missed.txt
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          else
-            echo "✅ No surviving mutants in security-critical code." >> "$GITHUB_STEP_SUMMARY"
-          fi
+        run: task -x rust:mutants-report-security
+        working-directory: .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:

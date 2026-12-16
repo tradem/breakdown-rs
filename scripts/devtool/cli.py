@@ -11,6 +11,7 @@ from typing import Sequence
 
 from . import (
     authz_gates,
+    ci,
     bootstrap_credential_role,
     build_tokens,
     decode_keystore,
@@ -84,6 +85,7 @@ Commands
   check-flutter-aot-regression   Dart AOT regression probe gate
   build-release | check-build-config | decode-keystore | publish-release
   stage-artifacts | verify-signatures | version-gate
+  ci <step>              Internal CI workflow step used by Task targets
 
 Run 'devtool <command> --help' for command-specific options.
 """
@@ -136,6 +138,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return flat_flutter[release_sub](rest[2:], repo_root)
         sys.stderr.write(f"error: unknown flutter subcommand: {subcommand}\n")
         return 2
+    if command == "ci":
+        return ci.run(rest, repo_root)
     if command == "reset":
         return reset.run(rest, repo_root)
     if command in ("spdx", "add-spdx-headers", "spdx-headers"):

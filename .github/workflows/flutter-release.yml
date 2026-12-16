@@ -100,7 +100,7 @@ jobs:
   # MUST equal the pubspec build-name, and the pubspec versionCode MUST be
   # strictly monotonically increasing across all previous `v*` release
   # tags. Logic in `task flutter:version-gate`
-  # (locally runnable/testable); pure bash on the tag's git history.
+  # (locally runnable/testable); devtool checks the tag's git history.
   version-gate:
     name: Version gate (tag <-> pubspec, monotonic versionCode)
     runs-on: ubuntu-latest

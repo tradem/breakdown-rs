@@ -76,6 +76,20 @@ jobs:
       - name: Install poppler-utils (pdftotext for AI script PDF tests)
         run: sudo apt-get update && sudo apt-get install -y poppler-utils
       - run: cargo install cargo-mutants --version 27.1.0
+
+      - name: Install Task (pinned, checksummed)
+        env:
+          TASK_VERSION: "3.55.0"
+          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
       # cargo-mutants exits non-zero (code 2) when surviving mutants are found;
       # this is expected for a nightly run whose purpose is to discover and
       # report them. `set +e` captures the exit code so that the counting +
@@ -98,27 +112,10 @@ jobs:
       # cached deps layer.
       - name: Run cargo mutants (shard ${{ matrix.shard }}/32)
         id: mutants
-        run: |
-          set +e
-          cargo mutants \
-            --copy-target=true \
-            --test-workspace false \
-            --shard ${{ matrix.shard }}/32
-          MUTANTS_EXIT=$?
-          set -e
-          # Count missed (surviving) mutants for downstream step
-          if [ -f mutants.out/missed.txt ] && [ -s mutants.out/missed.txt ]; then
-            echo "missed=$(wc -l < mutants.out/missed.txt)" >> "$GITHUB_OUTPUT"
-          else
-            echo "missed=0" >> "$GITHUB_OUTPUT"
-          fi
-          echo "exit_code=${MUTANTS_EXIT}" >> "$GITHUB_OUTPUT"
-          # Re-raise non-survivor exit codes (e.g. 4 = baseline test failure)
-          # so the shard fails visibly. Exit codes 0 (clean) and 2 (surviving
-          # mutants found) are expected for a nightly run and should pass.
-          if [ "$MUTANTS_EXIT" -ne 0 ] && [ "$MUTANTS_EXIT" -ne 2 ]; then
-            exit "$MUTANTS_EXIT"
-          fi
+        env:
+          MUTANTS_SHARD: ${{ matrix.shard }}
+        run: task -x rust:mutants-nightly-shard
+        working-directory: .
       - name: Upload shard artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
@@ -148,57 +145,35 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: mutants-fragments
-      - name: Validate shard artifacts (tolerate partial failures)
+
+      - name: Install Task (pinned, checksummed)
+        env:
+          TASK_VERSION: "3.55.0"
+          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
         run: |
-          EXPECTED=32
-          FOUND=0
-          MISSING=""
-          for i in $(seq 0 $((EXPECTED - 1))); do
-            DIR="mutants-fragments/mutants-out-weekly-shard-${i}"
-            if [ -d "$DIR" ]; then
-              FOUND=$((FOUND + 1))
-            else
-              MISSING="${MISSING} ${i}"
-            fi
-          done
-          if [ "$FOUND" -eq 0 ]; then
-            echo "FATAL: No shard artifacts found — cannot combine"
-            exit 1
-          fi
-          if [ "$FOUND" -lt "$EXPECTED" ]; then
-            echo "WARNING: Expected ${EXPECTED} shard artifacts, found ${FOUND}"
-            echo "Missing shards:${MISSING}"
-            echo "Proceeding with ${FOUND} available artifacts"
-          else
-            echo "All ${EXPECTED} shard artifacts present"
-          fi
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
+      - name: Validate shard artifacts (tolerate partial failures)
+        run: task -x rust:mutants-validate-shards
+        working-directory: .
       - name: Combine missed mutants from all shards
         id: combine
-        run: |
-          mkdir -p backend/mutants.out
-          TOTAL=0
-          for shard_dir in mutants-fragments/*/; do
-            # Artifacts uploaded via `path: backend/mutants.out/` store files
-            # at the top level of each shard directory, not inside mutants.out/
-            f="${shard_dir}missed.txt"
-            if [ -f "$f" ] && [ -s "$f" ]; then
-              cat "$f" >> backend/mutants.out/missed.txt
-              TOTAL=$((TOTAL + $(wc -l < "$f")))
-            fi
-          done
-          echo "missed=${TOTAL}" >> "$GITHUB_OUTPUT"
+        run: task -x rust:mutants-combine-shards
+        working-directory: .
       - name: Open issue for surviving mutants
         if: ${{ steps.combine.outputs.missed > 0 }}
         env:
           GH_TOKEN: ${{ github.token }}
           MISSED: ${{ steps.combine.outputs.missed }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          gh issue create \
-            --title "mutation: ${MISSED} surviving mutants (nightly)" \
-            --label security,testing/security \
-            --body-file backend/mutants.out/missed.txt \
-            --repo "${GH_REPO}"
+        run: task -x rust:mutants-open-issue
+        working-directory: .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:

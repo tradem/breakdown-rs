@@ -99,13 +99,5 @@ jobs:
         working-directory: .
 
       - name: Diff regenerated artifact against committed
-        run: |
-          set -euo pipefail
-          if diff -r /tmp/tokens-regenerated frontend-flutter/lib/design/gen; then
-            echo "::notice::Design tokens are in sync with design/tokens/."
-            exit 0
-          fi
-          echo "::error::Design-token drift detected. frontend-flutter/lib/design/gen/ is out of sync with design/tokens/. Regenerate with 'task dev:build-tokens' and commit the diff together with the JSON change. (Hand-edits to lib/design/gen/ are forbidden — see design/tokens/README.md.)"
-          # Concise diff for the PR annotation.
-          diff -ruN frontend-flutter/lib/design/gen /tmp/tokens-regenerated || true
-          exit 1
+        run: task -x dev:tokens-drift
+        working-directory: .

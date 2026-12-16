@@ -49,43 +49,24 @@ jobs:
         with:
           tool: cargo-semver-checks
 
+      - name: Install Task (pinned, checksummed)
+        env:
+          TASK_VERSION: "3.55.0"
+          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
       # GitHub expression values are injected via env only (AGENTS.md § CI
       # hardening) — never interpolated into the shell command.
       - name: Run semver checks per changed crate
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-
-          if [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
-            RANGE_BASE="$BASE_SHA"
-            RANGE_HEAD="$HEAD_SHA"
-          else
-            # Manual (workflow_dispatch) run: compare against the previous commit.
-            RANGE_BASE="HEAD~1"
-            RANGE_HEAD="HEAD"
-          fi
-
-          # Crates touched by the PR, derived from changed paths (dir → crate).
-          CHANGED=$(git diff --name-only "$RANGE_BASE" "$RANGE_HEAD" -- crates \
-            | sed -nE 's#^crates/([^/]+)/.*#\1#p' | sort -u)
-
-          if [ -z "$CHANGED" ]; then
-            echo "::notice::No crate sources changed; nothing to check"
-            exit 0
-          fi
-
-          for dir in $CHANGED; do
-            manifest="crates/$dir/Cargo.toml"
-            if [ ! -f "$manifest" ]; then
-              continue
-            fi
-            baseline="$(git describe --tags --match "$dir-v*" --abbrev=0 HEAD 2>/dev/null || true)"
-            if [ -z "$baseline" ]; then
-              echo "::notice::No baseline tag '$dir-v*' exists yet (ADR-020 D5) — skipping $dir"
-              continue
-            fi
-            echo "== $dir: semver vs baseline $baseline =="
-            cargo semver-checks --baseline-rev "$baseline" --manifest-path "$manifest"
-          done
+        run: task -x rust:semver-checks
+        working-directory: .

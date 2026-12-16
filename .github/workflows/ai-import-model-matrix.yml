@@ -113,6 +113,19 @@ jobs:
       - name: Install poppler-utils
         run: sudo apt-get update && sudo apt-get install -y poppler-utils
 
+      - name: Install Task (pinned, checksummed)
+        env:
+          TASK_VERSION: "3.55.0"
+          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
       # The A/B half: ONE identical chunk through every model at the same effort,
       # which is what separates "this model is chatty" from "this document is
       # hard". Cheap (one call per model) and it keeps the per-model numbers in the
@@ -131,21 +144,8 @@ jobs:
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           GDRIVE_ROOT: ${{ secrets.GDRIVE_ROOT }}
-        run: |
-          if [ -z "${AI_LLM_PROBE_API_KEY}" ]; then
-            echo "AI_LLM_PROBE_API_KEY not configured — the probe SKIPPED (asserted nothing)."
-            exit 0
-          fi
-          if [ -z "${GDRIVE_CLIENT_ID}" ]; then
-            echo "GDRIVE_CLIENT_ID not configured — the chunk probe SKIPPED (the corpus is confidential IP)."
-            exit 0
-          fi
-          echo "chunk probe: models=${AI_LLM_PROBE_MODELS} effort=${AI_LLM_PROBE_EFFORTS} document=${AI_LLM_PROBE_DOCUMENT}"
-          # `--test-threads=1`: two probes against one provider in parallel would
-          # distort exactly what they measure (wall clock and rate limiting).
-          cargo test -p integration-tests --test ai_llm_smoke_test \
-            reasoning_effort_trades_output_tokens_for_wall_clock \
-            -- --nocapture --test-threads=1
+        run: task -x dev:ai-model-probe-chunk
+        working-directory: .
 
       # The matrix itself. One model per invocation on purpose: the probe reads
       # `AI_LLM_PROBE_DOC_MODEL` as the single model under test, so a loop is what
@@ -168,61 +168,8 @@ jobs:
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           GDRIVE_ROOT: ${{ secrets.GDRIVE_ROOT }}
-        run: |
-          # `cmd | tee` reports tee's status, not the probe's: without pipefail a
-          # failed model would look green while its verdict landed in the log.
-          set -o pipefail
-          if [ -z "${AI_LLM_PROBE_API_KEY}" ]; then
-            echo "AI_LLM_PROBE_API_KEY not configured — the matrix SKIPPED (asserted nothing)."
-            exit 0
-          fi
-          if [ -z "${GDRIVE_CLIENT_ID}" ]; then
-            echo "GDRIVE_CLIENT_ID not configured — the matrix SKIPPED (the corpus is confidential IP)."
-            exit 0
-          fi
-          if [ "${MATRIX_ENFORCE_BAND}" = "true" ]; then
-            export AI_LLM_PROBE_ENFORCE_BAND=1
-            echo "band gaps are FATAL for this run"
-          else
-            echo "band gaps are REPORTED for this run (enforce_band=false)"
-          fi
-          failures=0
-          # How many rows this model already owns — column 4 is `model`
-          # (MATRIX_COLUMNS), so the failure message reports the file instead of
-          # guessing about it.
-          rows_for_model() {
-            if [ -f "${MATRIX_FILE}" ]; then
-              awk -F'\t' -v model="$1" 'NR > 1 && $4 == model' "${MATRIX_FILE}" | wc -l
-            else
-              echo 0
-            fi
-          }
-          # A failed model must not cost the other two rows: the loop records the
-          # failure, finishes the matrix and then fails the step.
-          for model in $(echo "${MATRIX_MODELS}" | tr ',' ' '); do
-            echo "=== document pass: model=${model} effort=${MATRIX_EFFORT} chunks=${MATRIX_CHUNKS} ==="
-            if ! AI_LLM_PROBE_MODELS="${model}" \
-                 AI_LLM_PROBE_DOC_MODEL="${model}" \
-                 cargo test -p integration-tests --test ai_llm_smoke_test \
-                   reasoning_effort_document_quality_and_cost \
-                   -- --nocapture --test-threads=1 2>&1 | tee -a "${MATRIX_LOG}"; then
-              # A failed probe is not an absent row: the row is appended BEFORE the
-              # band is enforced, and a chunk failure only fails the test at the
-              # end. A row can STILL be missing — a failed probe can fail before
-              # the write (setup, unreadable document, a failed append) — which is
-              # exactly why this counts instead of asserting either way.
-              echo "model ${model} FAILED — the probe reported a failure; matrix rows for it:"
-              echo "  $(rows_for_model "${model}") written (a band gap or a failed chunk still"
-              echo "  writes its row; a failure before the write leaves none)"
-              failures=$((failures + 1))
-            fi
-          done
-          if [ -f "${MATRIX_FILE}" ]; then
-            echo "matrix rows written: $(( $(wc -l < "${MATRIX_FILE}") - 1 ))"
-          else
-            echo "no matrix file was written"
-          fi
-          exit "${failures}"
+        run: task -x dev:ai-model-probe-matrix
+        working-directory: .
 
       - name: Publish the matrix (run summary)
         if: ${{ !cancelled() }}
@@ -232,57 +179,8 @@ jobs:
           # nothing this job writes can look like a repository change.
           MATRIX_FILE: ${{ runner.temp }}/ai_model_parity.tsv
           MATRIX_LOG: ${{ runner.temp }}/matrix_probe.log
-        run: |
-          {
-            echo "## Cross-model extraction matrix"
-            echo
-            # No backticks anywhere in this script: a literal backtick is either
-            # command substitution (double quotes, shellcheck SC2006) or looks like
-            # a failed expansion (single quotes, SC2016). Markdown renders without
-            # them, and the file paths stay greppable.
-            printf 'Document %s, effort %s, chunks %s,\n' \
-              "${MATRIX_DOCUMENT}" "${MATRIX_EFFORT}" "${MATRIX_CHUNKS}"
-            printf 'prices %s in / %s out USD per Mtok.\n' \
-              "${MATRIX_PRICE_IN:-?}" "${MATRIX_PRICE_OUT:-?}"
-            echo 'The band these rows are held to: backend/docs/ai/model-parity-band.md'
-            echo
-          } >> "$GITHUB_STEP_SUMMARY"
-          if [ ! -f "${MATRIX_FILE}" ]; then
-            echo "_No matrix row was written — the probe skipped or every model failed; read the step log._" \
-              >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          # The TSV the probe wrote becomes the table verbatim: no column is
-          # renamed or reordered here, so the summary cannot disagree with the
-          # artefact a future matrix is copied from.
-          awk -F'\t' '
-            NR == 1 {
-              printf "|"; for (i = 1; i <= NF; i++) printf " %s |", $i; printf "\n"
-              printf "|"; for (i = 1; i <= NF; i++) printf " --- |"; printf "\n"
-              next
-            }
-            { printf "|"; for (i = 1; i <= NF; i++) printf " %s |", $i; printf "\n" }
-          ' "${MATRIX_FILE}" >> "$GITHUB_STEP_SUMMARY"
-          {
-            echo
-            echo '### Band verdict'
-            echo
-            # The probe's own verdict lines, stripped of the tracing prefix: the
-            # reader gets the verdict here even on a green report-only run, and the
-            # bounds stay in `ModelParityBand` instead of being restated in YAML.
-            if [ -f "${MATRIX_LOG}" ] && grep -qF 'band verdict' "${MATRIX_LOG}"; then
-              grep -F 'band verdict' "${MATRIX_LOG}" | sed -e 's/.*band verdict /- /'
-            else
-              echo '_No verdict line was printed — read the step log._'
-            fi
-            echo
-            echo 'A gap means the row is outside the band, not that the run is red:'
-            echo 'report-only is the default and enforce_band=true makes it fatal.'
-            echo 'The bounds and their derivation: backend/docs/ai/model-parity-band.md'
-            echo
-            printf 'rows written: %s\n' "$(( $(wc -l < "${MATRIX_FILE}") - 1 ))"
-            printf 'run %s, attempt %s\n' "${GITHUB_RUN_ID}" "${GITHUB_RUN_ATTEMPT}"
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: task -x dev:ai-model-matrix-summary
+        working-directory: .
 
       - name: Upload the matrix row file
         if: ${{ !cancelled() }}

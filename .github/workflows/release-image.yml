@@ -39,25 +39,27 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Install Task (pinned, checksummed)
+        env:
+          TASK_VERSION: "3.55.0"
+          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
       # GitHub expression values are injected via env only (AGENTS.md § CI
       # hardening); the shell computes the tag triple from the ref name.
       - name: Compute image tags (api-vX.Y.Z + moving api-vX.Y / api-vX)
         id: tags
         env:
           REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          version="${REF_NAME#api-v}"
-          major="${version%%.*}"
-          minor_minor="${version#*.}"
-          minor="${minor_minor%%.*}"
-          {
-            echo "tags<<EOF"
-            echo "${REGISTRY}/${IMAGE_NAME}:api-v${version}"
-            echo "${REGISTRY}/${IMAGE_NAME}:api-v${major}.${minor}"
-            echo "${REGISTRY}/${IMAGE_NAME}:api-v${major}"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
+        run: task -x dev:release-image-tags
+        working-directory: .
 
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
