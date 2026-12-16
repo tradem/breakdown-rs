@@ -17,7 +17,9 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import datetime
+import io
 import os
 import subprocess
 import sys
@@ -36,7 +38,7 @@ The agent directory is PI_CODING_AGENT_DIR when set, else ~/.pi/agent.
 Symlinks, never copies; only *.ts/*.js files directly inside .pi/extensions/
 are linked. A non-symlink file at a target is moved aside to
 <name>.bak.<timestamp>. The install also applies the codebase-memory
-extension patch (patch-cbmem-extension.sh) when $AGENT_DIR/extensions/cbmem.ts
+extension patch (`devtool patch-cbmem-extension`) when $AGENT_DIR/extensions/cbmem.ts
 exists.
 """
 
@@ -216,26 +218,13 @@ class InstallPiExtensionsRunner:
                 "codebase-memory-mcp not installed for pi)"
             )
             return
-        patch_cmd = [os.path.join(root, "scripts", "patch-cbmem-extension.sh")]
-        if self.dry_run:
-            patch_cmd.append("--dry-run")
-        try:
-            result = subprocess.run(
-                patch_cmd,
-                env=self.env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                check=False,
-            )
-            patch_out = result.stdout.decode("utf-8", errors="replace")
-            patch_rc = int(result.returncode)
-        except FileNotFoundError:
-            patch_out = f"{patch_cmd[0]}: not found"
-            patch_rc = 127
-        except OSError as exc:
-            patch_out = str(exc)
-            patch_rc = 126
-        patch_out = patch_out.rstrip("\n")
+        from . import patch_cbmem_extension
+
+        patch_args = ["--dry-run"] if self.dry_run else []
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            patch_rc = patch_cbmem_extension.run(patch_args)
+        patch_out = buffer.getvalue().rstrip("\n")
         if patch_out:
             print(patch_out)
         if "already patched" in patch_out:

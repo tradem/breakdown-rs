@@ -39,6 +39,39 @@ tasks:
     cmds:
       - python3 -m devtool check-graph-freshness {{.CLI_ARGS}}
 
+  # cbmem.ts patch (replaces scripts/patch-cbmem-extension.sh).
+  patch-cbmem-extension:
+    desc: 'Make `project` optional in generated cbmem.ts (use: --check/--dry-run)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool patch-cbmem-extension {{.CLI_ARGS}}
+
+  patch-cbmem-test:
+    desc: Run the devtool cbmem-extension patch guard tests
+    dir: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m unittest discover -s devtool/tests -p 'test_patch_cbmem_extension.py' -v
+
+  # Local Logto IdP seed (replaces scripts/seed-logto-dev.sh).
+  seed-logto-dev:
+    desc: Seed local Logto dev config into .env.idp
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool seed-logto-dev {{.CLI_ARGS}}
+
+  # Riverpod observer lookup (replaces scripts/who-watches.sh).
+  who-watches:
+    desc: 'Answer who observes a Riverpod provider (use: task dev:who-watches -- <provider>)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool who-watches {{.CLI_ARGS}}
+
   # Pi extension linker + cbmem patch (replaces scripts/install-pi-extensions.sh).
   install-pi-extensions:
     desc: 'Link repo pi extensions into the agent extensions dir (use: --dry-run first)'

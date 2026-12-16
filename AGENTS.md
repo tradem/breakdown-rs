@@ -68,7 +68,7 @@ the authoritative copy and is edited in place.
   outline to a cold whole-file `read` of a sizeable code file (soft advisory;
   `PI_GRAPH_NUDGE=0` opts out, and a `# literal:` marker opts out of the
   search half for one call), and
-  `scripts/who-watches.sh <provider>` answers the one question the graph is
+  `task dev:who-watches -- <provider>` answers the one question the graph is
   structurally blind to (Riverpod `ref.watch` wiring) by combining both tools
   in one call. The extension also speaks up where prose provably lost — 0,7 %
   of ~97.000 tool calls in 538 logged sessions were graph calls, and in a
@@ -84,7 +84,7 @@ the authoritative copy and is edited in place.
   `~/.pi/agent/extensions/`, so area sessions (`frontend-flutter/`, `backend/`)
   get it too; the extension resolves the indexed project from the session cwd
   and stays silent where no project matches.
-  The graph's `project` argument is optional: `scripts/patch-cbmem-extension.sh`
+  The graph's `project` argument is optional: `task dev:patch-cbmem-extension`
   (applied by `task dev:install-pi-extensions`, because codebase-memory-mcp
   REGENERATES the file on every update) makes it default to the `.codebase-memory/`
   artifact's project, so no call pays a `list_projects` round trip first —

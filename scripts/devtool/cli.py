@@ -16,9 +16,12 @@ from . import (
     graph_freshness,
     install_git_hooks,
     install_pi_extensions,
+    patch_cbmem_extension,
     reindex_graph,
     reset,
+    seed_logto_dev,
     spdx,
+    who_watches,
 )
 
 USAGE = """Usage: devtool <command> [options]
@@ -36,6 +39,9 @@ Commands
   reindex-graph [opts]    Refresh the local codebase-memory graph index
   install-git-hooks       Link repo hooks into the git hooks directory
   install-pi-extensions  Link repo pi extensions into ~/.pi/agent/extensions
+  patch-cbmem-extension  Make `project` optional in generated cbmem.ts
+  seed-logto-dev         Seed local Logto dev config into .env.idp
+  who-watches <provider> Graph + ref.watch/ref.read call sites for a provider
 
 Run 'devtool <command> --help' for command-specific options.
 """
@@ -87,6 +93,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         "install_pi_extensions",
     ):
         return install_pi_extensions.run(rest, repo_root)
+    if command in (
+        "patch-cbmem-extension",
+        "patch_cbmem_extension",
+        "patch-cbmem",
+    ):
+        return patch_cbmem_extension.run(rest, repo_root)
+    if command in ("seed-logto-dev", "seed_logto_dev", "seed-logto"):
+        return seed_logto_dev.run(rest, repo_root)
+    if command in ("who-watches", "who_watches"):
+        return who_watches.run(rest, repo_root)
     sys.stderr.write(f"error: unknown command: {command}\n\n")
     sys.stderr.write(USAGE)
     return 2

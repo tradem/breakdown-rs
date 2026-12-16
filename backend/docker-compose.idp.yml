@@ -26,7 +26,7 @@
 #   (`:3000`) so the Flutter client can pin one CA set for both hosts
 #   (D1 primary of the `wire-flutter-oidc-auth` change).
 #
-# After boot, run: ./scripts/seed-logto-dev.sh to provision the OIDC application
+# After boot, run: task dev:seed-logto-dev to provision the OIDC application
 # and generate .env.idp with OIDC_ISS, OIDC_AUDIENCE, and OIDC_JWKS_URL.
 #
 # Emulator reachability: the idp leaf cert includes 10.0.2.2 as a SAN, so the

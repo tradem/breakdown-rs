@@ -87,7 +87,7 @@
  *     reports 0 inbound even when four screens push it) — the block says so and
  *     points at `analyze_ast_impact` instead of pretending the graph answered.
  *   - Riverpod `ref.watch` wiring is invisible at tree-sitter level; for "who
- *     observes this provider" `rg` genuinely wins. `scripts/who-watches.sh`
+ *     observes this provider" `rg` genuinely wins. `task dev:who-watches`
  *     combines both for that question.
  *   - An empty result is reported as *possibly stale index* (with the freshness
  *     command), never as "no such symbol".
@@ -744,7 +744,7 @@ export function formatBlock(args: {
 			out.push(
 				`  (\`${symbol.replace(/Provider$/, "")}\`); \`ref.watch\` wiring is not a graph edge,`,
 			);
-			out.push(`  use \`scripts/who-watches.sh\` for "who observes this".`);
+			out.push(`  use \`task dev:who-watches\` for "who observes this".`);
 		}
 		return out.join("\n");
 	}

@@ -20,7 +20,7 @@
 - Graph (meaning): `search_code("…")` → `path:Symbol (Label)`, in/out; `trace_path … inbound` → N edges
 - Text (occurrence): `rg -n "…"` for <ARB key / widget key / problem code / prose>
 - Coverage: `check_index_coverage(paths=[…])` → clean, or gaps: `path:ranges` verified by <read/rg of those ranges>
-- Not the graph (and why): <Riverpod `ref.watch` → `scripts/who-watches.sh`; class construction → `analyze_ast_impact`>
+- Not the graph (and why): <Riverpod `ref.watch` → `task dev:who-watches`; class construction → `analyze_ast_impact`>
 
 ## Flutter Dependency PRs (Dependabot `pub` / `gradle`)
 

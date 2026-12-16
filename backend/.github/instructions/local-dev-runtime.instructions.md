@@ -164,7 +164,7 @@ For auth-related work, you can boot a self-hosted Logto IdP using the IdP overla
 docker compose -f docker-compose.dev.yml -f docker-compose.idp.yml up -d
 
 # Seed the OIDC application (generates .env.idp)
-./scripts/seed-logto-dev.sh
+task dev:seed-logto-dev
 ```
 
 This starts:

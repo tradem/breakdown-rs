@@ -259,7 +259,7 @@ flutter run --flavor dev \
   no IdP needed for local trials.
 - **Optional dev IdP:** the backend dev overlay can boot a Logto IdP on
   `http://localhost:3301` (`docker-compose.idp.yml` +
-  `./scripts/seed-logto-dev.sh`). The dev flavor pins the dev CA set
+  `task dev:seed-logto-dev`). The dev flavor pins the dev CA set
   (spec `flutter-dev-ca`), and `DEV_IDP_INSECURE=1` (dev flavor,
   non-release builds only) allows the HTTP port-forward IdP exception —
   verification stays on; this flag is impossible in prod or release

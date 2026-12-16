@@ -54,7 +54,7 @@ For auth-related work (OIDC flows), boot the optional IdP overlay:
 ```bash
 cd backend
 docker compose -f docker-compose.dev.yml -f docker-compose.idp.yml up -d
-./scripts/seed-logto-dev.sh  # Generates .env.idp with OIDC configuration
+task dev:seed-logto-dev  # Generates .env.idp with OIDC configuration
 ```
 
 This adds a self-hosted Logto IdP (`http://localhost:3301`) for local OIDC testing.

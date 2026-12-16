@@ -3,8 +3,8 @@
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
 """Unit/parity tests for ``devtool install-pi-extensions`` (issue #1116).
 
-Runs against an isolated temporary repo with fake agent directory and fake
-``patch-cbmem-extension.sh``; no real ~/.pi state or session reload is touched.
+Runs against an isolated temporary repo with a fake agent directory; no real
+~/.pi state or session reload is touched.
 """
 
 from __future__ import annotations
@@ -19,26 +19,25 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from harness import IsolatedRepo, write_executable  # noqa: E402
+from harness import IsolatedRepo  # noqa: E402
 
-FAKE_PATCH = r'''#!/usr/bin/python3
-import json
-import os
-import sys
-from pathlib import Path
+CBMEM_UNPATCHED = """async function call(tool, args, signal) {
+}
 
-with Path(os.environ["DEVTOOL_FAKE_LOG"]).open("a", encoding="utf-8") as handle:
-    handle.write(
-        json.dumps(
-            {"tool": "patch", "cwd": os.getcwd(), "args": sys.argv[1:]}
-        )
-        + "\n"
-    )
-out = os.environ.get("FAKE_PATCH_OUT", "")
-if out:
-    print(out)
-sys.exit(int(os.environ.get("FAKE_PATCH_EXIT", "0")))
-'''
+export default function (pi) {
+  pi.registerTool({
+    name: 'search_graph',
+    parameters: Type.Object({
+      project: Type.String(),
+      query: Type.Optional(Type.String()),
+    }),
+  });
+}
+"""
+
+CBMEM_MARKER = "// breakdown-rs: project default (scripts/patch-cbmem-extension.sh)\n"
+
+UNSUPPORTED_CBMEM = 'export default function (pi) { pi.registerTool({ name: "x" }); }\n'
 
 
 class InstallPiExtensionsTest(unittest.TestCase):
@@ -56,8 +55,6 @@ class InstallPiExtensionsTest(unittest.TestCase):
         (nested / "thing.ts").write_text("// nested\n", encoding="utf-8")
         self.agent_dir = self.repo.root / "agent"
         self.dst = self.agent_dir / "extensions"
-        self.patch_script = self.repo.root / "scripts" / "patch-cbmem-extension.sh"
-        write_executable(self.patch_script, FAKE_PATCH)
 
     def _run(self, *args: str, **env: str):
         extra = {
@@ -219,64 +216,60 @@ class InstallPiExtensionsTest(unittest.TestCase):
             else:
                 entry.unlink()
 
+    def _write_cbmem(self, content: str) -> Path:
+        self.dst.mkdir(parents=True, exist_ok=True)
+        path = self.dst / "cbmem.ts"
+        path.write_text(content, encoding="utf-8")
+        return path
+
     def test_patched_cbmem_counts_as_change(self) -> None:
         self._empty_src()
-        self.dst.mkdir(parents=True)
-        (self.dst / "cbmem.ts").write_text("// generated\n", encoding="utf-8")
-        result = self._run(FAKE_PATCH_OUT="patched cbmem.ts")
+        cbmem = self._write_cbmem(CBMEM_UNPATCHED)
+        result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("patched cbmem.ts", result.stdout)
+        self.assertIn(f"patched {cbmem}", result.stdout)
+        self.assertIn("1 'project' schemas -> optional", result.stdout)
         self.assertIn("done (1 change(s)).", result.stdout)
-        calls = self._patch_calls()
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0]["args"], [])
+        self.assertIn(CBMEM_MARKER, cbmem.read_text(encoding="utf-8"))
 
     def test_dry_run_patches_cbmem_with_dry_run_flag(self) -> None:
         self._empty_src()
-        self.dst.mkdir(parents=True)
-        (self.dst / "cbmem.ts").write_text("// generated\n", encoding="utf-8")
-        result = self._run("--dry-run", FAKE_PATCH_OUT="would patch cbmem.ts")
+        cbmem = self._write_cbmem(CBMEM_UNPATCHED)
+        result = self._run("--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("would patch cbmem.ts", result.stdout)
+        self.assertIn(f"would patch {cbmem}:", result.stdout)
         self.assertIn("dry run: 1 change(s) would be made.", result.stdout)
-        calls = self._patch_calls()
-        self.assertEqual(calls[0]["args"], ["--dry-run"])
+        self.assertEqual(cbmem.read_text(encoding="utf-8"), CBMEM_UNPATCHED)
 
     def test_already_patched_does_not_count(self) -> None:
         self._empty_src()
-        self.dst.mkdir(parents=True)
-        (self.dst / "cbmem.ts").write_text("// generated\n", encoding="utf-8")
-        result = self._run(FAKE_PATCH_OUT="already patched")
+        cbmem = self._write_cbmem(CBMEM_MARKER)
+        result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("already patched", result.stdout)
+        self.assertIn(f"already patched: {cbmem}", result.stdout)
         self.assertIn("nothing to do.", result.stdout)
 
     def test_patch_failure_is_reported_and_exits_one(self) -> None:
         self._empty_src()
-        self.dst.mkdir(parents=True)
-        (self.dst / "cbmem.ts").write_text("// generated\n", encoding="utf-8")
-        result = self._run(
-            FAKE_PATCH_OUT="generated extension format changed",
-            FAKE_PATCH_EXIT="2",
-        )
+        cbmem = self._write_cbmem(UNSUPPORTED_CBMEM)
+        result = self._run()
         self.assertEqual(result.returncode, 1)
-        self.assertIn("generated extension format changed", result.stdout)
-        self.assertIn(
-            "FAILED   cbmem.ts patch (see the message above)", result.stderr
-        )
+        self.assertIn("unsupported: anchor", result.stdout)
+        self.assertIn("FAILED   cbmem.ts patch", result.stderr)
         self.assertIn(
             "failed: 1 error(s) — see the FAILED lines above.", result.stderr
         )
+        self.assertEqual(cbmem.read_text(encoding="utf-8"), UNSUPPORTED_CBMEM)
 
     def test_uninstall_skips_cbmem_patch(self) -> None:
         self._empty_src()
-        self.dst.mkdir(parents=True)
-        (self.dst / "cbmem.ts").write_text("// generated\n", encoding="utf-8")
+        cbmem = self._write_cbmem(UNSUPPORTED_CBMEM)
         result = self._run("--uninstall")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self._patch_calls(), [])
+        self.assertNotIn("unsupported", result.stdout + result.stderr)
         self.assertNotIn("cbmem.ts", result.stdout)
         self.assertIn("nothing to do.", result.stdout)
+        self.assertEqual(cbmem.read_text(encoding="utf-8"), UNSUPPORTED_CBMEM)
 
     # -- defaults / errors / usage ----------------------------------------
     def test_default_agent_dir_uses_home(self) -> None:
