@@ -143,8 +143,15 @@ class FlutterApk:
                 file=sys.stderr,
             )
 
-        values = parse_env_file(env_path, allow_export=False, on_warning=warn)
-        # Process environment wins, including an empty process value.
+        values = parse_env_file(
+            env_path,
+            allow_export=False,
+            first_assignment_wins=True,
+            on_warning=warn,
+        )
+        # Process environment wins, including an empty process value. The file
+        # parser keeps its original first-assignment-wins behavior for
+        # duplicate keys (the removed shell script skipped later assignments).
         apply_env_values(self.env, values, override=False)
 
     def _require_tool(self, tool: str) -> None:

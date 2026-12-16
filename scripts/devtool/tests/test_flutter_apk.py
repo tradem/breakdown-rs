@@ -160,6 +160,29 @@ class FlutterApkTest(unittest.TestCase):
         self.assertIn("--dart-define=DEFAULT_PROJECT_ID=file-project", args)
         self.assertIn("--dart-define=APP_VERSION=file-version", args)
 
+    def test_dotenv_file_keeps_first_assignment_for_duplicate_key(self) -> None:
+        self.ff(".env.build-test").write_text(
+            "DEV_AUTH_SUB=first-sub\n"
+            "DEV_AUTH_SUB=second-sub\n"
+            "DEFAULT_PROJECT_ID=file-project\n",
+            encoding="utf-8",
+        )
+        result = self.repo.run_devtool(["flutter", "apk"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self.repo.calls("flutter")[0]["args"]
+        self.assertIn("--dart-define=DEV_AUTH_SUB=first-sub", args)
+        self.assertNotIn("--dart-define=DEV_AUTH_SUB=second-sub", args)
+
+    def test_dotenv_file_keeps_single_quotes_in_apk_grammar(self) -> None:
+        self.ff(".env.build-test").write_text(
+            "DEV_AUTH_SUB='literal-sub'\nDEFAULT_PROJECT_ID=file-project\n",
+            encoding="utf-8",
+        )
+        result = self.repo.run_devtool(["flutter", "apk"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self.repo.calls("flutter")[0]["args"]
+        self.assertIn("--dart-define=DEV_AUTH_SUB='literal-sub'", args)
+
     def test_empty_process_variable_counts_as_set_over_dotenv_file(self) -> None:
         self.ff(".env.build-test").write_text(
             "DEV_AUTH_SUB=file-sub\nDEFAULT_PROJECT_ID=file-project\n",

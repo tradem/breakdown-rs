@@ -22,13 +22,21 @@ def parse_env_file(
     path: Path,
     *,
     allow_export: bool = False,
+    allow_single_quotes: bool = False,
+    first_assignment_wins: bool = False,
+    strict_read: bool = False,
     on_warning: Callable[[str], None] | None = None,
 ) -> dict[str, str]:
     """Parse a simple KEY=VALUE file without evaluating it as shell code.
 
     Blank lines and lines starting with ``#`` are ignored. Surrounding double
-    quotes are stripped from a value. Malformed lines are reported through
-    ``on_warning`` and skipped.
+    quotes are stripped from a value; single-quoted literals are decoded only
+    when ``allow_single_quotes`` is requested (the reset caller's shell-source
+    compatibility mode). Duplicate keys use the last assignment unless
+    ``first_assignment_wins`` is set (the APK caller's original grammar).
+    Missing files return an empty mapping; other read errors are swallowed
+    unless ``strict_read`` is set, in which case they propagate to the caller.
+    Malformed lines are reported through ``on_warning`` and skipped.
     """
     values: dict[str, str] = {}
     try:
@@ -36,6 +44,8 @@ def parse_env_file(
     except FileNotFoundError:
         return values
     except OSError:
+        if strict_read:
+            raise
         return values
     for raw_line in text.splitlines():
         line = raw_line
@@ -55,6 +65,15 @@ def parse_env_file(
         value = match.group(2)
         if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
             value = value[1:-1]
+        elif (
+            allow_single_quotes
+            and len(value) >= 2
+            and value.startswith("'")
+            and value.endswith("'")
+        ):
+            value = value[1:-1]
+        if first_assignment_wins and key in values:
+            continue
         values[key] = value
     return values
 

@@ -112,6 +112,7 @@ class ResetRunner:
         self.restore_volume = ""
         self.restore_backup_dir = ""
         self._active_proc: subprocess.Popen[bytes] | None = None
+        self._restore_blocked = False
 
     # -- environment / error helpers --------------------------------------
     @property
@@ -185,22 +186,48 @@ class ResetRunner:
             if capture_stdout:
                 out, _ = proc.communicate()
                 text = out.decode("utf-8", errors="replace") if out else ""
-                return proc.returncode, text
+                return self._normalize_returncode(proc.returncode), text
             proc.wait()
-            return proc.returncode, ""
+            return self._normalize_returncode(proc.returncode), ""
         except BaseException:
-            if proc.poll() is None:
-                try:
-                    proc.terminate()
-                except OSError:
-                    pass
-                try:
-                    proc.wait(timeout=5)
-                except Exception:
-                    pass
+            if not self._stop_canceled_child(proc):
+                # Recovery must never reset the volume while the canceled
+                # phase could still be writing to it.
+                self._restore_blocked = True
             raise
         finally:
             self._active_proc = None
+
+    @staticmethod
+    def _normalize_returncode(code: int) -> int:
+        """Map POSIX negative signal return codes to 128 + signo."""
+        if code < 0:
+            return 128 + (-code)
+        return code
+
+    @staticmethod
+    def _stop_canceled_child(proc: subprocess.Popen[bytes]) -> bool:
+        """Terminate, escalate and reap a child canceled by a signal."""
+        if proc.poll() is not None:
+            return True
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+            return True
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+            return True
+        except subprocess.TimeoutExpired:
+            return proc.poll() is not None
 
     def _compose_argv(self, args: Sequence[str]) -> list[str]:
         return ["docker", "compose", "-f", str(self.compose_file), *args]
@@ -234,7 +261,15 @@ class ResetRunner:
             env_file = self.backend_dir / name
             if not env_file.is_file():
                 continue
-            values = parse_env_file(env_file, allow_export=True)
+            try:
+                values = parse_env_file(
+                    env_file,
+                    allow_export=True,
+                    allow_single_quotes=True,
+                    strict_read=True,
+                )
+            except (OSError, UnicodeError) as exc:
+                self.die(f"could not read {env_file}: {exc}")
             # `source` in the shell wrapper replaces earlier values; preserve
             # that behavior for the documented dev env files.
             apply_env_values(self.env, values, override=True)
@@ -880,8 +915,8 @@ class ResetRunner:
             ".env.local && set +a && cargo run -p api)"
         )
         print(
-            "  2. wait for /v1/health, then:  devtool reset verify --backup-dir "
-            f"{backup_dir}"
+            "  2. wait for /v1/health, then (from the repo root):  "
+            f"task dev:reset -- verify --backup-dir {shlex.quote(backup_dir)}"
         )
         print(
             "  3. re-upload a previously imported document — it must answer 202 "
@@ -895,6 +930,19 @@ class ResetRunner:
             return status
         # Disarm first: a failure inside the restore must not restart it.
         self.restore_armed = False
+        if self._restore_blocked:
+            print(
+                "\n==> the destructive window failed (exit "
+                f"{status}) — automatic restore cannot start because the "
+                "canceled phase did not stop",
+                file=sys.stderr,
+            )
+            print(
+                "reset-dev-data: the event store may be EMPTY — recover "
+                f"{self.restore_backup_dir}/keep-list.json manually.",
+                file=sys.stderr,
+            )
+            return status
         print(
             "\n==> the destructive window failed (exit "
             f"{status}) — restoring the keep-list",
