@@ -80,12 +80,12 @@ the authoritative copy and is edited in place.
   as the reason instead of the file. A retry always passes; nothing after the
   start window is ever blocked. The extension lives in the monorepo's project-local
   `.pi/extensions/`, which pi only loads for sessions started at THAT directory
-  — run `scripts/install-pi-extensions.sh` once per clone to link it into
+  — run `task dev:install-pi-extensions` once per clone to link it into
   `~/.pi/agent/extensions/`, so area sessions (`frontend-flutter/`, `backend/`)
   get it too; the extension resolves the indexed project from the session cwd
   and stays silent where no project matches.
   The graph's `project` argument is optional: `scripts/patch-cbmem-extension.sh`
-  (applied by `scripts/install-pi-extensions.sh`, because codebase-memory-mcp
+  (applied by `task dev:install-pi-extensions`, because codebase-memory-mcp
   REGENERATES the file on every update) makes it default to the `.codebase-memory/`
   artifact's project, so no call pays a `list_projects` round trip first —
   `delete_project` keeps its required argument.

@@ -48,7 +48,7 @@ code-aware answer to the same result — a soft advisory, never a block. The
 same extension annotates a **cold whole-file `read`** of a sizeable code file
 with that file's symbol outline, because that (not `rg`) is where discovery
 budget actually goes; it is linked machine-wide by
-`scripts/install-pi-extensions.sh` so area sessions see it too. In the first
+`task dev:install-pi-extensions` so area sessions see it too. In the first
 5 tool calls of a session that read is **blocked** once per path and the
 outline comes back as the block reason (a retry always passes) — the start of a
 session is where the mode for the rest of it is set.
@@ -60,7 +60,7 @@ and `analyze_ast_impact` for *construction* sites (the graph models call edges,
 not `Widget()` instantiations). Everything else ast-bro offers is duplicated by
 a codebase-memory tool — use the codebase-memory one. The graph's `project`
 argument is optional (defaults to the artifact of the nearest
-`.codebase-memory/`, applied by `scripts/install-pi-extensions.sh`), so no call
+`.codebase-memory/`, applied by `task dev:install-pi-extensions`), so no call
 spends a `list_projects` round trip.
 
 | Question | Tool |
@@ -153,7 +153,7 @@ Rules of thumb:
 - **Global-loading check:** the advisory only fires when the session actually
   loaded `.pi/extensions/`. Project-local extensions are discovered from the
   session's own project directory, so an area session (`frontend-flutter/`)
-  needs the global link from `scripts/install-pi-extensions.sh`; a session that
+  needs the global link from `task dev:install-pi-extensions`; a session that
   shows no `── code-aware (codebase-memory · …)` block after a symbol-shaped
   `rg` or a cold whole-file read has not loaded it — check `/extensions`
   (and `/reload` after linking) before concluding the tool is broken. Silence is
