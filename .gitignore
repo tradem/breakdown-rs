@@ -107,6 +107,3 @@ __pycache__/
 
 # codebase-memory-mcp graph artifacts (machine-local index, never committed)
 .codebase-memory/
-
-# Please build outputs (issue #1010 spike candidate; never committed)
-plz-out/

@@ -7,7 +7,7 @@
 **Status**: Proposed
 **Date**: 2026-12-16
 **Related**: ADR-016, ADR-020
-**Source change**: `openspec/changes/evaluate-build-task-orchestration`
+**Source change**: `openspec/changes/archive/2026-12-16-evaluate-build-task-orchestration`
 **Issue**: #1010
 **Follow-up implementation**: #1116
 
@@ -24,7 +24,7 @@ Issue #1010 evaluated **Task 3.55.0** and **Please 17.37.0** with equivalent
 vertical slices (bounded Rust test, Flutter analyze/test, development APK,
 local Docker image, non-destructive developer-system command, manual CI
 workflow) and deterministic contract tests against fake tools
-(`spike/build-orchestration/report.md`).
+(recorded in the archived issue #1010 spike change).
 
 The evaluation showed:
 
@@ -140,19 +140,20 @@ attempted.
   long bash scripts).
 - `backend/scripts/cc-linker.sh` is the only permitted shell exception (a
   tiny Cargo linker shim) unless a later change removes it too.
-- Please artifacts (`.plzconfig`, root `BUILD`,
-  `spike/build-orchestration/please/`) and the spike fixtures are removed after
-  the ADR decision and migration.
+- The spike-only Please artifacts (`.plzconfig`, root `BUILD` and the local
+  Please build definitions) and the spike fixtures are removed during the
+  Phase 4 cleanup (issue #1116).
 - The spike adds no production workflow migration, no release/signing change
   and no new third-party runtime dependency in the application.
 
 ## Verification
 
-- Contract suites: `bash spike/build-orchestration/tests/run.sh` (Task and
-  Please, isolated temp repos with fake tools).
-- Real smoke evidence in `spike/build-orchestration/report.md` (bounded Rust
-  test, Flutter analyze/test, dev APK, Docker command construction/attempt,
-  non-destructive dev command).
+- Contract suite: `scripts/devtool/tests/test_task_contracts.py` (Task
+  command surface, isolated temp repos with fake tools; run via `task dev:test`
+  or `python3 -m unittest discover -s scripts/devtool/tests`).
+- Real smoke evidence from the archived issue #1010 spike (bounded Rust test,
+  Flutter analyze/test, dev APK, Docker command construction/attempt,
+  non-destructive dev command), recorded in the archived change.
 - The follow-up implementation (#1116) must keep every existing job name,
   required check name and workflow behavior; it adds parity tests before each
   script deletion, and a guard test that fails when a migrated workflow

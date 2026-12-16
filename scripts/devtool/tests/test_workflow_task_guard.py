@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0
 # Copyright (C) 2024-2026 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
-"""Guard tests for Phase 3 workflow -> Task migration (issue #1116, ADR-043)."""
+"""Guard tests for workflow -> Task migration and Phase 4 cleanup (issue #1116, ADR-043)."""
 
 from __future__ import annotations
 
@@ -19,8 +19,6 @@ SETUP_PREFIXES = (
     "Install cargo-fuzz",
     "Install coverde",
     "Install OpenAPI generator",
-    "Install Please",
-    "Expose host toolchain caches",
 )
 
 SHARED_COMMAND_RE = re.compile(
@@ -231,14 +229,29 @@ class WorkflowTaskGuardTests(unittest.TestCase):
     def test_migrated_workflows_use_only_task_targets(self) -> None:
         failures: list[str] = []
         for path in sorted(self.workflows_dir.glob("*.yml")):
-            if path.name == "spike-build-orchestration.yml":
-                # Phase 4 removes the spike workflow and Please rules.
-                continue
             errors = audit_workflow(
                 path.name, path.read_text(encoding="utf-8"), self.task_targets
             )
             failures.extend(errors)
         self.assertEqual([], failures, "\n".join(failures))
+
+    def test_spike_cleanup_is_complete(self) -> None:
+        for rel in (
+            ".plzconfig",
+            "BUILD",
+            "spike",
+            ".github/workflows/spike-build-orchestration.yml",
+        ):
+            self.assertFalse(
+                (self.repo_root / rel).exists(),
+                f"spike/Please artifact still present: {rel}",
+            )
+        self.assertTrue(
+            (self.repo_root / "scripts/devtool/tests/fixtures/bin/cargo").is_file()
+        )
+        self.assertTrue(
+            (self.repo_root / "scripts/devtool/tests/test_task_contracts.py").is_file()
+        )
 
     def test_guard_rejects_duplicate_inline_command(self) -> None:
         fixture = """\

@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-# Flutter/Dart task library (issue #1010 spike, wired to devtool by #1116).
+# Flutter/Dart task library (ADR-043, issue #1116).
 # Flutter, Dart and Gradle stay authoritative; these tasks formalize working
 # directory, command construction and the explicit variable contract.
 #
