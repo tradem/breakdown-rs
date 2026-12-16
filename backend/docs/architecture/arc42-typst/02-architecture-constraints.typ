@@ -45,7 +45,7 @@
 - All hand-written source, spec, workflow, and documentation files carry an
   `AGPL-3.0` SPDX header and one `Co-authored-by:` line per contributor by
   project convention.
-- CI runs `./scripts/add-spdx-headers.sh --check` to verify `SPDX-License-Identifier`
+- CI runs `task dev:spdx-check` (`devtool spdx --check`) to verify `SPDX-License-Identifier`
   markers on supported source and doc extensions while skipping regenerated
   trees (`vendor/breakdown_api/`, `*.g.dart`). `Co-authored-by:` lines and
   `.puml` headers are reviewed conventions rather than automated script checks.
