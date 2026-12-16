@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# Local Docker image tasks (issue #1010 spike). Docker remains the build tool;
+# the task fixes context, Dockerfile, tag and the no-push contract.
+
+version: '3'
+
+tasks:
+  api:
+    desc: Build the local API image (never pushes; release tagging lives in release-image.yml)
+    vars:
+      IMAGE: '{{.IMAGE | default "breakdown-api:local"}}'
+      DOCKERFILE: '{{.DOCKERFILE | default "backend/Dockerfile"}}'
+      CONTEXT: '{{.CONTEXT | default "backend"}}'
+    preconditions:
+      - sh: 'command -v docker >/dev/null 2>&1'
+        msg: 'docker not found on PATH — required to build the local API image.'
+    cmds:
+      - docker build -f {{.DOCKERFILE}} -t {{.IMAGE}} {{.CONTEXT}}

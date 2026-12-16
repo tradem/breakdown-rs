@@ -1,0 +1,28 @@
+; SPDX-License-Identifier: AGPL-3.0
+; Copyright (C) 2024-2026 Breakdown RS Contributors
+; Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+; Spike candidate (issue #1010): isolated Please bootstrap configuration for
+; the build-orchestration evaluation. NOT referenced by any production
+; workflow yet; see spike/build-orchestration/report.md for the evaluation and
+; the proposed adoption path.
+;
+; The Please binary version is pinned here; the locals use please 17.37.0.
+; No third-party plugin (and no archived Pleasings dependency) is loaded: the
+; local build_defs library below provides the Cargo/Docker/developer rules and
+; the Flutter rule library.
+
+[Please]
+Version = 17.37.0
+SelfUpdate = false
+
+[Parse]
+PreloadBuildDefs = spike/build-orchestration/please/build_defs/defs.build_defs
+
+[Build]
+; Cargo/Flutter/Gradle stay the authoritative build tools and run with the
+; host toolchain. These two variables are the only ambient host environment
+; the build rules may see: the rule libraries declare everything else
+; explicitly via pass_env so changes invalidate the cache.
+PassEnv = PATH
+PassEnv = HOME

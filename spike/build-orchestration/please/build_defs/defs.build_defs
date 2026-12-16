@@ -1,0 +1,314 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+"""Local Please rule library for the issue #1010 orchestration spike.
+
+Declarative build rules around the authoritative native tools:
+
+  cargo_test(...)      gentest  - bounded `cargo test --offline -p <package>`
+  flutter_analyze(...) genrule  - `flutter analyze --no-fatal-infos`
+  flutter_test(...)    gentest  - `flutter test`
+  flutter_apk(...)     genrule  - dev-flavor test APK (never a release artifact)
+  docker_image(...)    genrule  - local `docker build` stamp (never pushes)
+  dev_command(...)     binary   - non-hermetic `plz run` launcher for a stateful
+                                  developer script, executed in place (so the
+                                  script's own BASH_SOURCE root resolution keeps
+                                  working)
+
+Nothing here models Cargo crates, Gradle modules, Android targets or Docker
+layers as native Please targets: those tools remain authoritative. Deliberately
+absent is the procedural half of scripts/dev/build-test-apk.sh (.env.build-test
+precedence, `DEV-<n>` marker selection, artifact stamping/naming, SHA-256
+reporting): that belongs in a tested Python/Rust developer CLI, not in
+Starlark (see spike/build-orchestration/report.md).
+"""
+
+# Host-state variables every Flutter invocation needs to reach the SDK and the
+# pub cache. Declared on each rule (never globally) so a change to an SDK path
+# invalidates the target, and so the exception is visible per rule.
+_FLUTTER_ENV = [
+    "PATH",
+    "PUB_CACHE",
+    "FLUTTER_ROOT",
+    "XDG_CACHE_HOME",
+    "HOME",
+]
+
+# Android/Gradle host state needed only by the dev APK build.
+_APK_HOST_ENV = [
+    "PATH",
+    "HOME",
+    "PUB_CACHE",
+    "FLUTTER_ROOT",
+    "XDG_CACHE_HOME",
+    "ANDROID_HOME",
+    "ANDROID_SDK_ROOT",
+    "JAVA_HOME",
+    "GRADLE_USER_HOME",
+    "DEV_AUTH_SUB",
+    "DEFAULT_PROJECT_ID",
+    "API_BASE",
+    "APP_VERSION",
+]
+
+_PLACEHOLDER_CA_CN = "breakdown-dev-ca"
+
+
+def _normalize_passed_env() -> str:
+    """Shell fragment: unset pass_env variables that reached us as empty.
+
+    Please passes an unset pass_env variable as the empty string. Several
+    native tools treat empty differently from unset (Dart pub rejects
+    `PUB_HOSTED_URL=""`, Cargo rejects `CARGO_TERM_COLOR=""`). An empty host
+    cache variable must mean "use your default", not "use the empty path".
+    """
+    return (
+        "set -euo pipefail\n"
+        "for _spike_var in PUB_CACHE PUB_HOSTED_URL FLUTTER_ROOT XDG_CACHE_HOME "
+        "CARGO_HOME RUSTUP_HOME ANDROID_HOME ANDROID_SDK_ROOT JAVA_HOME "
+        "GRADLE_USER_HOME DOCKER_HOST DOCKER_CONTEXT; do\n"
+        "  if [ -z \"${!_spike_var:-}\" ]; then unset \"$_spike_var\"; fi\n"
+        "done\n"
+    )
+
+
+def _flutter_work_tree(package_dir: str) -> str:
+    """Shell fragment: copy the declared Flutter package into a writable tree.
+
+    The sources in the build directory are links into the workspace; Flutter
+    writes `.dart_tool/`, `build/` and plugin metadata, so it runs on a copy
+    inside the rule's own temporary build directory.
+    """
+    return (
+        "set -euo pipefail\n"
+        "rm -rf _work && mkdir -p _work\n"
+        f"cp -a {package_dir} _work/app\n"
+    )
+
+
+def cargo_test(
+        name: str,
+        package: str,
+        srcs: list,
+        args: str = "",
+        visibility: list = ["PUBLIC"],
+        labels: list = [],
+        timeout: int = 1800):
+    """Run one bounded `cargo test --offline -p <package>` target via `plz test`.
+
+    Cargo stays authoritative for features, patches, proc macros, build scripts
+    and dependency resolution; only the invocation is formalized. The target
+    directory is redirected into the test directory so the host workspace is
+    never mutated. `--offline` makes the registry cache the only dependency
+    source and fails loudly instead of fetching.
+    """
+    args_suffix = (" " + args) if args else ""
+    test_cmd = _normalize_passed_env() + (
+        "test_dir=\"$PWD\"\n"
+        "cd backend\n"
+        "CARGO_TARGET_DIR=\"$test_dir/.cargo-target\" \\\n"
+        f"  cargo test --offline -p {package}{args_suffix}\n"
+    )
+    return gentest(
+        name = name,
+        data = srcs,
+        test_cmd = test_cmd,
+        no_test_output = True,
+        pass_env = [
+            "PATH",
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+        ],
+        # Please passes an unset pass_env variable as an empty string, and
+        # Cargo rejects an empty CARGO_TERM_COLOR; pin it instead of passing.
+        env = {"CARGO_TERM_COLOR": "never"},
+        labels = labels or [],
+        visibility = visibility,
+        timeout = timeout,
+    )
+
+
+def flutter_analyze(
+        name: str,
+        srcs: list,
+        package_dir: str = "frontend-flutter",
+        flags: str = "--no-fatal-infos",
+        visibility: list = ["PUBLIC"]):
+    """Run `flutter analyze` over the declared Flutter package inputs.
+
+    Output is the analyzer log (`<name>.log`): unchanged inputs reuse the
+    cached result, a changed Dart/manifest/generated/certificate input
+    invalidates it. `flutter pub get --offline` resolves against the host pub
+    cache instead of the network.
+    """
+    cmd = _normalize_passed_env() + _flutter_work_tree(package_dir) + (
+        "set -o pipefail\n"
+        f"( cd _work/app && ( flutter pub get --offline || flutter pub get ) && flutter analyze {flags} )"
+        " 2>&1 | tee \"$OUT\"\n"
+    )
+    return genrule(
+        name = name,
+        srcs = srcs,
+        outs = [f"{name}.log"],
+        cmd = cmd,
+        pass_env = _FLUTTER_ENV,
+        visibility = visibility,
+    )
+
+
+def flutter_test(
+        name: str,
+        data: list,
+        package_dir: str = "frontend-flutter",
+        args: str = "",
+        visibility: list = ["PUBLIC"],
+        labels: list = [],
+        timeout: int = 1800):
+    """Run `flutter test` as a `plz test` target (exit code is the verdict)."""
+    args_suffix = (" " + args) if args else ""
+    test_cmd = _normalize_passed_env() + _flutter_work_tree(package_dir) + (
+        "cd _work/app\n"
+        "flutter pub get --offline || flutter pub get\n"
+        f"flutter test{args_suffix}\n"
+    )
+    return gentest(
+        name = name,
+        data = data,
+        test_cmd = test_cmd,
+        no_test_output = True,
+        pass_env = _FLUTTER_ENV,
+        labels = labels or [],
+        visibility = visibility,
+        timeout = timeout,
+    )
+
+
+def flutter_apk(
+        name: str,
+        srcs: list,
+        package_dir: str = "frontend-flutter",
+        flavor: str = "dev",
+        entrypoint: str = "lib/main.dart",
+        ca_pem: str = "frontend-flutter/assets/certs/dev/ca.pem",
+        apk_subdir: str = "build/app/outputs/flutter-apk",
+        apk_name: str = "app-dev-release.apk",
+        visibility: list = ["PUBLIC"]):
+    """Build the development test APK (dev flavor) with the script's safety checks.
+
+    Declarative half of scripts/dev/build-test-apk.sh: command construction,
+    flavor/entrypoint, the four dart defines, the tool/define/certificate
+    preconditions and the APK output. The developer-supplied values
+    (DEV_AUTH_SUB, DEFAULT_PROJECT_ID, API_BASE, APP_VERSION) come from the
+    process environment through pass_env, so they are never baked into a BUILD
+    file and a change invalidates the cached target; the preconditions mirror
+    the script's exact semantics (process env wins, even when set empty).
+
+    `sandbox = False` is a deliberate, documented host-state exception: Gradle
+    and the Android SDK/keystore live on the host outside the declared inputs.
+    The Dockerfile-less Gradle build also writes its own intermediates; the
+    rule still copies the declared Flutter inputs into a fresh build tree.
+    """
+    checks = _normalize_passed_env() + (
+        "command -v flutter >/dev/null 2>&1 || "
+        "{ echo 'error: flutter not found on PATH — required to build the dev APK' >&2; exit 1; }\n"
+        "command -v openssl >/dev/null 2>&1 || "
+        "{ echo 'error: openssl not found on PATH' >&2; exit 1; }\n"
+        f"test -f {ca_pem} || "
+        f"{{ echo 'error: {ca_pem} not found — the dev flavor pins this CA exclusively' >&2; exit 1; }}\n"
+        f"ca_subject=\"$(openssl x509 -in {ca_pem} -noout -subject -nameopt RFC2253 2>/dev/null || true)\"\n"
+        "test -n \"$ca_subject\" || "
+        f"{{ echo 'error: {ca_pem} does not parse as an X.509 certificate' >&2; exit 1; }}\n"
+        "case \"$ca_subject\" in "
+        f"*CN={_PLACEHOLDER_CA_CN}*) "
+        f"echo 'error: {ca_pem} is still the committed placeholder (CN={_PLACEHOLDER_CA_CN})' >&2; exit 1;; "
+        "esac\n"
+        "test -n \"${DEV_AUTH_SUB:-}\" || "
+        "{ echo 'error: DEV_AUTH_SUB is empty — set it in frontend-flutter/.env.build-test or the calling environment' >&2; exit 1; }\n"
+        "test -n \"${DEFAULT_PROJECT_ID:-}\" || "
+        "{ echo 'error: DEFAULT_PROJECT_ID is empty — set it in frontend-flutter/.env.build-test or the calling environment' >&2; exit 1; }\n"
+    )
+    build = _flutter_work_tree(package_dir) + (
+        "cd _work/app\n"
+        f"flutter build apk --release --flavor {flavor} -t {entrypoint} \\\n"
+        "  \"--dart-define=API_BASE=${API_BASE:-http://10.0.2.2:3000}\" \\\n"
+        "  \"--dart-define=DEV_AUTH_SUB=${DEV_AUTH_SUB}\" \\\n"
+        "  \"--dart-define=DEFAULT_PROJECT_ID=${DEFAULT_PROJECT_ID}\" \\\n"
+        "  \"--dart-define=APP_VERSION=${APP_VERSION:-}\"\n"
+        f"test -f {apk_subdir}/{apk_name} || "
+        f"{{ echo 'error: build produced no {apk_name} under {apk_subdir}' >&2; exit 1; }}\n"
+        f"cp {apk_subdir}/{apk_name} \"$OUT\"\n"
+    )
+    return genrule(
+        name = name,
+        srcs = srcs,
+        outs = [f"{name}.apk"],
+        cmd = checks + build,
+        pass_env = _APK_HOST_ENV,
+        sandbox = False,
+        visibility = visibility,
+    )
+
+
+def docker_image(
+        name: str,
+        srcs: list,
+        dockerfile: str,
+        context: str,
+        image: str,
+        visibility: list = ["PUBLIC"]):
+    """Build a local Docker image and emit a tag stamp as the rule output.
+
+    Docker stays authoritative. `sandbox = False` is a documented host-state
+    exception: the Docker daemon/socket is host state a build sandbox cannot
+    contain. The output is a stamp file (the tag), not the image bytes: cache
+    reuse is driven by the declared input sources, and the daemon image is a
+    side effect Please cannot verify or garbage-collect.
+    """
+    cmd = _normalize_passed_env() + (
+        f"docker build -f {dockerfile} -t {image} {context}\n"
+        f"printf '%s\\n' '{image}' > \"$OUT\"\n"
+    )
+    return genrule(
+        name = name,
+        srcs = srcs,
+        outs = [f"{name}.tag"],
+        cmd = cmd,
+        pass_env = ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT"],
+        sandbox = False,
+        visibility = visibility,
+    )
+
+
+def dev_command(
+        name: str,
+        script: str,
+        srcs: list = None,
+        visibility: list = ["PUBLIC"]):
+    """Build a `plz run` launcher for a non-hermetic developer-script command.
+
+    Explicitly NOT a hermetic build rule: `plz run` executes the launcher on
+    the host from the repository root. The launcher `exec`s the original script
+    in place, so its BASH_SOURCE-based repository-root resolution and all of
+    its own safety guards (local-Docker check, backups, confirmation) keep
+    working unchanged.
+    """
+    launcher = (
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "repo_root=\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"\n"
+        f"exec \"$repo_root/{script}\" \"$@\"\n"
+    )
+    cmd = (
+        "cat > \"$OUT\" <<'SPIKE_LAUNCHER_EOF'\n"
+        f"{launcher}"
+        "SPIKE_LAUNCHER_EOF\n"
+        "chmod +x \"$OUT\"\n"
+    )
+    return build_rule(
+        name = name,
+        srcs = srcs or [script],
+        outs = [f"{name}.sh"],
+        cmd = cmd,
+        binary = True,
+        visibility = visibility,
+    )
