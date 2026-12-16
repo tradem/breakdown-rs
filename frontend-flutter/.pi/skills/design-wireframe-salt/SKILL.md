@@ -1,7 +1,7 @@
 ---
 name: design-wireframe-salt
 description: Author, modify, and review PlantUML Salt wireframes and screen specs for breakdown-rs per the screen-spec template and glossary. Use when writing or reviewing UI layout documentation under docs/design/, when the user asks for a wireframe, screen spec, or layout design — before any widget implementation.
-allowed-tools: Bash(plantuml:*), Bash(scripts/check-design-diagrams.sh:*)
+allowed-tools: Bash(plantuml:*), Bash(task dev:check-design-diagrams:*)
 ---
 
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
@@ -45,7 +45,7 @@ Svelte/Slint/GPUI derivations).
    only navigation is rejected at review.
 5. **Validate compilation** before considering the spec done:
    ```bash
-   scripts/check-design-diagrams.sh
+   task dev:check-design-diagrams
    ```
    (runs PlantUML `-checkonly` over every fenced PlantUML block
    under `docs/design/`; zero exit = all blocks compile). Optionally
@@ -100,6 +100,6 @@ glyph.
   norm).
 - **Compilability:** every fenced PlantUML block under `docs/design/`
   compiles via PlantUML `-checkonly` (CI gate
-  `scripts/check-design-diagrams.sh` → `.github/workflows/docs-design-lint.yml`).
+  `task dev:check-design-diagrams` → `.github/workflows/docs-design-lint.yml`).
 - **Platform neutrality:** generic M3 component vocabulary only;
   Flutter-specific details live in task lists and code.

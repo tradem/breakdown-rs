@@ -6,11 +6,12 @@ name: Docs Design Lint
 
 # Validates the text-based design documentation under docs/design/:
 # every fenced ```plantuml block (Salt wireframes, activity diagrams)
-# must compile via `plantuml -checkonly` (scripts/check-design-diagrams.sh).
+# must compile via `plantuml -checkonly` (`devtool check-design-diagrams`,
+# task dev:check-design-diagrams).
 #
 # The PlantUML jar is version-pinned and SHA-256-verified inside the
-# script (matching the digest-pinned docker image in docs.yml); the jar
-# is cached across runs. Diagram *content* (labels, glossary
+# devtool command (matching the digest-pinned docker image in docs.yml); the
+# jar is cached across runs. Diagram *content* (labels, glossary
 # conformance) is not automated — it is reviewed at PR time (Decision D4
 # of establish-design-doc-workflow).
 
@@ -19,22 +20,25 @@ on:
     branches: [main]
     paths:
       - "docs/design/**"
-      - "scripts/check-design-diagrams.sh"
+      - "scripts/devtool/**"
+      - "tasks/dev.yml"
       - ".github/workflows/docs-design-lint.yml"
   pull_request:
     paths:
       - "docs/design/**"
-      - "scripts/check-design-diagrams.sh"
+      - "scripts/devtool/**"
+      - "tasks/dev.yml"
       - ".github/workflows/docs-design-lint.yml"
 
 permissions:
   contents: read
 
 env:
+  TASK_VERSION: "3.55.0"
+  TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
   PLANTUML_VERSION: "1.2026.6"
-  # SHA-256 of plantuml-1.2026.6.jar — used as the cache key; the script
-  # itself re-verifies the downloaded jar against this checksum before
-  # first use
+  # SHA-256 of plantuml-1.2026.6.jar — used as the cache key; devtool
+  # re-verifies the downloaded jar against this checksum before first use
   PLANTUML_SHA256: "89948f14c93756c7a3fb7b69078ff37e8489fd79dd430c582b931e2f65358690"
 
 concurrency:
@@ -48,6 +52,17 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Task (pinned, checksummed)
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
 
       - name: Set up Java (Temurin 17, pinned)
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -64,6 +79,5 @@ jobs:
       - name: Validate PlantUML blocks in docs/design
         env:
           CI_CACHE_DIR: ${{ github.workspace }}/.cache
-        run: |
-          set -euo pipefail
-          ./scripts/check-design-diagrams.sh
+        run: task -x dev:check-design-diagrams
+        working-directory: .

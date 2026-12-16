@@ -30,6 +30,15 @@ tasks:
     cmds:
       - python3 -m devtool reset plan --level business {{.CLI_ARGS}}
 
+  # Design-diagram validation (replaces scripts/check-design-diagrams.sh).
+  check-design-diagrams:
+    desc: Validate every fenced PlantUML block in docs/design Markdown
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool check-design-diagrams {{.CLI_ARGS}}
+
   # Design-token build (replaces scripts/build-tokens.sh, spec design-tokens).
   build-tokens:
     desc: Build design tokens (DTCG validate → Style Dictionary → Dart artifact)

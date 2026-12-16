@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
-from . import build_tokens, flutter_apk, reset, spdx
+from . import build_tokens, design_diagrams, flutter_apk, reset, spdx
 
 USAGE = """Usage: devtool <command> [options]
 
@@ -21,6 +21,7 @@ Commands
   reset <command> [...]   Dev data reset wrapper (plan|imports|business|verify)
   spdx [options] [path]   Add or verify SPDX license headers
   build-tokens [--help]   Build the design tokens and Dart artifact
+  check-design-diagrams   Validate PlantUML blocks in docs/design
 
 Run 'devtool <command> --help' for command-specific options.
 """
@@ -55,6 +56,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return spdx.run(rest)
     if command in ("build-tokens", "build_tokens", "tokens"):
         return build_tokens.run(rest, repo_root)
+    if command in ("check-design-diagrams", "design-diagrams", "diagrams"):
+        return design_diagrams.run(rest, repo_root)
     sys.stderr.write(f"error: unknown command: {command}\n\n")
     sys.stderr.write(USAGE)
     return 2

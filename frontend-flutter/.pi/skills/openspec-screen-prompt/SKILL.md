@@ -129,7 +129,7 @@ contradiction-free, and enforces a consistent, contemporary Material 3 UX:
 - Salt discipline: the screen spec's wireframe is static layout only;
   behavior/states/timing live in the spec's Markdown sections and tests.
   Every PlantUML block under docs/design/ must compile (CI gate:
-  scripts/check-design-diagrams.sh).
+  task dev:check-design-diagrams).
 - Store compliance (Google Play, Apple App Store, F-Droid): nothing that
   violates their policies. In particular: camera permission requested only at
   the point of use with user-facing rationale; no battery-draining behavior
