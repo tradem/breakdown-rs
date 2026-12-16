@@ -46,16 +46,17 @@ echo ""
 # Read-only: `--check` never writes, it only fails the commit with the offender
 # list. Staged files only — the whole-tree check is the `spdx-headers` CI job.
 # Paths here must be repo-root relative, so no `--relative` (the hook has
-# cd'ed into backend/, and the script resolves its skip list from the root).
+# cd'ed into backend/, and devtool resolves its skip list in scripts/devtool/spdx.py).
 echo "🏷️  Checking SPDX headers on staged files..."
 REPO_ROOT=$(git rev-parse --show-toplevel)
 STAGED_HEADER_FILES=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.(rs|typ|sh|dart|feature|yaml|yml|md)$' || true)
 if [ -n "$STAGED_HEADER_FILES" ]; then
     mapfile -t SPDX_PATHS <<< "$STAGED_HEADER_FILES"
     # Run from the repo root: the paths above are root-relative while this hook
-    # has cd'ed into backend/, and since #814 the script also rejects a path it
+    # has cd'ed into backend/, and since #814 the command also rejects a path it
     # cannot stat (so a mis-rooted call fails instead of passing vacuously).
-    ( cd "$REPO_ROOT" && bash scripts/add-spdx-headers.sh --check "${SPDX_PATHS[@]}" )
+    ( cd "$REPO_ROOT" && \
+      PYTHONPATH="$REPO_ROOT/scripts" python3 -m devtool spdx --check "${SPDX_PATHS[@]}" )
 else
     echo "⏭️  No header-bearing files staged"
 fi

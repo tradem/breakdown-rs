@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
-from . import flutter_apk, reset
+from . import flutter_apk, reset, spdx
 
 USAGE = """Usage: devtool <command> [options]
 
@@ -19,6 +19,7 @@ also exposed as a Task target so local and CI use the same definition.
 Commands
   flutter apk [--help]    Build and stamp the dev-flavor test APK
   reset <command> [...]   Dev data reset wrapper (plan|imports|business|verify)
+  spdx [options] [path]   Add or verify SPDX license headers
 
 Run 'devtool <command> --help' for command-specific options.
 """
@@ -49,6 +50,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     if command == "reset":
         return reset.run(rest, repo_root)
+    if command in ("spdx", "add-spdx-headers", "spdx-headers"):
+        return spdx.run(rest)
     sys.stderr.write(f"error: unknown command: {command}\n\n")
     sys.stderr.write(USAGE)
     return 2

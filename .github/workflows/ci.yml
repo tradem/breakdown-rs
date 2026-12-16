@@ -206,22 +206,35 @@ jobs:
   # SPDX header discipline (AGENTS.md §2, backend/AGENTS.md §7,
   # frontend-flutter/AGENTS.md §10 / issue #814). The rule was prose-only until
   # #814: nothing enforced it, and 138 tracked files had drifted. This job runs
-  # the script's read-only `--check` mode over the tree plus its own guard test
-  # (skip list, shebang/frontmatter preservation, `--check`/`--dry-run` never
-  # write). Daemon-free — bash + coreutils only, no toolchain, no network; the
-  # script is a monorepo-root asset, hence the working-directory override.
+  # `devtool spdx --check` over the tree plus its own guard test (skip list,
+  # shebang/frontmatter preservation, `--check`/`--dry-run` never write).
+  # Daemon-free — python3 (preinstalled on ubuntu-latest) and the pinned Task
+  # binary only, no toolchain, no network.
   spdx-headers:
     name: SPDX headers
     runs-on: ubuntu-latest
+    env:
+      TASK_VERSION: "3.55.0"
+      TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Install Task (pinned, checksummed)
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
       - name: Verify every non-exempt file carries an SPDX header
-        run: bash scripts/add-spdx-headers.sh --check
+        run: task -x dev:spdx-check
         working-directory: .
-      - name: Guard the script's skip list and read-only modes
-        run: bash scripts/test-add-spdx-headers.sh
+      - name: Guard the devtool SPDX command and read-only modes
+        run: task -x dev:spdx-test
         working-directory: .
 
   # ADR-020 D2/D5: the declared MSRV floor (workspace rust-version = 1.100,

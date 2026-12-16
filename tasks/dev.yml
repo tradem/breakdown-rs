@@ -30,6 +30,29 @@ tasks:
     cmds:
       - python3 -m devtool reset plan --level business {{.CLI_ARGS}}
 
+  # SPDX header tooling (replaces scripts/add-spdx-headers.sh, issue #814).
+  spdx:
+    desc: 'Add or verify SPDX headers (use: task dev:spdx -- --check [path ...])'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool spdx {{.CLI_ARGS}}
+
+  spdx-check:
+    desc: Verify SPDX headers over the whole tree (read-only)
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool spdx --check
+
+  spdx-test:
+    desc: Run the devtool SPDX unit and parity tests
+    dir: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m unittest discover -s devtool/tests -p 'test_spdx.py' -v
+
   # Unit and parity tests for the devtool CLI (standard library only).
   test:
     desc: Run the devtool unit and parity tests (python3 -m unittest)
