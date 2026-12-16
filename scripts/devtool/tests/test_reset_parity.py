@@ -511,16 +511,35 @@ class ResetParityTest(unittest.TestCase):
             output,
         )
 
+    @staticmethod
+    def _release_wipe(release: Path) -> None:
+        release.write_text("release\n", encoding="utf-8")
+
+    def _cleanup_signal_process(
+        self, proc: subprocess.Popen[str], release: Path
+    ) -> None:
+        # Release the fake wipe before stopping the wrapper and collecting
+        # output so neither an orphaned child nor an open stdout handle can
+        # block test cleanup.
+        self._release_wipe(release)
+        if proc.poll() is None:
+            proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
     def _run_with_signal(
         self,
         name: str,
         sig: int,
         *,
         ignore_term: bool = False,
+        second_signal_after: float | None = None,
     ) -> subprocess.CompletedProcess[str]:
         ready = self.logs / f"{name}.ready"
         release = self.logs / f"{name}.release"
-        self.addCleanup(lambda: release.write_text("release\n", encoding="utf-8"))
+        self.addCleanup(self._release_wipe, release)
         extra = {
             "FAKE_SLEEP_PHASE": "wipe",
             "FAKE_READY_FILE": str(ready),
@@ -530,39 +549,54 @@ class ResetParityTest(unittest.TestCase):
         if ignore_term:
             extra["FAKE_IGNORE_TERM"] = "1"
         env = self.repo.base_env(self._base_env(name, extra))
-        proc = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "devtool",
-                "reset",
-                *self._business_args(name),
-            ],
-            cwd=str(self.repo.scripts),
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            if ready.is_file():
-                break
-            if proc.poll() is not None:
-                break
-            time.sleep(0.02)
-        if not ready.is_file():
-            if proc.poll() is None:
-                proc.kill()
-            output, _ = proc.communicate()
-            self.fail(f"fake wipe never signaled readiness for {name}: {output}")
-        proc.send_signal(sig)
+        output_file = self.logs / f"{name}.output"
+        output_handle = output_file.open("w", encoding="utf-8")
         try:
-            output, _ = proc.communicate(timeout=30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            output, _ = proc.communicate()
-            self.fail("devtool did not stop after signal")
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "devtool",
+                    "reset",
+                    *self._business_args(name),
+                ],
+                cwd=str(self.repo.scripts),
+                env=env,
+                stdout=output_handle,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                if ready.is_file():
+                    break
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.02)
+            if not ready.is_file():
+                self._cleanup_signal_process(proc, release)
+                output_handle.flush()
+                output = output_file.read_text(
+                    encoding="utf-8", errors="replace"
+                )
+                self.fail(f"fake wipe never signaled readiness for {name}: {output}")
+            proc.send_signal(sig)
+            if second_signal_after is not None:
+                time.sleep(second_signal_after)
+                if proc.poll() is None:
+                    proc.send_signal(sig)
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                self._cleanup_signal_process(proc, release)
+                output_handle.flush()
+                output = output_file.read_text(
+                    encoding="utf-8", errors="replace"
+                )
+                self.fail("devtool did not stop after signal")
+        finally:
+            output_handle.close()
+        output = output_file.read_text(encoding="utf-8", errors="replace")
         return subprocess.CompletedProcess(proc.args, proc.returncode, output, "")
 
     def test_sigterm_in_destructive_window_restores(self) -> None:
@@ -599,6 +633,22 @@ class ResetParityTest(unittest.TestCase):
             self._count(self.logs / "signal-ignore-term.docker.log", "volume rm"), 2
         )
         self.assertIn("the keep-list was replayed into a fresh event store", output)
+
+    def test_repeated_signal_during_cleanup_does_not_start_restore(self) -> None:
+        result = self._run_with_signal(
+            "signal-repeat",
+            signal.SIGTERM,
+            ignore_term=True,
+            second_signal_after=0.5,
+        )
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("automatic restore cannot start", output)
+        self.assertIn("the event store may be EMPTY", output)
+        self.assertNotIn("the keep-list was replayed into a fresh event store", output)
+        self.assertEqual(
+            self._count(self.logs / "signal-repeat.docker.log", "volume rm"), 1
+        )
 
     def test_child_terminated_by_signal_uses_shell_exit_status(self) -> None:
         result = self._run(

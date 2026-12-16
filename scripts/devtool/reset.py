@@ -190,10 +190,12 @@ class ResetRunner:
             proc.wait()
             return self._normalize_returncode(proc.returncode), ""
         except BaseException:
-            if not self._stop_canceled_child(proc):
-                # Recovery must never reset the volume while the canceled
-                # phase could still be writing to it.
-                self._restore_blocked = True
+            # Block recovery up front: a repeated signal interrupting the
+            # cleanup below must not leave a live child behind while the
+            # self-restore resets its volume.
+            self._restore_blocked = True
+            if self._stop_canceled_child(proc):
+                self._restore_blocked = False
             raise
         finally:
             self._active_proc = None
