@@ -26,8 +26,8 @@ pipelines, or the application. Full evidence, scorecard and recommendation:
 | `tests/test_please_contracts.py` | Please | Please contract tests |
 | `tests/run.sh` | shared | Runs both suites |
 | `../../.github/workflows/spike-build-orchestration.yml` | shared | Manual, isolated draft CI workflow |
-| `../../../openspec/changes/evaluate-build-task-orchestration/` | shared | OpenSpec proposal, design, tasks |
-| `../../../backend/docs/architecture/adrs/ADR-043-task-for-build-and-developer-task-orchestration.md` | shared | Proposed ADR with binding delivery rules (human review pending) |
+| `../../openspec/changes/evaluate-build-task-orchestration/` | shared | OpenSpec proposal, design, tasks |
+| `../../backend/docs/architecture/adrs/ADR-043-task-for-build-and-developer-task-orchestration.md` | shared | Proposed ADR with binding delivery rules (human review pending) |
 | [#1116](https://github.com/tradem/breakdown-rs/issues/1116) | shared | Follow-up implementation issue: Task targets + Python stdlib-only `devtool` replace developer shell scripts (ASD-STE100) |
 
 ## Run the contract tests

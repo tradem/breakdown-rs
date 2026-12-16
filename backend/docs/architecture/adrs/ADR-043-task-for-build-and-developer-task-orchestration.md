@@ -126,7 +126,9 @@ attempted.
 
 - One consumer vocabulary exists in Task for local and CI use; developer shell
   scripts are retired step by step once equivalent Task targets plus `devtool`
-  subcommands are proven by parity tests.
+  subcommands are proven by parity tests. A replaced script is deleted only
+  after its spike consumers (`harness.py` copy and the Please `dev_reset`
+  target) are updated or removed, or it is retained until Phase 4 cleanup.
 - The migration removes the duplicated command construction in workflow YAML:
   local and CI execute the same Task target and the same `devtool` code.
 - Task's quirks become project conventions: CI calls `task -x` when the exact

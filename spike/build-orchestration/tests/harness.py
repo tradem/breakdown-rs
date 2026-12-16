@@ -198,6 +198,7 @@ def populate_please_fixture(repo: IsolatedRepo) -> None:
         "SPIKE_FAKE_LOG",
         "SPIKE_FAKE_CARGO_EXIT",
         "SPIKE_FAKE_FLUTTER_EXIT",
+        "SPIKE_FAKE_FLUTTER_FAIL_SUBCOMMAND",
         "SPIKE_FAKE_FLUTTER_NO_APK",
         "SPIKE_FAKE_DOCKER_EXIT",
         "SPIKE_FAKE_RESET_EXIT",

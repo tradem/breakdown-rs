@@ -187,27 +187,26 @@ def flutter_apk(
         name: str,
         srcs: list,
         package_dir: str = "frontend-flutter",
-        flavor: str = "dev",
-        entrypoint: str = "lib/main.dart",
-        ca_pem: str = "frontend-flutter/assets/certs/dev/ca.pem",
         apk_subdir: str = "build/app/outputs/flutter-apk",
         apk_name: str = "app-dev-release.apk",
         visibility: list = ["PUBLIC"]):
     """Build the development test APK (dev flavor) with the script's safety checks.
 
     Declarative half of scripts/dev/build-test-apk.sh: command construction,
-    flavor/entrypoint, the four dart defines, the tool/define/certificate
-    preconditions and the APK output. The developer-supplied values
-    (DEV_AUTH_SUB, DEFAULT_PROJECT_ID, API_BASE, APP_VERSION) come from the
-    process environment through pass_env, so they are never baked into a BUILD
-    file and a change invalidates the cached target; the preconditions mirror
-    the script's exact semantics (process env wins, even when set empty).
+    fixed dev flavor and `lib/main.dart` entrypoint, the four dart defines, the
+    tool/define/fixed-certificate preconditions and the APK output. The
+    developer-supplied values (DEV_AUTH_SUB, DEFAULT_PROJECT_ID, API_BASE,
+    APP_VERSION) come from the process environment through pass_env, so they
+    are never baked into a BUILD file and a change invalidates the cached
+    target; the preconditions mirror the script's exact semantics (process env
+    wins, even when set empty).
 
     `sandbox = False` is a deliberate, documented host-state exception: Gradle
     and the Android SDK/keystore live on the host outside the declared inputs.
     The Dockerfile-less Gradle build also writes its own intermediates; the
     rule still copies the declared Flutter inputs into a fresh build tree.
     """
+    ca_pem = f"{package_dir}/assets/certs/dev/ca.pem"
     checks = _normalize_passed_env() + (
         "command -v flutter >/dev/null 2>&1 || "
         "{ echo 'error: flutter not found on PATH — required to build the dev APK' >&2; exit 1; }\n"
@@ -229,7 +228,7 @@ def flutter_apk(
     )
     build = _flutter_work_tree(package_dir) + (
         "cd _work/app\n"
-        f"flutter build apk --release --flavor {flavor} -t {entrypoint} \\\n"
+        "flutter build apk --release --flavor dev -t lib/main.dart \\\n"
         "  \"--dart-define=API_BASE=${API_BASE:-http://10.0.2.2:3000}\" \\\n"
         "  \"--dart-define=DEV_AUTH_SUB=${DEV_AUTH_SUB}\" \\\n"
         "  \"--dart-define=DEFAULT_PROJECT_ID=${DEFAULT_PROJECT_ID}\" \\\n"

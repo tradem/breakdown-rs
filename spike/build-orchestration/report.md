@@ -330,16 +330,17 @@ Contract tests (both candidates, fake tools):
 ## 8. GitHub Actions comparison
 
 At spike time: 21 workflows, 4,858 YAML lines, 174 `run:` blocks. The manual
-spike workflow is 147 lines for both candidates together.
+spike workflow is 150 lines for both candidates together.
 
 - Task job: one install step (checksum), then one line per target
   (`task -x rust:test`, ...). The jobs read nearly identically to the local
   commands in §4.
 - Please job: one install step (checksum), a cache-export step required only
-  because the rule sandbox resets `HOME`, then one `please …` line per target.
-  Flutter/Cargo cache behaviour on a cold CI runner was designed for via the
-  offline-then-online pub fallback and exported cache dirs, but was not
-  exercised on GitHub from this local spike.
+  because the rule sandbox resets `HOME`, a `cargo fetch --locked` step to
+  populate the CARGO_HOME registry cache before the offline Cargo target, then
+  one `please …` line per target. Flutter/Cargo cache behaviour on a cold CI
+  runner was designed for via the offline-then-online pub fallback and exported
+  cache dirs, but was not exercised on GitHub from this local spike.
 - Neither job uses secrets, release environments, publishing, pushes or
   required check names; all existing workflows are untouched.
 
@@ -358,7 +359,7 @@ does it with fewer moving parts and no sandbox/cache-export indirection.
 | Build/test and cache semantics | 20% | **3 / 5** | **4 / 5** | Task delegates all caching to native tools and declares none; Please delivers real input/output invalidation (proven) but loses Cargo incrementality and not-fully-hermetic Flutter rules |
 | Introduction and maintenance complexity | 15% | **4.5 / 5** | 2.5 / 5 | Task: ~230 YAML lines, one binary, no sandbox; Please: `.plzconfig` + Starlark library (~450 lines), sandbox/`pass_env` knowledge, real-run failures were all environment/input discovery |
 | Extensibility | 10% | **4.5 / 5** | 3.5 / 5 | Task namespaces (`web:*` = one include); Please supports packages/plugins but adds graph/sandbox concepts for every new area |
-| **Weighted** | 100% | **4.16 / 5** | **3.23 / 5** | |
+| **Weighted** | 100% | **4.075 / 5** | **3.30 / 5** | |
 
 Qualitative comparison requested by the issue:
 
@@ -397,8 +398,10 @@ Phases (tracked in #1116):
    SHA-256 and safety checks as `build-test-apk.sh`) and `devtool reset` (same
    guards as `reset-dev-data.sh`). Port the existing shell tests to parity
    tests. Change Task targets to call `devtool`; delete each replaced `.sh`
-   in the same PR once its parity tests pass. Keep `cc-linker.sh` only as the
-   documented toolchain exception.
+   in the same PR once its parity tests pass, after updating or removing the
+   remaining spike consumers (`harness.py` copy and the Please `dev_reset`
+   target), or retain the script until Phase 4 spike cleanup removes them. Keep
+   `cc-linker.sh` only as the documented toolchain exception.
 3. **Phase 2 — replace root, backend and Flutter scripts one PR at a time:**
    move the scripts listed in #1116 to `devtool` subcommands; port their
    `*-test.sh` cases to Python unit/parity tests in the same PR; no shell

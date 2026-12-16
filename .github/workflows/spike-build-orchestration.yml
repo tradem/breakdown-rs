@@ -131,6 +131,9 @@ jobs:
         env:
           PLZ_BIN: please
 
+      - name: Fetch Cargo dependencies for the offline Please test
+        run: cargo fetch --locked --manifest-path backend/Cargo.toml
+
       - name: Rust unit-test target
         run: please test //:rust_test_core
 

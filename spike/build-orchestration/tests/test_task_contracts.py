@@ -201,6 +201,41 @@ class TaskContractTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("build produced no app-dev-release.apk", result.stderr + result.stdout)
 
+    def test_flutter_apk_ignores_alternate_ca_pem_override(self) -> None:
+        # The APK embeds assets/certs/dev/ca.pem. A valid alternate CA path
+        # must not satisfy the pre-build check while the bundled asset is the
+        # committed placeholder.
+        make_cert(
+            self.ff("assets", "certs", "alternate-ca.pem"),
+            "breakdown-lan-test-ca",
+        )
+        make_cert(self.ff("assets", "certs", "dev", "ca.pem"), "breakdown-dev-ca")
+        result = self.task(
+            "flutter:apk",
+            "CA_PEM=assets/certs/alternate-ca.pem",
+            **self._apk_env(),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CN=breakdown-dev-ca", result.stderr + result.stdout)
+        self.assertEqual(self.repo.calls("flutter"), [])
+
+    def test_flutter_apk_ignores_flavor_and_entrypoint_overrides(self) -> None:
+        result = self.task(
+            "flutter:apk",
+            "FLAVOR=prod",
+            "ENTRYPOINT=lib/other.dart",
+            **self._apk_env(),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self.repo.calls("flutter")[0]["args"]
+        self.assertIn("dev", args)
+        self.assertNotIn("prod", args)
+        self.assertNotIn("lib/other.dart", args)
+        self.assertEqual(
+            args[args.index("--flavor"): args.index("--flavor") + 4],
+            ["--flavor", "dev", "-t", "lib/main.dart"],
+        )
+
     def test_flutter_apk_dotenv_precedence_process_env_wins(self) -> None:
         self.ff(".env.build-test").write_text(
             "API_BASE=https://file.example:8443\n"

@@ -81,13 +81,30 @@ class PleaseContractTest(unittest.TestCase):
 
     def test_flutter_analyze_failure_is_not_reported_as_current(self) -> None:
         failed = self.plz(
-            "build", "//:flutter_analyze", SPIKE_FAKE_FLUTTER_EXIT="3"
+            "build",
+            "//:flutter_analyze",
+            SPIKE_FAKE_FLUTTER_EXIT="3",
+            SPIKE_FAKE_FLUTTER_FAIL_SUBCOMMAND="analyze",
         )
         self.assertNotEqual(failed.returncode, 0)
+        calls = [c["args"] for c in self.repo.calls("flutter")]
+        self.assertIn(["analyze", "--no-fatal-infos"], calls)
         self.assertFalse(self.out("flutter_analyze.log").exists())
         # A later successful run must not be served from the failed attempt.
         ok = self.plz("build", "//:flutter_analyze")
         self.assertEqual(ok.returncode, 0, ok.stderr)
+
+    def test_flutter_analyze_dependency_setup_failure_is_separate(self) -> None:
+        failed = self.plz(
+            "build",
+            "//:flutter_analyze",
+            SPIKE_FAKE_FLUTTER_EXIT="3",
+            SPIKE_FAKE_FLUTTER_FAIL_SUBCOMMAND="pub",
+        )
+        self.assertNotEqual(failed.returncode, 0)
+        calls = [c["args"] for c in self.repo.calls("flutter")]
+        self.assertIn(["pub", "get", "--offline"], calls)
+        self.assertNotIn(["analyze", "--no-fatal-infos"], calls)
 
     # -- scenario 2: flutter test -----------------------------------------
     def test_flutter_test_runs_through_plz_test(self) -> None:
@@ -101,9 +118,25 @@ class PleaseContractTest(unittest.TestCase):
 
     def test_flutter_test_failure_fails_the_target(self) -> None:
         result = self.plz(
-            "test", "//:flutter_test", SPIKE_FAKE_FLUTTER_EXIT="3"
+            "test",
+            "//:flutter_test",
+            SPIKE_FAKE_FLUTTER_EXIT="3",
+            SPIKE_FAKE_FLUTTER_FAIL_SUBCOMMAND="test",
         )
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn(["test"], [c["args"] for c in self.repo.calls("flutter")])
+
+    def test_flutter_test_dependency_setup_failure_is_separate(self) -> None:
+        result = self.plz(
+            "test",
+            "//:flutter_test",
+            SPIKE_FAKE_FLUTTER_EXIT="3",
+            SPIKE_FAKE_FLUTTER_FAIL_SUBCOMMAND="pub",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        calls = [c["args"] for c in self.repo.calls("flutter")]
+        self.assertIn(["pub", "get", "--offline"], calls)
+        self.assertNotIn(["test"], calls)
 
     # -- scenario 1: cargo test -------------------------------------------
     def test_rust_test_core_runs_through_plz_test(self) -> None:
