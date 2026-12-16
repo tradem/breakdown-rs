@@ -87,8 +87,33 @@ Weights fixed before implementation:
 - Taskfile/`BUILD`/`build_defs` declarations stay declarative; procedural
   behaviour (`.env.build-test` parsing beyond dotenv, `DEV-<n>` marker
   selection, stamping/naming, SHA-256 reporting, the reset script's stateful
-  operations) is documented as a tested Python/Rust developer CLI concern.
+  operations) moves to a Python standard-library-only developer CLI,
+  `devtool`.
 - Please rules do not model Cargo crates, Gradle modules or Docker layers as
   native targets; they invoke the native tools and declare inputs/outputs.
 - The spike adds no production workflow changes and no remote/please plugin
   dependencies.
+
+## Follow-up implementation scope
+
+The decision is normative in ADR-043 §"Binding delivery rules" and tracked in
+issue **#1116** (written in ASD-STE100). The target state is no hand-maintained
+developer shell scripts:
+
+1. `scripts/devtool/` (Python stdlib only, `python3 -m devtool`, `unittest`)
+   with `devtool flutter apk` and `devtool reset` first; parity tests before
+   each replaced `.sh` is deleted; Task targets call `devtool`; no shell
+   fallback.
+2. Root, backend and Flutter scripts move to `devtool` subcommands one pull
+   request at a time (`cc-linker.sh` remains the only documented toolchain
+   shell exception).
+3. CI workflows call `task -x <target>` for shared commands. A workflow
+   contains only toolchain setup, `env:` values, `task -x <target>` and `uses:`
+   steps for those commands. Job names and required check names do not change.
+   A guard test rejects duplicated command definitions.
+4. Environment precedence has one implementation (process environment, then
+   checked file, then default; an empty process variable counts as set). No
+   secrets are committed. Release signing/publishing/deployment/approval steps
+   stay in their own hardened CI paths.
+5. Spike-only Please files and fixtures are removed after ADR acceptance and
+   migration, with useful fixtures moved into the `devtool` test tree.

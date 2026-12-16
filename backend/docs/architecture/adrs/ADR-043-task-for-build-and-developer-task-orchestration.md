@@ -9,6 +9,7 @@
 **Related**: ADR-016, ADR-020
 **Source change**: `openspec/changes/evaluate-build-task-orchestration`
 **Issue**: #1010
+**Follow-up implementation**: #1116
 
 ## Context
 
@@ -54,16 +55,46 @@ deliberate boundaries:
 1. **Native tools stay authoritative.** Task invokes `cargo`, `flutter`,
    `gradle` and `docker`; it does not model crates, Gradle modules, Docker
    layers or Android targets.
-2. **Procedural logic moves to a tested Python/Rust developer CLI**
-   (working name `devtool`), invoked by Task. `.env.build-test` precedence
-   beyond simple KEY=VALUE dotenv loading, `DEV-<n>` marker selection, artifact
+2. **Procedural logic moves to a Python standard-library-only developer CLI,
+   `devtool`**, invoked by Task. `.env.build-test` precedence beyond simple
+   KEY=VALUE dotenv loading, `DEV-<n>` marker selection, artifact
    stamping/naming, SHA-256 reporting and the stateful `reset-dev-data.sh`
-   operations belong in that CLI, not in YAML.
+   operations belong in that CLI, not in YAML or Starlark.
 
 Targets are namespaced by area (`rust:*`, `flutter:*`, `docker:*`, `dev:*`;
-future `web:*`) via local Taskfile includes. Required CI jobs and workflows are
-migrated incrementally to call the same Task targets, one workflow slice at a
-time, after this ADR is accepted and the spike artifacts are reviewed.
+future `web:*`) via local Taskfile includes. Existing developer shell scripts
+under `scripts/`, `backend/scripts/` and `frontend-flutter/scripts/` are
+replaced by `devtool` subcommands and deleted once their parity tests pass;
+the target state is **no hand-maintained developer shell scripts**.
+
+### Binding delivery rules
+
+These rules are normative for the migration (#1116) and for all follow-up
+work:
+
+1. Define each shared developer or quality command in one place: a Task
+   target, plus a `devtool` subcommand when the command has procedural logic.
+   Never copy the command text into a workflow file.
+2. A CI workflow may contain only toolchain setup, `env:` values,
+   `task -x <target>`, and `uses:` steps for a shared command. All command
+   construction lives in the Task target or in `devtool`.
+3. Do not add a new shell script for developer logic. Write the logic in
+   Python.
+4. `devtool` uses only the Python standard library. Do not add third-party
+   Python packages.
+5. Keep Taskfiles declarative. Do not move branches, loops, parsing or recovery
+   logic into a `sh:` block or a Taskfile variable.
+6. Use `task -x <target>` in CI so the child exit code passes through. Without
+   `-x`, Task returns its own exit code 201.
+7. Keep environment precedence in one implementation: process environment
+   first, then the checked file, then the default. A process variable with an
+   empty value counts as set.
+8. Delete a shell script only after its parity tests pass. Do not keep the
+   shell script as a hidden fallback.
+9. Do not commit secrets or developer files. Use environment variables in CI
+   and the gitignored local files on developer machines.
+10. Keep release signing, publishing, deployment and approval steps in their
+    own hardened CI paths. Do not mix them with local developer targets.
 
 ## Alternatives considered
 
@@ -82,7 +113,7 @@ execution becomes an explicit goal.
 
 Not proposed. Task is satisfactory for the stated goals; Dagger's container
 engine/SDK costs and Flutter/Android/adb/keystore integration work are not
-justified now. Revisit only if YAML task libraries or the Python/Rust CLI
+justified now. Revisit only if YAML task libraries or the Python `devtool`
 become unmaintainable, or containerized typed pipeline modules become a
 requirement.
 
@@ -93,19 +124,23 @@ attempted.
 
 ## Consequences
 
-- One consumer vocabulary exists in Task for local and CI use; ad-hoc shell
-  wrappers can be retired gradually once equivalent Task targets plus CLI
-  subcommands are proven.
-- Task's quirks become project conventions: CI and scripts should call
-  `task --exit-code` (or `-x`) when the exact child exit code matters;
-  `.env.build-test` is loaded at the root Taskfile with shell-side variable
-  expansion for the dart defines; no `sources`/`generates`/`status` on shared
-  Flutter tasks.
-- The developer CLI becomes the tested home for procedural logic (unit tests
-  in the CLI's language, not shell-checked YAML/Starlark).
+- One consumer vocabulary exists in Task for local and CI use; developer shell
+  scripts are retired step by step once equivalent Task targets plus `devtool`
+  subcommands are proven by parity tests.
+- The migration removes the duplicated command construction in workflow YAML:
+  local and CI execute the same Task target and the same `devtool` code.
+- Task's quirks become project conventions: CI calls `task -x` when the exact
+  child exit code matters; `.env.build-test` is loaded at the root Taskfile
+  with shell-side variable expansion for the dart defines; no
+  `sources`/`generates`/`status` on shared Flutter tasks.
+- `devtool` becomes the tested home for procedural logic (Python standard
+  library only, unit tests and parity tests, readable by humans instead of
+  long bash scripts).
+- `backend/scripts/cc-linker.sh` is the only permitted shell exception (a
+  tiny Cargo linker shim) unless a later change removes it too.
 - Please artifacts (`.plzconfig`, root `BUILD`,
-  `spike/build-orchestration/please/`) are removed after the ADR decision
-  unless the reviewer chooses to keep them as a documented experiment.
+  `spike/build-orchestration/please/`) and the spike fixtures are removed after
+  the ADR decision and migration.
 - The spike adds no production workflow migration, no release/signing change
   and no new third-party runtime dependency in the application.
 
@@ -116,6 +151,7 @@ attempted.
 - Real smoke evidence in `spike/build-orchestration/report.md` (bounded Rust
   test, Flutter analyze/test, dev APK, Docker command construction/attempt,
   non-destructive dev command).
-- Post-acceptance migration must keep every existing workflow's required
-  check name and behavior; a workflow is migrated only when its Task target
-  and the equivalent CLI/procedural path pass the existing CI gates.
+- The follow-up implementation (#1116) must keep every existing job name,
+  required check name and workflow behavior; it adds parity tests before each
+  script deletion, and a guard test that fails when a migrated workflow
+  contains a duplicate command definition.

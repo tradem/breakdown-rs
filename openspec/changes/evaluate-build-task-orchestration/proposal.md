@@ -37,8 +37,13 @@ CI jobs, no release or signing path touched):
 - the spike report `spike/build-orchestration/report.md` with the evidence,
   the weighted scorecard, the procedural-logic boundary classification and the
   recommendation;
-- a proposed ADR (`ADR-043`, Status **Proposed**) — acceptance is left to human
-  review.
+- a proposed ADR (`ADR-043`, Status **Proposed**) with the binding delivery
+  rules (Task target + Python stdlib-only `devtool`, no hand-maintained
+  developer shell scripts, CI = setup/`env:`/`task -x <target>`); acceptance is
+  left to human review;
+- the follow-up implementation issue
+  [#1116](https://github.com/tradem/breakdown-rs/issues/1116) (ASD-STE100) for
+  the phased `devtool` migration.
 
 ## Discovery evidence
 

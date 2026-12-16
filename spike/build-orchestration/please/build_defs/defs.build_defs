@@ -19,8 +19,8 @@ Nothing here models Cargo crates, Gradle modules, Android targets or Docker
 layers as native Please targets: those tools remain authoritative. Deliberately
 absent is the procedural half of scripts/dev/build-test-apk.sh (.env.build-test
 precedence, `DEV-<n>` marker selection, artifact stamping/naming, SHA-256
-reporting): that belongs in a tested Python/Rust developer CLI, not in
-Starlark (see spike/build-orchestration/report.md).
+reporting): that belongs in the Python standard-library-only `devtool`,
+not in Starlark (see spike/build-orchestration/report.md).
 """
 
 # Host-state variables every Flutter invocation needs to reach the SDK and the

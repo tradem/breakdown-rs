@@ -18,11 +18,15 @@ application/domain code changed.
 1. **Cargo, Flutter/Dart, Gradle and Docker stay authoritative build tools.**
    Task only formalizes working directory, command construction, environment
    and preconditions.
-2. **Procedural logic moves to a tested Python/Rust developer CLI** (working
-   name `devtool`) that Task invokes. `.env.build-test` handling beyond simple
+2. **Procedural logic moves to a Python standard-library-only developer CLI,
+   `devtool`**, that Task invokes. `.env.build-test` handling beyond simple
    KEY=VALUE dotenv loading, `DEV-<n>` marker selection, artifact
    stamping/naming, SHA-256 reporting and the stateful reset flow belong there,
    not in YAML or Starlark.
+3. **No hand-maintained developer shell scripts.** Existing `.sh` scripts are
+   replaced by `devtool` subcommands and deleted after their parity tests pass.
+   The binding delivery rules are normative in ADR-043; follow-up
+   implementation issue is #1116.
 
 Why Task over Please:
 
@@ -268,11 +272,11 @@ Public surface:
 
 ---
 
-## 6. Stateful developer operations and the Python/Rust CLI boundary
+## 6. Stateful developer operations and the Python `devtool` CLI boundary
 
 Classification of each studied shell-script responsibility:
 
-| Responsibility | (a) Declarative Task/Please rule | (b) Native tool | (c) Tested Python/Rust dev CLI | (d) GitHub Actions-only |
+| Responsibility | (a) Declarative Task/Please rule | (b) Native tool | (c) Tested Python `devtool` CLI | (d) GitHub Actions-only |
 |---|---|---|---|---|
 | Cargo test invocation, cwd, env | Task `rust:test` (Please rule) | Cargo (resolution, features, patches, target cache) | — | matrix/nightly orchestration |
 | Flutter analyze/test invocation | Task/Please target | Flutter/Dart/Gradle | — | SDK setup, caching, runner disk space |
@@ -364,27 +368,53 @@ Qualitative comparison requested by the issue:
    offers more structure but its Starlark rule library plus config is twice the
    lines and requires sandbox/env expertise.
 3. **Procedural logic boundary:** identical conclusion for both — procedural
-   code belongs in a tested Python/Rust CLI. Neither candidate should own it.
+   code belongs in a tested Python `devtool` (standard library only). Neither
+   candidate should own it.
 
 ---
 
-## 10. Recommended migration phases after approval
+## 10. Recommended migration phases after approval (binding rules: ADR-043; tracked in #1116)
+
+The binding delivery rules are recorded normatively in ADR-043 §"Binding
+delivery rules" and are implemented through issue **#1116**. In short: one
+definition per shared command (Task target + `devtool` subcommand); a CI
+workflow contains only toolchain setup, `env:`, `task -x <target>` and `uses:`
+steps for a shared command; no new developer shell scripts; `devtool` uses only
+the Python standard library; Taskfiles stay declarative; environment
+precedence has one implementation (process env, then file, then default, with
+an empty process variable counting as set); a shell script is deleted only
+after its parity tests pass and never kept as a fallback; no secrets are
+committed; release signing/publishing/deployment/approval steps stay in their
+own hardened CI paths; `task -x` is used in CI so the child exit code passes
+through.
+
+Phases (tracked in #1116):
 
 1. **Accept ADR-043** (human review) and keep the spike artifacts as reference.
-2. **Create the `devtool` CLI skeleton** (Rust preferred to match the backend
-   toolchain, or Python if faster to iterate) with unit tests covering:
-   `.env.build-test` precedence, `DEV-<n>` marker + stamping + sha256, and the
-   `reset` subcommands' safety guards. Task targets call it.
-3. **Promote the spike Taskfile** to the official root `Taskfile.yml`; add
-   `devtool` tasks; keep existing scripts as thin wrappers delegating to
-   `devtool` (one PR per script, no behavior change).
-4. **Migrate CI slices one workflow at a time** (e.g. `flutter-ci.yml`
-   analyze/test, then `ci.yml` test/clippy/fmt, then Docker/build verification).
-   Each PR keeps required check names and asserts parity with the previous
-   command; `task --exit-code` in CI.
-5. **Retire ad-hoc shell wrappers** only once equivalent Task + CLI paths are
-   covered by tests; remove the Please spike artifacts (`.plzconfig`, root
-   `BUILD`, `spike/build-orchestration/please/`) after the decision.
+2. **Phase 1 — `devtool` package and first two commands:** add
+   `scripts/devtool/` (Python stdlib only, `python3 -m devtool`, `unittest`
+   tests) with `devtool flutter apk` (same precedence, marker, stamping,
+   SHA-256 and safety checks as `build-test-apk.sh`) and `devtool reset` (same
+   guards as `reset-dev-data.sh`). Port the existing shell tests to parity
+   tests. Change Task targets to call `devtool`; delete each replaced `.sh`
+   in the same PR once its parity tests pass. Keep `cc-linker.sh` only as the
+   documented toolchain exception.
+3. **Phase 2 — replace root, backend and Flutter scripts one PR at a time:**
+   move the scripts listed in #1116 to `devtool` subcommands; port their
+   `*-test.sh` cases to Python unit/parity tests in the same PR; no shell
+   fallback remains.
+4. **Phase 3 — migrate workflows to Task targets one workflow at a time:**
+   replace inline command construction in workflows with `task -x <target>`
+   (e.g. `flutter-ci.yml` analyze/test, then `ci.yml` test/clippy/fmt, then
+   Docker/build verification). Keep each job name and required check name, the
+   toolchain setup, `uses:` steps, `env:` values, permissions, matrices and
+   concurrency settings. Run the workflow in CI before merge. Add a guard test
+   that fails when a migrated workflow contains a duplicate command
+   definition.
+5. **Phase 4 — cleanup:** remove the Please spike artifacts (`.plzconfig`,
+   root `BUILD`, `spike/build-orchestration/please/`) after ADR acceptance,
+   move useful fixtures/tests into the `devtool` test tree, and remove the
+   remaining spike files after the migration completes.
 6. **Re-evaluate cache/hermeticity** (or Please/Dagger) only if repository-wide
    remote caching or hermetic builds become explicit goals.
 
@@ -404,6 +434,8 @@ ops) would be the next evaluation — not part of this change.
 
 ## 12. Proposed ADR and updated OpenSpec artifacts
 
+- Follow-up implementation issue: [#1116](https://github.com/tradem/breakdown-rs/issues/1116)
+  (binding delivery rules + phased `devtool` migration, written in ASD-STE100).
 - Proposed ADR: `backend/docs/architecture/adrs/ADR-043-task-for-build-and-developer-task-orchestration.md`
   (Status **Proposed**; added to the ADR index table).
 - OpenSpec change: `openspec/changes/evaluate-build-task-orchestration/`

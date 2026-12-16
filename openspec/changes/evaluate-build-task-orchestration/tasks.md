@@ -94,3 +94,14 @@
 - [x] 6.6 Proposed ADR (ADR-043, Status Proposed — human review pending).
 - [x] 6.7 Dagger follow-up not proposed (Task is satisfactory).
 - [x] 6.8 No production workflow migration and no existing script deleted.
+
+## Phase 7 — Binding delivery rules and follow-up
+
+- [x] 7.1 Record binding delivery rules in ADR-043 (§"Binding delivery rules")
+      and the spike report: one command definition per Task target + `devtool`
+      subcommand, CI workflow only setup/`env:`/`task -x`/`uses:`, no new
+      developer shell scripts, Python stdlib-only `devtool`, declarative
+      Taskfiles, one environment-precedence implementation, delete a script
+      only after parity tests pass, no secrets, hardened release paths.
+- [x] 7.2 Create follow-up implementation issue #1116 (ASD-STE100) with phases,
+      parity tests, workflow migration, guard test and acceptance criteria.
