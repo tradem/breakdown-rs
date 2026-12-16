@@ -94,7 +94,7 @@ the authoritative copy and is edited in place.
   `glm-5.3-flash` in 0,58 %, `gpt-5.6-luna` in 2,4 %, `kimi-k2.7-code` in 15,4 %.
   For discovery-heavy work pick a model from the upper half, not the cheapest.
   The index is machine-local (`.codebase-memory/` is gitignored), so freshness is
-  a local duty, never a CI gate: `scripts/check-graph-freshness.sh` to report,
+  a local duty, never a CI gate: `task dev:check-graph-freshness` to report,
   `scripts/reindex-graph.sh [--if-stale]` to refresh; the `post-merge`,
   `post-checkout` and `post-rewrite` hooks (installed by
   `scripts/install-git-hooks.sh`, or active via `core.hooksPath=backend/git-hooks`)

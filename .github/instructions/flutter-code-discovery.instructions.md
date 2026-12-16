@@ -97,7 +97,7 @@ monorepo root).
 
 ```bash
 root=$(git rev-parse --show-toplevel)        # the scripts are monorepo-root assets
-bash "$root/scripts/check-graph-freshness.sh"       # report: fresh / stale / no index
+task dev:check-graph-freshness                      # report: fresh / stale / no index
 bash "$root/scripts/reindex-graph.sh" --if-stale    # refresh only when stale
 bash "$root/scripts/reindex-graph.sh" --mode moderate  # faster, filtered + semantic
 ```

@@ -30,6 +30,15 @@ tasks:
     cmds:
       - python3 -m devtool reset plan --level business {{.CLI_ARGS}}
 
+  # Graph freshness report (replaces scripts/check-graph-freshness.sh).
+  check-graph-freshness:
+    desc: 'Report graph index freshness (use: task dev:check-graph-freshness -- --quiet)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool check-graph-freshness {{.CLI_ARGS}}
+
   # Design-diagram validation (replaces scripts/check-design-diagrams.sh).
   check-design-diagrams:
     desc: Validate every fenced PlantUML block in docs/design Markdown

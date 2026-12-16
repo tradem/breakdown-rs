@@ -143,7 +143,7 @@ if ! command -v "$BIN" >/dev/null 2>&1; then
 fi
 
 if [ "$IF_STALE" -eq 1 ]; then
-    bash "$ROOT/scripts/check-graph-freshness.sh" --quiet
+    PYTHONPATH="$ROOT/scripts" python3 -m devtool check-graph-freshness --quiet
     rc=$?
     if [ "$rc" -eq 0 ]; then
         echo "[$(date -Is)] reindex-graph: index already fresh, nothing to do" >>"$LOG"
@@ -179,4 +179,4 @@ if [ "$rc" -ne 0 ]; then
 fi
 
 echo "[$(date -Is)] reindex-graph: done" >>"$LOG"
-bash "$ROOT/scripts/check-graph-freshness.sh" || true
+PYTHONPATH="$ROOT/scripts" python3 -m devtool check-graph-freshness || true
