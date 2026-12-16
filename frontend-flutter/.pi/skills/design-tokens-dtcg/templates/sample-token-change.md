@@ -50,7 +50,7 @@ and in hand-authored code that references it.)
 ## 3. Run the build
 
 ```bash
-bash scripts/build-tokens.sh
+task dev:build-tokens
 ```
 
 The validator checks DTCG conformance, Style Dictionary regenerates, and
@@ -86,7 +86,7 @@ flutter test                                    # frontend-flutter/ — goldens 
                                                 # only if the visual change is
                                                 # intended
 git diff --stat                                 # JSON + design_tokens.g.dart together
-bash scripts/build-tokens.sh && git status      # second run: clean tree
+task dev:build-tokens && git status      # second run: clean tree
 ```
 
 Commit rule: JSON change and regenerated `design_tokens.g.dart` land in the

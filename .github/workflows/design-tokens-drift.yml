@@ -31,13 +31,15 @@ on:
     branches: [main]
     paths:
       - "design/**"
-      - "scripts/build-tokens.sh"
+      - "scripts/devtool/**"
+      - "tasks/dev.yml"
       - "frontend-flutter/lib/design/gen/**"
       - ".github/workflows/design-tokens-drift.yml"
   pull_request:
     paths:
       - "design/**"
-      - "scripts/build-tokens.sh"
+      - "scripts/devtool/**"
+      - "tasks/dev.yml"
       - "frontend-flutter/lib/design/gen/**"
       - ".github/workflows/design-tokens-drift.yml"
 
@@ -53,11 +55,25 @@ jobs:
     name: Regenerate + diff (design/tokens)
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      TASK_VERSION: "3.55.0"
+      TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
+      - name: Install Task (pinned, checksummed)
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
 
       - name: Set up Node (pinned via committed lockfile)
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -77,10 +93,10 @@ jobs:
         # frontend-flutter/lib/design/gen/ tree is NOT modified, so the diff
         # below is a pure regenerate-and-compare (analog of the OpenAPI
         # client drift check).
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/tokens-regenerated
-          DESIGN_TOKENS_OUT_DIR=/tmp/tokens-regenerated bash scripts/build-tokens.sh
+        env:
+          DESIGN_TOKENS_OUT_DIR: /tmp/tokens-regenerated
+        run: task -x dev:build-tokens
+        working-directory: .
 
       - name: Diff regenerated artifact against committed
         run: |
@@ -89,7 +105,7 @@ jobs:
             echo "::notice::Design tokens are in sync with design/tokens/."
             exit 0
           fi
-          echo "::error::Design-token drift detected. frontend-flutter/lib/design/gen/ is out of sync with design/tokens/. Regenerate with 'bash scripts/build-tokens.sh' and commit the diff together with the JSON change. (Hand-edits to lib/design/gen/ are forbidden — see design/tokens/README.md.)"
+          echo "::error::Design-token drift detected. frontend-flutter/lib/design/gen/ is out of sync with design/tokens/. Regenerate with 'task dev:build-tokens' and commit the diff together with the JSON change. (Hand-edits to lib/design/gen/ are forbidden — see design/tokens/README.md.)"
           # Concise diff for the PR annotation.
           diff -ruN frontend-flutter/lib/design/gen /tmp/tokens-regenerated || true
           exit 1

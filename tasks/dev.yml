@@ -30,6 +30,15 @@ tasks:
     cmds:
       - python3 -m devtool reset plan --level business {{.CLI_ARGS}}
 
+  # Design-token build (replaces scripts/build-tokens.sh, spec design-tokens).
+  build-tokens:
+    desc: Build design tokens (DTCG validate → Style Dictionary → Dart artifact)
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool build-tokens {{.CLI_ARGS}}
+
   # SPDX header tooling (replaces scripts/add-spdx-headers.sh, issue #814).
   spdx:
     desc: 'Add or verify SPDX headers (use: task dev:spdx -- --check [path ...])'
