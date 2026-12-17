@@ -2,14 +2,14 @@
 # Copyright (C) 2024-2026 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-# Developer-system commands (issue #1010 spike, wired to devtool by #1116).
+# Developer-system commands (ADR-043, issue #1116).
 # Task forwards arguments; all procedural and stateful behaviour lives in the
 # tested `devtool` CLI (scripts/devtool/).
 #
 # Safe examples:
 #   task dev:reset -- plan --level business
 #   task dev:reset -- --help
-# Never run a destructive reset during the spike.
+# Never run a destructive reset unless you intend to discard local dev data.
 
 version: '3'
 

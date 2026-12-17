@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-# Rust task library (issue #1010 spike). Cargo stays authoritative for crates,
+# Rust task library (ADR-043, issue #1116). Cargo stays authoritative for crates,
 # features, patches, proc macros, build scripts and dependency resolution; the
 # task only fixes the working directory, command construction and environment.
 
