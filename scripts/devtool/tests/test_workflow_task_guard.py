@@ -153,16 +153,18 @@ def audit_workflow(name: str, text: str, task_targets: set[str]) -> list[str]:
     errors: list[str] = []
     steps = _parse_workflow_steps(text)
     has_task = False
-    install_seen = False
+    installed_jobs: set[str] = set()
     for job_id, step_name, run in steps:
         lines = _run_lines(run)
         if not lines:
             continue
         install = (
-            "task_linux_amd64.tar.gz" in run and "task --version" in run
-        ) or (step_name or "").startswith("Install Task")
+            "install-task.sh" in run
+            or ("task_linux_amd64.tar.gz" in run and "task --version" in run)
+            or (step_name or "").startswith("Install Task")
+        )
         if install:
-            install_seen = True
+            installed_jobs.add(job_id)
             continue
         task_lines = [line for line in lines if line.startswith("task -x ")]
         toolchain_install = all(
@@ -172,7 +174,7 @@ def audit_workflow(name: str, text: str, task_targets: set[str]) -> list[str]:
         ) and any("cargo install " in line or "sudo apt-get " in line for line in lines)
         if task_lines and len(task_lines) == len(lines):
             has_task = True
-            if not install_seen:
+            if job_id not in installed_jobs:
                 errors.append(
                     f"{name}:{job_id}: task -x step runs before Install Task: {step_name!r}"
                 )
@@ -257,6 +259,26 @@ jobs:
         errors = audit_workflow("fake.yml", fixture, self.task_targets)
         self.assertTrue(
             any("duplicate inline command definition" in e for e in errors),
+            errors,
+        )
+
+    def test_guard_rejects_task_in_job_without_install(self) -> None:
+        fixture = """\
+jobs:
+  first:
+    steps:
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+      - name: Build
+        run: task -x rust:build
+  second:
+    steps:
+      - name: Test
+        run: task -x rust:test-workspace
+"""
+        errors = audit_workflow("fake.yml", fixture, self.task_targets)
+        self.assertTrue(
+            any("second" in e and "Install Task" in e for e in errors),
             errors,
         )
 

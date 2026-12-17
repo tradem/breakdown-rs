@@ -74,12 +74,20 @@ on:
       - "backend/openapi.yaml"
       - ".github/workflows/flutter-ci.yml"
       - ".gitleaks.toml"
+      - "scripts/devtool/**"
+      - "scripts/ci/**"
+      - "tasks/flutter.yml"
+      - "tasks/dev.yml"
   pull_request:
     paths:
       - "frontend-flutter/**"
       - "backend/openapi.yaml"
       - ".github/workflows/flutter-ci.yml"
       - ".gitleaks.toml"
+      - "scripts/devtool/**"
+      - "scripts/ci/**"
+      - "tasks/flutter.yml"
+      - "tasks/dev.yml"
   # Reusable-workflow entry point (change add-android-release-workflow,
   # task 3.3): the release workflow calls this workflow as its quality
   # gate, so gate definitions live in exactly one place. Callers pass the
@@ -132,18 +140,8 @@ jobs:
       # the runner steps further down then reuse the cached resolution.
 
       - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Resolve nested Dart tool packages
         run: task -x flutter:resolve-tools
         working-directory: .
@@ -228,18 +226,8 @@ jobs:
           gitleaks version
 
       - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Detect secrets with Gitleaks (full PR range)
         # gitleaks-action's ScanPullRequest mode only reads the first page
         # (~30 commits) of a PR's commit list (GitHub's default page size),
@@ -322,18 +310,8 @@ jobs:
           cache: true
 
       - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Generate and validate localization catalog
         run: task -x flutter:l10n-check
         working-directory: .
@@ -381,18 +359,8 @@ jobs:
           npm install -g @openapitools/openapi-generator-cli
 
       - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Regenerate client into throwaway
         run: task -x flutter:regen-client
         working-directory: .
@@ -421,18 +389,8 @@ jobs:
           persist-credentials: false
 
       - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Check pubspec version format and tag agreement
         env:
           REF_NAME: ${{ inputs.release_ref || github.ref_name }}
@@ -516,18 +474,8 @@ jobs:
           echo "$HOME/.pub-cache/bin" >> "$GITHUB_PATH"
 
       - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Run full suite with branch coverage
         run: task -x flutter:coverage-test
         working-directory: .
@@ -574,18 +522,8 @@ jobs:
           cache: true
 
       - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Resolve packages
         run: task -x flutter:pub-get
         working-directory: .

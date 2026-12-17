@@ -29,8 +29,6 @@ permissions:
   contents: read
 
 env:
-  TASK_VERSION: "3.55.0"
-  TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
   TYPST_VERSION: 0.15.1
   # Pin the official typst binary (musl, full features incl. `--features html`)
   # by SHA-256 of the tarball to avoid moving builds.
@@ -51,16 +49,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Task (pinned, checksummed)
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
-
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       # --- determine version (tag api-vX.Y.Z -> X.Y.Z, otherwise dev-<sha>) ---
       - name: Compute docs version
         id: version

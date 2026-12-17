@@ -26,8 +26,6 @@ permissions:
   contents: read
 
 env:
-  TASK_VERSION: "3.55.0"
-  TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
   PLEASE_VERSION: "17.37.0"
   PLEASE_SHA256: "87bf719b4acaf7b52fec458721080102cd8b7d31b59bd5db8e67c4911cff586e"
   FLUTTER_VERSION: "3.50.1"
@@ -53,16 +51,8 @@ jobs:
           cache: true
 
       - name: Install Task (pinned, checksummed)
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
-
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Task contract fixtures (fake tools, isolated temp repos)
         run: python3 -m unittest discover -s spike/build-orchestration/tests -p 'test_task_contracts.py'
 

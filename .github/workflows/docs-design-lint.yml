@@ -34,8 +34,6 @@ permissions:
   contents: read
 
 env:
-  TASK_VERSION: "3.55.0"
-  TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
   PLANTUML_VERSION: "1.2026.6"
   # SHA-256 of plantuml-1.2026.6.jar — used as the cache key; devtool
   # re-verifies the downloaded jar against this checksum before first use
@@ -54,16 +52,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Task (pinned, checksummed)
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
-
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Set up Java (Temurin 17, pinned)
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:

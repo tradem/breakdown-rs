@@ -255,11 +255,15 @@ def docs_publish_release(repo_root: Path) -> int:
     artifacts: list[str] = []
     dist_rel = Path("backend/docs/architecture/arc42-typst/dist")
     for pattern in ("architecture-*.pdf", "architecture-*.html"):
-        artifacts.extend(
-            sorted(
-                p.relative_to(repo_root).as_posix()
-                for p in (repo_root / dist_rel).glob(pattern)
+        matches = sorted((repo_root / dist_rel).glob(pattern))
+        if not matches:
+            print(
+                f"error: missing {pattern} in {dist_rel}",
+                file=sys.stderr,
             )
+            return 1
+        artifacts.extend(
+            p.relative_to(repo_root).as_posix() for p in matches
         )
     fetch = run_cmd(["git", "fetch", "--tags", "--quiet"], cwd=repo_root)
     if fetch.returncode != 0:
@@ -497,6 +501,13 @@ def check_production_deps(repo_root: Path) -> int:
             cwd=backend,
             capture=True,
         )
+        if result.returncode != 0:
+            print(
+                f"ERROR: cargo tree failed for package '{package}' "
+                f"(exit {result.returncode})",
+                file=sys.stderr,
+            )
+            return result.returncode if result.returncode > 0 else 1
         deps = result.stdout or ""
         if any(line.startswith("integration-tests ") for line in deps.splitlines()):
             print(f"ERROR: package '{package}' depends on integration-tests", file=sys.stderr)

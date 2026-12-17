@@ -29,18 +29,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       # Free preinstalled toolchain disk space (~20 GB) before the
       # `--all-targets` build: the linker mmaps the output file, so a full
       # disk surfaces as SIGBUS in `ld` (observed 2026-09-10, PR #410) —
@@ -71,18 +61,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y poppler-utils
 
       - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - run: task -x rust:test-workspace
         working-directory: .
       # OpenAPI drift check (issue #29): the checked-in review artifact
@@ -111,18 +91,8 @@ jobs:
           workspaces: "backend"
 
       - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - run: task -x rust:clippy
         working-directory: .
 
@@ -139,18 +109,8 @@ jobs:
           workspaces: "backend"
 
       - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - run: task -x rust:fmt-check
         working-directory: .
 
@@ -168,18 +128,8 @@ jobs:
           workspaces: "backend"
 
       - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - run: task -x rust:check
         working-directory: .
 
@@ -191,23 +141,13 @@ jobs:
   reset-dev-data-wrapper:
     name: Dev data reset wrapper (issue #810)
     runs-on: ubuntu-latest
-    env:
-      TASK_VERSION: "3.55.0"
-      TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Install Task (pinned, checksummed)
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Devtool reset parity tests
         run: task -x dev:test
         working-directory: .
@@ -220,23 +160,13 @@ jobs:
   disk-hygiene:
     name: Disk hygiene script (dry-run contract)
     runs-on: ubuntu-latest
-    env:
-      TASK_VERSION: "3.55.0"
-      TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Install Task (pinned, checksummed)
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Reclaim-disk guards
         run: task -x dev:reclaim-disk-test
         working-directory: .
@@ -256,18 +186,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Apply-attribution benchmark guards
         run: task -x dev:bench-apply-test
         working-directory: .
@@ -283,23 +203,13 @@ jobs:
   agent-tooling:
     name: Agent tooling (cbmem project default)
     runs-on: ubuntu-latest
-    env:
-      TASK_VERSION: "3.55.0"
-      TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Install Task (pinned, checksummed)
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Guard cbmem extension patch
         run: task -x dev:patch-cbmem-test
         working-directory: .
@@ -316,23 +226,13 @@ jobs:
   release-notes:
     name: Release notes script (changelog is the source of truth)
     runs-on: ubuntu-latest
-    env:
-      TASK_VERSION: "3.55.0"
-      TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Install Task (pinned, checksummed)
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Release-notes guards
         run: task -x dev:release-notes-test
         working-directory: .
@@ -347,23 +247,13 @@ jobs:
   spdx-headers:
     name: SPDX headers
     runs-on: ubuntu-latest
-    env:
-      TASK_VERSION: "3.55.0"
-      TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Install Task (pinned, checksummed)
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Verify every non-exempt file carries an SPDX header
         run: task -x dev:spdx-check
         working-directory: .
@@ -392,18 +282,8 @@ jobs:
           tool: cargo-hack
 
       - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - run: task -x rust:msrv
         working-directory: .
 
@@ -420,18 +300,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Validate compose files (prod + dev overlays)
         run: task -x dev:validate-compose
         working-directory: .

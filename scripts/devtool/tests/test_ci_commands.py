@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Sequence
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -62,6 +63,63 @@ class CiCommandTests(unittest.TestCase):
         text = output.read_text()
         self.assertIn("version=dev-abcdef1", text)
         self.assertRegex(text, r"date=\d{4}-\d{2}-\d{2}")
+
+    def test_docs_publish_release_requires_pdf_and_html(self) -> None:
+        dist = (
+            self.root
+            / "backend"
+            / "docs"
+            / "architecture"
+            / "arc42-typst"
+            / "dist"
+        )
+        dist.mkdir(parents=True)
+        calls: list[list[str]] = []
+
+        def fake_run_cmd(argv: Sequence[object], **kwargs: object) -> mock.Mock:
+            command = [str(part) for part in argv]
+            calls.append(command)
+            return mock.Mock(
+                returncode=1 if command[:3] == ["gh", "release", "view"] else 0,
+                stdout="",
+            )
+
+        with (
+            mock.patch.object(ci, "run_cmd", side_effect=fake_run_cmd),
+            mock.patch.object(ci.release_notes, "run", return_value=0) as notes,
+            self._custom_env(
+                RELEASE_TAG="api-v1.2.3", RUNNER_TEMP=str(self.root)
+            ),
+        ):
+            self.assertEqual(ci.docs_publish_release(self.root), 1)
+            self.assertFalse(notes.called)
+            (dist / "architecture-1.pdf").write_text("pdf", encoding="utf-8")
+            self.assertEqual(ci.docs_publish_release(self.root), 1)
+            self.assertFalse(notes.called)
+            self.assertFalse(
+                any(c[:3] == ["gh", "release", "create"] for c in calls)
+            )
+            (dist / "architecture-1.html").write_text("html", encoding="utf-8")
+            self.assertEqual(ci.docs_publish_release(self.root), 0)
+        self.assertTrue(notes.called)
+        create = next(
+            c for c in calls if c[:3] == ["gh", "release", "create"]
+        )
+        self.assertIn(
+            "backend/docs/architecture/arc42-typst/dist/architecture-1.pdf", create
+        )
+        self.assertIn(
+            "backend/docs/architecture/arc42-typst/dist/architecture-1.html", create
+        )
+
+    def test_check_production_deps_fails_when_cargo_tree_fails(self) -> None:
+        (self.root / "backend").mkdir()
+        write_executable(
+            self.bin / "cargo",
+            "#!/bin/sh\nexit 7\n",
+        )
+        with self._custom_env():
+            self.assertEqual(ci.check_production_deps(self.root), 7)
 
     def test_release_image_tags(self) -> None:
         output = self.root / "output"
