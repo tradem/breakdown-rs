@@ -1,14 +1,18 @@
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
 <!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
+<!-- Co-authored-by: gemini-4-neon (google) -->
 
 # ADR-015: SierraDB event store + PostgreSQL projections (CQRS split)
 
-**Status**: Accepted (the "container image unknown" note is superseded by ADR-016)
+**Status**: Superseded by [ADR-044](./ADR-044-postgresql-event-store-and-query-ports.md) (takes effect on contract completion)
 **Date**: 2026-06-23
+**Superseded**: 2026-12-17 by ADR-044
 **Author**: Tobias Rademacher (@tradem)
 **Supersedes**: ADR-003 (PostgreSQL as the sole persistence tier)
-**Related**: ADR-002 (event-sourcing / CQRS), ADR-004 (UUIDv7), ADR-014 (Testcontainers), ADR-016 (SierraDB runtime & round-trip)
+**Related**: ADR-002 (event-sourcing / CQRS), ADR-004 (UUIDv7), ADR-014 (Testcontainers), ADR-016 (SierraDB runtime & round-trip), ADR-044 (PostgreSQL event store and query ports)
 **Source change**: `openspec/changes/archive/2026-06-23-persistence-layer-v1`
+
+> **Supersession notice (2026-12-17).** [ADR-044](./ADR-044-postgresql-event-store-and-query-ports.md) supersedes this decision. Upstream SierraDB stalled at `v0.3.1` and is not production-ready. The two-database split also blocks single-transaction Write Skew controls. Follow ADR-044 for all new event store and read-model work. This document stays unchanged for history.
 
 ---
 
