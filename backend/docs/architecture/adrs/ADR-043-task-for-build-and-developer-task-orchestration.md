@@ -153,7 +153,10 @@ attempted.
   or `python3 -m unittest discover -s scripts/devtool/tests`).
 - Real smoke evidence from the archived issue #1010 spike (bounded Rust test,
   Flutter analyze/test, dev APK, Docker command construction/attempt,
-  non-destructive dev command), recorded in the archived change.
+  non-destructive dev command): the archived change records the run status of
+  each smoke item; its detailed report (`spike/build-orchestration/report.md`)
+  was part of the spike tree removed by the Phase 4 cleanup (issue #1116) and
+  remains reachable in Git history at commit `432e777b`.
 - The follow-up implementation (#1116) must keep every existing job name,
   required check name and workflow behavior; it adds parity tests before each
   script deletion, and a guard test that fails when a migrated workflow
