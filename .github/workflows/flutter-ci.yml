@@ -559,8 +559,11 @@ jobs:
       # `RELEASE-NOTES/v<VERSION_NAME>.md` verbatim (minus its SPDX comment
       # header) and falls back to the mechanical artifact list. Guarded here
       # rather than in a new job so the check name branch protection requires
-      # does not change. Daemon-free — bash + coreutils with a fake `gh` on
-      # PATH: no Flutter toolchain, no network, no token.
+      # does not change. The AOT smoke gate lives in `format-and-analyze`
+      # (only that job has the toolchain); it is only trustworthy if the probe
+      # gate's verdict contract holds, so that contract is guarded here too.
+      # Both guards run in one suite — daemon-free: python3 + fake `gh`/`dart`
+      # on PATH, no Flutter toolchain, no network, no token.
       - name: Install Task (pinned, checksummed)
         env:
           TASK_VERSION: "3.55.0"
@@ -574,15 +577,7 @@ jobs:
           tar -xzf /tmp/task.tar.gz -C /tmp task
           sudo install -m 0755 /tmp/task /usr/local/bin/task
           task --version
-      - name: Guard the release-body resolution (curated notes, not generated)
-        run: task -x flutter:release-guards-test
-        working-directory: .
-
-      # AOT smoke gate lives in `format-and-analyze` (only that job has the
-      # toolchain); it is only trustworthy if the probe script's verdict
-      # contract holds, so the contract is guarded here too — daemon-free:
-      # python3 + a fake `dart` on PATH, no toolchain, no network.
-      - name: Guard the AOT smoke gate's verdict contract
+      - name: Guard release-body resolution and the AOT gate's verdict contract
         run: task -x flutter:release-guards-test
         working-directory: .
 

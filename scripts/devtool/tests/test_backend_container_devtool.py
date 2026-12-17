@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import socket
 import stat
 import sys
@@ -47,6 +48,12 @@ if args[:2] == ["status"]:
     print(os.environ.get("FAKE_VAULT_STATUS_OUT", ""), end="")
     sys.exit(int(os.environ.get("FAKE_VAULT_STATUS_RC", "0")))
 if args[:2] == ["token", "lookup"]:
+    # When FAKE_VAULT_EXPECT_TOKEN is set the lookup only succeeds for that
+    # exact token — this pins that the bootstrap strips the trailing newline
+    # from the token file before using it as VAULT_TOKEN.
+    expected = os.environ.get("FAKE_VAULT_EXPECT_TOKEN")
+    if expected is not None and os.environ.get("VAULT_TOKEN") != expected:
+        sys.exit(1)
     sys.exit(int(os.environ.get("FAKE_VAULT_LOOKUP_RC", "0")))
 if args[:2] == ["token", "renew"]:
     sys.exit(0)
@@ -58,6 +65,13 @@ class BackendContainerDevtoolTest(unittest.TestCase):
     def setUp(self) -> None:
         self.repo = IsolatedRepo(prefix="breakdown-backend-container-")
         self.addCleanup(self.repo.close)
+        # The three wrapper commands delegate to the canonical backend scripts;
+        # mirror them into the isolated root at the same repo-relative location.
+        backend_scripts = self.repo.root / "backend" / "scripts"
+        backend_scripts.mkdir(parents=True)
+        for src in sorted((Path(__file__).resolve().parents[3] / "backend" / "scripts").iterdir()):
+            if src.suffix in (".sh", ".sql"):
+                shutil.copy2(src, backend_scripts / src.name)
 
     def _devtool(self, *args: str, env: dict[str, str] | None = None):
         extra = {"PYTHONPATH": str(self.repo.scripts)}
@@ -180,6 +194,9 @@ class BackendContainerDevtoolTest(unittest.TestCase):
                 "VAULT_BOOTSTRAP_TOKEN_FILE": str(token_secret),
                 "VAULT_ADDR": "http://vault:8200",
                 "VAULT_LOG": str(log),
+                # The token file above ends in a newline; the lookup must see
+                # the stripped value, not "app-token-value\n".
+                "FAKE_VAULT_EXPECT_TOKEN": "app-token-value",
             },
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -191,6 +208,31 @@ class BackendContainerDevtoolTest(unittest.TestCase):
         self.assertFalse(
             any(e["args"][:2] == ["token", "revoke"] for e in entries)
         )
+
+    def test_sierradb_healthcheck_launches_bash_explicitly(self) -> None:
+        """The /dev/tcp probe needs bash — the image's /bin/sh is dash.
+
+        Regression guard for the script-migration commit: /dev/tcp and
+        `read -u` are bashisms, and CMD-SHELL runs /bin/sh (dash in
+        tqwewe/sierradb:0.3.1), so the probe would exit 1 forever and every
+        `service_healthy` dependent (the prod API) would never start.
+        """
+        backend = Path(__file__).resolve().parents[3] / "backend"
+        for name in ("docker-compose.dev.yml", "docker-compose.prod.yml"):
+            with self.subTest(compose=name):
+                text = (backend / name).read_text(encoding="utf-8")
+                tcp_lines = [
+                    ln for ln in text.splitlines()
+                    if "/dev/tcp/127.0.0.1/9090" in ln
+                ]
+                self.assertTrue(tcp_lines, f"{name}: no SierraDB /dev/tcp healthcheck")
+                for line in tcp_lines:
+                    self.assertIn(
+                        '"bash", "-c"',
+                        line,
+                        f"{name}: healthcheck must launch bash explicitly",
+                    )
+                    self.assertNotIn("CMD-SHELL", line)
 
 
 if __name__ == "__main__":

@@ -140,10 +140,6 @@ def stage_artifacts(args: Sequence[str], repo_root: Path) -> int:
     return 0
 
 
-def _natural_key(name: str):
-    return [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", name)]
-
-
 def version_gate(args: Sequence[str], repo_root: Path) -> int:
     if args and args[0] in ("-h", "--help"):
         print("Usage: devtool version-gate")

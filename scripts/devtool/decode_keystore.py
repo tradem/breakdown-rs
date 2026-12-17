@@ -46,11 +46,6 @@ def run(args: Sequence[str], repo_root: Path) -> int:
     junk = re.sub(r"[A-Za-z0-9+/=]", "", cleaned)[:40]
     if junk:
         classes = sorted(set(junk))
-        rendered = ",".join(
-            "<dash>" if c == "-" else ("<space>" if c == " " else c)
-            for c in classes
-        )
-        # The shell emitted sorted unique classes joined by newlines.
         rendered = "\n".join(
             "<dash>" if c == "-" else ("<space>" if c == " " else c)
             for c in classes

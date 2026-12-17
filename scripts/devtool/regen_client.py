@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
-BANNER = "// GENERATED — do not edit. Regenerate with `scripts/regen-client.sh`."
+BANNER = "// GENERATED — do not edit. Regenerate with `task flutter:regen-client`."
 CLIENT_VERSION = "1.16.1"
 
 

@@ -62,11 +62,9 @@ def run(args: Sequence[str], repo_root: Path) -> int:
             print("GITHUB_REPOSITORY is required for publishing", file=sys.stderr)
             return 1
     flutter = repo_root / "frontend-flutter"
-    prerelease = ""
-    if any(part in version_name for part in ("-alpha.", "-beta.")):
-        # Match bash case *-alpha.*|*-beta.*: only suffix after '-' matters.
-        if version_name.endswith("-alpha.") or "-alpha." in version_name or "-beta." in version_name:
-            prerelease = "true"
+    # Bash case *-alpha.*|*-beta.* parity: any alpha/beta segment in the
+    # build-name marks a GitHub pre-release.
+    prerelease = "true" if ("-alpha." in version_name or "-beta." in version_name) else ""
     notes_fd, notes_path = tempfile.mkstemp()
     os.close(notes_fd)
     try:
