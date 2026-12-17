@@ -29,8 +29,6 @@ permissions:
   contents: read
 
 env:
-  TASK_VERSION: "3.55.0"
-  TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
   TYPST_VERSION: 0.15.1
   # Pin the official typst binary (musl, full features incl. `--features html`)
   # by SHA-256 of the tarball to avoid moving builds.
@@ -51,56 +49,30 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Task (pinned, checksummed)
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
-
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       # --- determine version (tag api-vX.Y.Z -> X.Y.Z, otherwise dev-<sha>) ---
       - name: Compute docs version
         id: version
         env:
           REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          if [[ "${REF_NAME}" == api-v* ]]; then
-            version="${REF_NAME#api-v}"
-          else
-            version="dev-${GITHUB_SHA:0:7}"
-          fi
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
+        run: task -x dev:docs-version
+        working-directory: .
 
       # --- build date: commit timestamp on push, today otherwise -------
       - name: Compute build date
         id: date
         env:
           HEAD_COMMIT_TS: ${{ github.event.head_commit.timestamp || '' }}
-        run: |
-          set -euo pipefail
-          if [[ -n "${HEAD_COMMIT_TS}" ]]; then
-            echo "date=$(date -d "${HEAD_COMMIT_TS}" +%F)" >> "$GITHUB_OUTPUT"
-          else
-            echo "date=$(date +%F)" >> "$GITHUB_OUTPUT"
-          fi
+        run: task -x dev:docs-date
+        working-directory: .
 
       # --- PlantUML -> SVG ---------------------------------------------------
       - name: Render PlantUML diagrams to SVG
         env:
           PLANTUML_IMAGE: ${{ env.PLANTUML_IMAGE }}
-        run: |
-          set -euo pipefail
-          mkdir -p backend/docs/architecture/arc42-typst/diagrams
-          docker run --rm \
-            -v "$PWD/backend/docs/architecture/diagrams:/src:ro" \
-            -v "$PWD/backend/docs/architecture/arc42-typst/diagrams:/out" \
-            "$PLANTUML_IMAGE" \
-            -tsvg -o /out /src/*.puml
-          ls backend/docs/architecture/arc42-typst/diagrams/
+        run: task -x dev:docs-render-diagrams
+        working-directory: .
 
       # --- install pinned typst CLI ------------------------------------------
       - name: Install typst CLI (pinned)
@@ -120,22 +92,17 @@ jobs:
 
       # --- build PDF + HTML --------------------------------------------------
       - name: Build documentation (PDF + HTML)
-        working-directory: backend/docs/architecture/arc42-typst
+        working-directory: .
         env:
           DOCS_VERSION: ${{ steps.version.outputs.version }}
           DOCS_BUILD_DATE: ${{ steps.date.outputs.date }}
-        run: |
-          set -euo pipefail
-          ./build.sh
-          ls -la dist/
+        run: task -x dev:docs-build
 
       # --- publish HTML to GitHub Pages (main only) ---------------------------
       - name: Stage HTML for GitHub Pages
         if: github.ref == 'refs/heads/main'
-        run: |
-          set -euo pipefail
-          mkdir -p pages
-          cp backend/docs/architecture/arc42-typst/dist/architecture-*.html pages/index.html
+        run: task -x dev:docs-stage-pages
+        working-directory: .
 
       - name: Upload GitHub Pages artifact
         if: github.ref == 'refs/heads/main'
@@ -172,23 +139,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
           DOCS_VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            echo "Release ${RELEASE_TAG} already exists (immutable); skipping"
-            exit 0
-          fi
-          artifacts=(backend/docs/architecture/arc42-typst/dist/architecture-*.pdf \
-                     backend/docs/architecture/arc42-typst/dist/architecture-*.html)
-          # Tag names only, so the renderer can name the previous `api-v*` tag for
-          # the "Full diff" link without a full-history checkout.
-          git fetch --tags --quiet
-          task -x dev:release-notes -- "${RELEASE_TAG}" \
-            --out "${RUNNER_TEMP}/release-notes.md"
-          gh release create "${RELEASE_TAG}" \
-            --title "Backend API image ${RELEASE_TAG}" \
-            --notes-file "${RUNNER_TEMP}/release-notes.md" \
-            --draft \
-            "${artifacts[@]}"
-          gh release edit "${RELEASE_TAG}" --draft=false
-          echo "Published docs v${DOCS_VERSION} to release ${RELEASE_TAG}"
+        run: task -x dev:docs-publish-release
+        working-directory: .

@@ -9,6 +9,7 @@ on:
   pull_request:
     paths:
       - backend/Cargo.lock
+      - "scripts/ci/**"
   workflow_dispatch:
 
 env:
@@ -61,6 +62,10 @@ jobs:
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
           sudo mv /tmp/gitleaks /usr/local/bin/gitleaks
           gitleaks version
+
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Detect secrets with Gitleaks (full PR range)
         # gitleaks-action's ScanPullRequest mode only reads the first page
         # (~30 commits) of a PR's commit list (GitHub's default page size),
@@ -73,24 +78,8 @@ jobs:
         # audit.yml sets a top-level `defaults.run.working-directory: backend`,
         # but gitleaks must scan the whole repo (secrets can live anywhere),
         # so we force the run at the repo root via working-directory below.
-        working-directory: ${{ github.workspace }}
-        run: |
-          set -euo pipefail
-          REPORT="${{ github.workspace }}/gitleaks-report.sarif"
-          ARGS=(
-            git
-            .
-            --config=.gitleaks.toml
-            --report-format=sarif
-            --report-path="${REPORT}"
-            --exit-code=1
-            --log-level=info
-          )
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git fetch origin --no-tags main:main
-            ARGS+=(--log-opts=main..HEAD)
-          fi
-          gitleaks "${ARGS[@]}"
+        working-directory: .
+        run: task -x dev:gitleaks
       - name: Upload Gitleaks SARIF to code scanning
         # Surface findings inline on the PR (Security tab). Restricted to
         # same-repo PRs and pushes to main where code-scanning upload is
