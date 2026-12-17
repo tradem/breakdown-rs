@@ -27,6 +27,7 @@ TESTS_DIR = Path(__file__).resolve().parent
 PACKAGE_DIR = TESTS_DIR.parent
 SCRIPTS_DIR = PACKAGE_DIR.parent
 REPO_ROOT = SCRIPTS_DIR.parent
+FIXTURE_BIN = TESTS_DIR / "fixtures" / "bin"
 
 
 def make_cert(path: Path, common_name: str) -> None:
@@ -202,6 +203,49 @@ sys.exit(status)
 
 def write_fake_flutter(repo: IsolatedRepo) -> None:
     write_executable(repo.bin_dir / "flutter", FAKE_FLUTTER)
+
+
+def install_fixture_tools(
+    repo: IsolatedRepo,
+    *names: str,
+) -> None:
+    """Copy the moved deterministic fake tools into the isolated ``bin/``."""
+    selected = names or ("cargo", "docker", "flutter", "reset-dev-data")
+    for name in selected:
+        destination = repo.bin_dir / name
+        shutil.copy2(FIXTURE_BIN / name, destination)
+        destination.chmod(0o755)
+
+
+def populate_task_fixture(repo: IsolatedRepo) -> Path:
+    """Create the minimal monorepo tree for the Task contract tests.
+
+    Taskfile.yml and tasks/*.yml are copied by the test itself; this helper
+    provides the source tree those targets reference plus the deterministic
+    fake tools (cargo, docker, flutter, reset-dev-data).
+    """
+    ff = populate_flutter_fixture(repo)
+    (ff / "test").mkdir(parents=True, exist_ok=True)
+    (ff / "test" / "widget_test.dart").write_text(
+        "void main() {}\n", encoding="utf-8"
+    )
+    backend = repo.root / "backend"
+    (backend / "crates" / "core" / "src").mkdir(parents=True, exist_ok=True)
+    (backend / "Cargo.toml").write_text(
+        "[workspace]\nmembers = [\"crates/core\"]\n", encoding="utf-8"
+    )
+    (backend / "Cargo.lock").write_text("# fake lock\n", encoding="utf-8")
+    (backend / "crates" / "core" / "Cargo.toml").write_text(
+        "[package]\nname = \"breakdown_core\"\nversion = \"0.1.0\"\n",
+        encoding="utf-8",
+    )
+    (backend / "crates" / "core" / "src" / "lib.rs").write_text(
+        "pub fn answer() -> u32 { 42 }\n", encoding="utf-8"
+    )
+    (backend / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    (backend / "scripts").mkdir(parents=True, exist_ok=True)
+    install_fixture_tools(repo)
+    return ff
 
 
 def sha256_file(path: Path) -> str:

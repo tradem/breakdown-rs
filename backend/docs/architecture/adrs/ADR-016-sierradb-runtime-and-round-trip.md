@@ -1,15 +1,19 @@
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
 <!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
 <!-- Co-authored-by: glm-5.3-flash (neuralwatt) -->
+<!-- Co-authored-by: gemini-4-neon (google) -->
 
 # ADR-016: SierraDB runtime & round-trip (image path, dev/prod runtime, Tier-4 tests)
 
-**Status**: Accepted
+**Status**: Superseded by [ADR-044](./ADR-044-postgresql-event-store-and-query-ports.md) (takes effect on contract completion)
 **Date**: 2026-06-26
+**Superseded**: 2026-12-17 by ADR-044
 **Author**: Tobias Rademacher (@tradem)
 **Supersedes**: the "SierraDB container image availability unknown" note in ADR-015
-**Related**: ADR-011 (observability / OpenTelemetry), ADR-014 (Testcontainers), ADR-015 (SierraDB event store + Postgres projections), ADR-036 (ES-native reservation streams), issue #901 (append-latency baseline)
+**Related**: ADR-011 (observability / OpenTelemetry), ADR-014 (Testcontainers), ADR-015 (SierraDB event store + Postgres projections), ADR-036 (ES-native reservation streams), ADR-044 (PostgreSQL event store and query ports), issue #901 (append-latency baseline)
 **Source change**: `openspec/changes/sierradb-runtime-and-round-trip`
+
+> **Supersession notice (2026-12-17).** [ADR-044](./ADR-044-postgresql-event-store-and-query-ports.md) supersedes this decision. SierraDB stays active only until the Expand-Migrate-Contract transition finishes in Wave 5 (Issue 12). The §6 append-latency benchmark stays valid as the comparison baseline for `PgEventStore`. This document stays unchanged for history.
 
 ---
 

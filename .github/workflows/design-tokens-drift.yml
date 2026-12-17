@@ -32,6 +32,7 @@ on:
     paths:
       - "design/**"
       - "scripts/devtool/**"
+      - "scripts/ci/**"
       - "tasks/dev.yml"
       - "frontend-flutter/lib/design/gen/**"
       - ".github/workflows/design-tokens-drift.yml"
@@ -39,6 +40,7 @@ on:
     paths:
       - "design/**"
       - "scripts/devtool/**"
+      - "scripts/ci/**"
       - "tasks/dev.yml"
       - "frontend-flutter/lib/design/gen/**"
       - ".github/workflows/design-tokens-drift.yml"
@@ -55,9 +57,6 @@ jobs:
     name: Regenerate + diff (design/tokens)
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    env:
-      TASK_VERSION: "3.55.0"
-      TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -65,16 +64,8 @@ jobs:
           persist-credentials: false
 
       - name: Install Task (pinned, checksummed)
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
-
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Set up Node (pinned via committed lockfile)
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -99,13 +90,5 @@ jobs:
         working-directory: .
 
       - name: Diff regenerated artifact against committed
-        run: |
-          set -euo pipefail
-          if diff -r /tmp/tokens-regenerated frontend-flutter/lib/design/gen; then
-            echo "::notice::Design tokens are in sync with design/tokens/."
-            exit 0
-          fi
-          echo "::error::Design-token drift detected. frontend-flutter/lib/design/gen/ is out of sync with design/tokens/. Regenerate with 'task dev:build-tokens' and commit the diff together with the JSON change. (Hand-edits to lib/design/gen/ are forbidden — see design/tokens/README.md.)"
-          # Concise diff for the PR annotation.
-          diff -ruN frontend-flutter/lib/design/gen /tmp/tokens-regenerated || true
-          exit 1
+        run: task -x dev:tokens-drift
+        working-directory: .
