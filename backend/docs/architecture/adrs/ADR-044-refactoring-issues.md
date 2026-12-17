@@ -4,7 +4,7 @@
 
 # ADR-044 Refactoring Issues — Implementation Plan (ASD-STE100)
 
-This document defines **12 small, reviewable issues** that implement [ADR-044](ADR-044-postgresql-event-store-and-query-ports.md). Every issue is written in **ASD-STE100 (Simplified Technical English)** so a fast coding model (for example `deepseek-v1-flash` or `deepseek-v4.1-flash`) can complete one focused pull request without architectural drift.
+This document defines **12 small, reviewable issues** (tracked under parent issue **#1149**) that implement [ADR-044](ADR-044-postgresql-event-store-and-query-ports.md). Every issue is written in **ASD-STE100 (Simplified Technical English)** so a fast coding model (for example `deepseek-v1-flash` or `deepseek-v4.1-flash`) can complete one focused pull request without architectural drift.
 
 ## Global Rules for Every Issue
 
@@ -26,26 +26,26 @@ Follow these rules in every pull request:
 
 ```text
 Wave 1 (Parallel Change — Concurrency Tests & Query Ports; store-neutral)
-  Issue 01: Fix 4 time-dependent concurrency tests + add missing Postgres lock tests
-  Issue 02: Remove direct `projection_*` SQL reads outside `queries/` + add `ast-grep` rule
-  Issue 03: Move infra ports to `core`, split wide read traits, add `REPEATABLE READ` snapshots
+  Issue 01 (#1137): Fix 4 time-dependent concurrency tests + add missing Postgres lock tests
+  Issue 02 (#1138): Remove direct `projection_*` SQL reads outside `queries/` + add `ast-grep` rule
+  Issue 03 (#1139): Move infra ports to `core`, split wide read traits, add `REPEATABLE READ` snapshots (depends on #1138)
 
 Wave 2 (Parallel Change — Decouple `crates/core` from `kameo_es`)
-  Issue 04: Add framework-free `crates/core/src/es.rs` traits + `kameo_es` bridge in `infra`
-  Issue 05: Migrate 7 aggregates (Batch 1) from `kameo_es` to `core::es` (depends on 04)
-  Issue 06: Migrate 8 aggregates (Batch 2) + remove `kameo`/`kameo_es` from `crates/core` (depends on 05)
+  Issue 04 (#1140): Add framework-free `crates/core/src/es.rs` traits + `kameo_es` bridge in `infra`
+  Issue 05 (#1141): Migrate 7 aggregates (Batch 1) from `kameo_es` to `core::es` (depends on #1140)
+  Issue 06 (#1142): Migrate 8 aggregates (Batch 2) + remove `kameo`/`kameo_es` from `crates/core` (depends on #1141)
 
 Wave 3 (Expand — PostgreSQL Event Store & Projector Engine)
-  Issue 07: Add SQLx migration for `event_store` schema + `read_models` views (depends on 02)
-  Issue 08: Implement `PgEventStore`, atomic uniqueness claims, same-DB `WrapFinalityGate` + deterministic tests (depends on 06, 07)
-  Issue 09: Implement `PgProjectorRunner` (`global_position`, `LISTEN/NOTIFY`, DLQ, watermarks) (depends on 07, 08)
+  Issue 07 (#1143): Add SQLx migration for `event_store` schema + `read_models` views (depends on #1138)
+  Issue 08 (#1144): Implement `PgEventStore`, atomic uniqueness claims, same-DB `WrapFinalityGate` + deterministic tests (depends on #1142, #1143)
+  Issue 09 (#1145): Implement `PgProjectorRunner` (`global_position`, `LISTEN/NOTIFY`, DLQ, watermarks) (depends on #1143, #1144)
 
 Wave 4 (Migrate & Blue-Green Cutover)
-  Issue 10: Add `EVENT_STORE_BACKEND` switch + SierraDB-to-PostgreSQL backfill/verifier CLI + Blue-Green runbook (depends on 08, 09)
-  Issue 11: Switch `composition.rs` and Tier-4 integration tests to `PgEventStore` (depends on 10)
+  Issue 10 (#1146): Add `EVENT_STORE_BACKEND` switch + SierraDB-to-PostgreSQL backfill/verifier CLI + Blue-Green runbook (depends on #1144, #1145)
+  Issue 11 (#1147): Switch `composition.rs` and Tier-4 integration tests to `PgEventStore` (depends on #1146)
 
 Wave 5 (Contract — Remove Legacy Stack)
-  Issue 12: Remove SierraDB, `.patches/kameo_es`, RESP3/stunnel, and reservation reaper after soak (depends on 11)
+  Issue 12 (#1148): Remove SierraDB, `.patches/kameo_es`, RESP3/stunnel, and reservation reaper after soak (depends on #1147)
 ```
 
 ---

@@ -9,7 +9,7 @@
 **Author**: Tobias Rademacher (@tradem); gemini-4-neon (google)  
 **Supersedes**: ADR-015, ADR-016 (takes effect on contract completion)  
 **Related**: ADR-001 (Hexagonal Architecture), ADR-002 (Event Sourcing and CQRS), ADR-004 (UUIDv7), ADR-014 (Testcontainers), ADR-024 (Database TLS), ADR-026 (Arch Linux VPS Hardening), ADR-029 (GDPR Art. 17), ADR-031 (HTTP Error Surface), ADR-035 (Project Hierarchy), ADR-036 (Reservation Streams), ADR-040 (`jiff` Time Types), ADR-042 (Projection Foreign Keys), `01-howto-nebenlaeufigkeit-kurzfassung.md`, `02-howto-nebenlaeufigkeit-deep-dive.md`  
-**Source change**: tracked in `docs/architecture/adrs/ADR-044-refactoring-issues.md`
+**Source change**: tracked in GitHub issue #1149 (`docs/architecture/adrs/ADR-044-refactoring-issues.md`)
 
 ---
 
