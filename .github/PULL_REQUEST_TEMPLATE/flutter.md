@@ -16,11 +16,11 @@
      This bullet list is the CANONICAL copy: the issue-implementation skills (backend and
      frontend) point here instead of pasting it, so there is one place to change it. -->
 
-- Index: project `breakdown-rs`; `scripts/check-graph-freshness.sh` → fresh (or stale → reindexed)
+- Index: project `breakdown-rs`; `task dev:check-graph-freshness` → fresh (or stale → reindexed)
 - Graph (meaning): `search_code("…")` → `path:Symbol (Label)`, in/out; `trace_path … inbound` → N edges
 - Text (occurrence): `rg -n "…"` for <ARB key / widget key / problem code / prose>
 - Coverage: `check_index_coverage(paths=[…])` → clean, or gaps: `path:ranges` verified by <read/rg of those ranges>
-- Not the graph (and why): <Riverpod `ref.watch` → `scripts/who-watches.sh`; class construction → `analyze_ast_impact`>
+- Not the graph (and why): <Riverpod `ref.watch` → `task dev:who-watches`; class construction → `analyze_ast_impact`>
 
 ## Flutter Dependency PRs (Dependabot `pub` / `gradle`)
 
@@ -55,7 +55,7 @@ version) before merging.
 - macOS is a later target: no `cocoapods` Dependabot block yet (only when
   native pods are introduced).
 - `vendor/breakdown_api` is intentionally out of scope — it is a path
-  dependency regenerated via `scripts/regen-client.sh`.
+  dependency regenerated via ``task flutter:regen-client``.
 
 ## Verification
 

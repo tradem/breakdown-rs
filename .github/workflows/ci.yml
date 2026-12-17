@@ -138,27 +138,42 @@ jobs:
         run: task -x dev:test
         working-directory: .
 
-  # Dev-machine disk hygiene (AGENTS.md §8 / issue #631): `scripts/reclaim-disk.sh`
+  # Dev-machine disk hygiene (AGENTS.md §8 / issue #631): `devtool reclaim-disk`
   # deletes build artifacts, so its "nothing happens without --apply" contract and
-  # its missing-tool reporting are tested here. Daemon-free — no Rust toolchain,
-  # no docker, no database, no network.
+  # its missing-tool reporting are tested here. Daemon-free — python3
+  # (preinstalled on ubuntu-latest) and the pinned Task binary only, no Rust
+  # toolchain, no docker, no database, no network.
   disk-hygiene:
     name: Disk hygiene script (dry-run contract)
     runs-on: ubuntu-latest
+    env:
+      TASK_VERSION: "3.55.0"
+      TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: bash scripts/tests/reclaim-disk-test.sh
+      - name: Install Task (pinned, checksummed)
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
+      - name: Reclaim-disk guards
+        run: task -x dev:reclaim-disk-test
+        working-directory: .
 
   # The issue #900 M4 apply-attribution benchmark (backend/scripts/
   # bench-apply-attribution.py) drives real `/v1/...` mutations, so it must never
   # talk to a server it did not start. Three contracts are pinned: an occupied
   # `--api-port` is refused before the child is spawned, readiness needs the
   # child's OWN bind announcement (liveness is not ownership), and a refused
-  # start must not block cleanup on the foreign listener. Daemon-free — bash +
-  # python3 only (both preinstalled on ubuntu-latest), no docker, no database, no
-  # compiled binary, no network.
+  # start must not block cleanup on the foreign listener. Daemon-free — python3 (preinstalled on ubuntu-latest) and the pinned Task
+  # binary only, no docker, no database, no compiled binary, no network.
   bench-script-guards:
     name: Apply-attribution benchmark guards
     runs-on: ubuntu-latest
@@ -166,62 +181,120 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: bash scripts/tests/bench-apply-attribution-test.sh
+      - name: Install Task (pinned, checksummed)
+        env:
+          TASK_VERSION: "3.55.0"
+          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
+      - name: Apply-attribution benchmark guards
+        run: task -x dev:bench-apply-test
+        working-directory: .
 
-  # Agent tooling (AGENTS.md §2): `scripts/patch-cbmem-extension.sh` rewrites the
+
+  # Agent tooling (AGENTS.md §2): `devtool patch-cbmem-extension` rewrites the
   # GENERATED codebase-memory pi extension so `project` defaults to the session's
   # indexed project. A half-applied rewrite would break every graph call, so the
   # patch's four promises (applies, idempotent, destructive tool untouched,
-  # unknown format refused) are guarded here. Daemon-free — bash + python3 only,
-  # no index, no network; the repo scripts are monorepo-root assets, hence the
-  # working-directory override on the job's default.
+  # unknown format refused) are guarded here. Daemon-free — python3
+  # (preinstalled on ubuntu-latest) and the pinned Task binary only, no index,
+  # no network.
   agent-tooling:
     name: Agent tooling (cbmem project default)
     runs-on: ubuntu-latest
+    env:
+      TASK_VERSION: "3.55.0"
+      TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: bash scripts/test-patch-cbmem-extension.sh
+      - name: Install Task (pinned, checksummed)
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
+      - name: Guard cbmem extension patch
+        run: task -x dev:patch-cbmem-test
         working-directory: .
 
   # Release notes are DERIVED, not generated (ADR-020 D9): `api-v0.71.0` shipped a
   # `--generate-notes` body — a 223-line squash-merge list — while the curated prose
-  # sat in `backend/CHANGELOG.md`. `scripts/release-notes.sh` renders the release body
-  # from the tag's cut section and is run by `release-image.yml`, so its four promises
+  # sat in `backend/CHANGELOG.md`. `devtool release-notes` renders the release body
+  # from the tag's cut section and is run by `docs.yml`, so its four promises
   # are guarded here: the section renders verbatim without its neighbours, a missing
   # section fails closed (exit 2, never a commit list), the mechanical preamble derives
   # the moving tags and the changelog link from the tag, and owner/repo is derivable
-  # (GITHUB_REPOSITORY, ssh/https origin, RELEASE_REPO). Daemon-free — bash + git + a
-  # mktemp fixture: no Rust toolchain, no docker, no database, no network, no gh.
+  # (GITHUB_REPOSITORY, ssh/https origin, RELEASE_REPO). Daemon-free — python3 + git
+  # + a temp fixture: no Rust toolchain, no docker, no database, no network, no gh.
   release-notes:
     name: Release notes script (changelog is the source of truth)
     runs-on: ubuntu-latest
+    env:
+      TASK_VERSION: "3.55.0"
+      TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: bash scripts/tests/release-notes-test.sh
+      - name: Install Task (pinned, checksummed)
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
+      - name: Release-notes guards
+        run: task -x dev:release-notes-test
+        working-directory: .
 
   # SPDX header discipline (AGENTS.md §2, backend/AGENTS.md §7,
   # frontend-flutter/AGENTS.md §10 / issue #814). The rule was prose-only until
   # #814: nothing enforced it, and 138 tracked files had drifted. This job runs
-  # the script's read-only `--check` mode over the tree plus its own guard test
-  # (skip list, shebang/frontmatter preservation, `--check`/`--dry-run` never
-  # write). Daemon-free — bash + coreutils only, no toolchain, no network; the
-  # script is a monorepo-root asset, hence the working-directory override.
+  # `devtool spdx --check` over the tree plus its own guard test (skip list,
+  # shebang/frontmatter preservation, `--check`/`--dry-run` never write).
+  # Daemon-free — python3 (preinstalled on ubuntu-latest) and the pinned Task
+  # binary only, no toolchain, no network.
   spdx-headers:
     name: SPDX headers
     runs-on: ubuntu-latest
+    env:
+      TASK_VERSION: "3.55.0"
+      TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Install Task (pinned, checksummed)
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
       - name: Verify every non-exempt file carries an SPDX header
-        run: bash scripts/add-spdx-headers.sh --check
+        run: task -x dev:spdx-check
         working-directory: .
-      - name: Guard the script's skip list and read-only modes
-        run: bash scripts/test-add-spdx-headers.sh
+      - name: Guard the devtool SPDX command and read-only modes
+        run: task -x dev:spdx-test
         working-directory: .
 
   # ADR-020 D2/D5: the declared MSRV floor (workspace rust-version = 1.100,

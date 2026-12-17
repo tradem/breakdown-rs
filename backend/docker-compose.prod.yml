@@ -89,7 +89,6 @@ services:
     depends_on:
       vault:
         condition: service_started
-
   postgres:
     # Digest-pinned host hardening baseline (ADR-026 §7).
     image: postgres:16-alpine@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685
@@ -147,12 +146,13 @@ services:
       "SIERRA_SYNC.IDLE_INTERVAL_MS": "4"
     volumes:
       - sierradb_data:/app/data
-      - ./scripts/sierradb-healthcheck.sh:/scripts/sierradb-healthcheck.sh:ro
     healthcheck:
-      # The image ships no redis-cli/perl; the script probes RESP3 PING over
-      # raw TCP via bash (present in the base). SierraDB answers +PONG to a
-      # raw PING.
-      test: ["CMD-SHELL", "bash /scripts/sierradb-healthcheck.sh"]
+      # The image ships no redis-cli/perl; the probe sends a RESP3 PING over
+      # raw TCP. SierraDB answers +PONG to a raw PING. The probe MUST launch
+      # bash explicitly: /dev/tcp and `read -u` are bashisms and the image's
+      # /bin/sh is dash, so a CMD-SHELL healthcheck would exit 1 forever and
+      # every `service_healthy` dependent (the API) would never start.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9090 || exit 1; printf '*1\\r\\n$$4\\r\\nPING\\r\\n' >&3 || exit 1; IFS= read -r -t 2 -u 3 reply || exit 1; case \"$$reply\" in *PONG*) exit 0;; *) exit 1;; esac"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -295,8 +295,6 @@ services:
     volumes:
       - ./scripts/garage-config.sh:/scripts/garage-config.sh:ro
       - garage_config:/config
-
-
   api:
     build:
       context: .

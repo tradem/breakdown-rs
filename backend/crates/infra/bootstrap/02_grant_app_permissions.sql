@@ -4,7 +4,7 @@
 -- Bootstrap: Grant DML-only permissions to the app role.
 --
 -- Applied out-of-band after 01_create_roles.sql. For local dev, these
--- privileges are set automatically by scripts/postgres-init-roles.sh.
+-- privileges are set automatically by `task dev:postgres-init-roles`.
 
 -- Schema USAGE (required for any object access).
 GRANT USAGE ON SCHEMA public TO breakdown_app;

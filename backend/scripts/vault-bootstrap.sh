@@ -5,6 +5,7 @@
 # Co-authored-by: glm-5.2 (neuralwatt)
 # Co-authored-by: deepseek-v4-flash (neuralwatt)
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
+# Co-authored-by: glm-5.3-flash-flex (neuralwatt)
 
 # Idempotent first-boot bootstrap for the internal Vault service.
 # VAULT_BOOTSTRAP_TOKEN_FILE points to a Docker secret mounted only into this
@@ -45,23 +46,28 @@ if [ -n "${VAULT_CACERT:-}" ]; then
   export VAULT_CACERT
 fi
 
-bootstrap_dir=/vault/unseal/bootstrap
+# Path root: the Compose one-shots keep the container layout (/vault); a
+# host-side run (`task dev:vault-bootstrap`, or the devtool unit tests) points
+# VAULT_BOOTSTRAP_ROOT at the host copy, e.g. the dev overlay's .vault-dev/.
+: "${VAULT_BOOTSTRAP_ROOT:=/vault}"
+bootstrap_dir="$VAULT_BOOTSTRAP_ROOT/unseal/bootstrap"
 unseal_file="$bootstrap_dir/unseal.key"
-token_file=/vault/app-token/app.token
-mkdir -p "$bootstrap_dir" /vault/app-token
+token_file="$VAULT_BOOTSTRAP_ROOT/app-token/app.token"
+mkdir -p "$bootstrap_dir" "$VAULT_BOOTSTRAP_ROOT/app-token"
 chmod 700 "$bootstrap_dir"
 # The dev overlay bind-mounts /vault/unseal from the host; keep the unseal
 # dir owned by the API uid (1000) like the app-token dir so a host user can
 # read/reset it without root. Prod's named volume is unaffected.
-chown 1000:1000 "$bootstrap_dir"
+# chown is best-effort: a non-root host run cannot chown and does not need to.
+chown 1000:1000 "$bootstrap_dir" 2>/dev/null || true
 # The API image uses uid 1000 and receives only this separate token volume.
-chown 1000:1000 /vault/app-token
-chmod 700 /vault/app-token
+chown 1000:1000 "$VAULT_BOOTSTRAP_ROOT/app-token" 2>/dev/null || true
+chmod 700 "$VAULT_BOOTSTRAP_ROOT/app-token"
 # The unseal key is also the repair credential (`generate_root_token`), so it
 # must be readable by the same non-root uid as the app token. Files written by
 # earlier script versions were left root:root and blocked a host-side repair.
 if [ -f "$unseal_file" ]; then
-  chown 1000:1000 "$unseal_file"
+  chown 1000:1000 "$unseal_file" 2>/dev/null || true
 fi
 
 # BusyBox wget in the pinned Vault image has HTTPS support but no
@@ -338,7 +344,7 @@ if [ "$status" -eq 2 ] && vault status 2>/dev/null | grep -q '^Initialized[[:spa
   fi
   umask 077
   printf '%s\n' "$unseal_key" > "$unseal_file"
-  chown 1000:1000 "$unseal_file"
+  chown 1000:1000 "$unseal_file" 2>/dev/null || true
   root_token="$generated_root"
   initialized_now=1
 fi
@@ -464,7 +470,7 @@ fi
 umask 077
 tmp_token="$token_file.tmp"
 printf '%s\n' "$app_token" > "$tmp_token"
-chown 1000:1000 "$tmp_token"
+chown 1000:1000 "$tmp_token" 2>/dev/null || true
 chmod 600 "$tmp_token"
 mv "$tmp_token" "$token_file"
 

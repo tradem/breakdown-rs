@@ -17,10 +17,10 @@
 # This rule is deliberately NON-suppressible: an `ast-grep-ignore:` directive
 # would let a standalone declaration compile unregistered, so the shared
 # checker rejects any suppression of this rule (see
-# scripts/check-problem-code-registry.sh).
+# devtool check-problem-code-registry).
 #
 # The `problem-code-registry` CI job and the pre-commit hook both invoke the
-# shared scanner scripts/check-problem-code-registry.sh, which runs this rule
+# shared scanner devtool check-problem-code-registry, which runs this rule
 # with --json and fails closed on scanner errors. The in-tree compile-time
 # count assertion (PROBLEM_CODE_COUNT) is an independent, build-time guard.
 id: problem-code-registry

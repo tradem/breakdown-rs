@@ -23,7 +23,7 @@
       projector persistence test, wire-fixture additive allowlist, Tier-4
       apply round trip (`ai_script_apply_scene_scores.rs`).
 - [x] 1.7 `UPDATE_OPENAPI=1` regen of `backend/openapi.yaml` (committed diff),
-      Dart client regen via `scripts/regen-client.sh`
+      Dart client regen via ``task flutter:regen-client``
       (`breakdown_api` 1.3.0 → 1.4.0), crate version lockstep
       (`core` 0.64.0, `infra` 0.74.0, `api` 0.62.0), CHANGELOG.
 

@@ -8,7 +8,7 @@
 # (design-tokens-drift.yml).
 #
 # The icon regeneration pipeline's single source of truth is
-# `frontend-flutter/scripts/gen-app-icon.sh --check`: it verifies that the
+# `task flutter:gen-app-icon -- --check` (`devtool gen-app-icon`): it verifies that the
 # glyph path data and transforms stay byte-identical/normalized-equal across
 # design/app-icon/app_icon.svg, design/app-icon/foreground.svg and the
 # hand-maintained Android resources (ic_launcher_foreground.xml, adaptive
@@ -35,7 +35,7 @@
 # Ubuntu point-updates librsvg2-bin, the pinned version leaves the mirror
 # and the install step fails LOUDLY with an installed-version dump, not a
 # silent spurious DRIFT rejection; the fix is a deliberate regenerate + pin
-# bump in one change (see design/app-icon/README.md, gen-app-icon.sh header).
+# bump in one change (see design/app-icon/README.md, devtool gen-app-icon).
 #
 # CI hardening (monorepo AGENTS.md §2 / .github/instructions/workflow-hardening):
 #  - every action SHA-pinned (no moving version tags)
@@ -57,13 +57,19 @@ on:
     paths:
       - "design/app-icon/**"
       - "frontend-flutter/android/app/src/main/res/**"
-      - "frontend-flutter/scripts/gen-app-icon.sh"
+      - "scripts/devtool/gen_app_icon.py"
+      - "scripts/devtool/cli.py"
+      - "tasks/flutter.yml"
+      - "Taskfile.yml"
       - ".github/workflows/icon-drift.yml"
   pull_request:
     paths:
       - "design/app-icon/**"
       - "frontend-flutter/android/app/src/main/res/**"
-      - "frontend-flutter/scripts/gen-app-icon.sh"
+      - "scripts/devtool/gen_app_icon.py"
+      - "scripts/devtool/cli.py"
+      - "tasks/flutter.yml"
+      - "Taskfile.yml"
       - ".github/workflows/icon-drift.yml"
 
 permissions:
@@ -111,11 +117,21 @@ jobs:
           # Fail-closed: assert the canonical librsvg is actually what runs.
           test "$(dpkg-query -W -f='${Version}' librsvg2-bin)" = "2.58.0+dfsg-1build1"
 
-      - name: Icon drift check (gen-app-icon.sh --check)
-        # The script resolves frontend-flutter/ and monorepo-root paths from
-        # its own location, so a bare invocation from the repository root is
-        # enough. Fails (exit 1) on any drift with the script's existing
-        # `DRIFT DETECTED` / `ERROR` output; success prints "no drift".
+      - name: Install Task (pinned, checksummed)
+        env:
+          TASK_VERSION: "3.55.0"
+          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
         run: |
           set -euo pipefail
-          bash frontend-flutter/scripts/gen-app-icon.sh --check
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
+      - name: Icon drift check (devtool gen-app-icon --check)
+        # Fails (exit 1) on any drift with the existing `DRIFT DETECTED` /
+        # `ERROR` output; success prints "no drift".
+        run: task -x flutter:gen-app-icon -- --check
+        working-directory: .

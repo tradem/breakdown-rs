@@ -29,12 +29,12 @@ the authoritative copy and is edited in place.
 
 ## 2. Cross-cutting rules
 - **License:** AGPL-3.0. SPDX headers and `Co-authored-by:` attribution lines apply
-  monorepo-wide — conventions and tooling (`scripts/add-spdx-headers.sh` at the repo root)
-  are described in `backend/AGENTS.md` §7 (the Flutter file mirrors them). The rule is
-  enforced, not just stated, since issue #814: `scripts/add-spdx-headers.sh --check`
-  (wired into `ci.yml`'s `spdx-headers` job and the pre-commit hook, staged files only)
-  fails with the offender list, and regenerated/frozen artifacts are exempt by design
-  (skip list in the script).
+  monorepo-wide — conventions and tooling (`scripts/devtool/` `devtool spdx`, Task target
+  `dev:spdx` at the repo root) are described in `backend/AGENTS.md` §7 (the Flutter file
+  mirrors them). The rule is enforced, not just stated, since issue #814:
+  `task dev:spdx-check` (wired into `ci.yml`'s `spdx-headers` job and the pre-commit hook,
+  staged files only) fails with the offender list, and regenerated/frozen artifacts are
+  exempt by design (skip list in `scripts/devtool/spdx.py`).
 - **API contract:** `backend/openapi.yaml` is the single wire-contract review
   artifact (authored code-first via `utoipa` in `backend/`); CI fails on drift.
 - **Secrets:** never commit secrets anywhere in the monorepo — `gitleaks` enforces.
@@ -68,7 +68,7 @@ the authoritative copy and is edited in place.
   outline to a cold whole-file `read` of a sizeable code file (soft advisory;
   `PI_GRAPH_NUDGE=0` opts out, and a `# literal:` marker opts out of the
   search half for one call), and
-  `scripts/who-watches.sh <provider>` answers the one question the graph is
+  `task dev:who-watches -- <provider>` answers the one question the graph is
   structurally blind to (Riverpod `ref.watch` wiring) by combining both tools
   in one call. The extension also speaks up where prose provably lost — 0,7 %
   of ~97.000 tool calls in 538 logged sessions were graph calls, and in a
@@ -80,12 +80,12 @@ the authoritative copy and is edited in place.
   as the reason instead of the file. A retry always passes; nothing after the
   start window is ever blocked. The extension lives in the monorepo's project-local
   `.pi/extensions/`, which pi only loads for sessions started at THAT directory
-  — run `scripts/install-pi-extensions.sh` once per clone to link it into
+  — run `task dev:install-pi-extensions` once per clone to link it into
   `~/.pi/agent/extensions/`, so area sessions (`frontend-flutter/`, `backend/`)
   get it too; the extension resolves the indexed project from the session cwd
   and stays silent where no project matches.
-  The graph's `project` argument is optional: `scripts/patch-cbmem-extension.sh`
-  (applied by `scripts/install-pi-extensions.sh`, because codebase-memory-mcp
+  The graph's `project` argument is optional: `task dev:patch-cbmem-extension`
+  (applied by `task dev:install-pi-extensions`, because codebase-memory-mcp
   REGENERATES the file on every update) makes it default to the `.codebase-memory/`
   artifact's project, so no call pays a `list_projects` round trip first —
   `delete_project` keeps its required argument.
@@ -94,10 +94,10 @@ the authoritative copy and is edited in place.
   `glm-5.3-flash` in 0,58 %, `gpt-5.6-luna` in 2,4 %, `kimi-k2.7-code` in 15,4 %.
   For discovery-heavy work pick a model from the upper half, not the cheapest.
   The index is machine-local (`.codebase-memory/` is gitignored), so freshness is
-  a local duty, never a CI gate: `scripts/check-graph-freshness.sh` to report,
-  `scripts/reindex-graph.sh [--if-stale]` to refresh; the `post-merge`,
+  a local duty, never a CI gate: `task dev:check-graph-freshness` to report,
+  `task dev:reindex-graph -- --if-stale` to refresh; the `post-merge`,
   `post-checkout` and `post-rewrite` hooks (installed by
-  `scripts/install-git-hooks.sh`, or active via `core.hooksPath=backend/git-hooks`)
+  `task dev:install-git-hooks`, or active via `core.hooksPath=backend/git-hooks`)
   refresh it in the background. An empty
   graph result for code present on disk means *stale index* — reindex before
   falling back to text search — except under `frontend-flutter/vendor/`, which

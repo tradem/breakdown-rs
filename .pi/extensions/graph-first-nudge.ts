@@ -87,7 +87,7 @@
  *     reports 0 inbound even when four screens push it) — the block says so and
  *     points at `analyze_ast_impact` instead of pretending the graph answered.
  *   - Riverpod `ref.watch` wiring is invisible at tree-sitter level; for "who
- *     observes this provider" `rg` genuinely wins. `scripts/who-watches.sh`
+ *     observes this provider" `rg` genuinely wins. `task dev:who-watches`
  *     combines both for that question.
  *   - An empty result is reported as *possibly stale index* (with the freshness
  *     command), never as "no such symbol".
@@ -116,7 +116,7 @@ import { posix } from "node:path";
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-/** Binary name (same seam as `scripts/reindex-graph.sh`). */
+/** Binary name (same seam as `devtool reindex-graph`). */
 const DEFAULT_BIN = "codebase-memory-mcp";
 
 /** Text-search binaries this advisory covers. */
@@ -734,9 +734,9 @@ export function formatBlock(args: {
 			`• no code symbol named "${symbol}" in the index — this is NOT proof it is`,
 		);
 		out.push(
-			`  absent: check freshness first (\`scripts/check-graph-freshness.sh\`, then`,
+			`  absent: check freshness first (\`task dev:check-graph-freshness\`, then`,
 		);
-		out.push(`  \`scripts/reindex-graph.sh --if-stale\`).`);
+		out.push(`  \`task dev:reindex-graph -- --if-stale\`).`);
 		if (symbol.endsWith("Provider")) {
 			out.push(
 				`  Riverpod: the provider VARIABLE is generated — search the family name`,
@@ -744,7 +744,7 @@ export function formatBlock(args: {
 			out.push(
 				`  (\`${symbol.replace(/Provider$/, "")}\`); \`ref.watch\` wiring is not a graph edge,`,
 			);
-			out.push(`  use \`scripts/who-watches.sh\` for "who observes this".`);
+			out.push(`  use \`task dev:who-watches\` for "who observes this".`);
 		}
 		return out.join("\n");
 	}
@@ -910,7 +910,7 @@ export function formatReadBlock(args: {
 			`  outline unavailable right now — check freshness before trusting an empty`,
 		);
 		out.push(
-			`  answer: \`scripts/check-graph-freshness.sh\`, then \`scripts/reindex-graph.sh --if-stale\`.`,
+			`  answer: \`task dev:check-graph-freshness\`, then \`task dev:reindex-graph -- --if-stale\`.`,
 		);
 	} else if (rows.length === 0) {
 		out.push(
@@ -1004,7 +1004,7 @@ export function formatBlockReason(args: {
 			`The outline lookup failed, so nothing is guessed here. Retry the same read`,
 		);
 		out.push(
-			`(it will pass) or check freshness first: \`scripts/check-graph-freshness.sh\`.`,
+			`(it will pass) or check freshness first: \`task dev:check-graph-freshness\`.`,
 		);
 	} else if (rows.length === 0) {
 		out.push(
@@ -1962,7 +1962,7 @@ if (invokedDirectly) {
 	});
 	const failedReasonOk =
 		failedReason.includes("outline lookup failed") &&
-		failedReason.includes("check-graph-freshness.sh") &&
+		failedReason.includes("dev:check-graph-freshness") &&
 		failedReason.includes("will pass") &&
 		!failedReason.includes("declaration");
 	if (!failedReasonOk) failed++;

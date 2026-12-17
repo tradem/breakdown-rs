@@ -78,7 +78,7 @@ second contract change and a second subsystem to one diff.
 - `backend/openapi.yaml`: **only** the `x-code-registry` root extension gains one
   entry (W3). Verified against the generator: the Dart client is unchanged (root
   `x-*` keys are not consumed, and no problem-code string appears in
-  `frontend-flutter/vendor/breakdown_api/`), so `scripts/regen-client.sh` output
+  `frontend-flutter/vendor/breakdown_api/`), so ``task flutter:regen-client`` output
   is byte-identical and **no client regeneration is required**.
 - W1/W2 add no wire field at all: the trial token is internal and the attempt row
   reused existing columns.
@@ -90,7 +90,7 @@ second contract change and a second subsystem to one diff.
 - `backend/openapi.yaml`: **one new path**
   (`GET /v1/ai-import/providers/{provider}/health`) plus three schemas
   (`AiProviderHealthView`, `AiProviderBreakerView`, `AiProviderBudgetView`) and
-  the re-exported `AccountProbeStatus` enum. `scripts/regen-client.sh` output is
+  the re-exported `AccountProbeStatus` enum. ``task flutter:regen-client`` output is
   committed (`CLIENT_VERSION` 1.8.0 → 1.9.0; new models + one `HandlersApi`
   operation).
 - No new problem code: the route reuses `ai-config.forbidden`,

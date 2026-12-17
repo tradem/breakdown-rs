@@ -60,7 +60,7 @@ probe into `config/ai_model_parity.tsv`. Lever (5) makes the catalogue enforce i
 - No model is ever removed from the catalogue (#1079 AC5, #1089 non-goals). A model
   leaves `OutOfBand` by a new matrix run, never by renegotiating the ceiling.
 - The generated client (`frontend-flutter/vendor/breakdown_api`) carries the field;
-  regenerate it with `scripts/regen-client.sh` when the wire changes.
+  regenerate it with ``task flutter:regen-client`` when the wire changes.
 
 #### EU vision fallbacks (ADR-041 `D2`, issue #968)
 
@@ -586,7 +586,7 @@ All three variables (`AI_PAYLOAD_S3_ENDPOINT`, `AI_PAYLOAD_S3_ACCESS_KEY`, `AI_P
 > API **fails to start** to prevent silent data loss.
 
 > **Boot sequence**: Garage must be up and provisioned (bucket + access key) before the API
-> starts. In dev, `./scripts/enable-dev-ai-import.sh` (issue #428) boots the AI overlay
+> starts. In dev, `task dev:enable-dev-ai-import` (issue #428) boots the AI overlay
 > (`docker-compose.dev.ai.yml`), provisions the buckets/key and writes `.env.dev-ai.local` for the
 > host-run API; the base dev Garage stays internal-only without the overlay. During first
 > rollout set `PHOTO_GC_DRY_RUN=true` to observe orphan detection logs before enabling deletion.

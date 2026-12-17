@@ -42,7 +42,7 @@ This change protects the release control plane and makes published artifacts ver
 
 - GitHub tag rulesets, the existing `Release` environment, a new `Release-API` environment, and repository release-immutability settings.
 - `.github/workflows/flutter-release.yml`, `release-image.yml`, and secret-bearing scheduled/integration workflows selected for runtime monitoring.
-- `frontend-flutter/scripts/release/publish-release.sh` and associated release verification/dry-run scripts and tests.
+- ``task flutter:publish-release`` and associated release verification/dry-run scripts and tests.
 - `backend/Dockerfile` or its build path only as needed to scan and attest the exact published image; no application behavior change is intended.
 - `frontend-flutter/docs/release-signing-key-custody.md`, release runbooks, and `backend/docs/security/security-architecture.md`.
 - CI-only dependencies: GitHub Artifact Attestations, Trivy, StepSecurity Harden-Runner, and Docker BuildKit attestations.

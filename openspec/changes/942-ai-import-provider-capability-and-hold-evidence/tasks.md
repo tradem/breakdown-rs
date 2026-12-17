@@ -59,7 +59,7 @@ gates on wall-clock timing (AGENTS.md §4).
 - [x] 2.3 `// AUTHZ-GATE:` `authorize_credential_role` inside the handler.
 - [x] 2.4 TTL cache keyed `(user_id, provider, vault_key_id)`, hard timeout,
       degradation to `unknown` — `GET /v1/ai-import/configs` stays pure Postgres.
-- [x] 2.5 `UPDATE_OPENAPI=1` + `scripts/regen-client.sh` with the committed diff
+- [x] 2.5 `UPDATE_OPENAPI=1` + ``task flutter:regen-client`` with the committed diff
       and a `CLIENT_VERSION` MINOR bump (this is where client drift is expected
       and must be committed).
 - [x] 2.6 Integration tests: User A vs User B isolation, unconfigured user, no

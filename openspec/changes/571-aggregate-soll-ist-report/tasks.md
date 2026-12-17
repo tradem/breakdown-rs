@@ -55,7 +55,7 @@
 ## 5. Client + docs
 
 - [ ] 5.1 Regenerate the Dart client via
-      `frontend-flutter/scripts/regen-client.sh`; commit the regenerated
+      ``task flutter:regen-client``; commit the regenerated
       vendor tree.
 - [ ] 5.2 Version bumps per dependency lockstep (`core → infra → api`) +
       CHANGELOG `[Unreleased]` entries; record the version-bump table.

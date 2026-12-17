@@ -1,7 +1,7 @@
 ---
 name: design-tokens-dtcg
 description: Author or modify breakdown-rs design tokens (W3C-DTCG JSON under design/tokens/), run the token build, and verify byte-stability/drift locally before committing. Use when a task changes theme colors, spacing, radii, type-scale, or elevation values that should flow from the shared token source into the Flutter app.
-allowed-tools: Bash(bash scripts/build-tokens.sh:*), Bash(node design/validate-tokens.mjs:*), Bash(npm --prefix design ci:*), Bash(git diff:*), Bash(git status:*)
+allowed-tools: Bash(task dev:build-tokens:*), Bash(node design/validate-tokens.mjs:*), Bash(npm --prefix design ci:*), Bash(git diff:*), Bash(git status:*)
 ---
 
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
@@ -65,12 +65,12 @@ Flutter app through the pinned build pipeline.
 ## Workflow (never commit a JSON change without the generated diff)
 
 ```bash
-bash scripts/build-tokens.sh           # single entry point (from anywhere)
+task dev:build-tokens                  # single entry point (from anywhere)
 node design/validate-tokens.mjs        # (already part of the build) quick local check
 ```
 
 1. Edit the token JSON under `design/tokens/`.
-2. Run `bash scripts/build-tokens.sh` — it validates DTCG conformance,
+2. Run `task dev:build-tokens` — it validates DTCG conformance,
    rebuilds via Style Dictionary (pinned by `design/package-lock.json`,
    restore with `npm --prefix design ci`), and rewrites
    `frontend-flutter/lib/design/gen/design_tokens.g.dart`.
@@ -89,7 +89,7 @@ node design/validate-tokens.mjs        # (already part of the build) quick local
 
 ```bash
 mkdir -p /tmp/tokens-drift && rm -rf /tmp/tokens-drift/* \
-  && DESIGN_TOKENS_OUT_DIR=/tmp/tokens-drift bash scripts/build-tokens.sh \
+  && DESIGN_TOKENS_OUT_DIR=/tmp/tokens-drift task dev:build-tokens \
   && diff -r /tmp/tokens-drift frontend-flutter/lib/design/gen
 ```
 

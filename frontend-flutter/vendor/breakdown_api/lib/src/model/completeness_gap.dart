@@ -1,4 +1,4 @@
-// GENERATED — do not edit. Regenerate with `scripts/regen-client.sh`.
+// GENERATED — do not edit. Regenerate with `task flutter:regen-client`.
 
 //
 // AUTO-GENERATED FILE, DO NOT MODIFY!

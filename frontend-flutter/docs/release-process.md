@@ -56,7 +56,7 @@ git push origin v0.4.0
 
 ### The release body comes from a reviewed source
 
-`scripts/release/publish-release.sh` resolves the GitHub Release body from
+``task flutter:publish-release`` resolves the GitHub Release body from
 exactly one place per release — it never publishes generated notes (the
 defect `#953` fixed for the backend; the reviewed prose sat unread while
 `--generate-notes` shipped a commit list):
@@ -72,7 +72,7 @@ defect `#953` fixed for the backend; the reviewed prose sat unread while
    alpha/beta build needs and nobody curates.
 
 A stable release is expected to check in (1). The resolution is guarded by
-`scripts/release/tests/publish-release-notes-test.sh` (run from the
+`task flutter:release-guards-test` (run from the repo root
 `flutter-ci.yml` `version-drift` job): curated body wins verbatim, fallback
 unchanged, pre-release flag still derived from the tag name.
 
@@ -133,7 +133,7 @@ SDK on every run (seconds: no Gradle, no Android SDK, no keystore). Run it by
 hand before bumping:
 
 ```bash
-bash scripts/release/check-flutter-aot-regression.sh
+bash `task flutter:check-flutter-aot-regression`
 # exit 0 = this SDK AOT-compiles the shape (safe to pin)
 # exit 3 = still aborts in linearscan.cc (do not pin or ship this SDK)
 # exit 1 = cannot judge (SDK older than 3.14.0, or a different compile failure

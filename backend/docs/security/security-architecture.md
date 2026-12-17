@@ -113,7 +113,7 @@ future PRs that touch these areas must keep this page in sync.
 | TB1 | `auth_middleware` — `crates/api/src/auth/mod.rs::auth_middleware` | Verifies OIDC JWT (signature, `iss`, `aud`, `exp`) before any handler runs. |
 | TB2 | `authorize_middleware` — `crates/api/src/auth/authorization.rs::authorize_middleware` | Enforces the membership policy for block-scoped requests after authentication. |
 | Event store | SierraDB | Treated as *untrusted durability*: any consumer must assume redelivery/duplication — projectors use version guards to stay idempotent (see AGENTS.md § photo context). |
-| Read model | Postgres projections | Derived state only; never authoritative. Least-privilege roles (`breakdown_migrator` DDL vs. `breakdown_app` DML) — see `scripts/postgres-init-roles.sh`. |
+| Read model | Postgres projections | Derived state only; never authoritative. Least-privilege roles (`breakdown_migrator` DDL vs. `breakdown_app` DML) — see ``task dev:postgres-init-roles``. |
 | Bytes | Garage (S3-compatible) | IAM-less, API-key-based access via OpenDAL (`PhotoStorage` port); TLS pinned per ADR-024/ADR-025. |
 
 ---
@@ -428,7 +428,7 @@ tracked individually so this pyramid can be driven to all-green.
 | Series-scoped costume-photo policy (issue #535) | `crates/api/src/handlers/mod.rs::authorize_costume_in_series` + `crates/infra/src/queries/membership.rs::has_active_costume_role_in_series` (+ `// AUTHZ-GATE:` markers on the three photo handlers) |
 | Middleware layering | `crates/api/src/routes/mod.rs` |
 | Static-SQL rule + safe patterns | `docs/security/README.md`; enforced by `no-string-interpolation-sql` job |
-| Postgres least-privilege roles | `scripts/postgres-init-roles.sh`, `crates/api/src/main.rs` |
+| Postgres least-privilege roles | ``task dev:postgres-init-roles``, `crates/api/src/main.rs` |
 | Migration reversibility test | `crates/integration-tests` (`migrations_are_reversible`) |
 | `unsafe_code` lint | `backend/Cargo.toml` `[workspace.lints.rust]` |
 | Dependency bans / advisory ignores | `backend/deny.toml` |

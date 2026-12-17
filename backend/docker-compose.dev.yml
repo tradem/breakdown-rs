@@ -27,7 +27,7 @@ services:
       - postgres_dev_data:/var/lib/postgresql/data
       # Bootstrap: create breakdown_migrator and breakdown_app roles with
       # least-privilege DML permissions. Runs once on first container start.
-      - ./scripts/postgres-init-roles.sh:/docker-entrypoint-initdb.d/01-postgres-init-roles.sh
+      - ./scripts/postgres-init-roles.sql:/docker-entrypoint-initdb.d/01-postgres-init-roles.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 5s
@@ -52,13 +52,15 @@ services:
       - "9090:9090"
     volumes:
       - sierradb_dev_data:/app/data
-      - ./scripts/sierradb-healthcheck.sh:/scripts/sierradb-healthcheck.sh:ro
     healthcheck:
-      # The image ships no redis-cli/perl; the script probes RESP3 PING over
-      # raw TCP via bash (present in the base). SierraDB answers +PONG to a
-      # raw PING. (issue #156: the historical redis-cli check never worked —
-      # the binary is absent from tqwewe/sierradb:0.3.1.)
-      test: ["CMD-SHELL", "bash /scripts/sierradb-healthcheck.sh"]
+      # The image ships no redis-cli/perl; the probe sends a RESP3 PING over
+      # raw TCP. SierraDB answers +PONG to a raw PING. (issue #156: the
+      # historical redis-cli check never worked — the binary is absent from
+      # tqwewe/sierradb:0.3.1.) The probe MUST launch bash explicitly:
+      # /dev/tcp and `read -u` are bashisms and the image's /bin/sh is dash,
+      # so a CMD-SHELL healthcheck would exit 1 forever and every
+      # `service_healthy` dependent would never start.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9090 || exit 1; printf '*1\\r\\n$$4\\r\\nPING\\r\\n' >&3 || exit 1; IFS= read -r -t 2 -u 3 reply || exit 1; case \"$$reply\" in *PONG*) exit 0;; *) exit 1;; esac"]
       interval: 5s
       timeout: 3s
       retries: 5
@@ -110,7 +112,6 @@ services:
     volumes:
       - ./scripts/garage-config.sh:/scripts/garage-config.sh:ro
       - garage_config:/config
-
 volumes:
   postgres_dev_data:
   sierradb_dev_data:

@@ -3,7 +3,7 @@
 // Co-authored-by: omen-alpha (opencode-go)
 
 // DTCG conformance check for the token source under `design/tokens/`
-// (spec `design-tokens`, task 1.5). Invoked by `scripts/build-tokens.sh`
+// (spec `design-tokens`, task 1.5). Invoked by `devtool build-tokens`
 // BEFORE generation: a build never runs on a non-conformant source.
 //
 // Checks (W3C Design Tokens Format Module 2025.10):

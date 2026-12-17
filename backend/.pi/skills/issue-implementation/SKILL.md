@@ -49,8 +49,8 @@ refreshes, so a stale index answers "no such symbol" for code that exists:
 
 ```bash
 root=$(git rev-parse --show-toplevel)             # the scripts are monorepo-root assets
-bash "$root/scripts/check-graph-freshness.sh"        # report: fresh / stale
-bash "$root/scripts/reindex-graph.sh" --if-stale     # only when the index lags
+task dev:check-graph-freshness                       # report: fresh / stale
+task dev:reindex-graph -- --if-stale                 # only when the index lags
 ```
 
 Then use the matching tool for the shape of the question — the graph

@@ -393,7 +393,7 @@ Landed in slices 5–6:
 
 - **3.2–3.6** OpenAPI regenerated (`provider`, `model`, `provider_hold` +
   `ProviderHold`/`ProviderBreakerState` schemas), Dart client regenerated through
-  `scripts/regen-client.sh`, Flutter held banner + compact row line + ARB de/en +
+  ``task flutter:regen-client``, Flutter held banner + compact row line + ARB de/en +
   two widget tests (both terminal causes), runbook §16, the instructions file, and
   the lockstep version bumps (core 0.66.0 / infra 0.76.0 / api 0.65.0).
 - **2.12** the Postgres contract suite:

@@ -27,13 +27,13 @@
 # shell scripts (maintenance + validation without a GitHub runner — run them
 # with the same env vars against a local build tree):
 #
-#   frontend-flutter/scripts/release/check-build-config.sh
-#   frontend-flutter/scripts/release/decode-keystore.sh
-#   frontend-flutter/scripts/release/build-release.sh
-#   frontend-flutter/scripts/release/version-gate.sh
-#   frontend-flutter/scripts/release/stage-artifacts.sh
-#   frontend-flutter/scripts/release/verify-signatures.sh
-#   frontend-flutter/scripts/release/publish-release.sh      (--dry-run capable)
+#   `task flutter:check-build-config`
+#   `task flutter:decode-keystore`
+#   `task flutter:build-release`
+#   `task flutter:version-gate`
+#   `task flutter:stage-artifacts`
+#   `task flutter:verify-signatures`
+#   `task flutter:publish-release` (--dry-run capable)
 #
 # Toolchain pin (one SDK for the gates AND the build): `flutter-version` is
 # pinned to 3.50.1 (Dart 3.14.0), identical to `flutter-ci.yml` — the gates and
@@ -44,7 +44,7 @@
 # died in `gen_snapshot` (`linearscan.cc: 3013: error: unreachable code`, exit
 # -6) for all three ABIs while every JIT/debug gate was green. That source
 # shape stays guarded by the AOT smoke gate in `flutter-ci.yml`
-# (`frontend-flutter/scripts/release/check-flutter-aot-regression.sh`), which
+# (`task flutter:check-flutter-aot-regression`), which
 # runs before a pinned bump can reach a tag.
 #
 # CI hardening:
@@ -99,7 +99,7 @@ jobs:
   # Version-consistency gate (spec "Version Consistency Gate"): the tag
   # MUST equal the pubspec build-name, and the pubspec versionCode MUST be
   # strictly monotonically increasing across all previous `v*` release
-  # tags. Logic in frontend-flutter/scripts/release/version-gate.sh
+  # tags. Logic in `task flutter:version-gate`
   # (locally runnable/testable); pure bash on the tag's git history.
   version-gate:
     name: Version gate (tag <-> pubspec, monotonic versionCode)
@@ -114,11 +114,25 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Install Task (pinned, checksummed)
+        env:
+          TASK_VERSION: "3.55.0"
+          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
       - name: Check tag <-> pubspec and versionCode monotonicity
         id: gate
         env:
           TAG_NAME: ${{ github.ref_name }}
-        run: bash frontend-flutter/scripts/release/version-gate.sh
+        run: task -x flutter:version-gate
+        working-directory: .
 
   # Build & publish — the protected `Release` environment gates the run
   # BEFORE any signing secret is exposed (required reviewers, task 1.4), and
@@ -133,7 +147,7 @@ jobs:
     defaults:
       run:
         # The Flutter project root — keeps every step's cwd unambiguous
-        # (pubspec.yaml, oidc-config.json, scripts/release/ are here).
+        # (pubspec.yaml, oidc-config.json are here).
         working-directory: frontend-flutter
     env:
       VERSION_NAME: ${{ needs.version-gate.outputs.version_name }}
@@ -158,6 +172,19 @@ jobs:
           flutter-version: 3.50.1 # pinned — same SDK as flutter-ci.yml
           cache: true
 
+      - name: Install Task (pinned, checksummed)
+        env:
+          TASK_VERSION: "3.55.0"
+          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
       - name: Guard prod OIDC build configuration
         # The prod entrypoint fails closed at startup without OIDC_ISS /
         # OIDC_CLIENT_ID / OIDC_REDIRECT_URI (lib/app.dart bootstrap
@@ -166,13 +193,15 @@ jobs:
         env:
           OIDC_ISS: ${{ secrets.OIDC_ISS }}
           OIDC_CLIENT_ID: ${{ secrets.OIDC_CLIENT_ID }}
-        run: bash scripts/release/check-build-config.sh
+        run: task -x flutter:check-build-config
+        working-directory: .
 
       - name: Decode release keystore into RUNNER_TEMP
         id: decode
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: bash scripts/release/decode-keystore.sh
+        run: task -x flutter:decode-keystore
+        working-directory: .
 
       - name: Build split APKs + AAB (prod, release)
         env:
@@ -183,10 +212,12 @@ jobs:
           OIDC_ISS: ${{ secrets.OIDC_ISS }}
           OIDC_CLIENT_ID: ${{ secrets.OIDC_CLIENT_ID }}
           OIDC_AUDIENCE: ${{ secrets.OIDC_AUDIENCE }}
-        run: bash scripts/release/build-release.sh
+        run: task -x flutter:build-release
+        working-directory: .
 
       - name: Stage artifacts with release names
-        run: bash scripts/release/stage-artifacts.sh
+        run: task -x flutter:stage-artifacts
+        working-directory: .
 
       - name: Verify signatures against the recorded fingerprint
         env:
@@ -194,9 +225,11 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: bash scripts/release/verify-signatures.sh
+        run: task -x flutter:verify-signatures
+        working-directory: .
 
       - name: Create GitHub Release and attach artifacts (idempotent)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash scripts/release/publish-release.sh
+        run: task -x flutter:publish-release
+        working-directory: .

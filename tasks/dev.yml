@@ -30,6 +30,247 @@ tasks:
     cmds:
       - python3 -m devtool reset plan --level business {{.CLI_ARGS}}
 
+  # Graph freshness report (replaces scripts/check-graph-freshness.sh).
+  check-graph-freshness:
+    desc: 'Report graph index freshness (use: task dev:check-graph-freshness -- --quiet)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool check-graph-freshness {{.CLI_ARGS}}
+
+  # Dev AI-import stack enablement (replaces backend/scripts/enable-dev-ai-import.sh).
+  enable-dev-ai-import:
+    desc: 'Boot/provision Garage+Vault and write .env.dev-ai.local (-- --run starts API)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool enable-dev-ai-import {{.CLI_ARGS}}
+
+  # Dev Vault enablement (replaces backend/scripts/enable-dev-vault.sh).
+  enable-dev-vault:
+    desc: 'Boot/provision dev Vault overlay + write .env.dev-vault.local (--finalize skips docker)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool enable-dev-vault {{.CLI_ARGS}}
+
+  # Disk hygiene (replaces backend/scripts/reclaim-disk.sh).
+  reclaim-disk:
+    desc: 'Report/sweep local Cargo artifacts (use: -- --apply; report is default)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool reclaim-disk {{.CLI_ARGS}}
+
+  reclaim-disk-test:
+    desc: Run the devtool reclaim-disk guard tests
+    dir: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m unittest discover -s devtool/tests -p 'test_reclaim_disk.py' -v
+
+  # Release-body renderer (replaces backend/scripts/release-notes.sh).
+  release-notes:
+    desc: 'Render the GitHub release body (use: task dev:release-notes -- <api-vX.Y.Z>)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool release-notes {{.CLI_ARGS}}
+
+  release-notes-test:
+    desc: Run the devtool release-notes guard tests
+    dir: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m unittest discover -s devtool/tests -p 'test_release_notes.py' -v
+
+  # ProblemCode registry scanner (replaces backend/scripts/check-problem-code-registry.sh).
+  check-problem-code-registry:
+    desc: 'Shared ProblemCode registry guardrail (use: -- crates/ or --self-test)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool check-problem-code-registry {{.CLI_ARGS}}
+
+  # Dev TLS certificates (replaces backend/scripts/generate-dev-certs.sh).
+  generate-dev-certs:
+    desc: Generate backend/dev-certs CA + leaf certificates
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool generate-dev-certs {{.CLI_ARGS}}
+
+  # Garage provisioning (replaces backend/scripts/provision-garage.sh).
+  provision-garage:
+    desc: Provision Garage S3 key and buckets for dev
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool provision-garage {{.CLI_ARGS}}
+
+  # Credential-role bootstrap (replaces backend/scripts/bootstrap-dev-credential-role.sh).
+  bootstrap-dev-credential-role:
+    desc: Bootstrap the dev user credential role via project → season → block
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool bootstrap-dev-credential-role {{.CLI_ARGS}}
+
+  # cbmem.ts patch (replaces scripts/patch-cbmem-extension.sh).
+  patch-cbmem-extension:
+    desc: 'Make `project` optional in generated cbmem.ts (use: --check/--dry-run)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool patch-cbmem-extension {{.CLI_ARGS}}
+
+  patch-cbmem-test:
+    desc: Run the devtool cbmem-extension patch guard tests
+    dir: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m unittest discover -s devtool/tests -p 'test_patch_cbmem_extension.py' -v
+
+  # Local Logto IdP seed (replaces scripts/seed-logto-dev.sh).
+  seed-logto-dev:
+    desc: Seed local Logto dev config into .env.idp
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool seed-logto-dev {{.CLI_ARGS}}
+
+  # Riverpod observer lookup (replaces scripts/who-watches.sh).
+  who-watches:
+    desc: 'Answer who observes a Riverpod provider (use: task dev:who-watches -- <provider>)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool who-watches {{.CLI_ARGS}}
+
+  # Pi extension linker + cbmem patch (replaces scripts/install-pi-extensions.sh).
+  install-pi-extensions:
+    desc: 'Link repo pi extensions into the agent extensions dir (use: --dry-run first)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool install-pi-extensions {{.CLI_ARGS}}
+
+  # Git-hook linker (replaces scripts/install-git-hooks.sh).
+  install-git-hooks:
+    desc: 'Link backend/git-hooks into the git hooks directory (use: --dry-run first)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool install-git-hooks {{.CLI_ARGS}}
+
+  # Knowledge-graph refresh (replaces scripts/reindex-graph.sh).
+  reindex-graph:
+    desc: 'Refresh local knowledge graph (use: task dev:reindex-graph -- --if-stale)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool reindex-graph {{.CLI_ARGS}}
+
+  # Design-diagram validation (replaces scripts/check-design-diagrams.sh).
+  check-design-diagrams:
+    desc: Validate every fenced PlantUML block in docs/design Markdown
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool check-design-diagrams {{.CLI_ARGS}}
+
+  # Design-token build (replaces scripts/build-tokens.sh, spec design-tokens).
+  build-tokens:
+    desc: Build design tokens (DTCG validate → Style Dictionary → Dart artifact)
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool build-tokens {{.CLI_ARGS}}
+
+  # SPDX header tooling (replaces scripts/add-spdx-headers.sh, issue #814).
+  spdx:
+    desc: 'Add or verify SPDX headers (use: task dev:spdx -- --check [path ...])'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool spdx {{.CLI_ARGS}}
+
+  spdx-check:
+    desc: Verify SPDX headers over the whole tree (read-only)
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool spdx --check
+
+  spdx-test:
+    desc: Run the devtool SPDX unit and parity tests
+    dir: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m unittest discover -s devtool/tests -p 'test_spdx.py' -v
+
+  # Container runtime helper commands (replaces backend/scripts/*.sh entrypoints).
+  garage-config:
+    desc: 'Render the Garage TOML config (use: -- --output PATH)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool garage-config {{.CLI_ARGS}}
+
+  postgres-init-roles:
+    desc: Bootstrap the dev Postgres roles/schema permissions
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool postgres-init-roles {{.CLI_ARGS}}
+
+  sierradb-healthcheck:
+    desc: Probe SierraDB RESP3 PING over TCP
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool sierradb-healthcheck {{.CLI_ARGS}}
+
+  vault-bootstrap:
+    desc: Idempotent Vault first-boot/repair bootstrap
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool vault-bootstrap {{.CLI_ARGS}}
+
+  mem-watch:
+    desc: 'Backend memory profiler (use: -- --report PATH or -- --help)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool mem-watch {{.CLI_ARGS}}
+
+  bench-apply-test:
+    desc: Run the devtool apply-attribution benchmark guard tests
+    dir: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m unittest discover -s devtool/tests -p 'test_bench_apply_attribution.py' -v
+
   # Unit and parity tests for the devtool CLI (standard library only).
   test:
     desc: Run the devtool unit and parity tests (python3 -m unittest)

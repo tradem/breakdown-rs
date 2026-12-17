@@ -47,7 +47,7 @@
 #    gate stayed green.
 #  - That source shape is kept as a probe in `frontend-flutter/tool/aot-regressions/`
 #    and AOT-compiled against the pinned SDK in the `format-and-analyze` job
-#    (`frontend-flutter/scripts/release/check-flutter-aot-regression.sh`), so the
+#    (via `task flutter:check-flutter-aot-regression`), so the
 #    next bump onto a broken snapshotter fails a PR gate instead of a release.
 #
 # CI hardening:
@@ -148,15 +148,29 @@ jobs:
       # pipeline. Exit codes: 0 compiled / 3 the known AOT crash / 1 cannot
       # judge (SDK predates the regression, or a different compile failure).
       # The probe is self-contained, so it needs neither `pub get` nor the app.
+      - name: Install Task (pinned, checksummed)
+        env:
+          TASK_VERSION: "3.55.0"
+          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
       - name: AOT smoke gate — compile the release-regression probe
-        run: bash scripts/release/check-flutter-aot-regression.sh
+        run: task -x flutter:check-flutter-aot-regression
+        working-directory: .
 
       # `dart format --set-exit-if-changed` — fails if any tracked Dart
       # source is not formatted. Until the scaffold lands there are no .dart
       # sources, so this no-ops with a notice. The rebuild-only generated client
       # lives in `vendor/breakdown_api/**` (see .pi/skills/flutter-codegen-conventions/)
       # and is outside the `lib test integration_test` scan roots, so it is not
-      # formatted here; `scripts/regen-client.sh` formats it.
+      # formatted here; `devtool regen-client` formats it.
       # NOTE: `dart format` reads analysis_options.yaml (which includes
       # package:flutter_lints/flutter.yaml), so packages must be resolved
       # first — run `flutter pub get` before formatting.
@@ -437,10 +451,22 @@ jobs:
           set -euo pipefail
           npm install -g @openapitools/openapi-generator-cli
 
-      - name: Regenerate client into throwaway
+      - name: Install Task (pinned, checksummed)
+        env:
+          TASK_VERSION: "3.55.0"
+          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
         run: |
           set -euo pipefail
-          bash scripts/regen-client.sh
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
+      - name: Regenerate client into throwaway
+        run: task -x flutter:regen-client
+        working-directory: .
 
       - name: Diff regenerated tree against committed
         run: |
@@ -455,7 +481,7 @@ jobs:
           #                  output created during regen must not look like
           #                  drift.
           #   pubspec.lock — dependency-resolution artifact, not generated
-          #                  code. `regen-client.sh` starts with `rm -rf
+          #                  code. `devtool regen-client` starts with `rm -rf
           #                  vendor/breakdown_api`, so the lock is resolved
           #                  FRESH on every regen and picks up whatever
           #                  transitive versions pub.dev published since the
@@ -474,7 +500,7 @@ jobs:
             echo "::notice::OpenAPI client is in sync with backend/openapi.yaml."
             exit 0
           fi
-          echo "::error::OpenAPI client drift detected. vendor/breakdown_api/ is out of sync with backend/openapi.yaml. Regenerate with 'bash scripts/regen-client.sh' and commit the diff. (Hand-edits to vendor/breakdown_api/ are forbidden — see frontend-flutter/AGENTS.md §3.)"
+          echo "::error::OpenAPI client drift detected. vendor/breakdown_api/ is out of sync with backend/openapi.yaml. Regenerate with 'task flutter:regen-client' and commit the diff. (Hand-edits to vendor/breakdown_api/ are forbidden — see frontend-flutter/AGENTS.md §3.)"
           # Show a concise diff for the PR annotation.
           diff -ruN --exclude=.dart_tool --exclude=pubspec.lock \
             vendor/breakdown_api /tmp/regenerated-client || true
@@ -529,21 +555,31 @@ jobs:
           echo "::notice::Version OK: pubspec '$version'."
 
       # The release body is a REVIEWED source, never generated notes (ADR-020
-      # D9 / issue #953): `publish-release.sh` prefers
+      # D9 / issue #953): `devtool publish-release` prefers
       # `RELEASE-NOTES/v<VERSION_NAME>.md` verbatim (minus its SPDX comment
       # header) and falls back to the mechanical artifact list. Guarded here
       # rather than in a new job so the check name branch protection requires
-      # does not change. Daemon-free — bash + coreutils with a fake `gh` on
-      # PATH: no Flutter toolchain, no network, no token.
-      - name: Guard the release-body resolution (curated notes, not generated)
-        run: bash frontend-flutter/scripts/release/tests/publish-release-notes-test.sh
-
-      # AOT smoke gate lives in `format-and-analyze` (only that job has the
-      # toolchain); it is only trustworthy if the probe script's verdict
-      # contract holds, so the contract is guarded here too — daemon-free: bash
-      # + a fake `dart` on PATH, no toolchain, no network.
-      - name: Guard the AOT smoke gate's verdict contract
-        run: bash frontend-flutter/scripts/release/tests/check-flutter-aot-regression-test.sh
+      # does not change. The AOT smoke gate lives in `format-and-analyze`
+      # (only that job has the toolchain); it is only trustworthy if the probe
+      # gate's verdict contract holds, so that contract is guarded here too.
+      # Both guards run in one suite — daemon-free: python3 + fake `gh`/`dart`
+      # on PATH, no Flutter toolchain, no network, no token.
+      - name: Install Task (pinned, checksummed)
+        env:
+          TASK_VERSION: "3.55.0"
+          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
+      - name: Guard release-body resolution and the AOT gate's verdict contract
+        run: task -x flutter:release-guards-test
+        working-directory: .
 
   # Coverage gate — the enforced SUBSTITUTE for the mutation-testing gate that
   # does not exist for Dart/Flutter (foundation `flutter-test-pyramid` spec

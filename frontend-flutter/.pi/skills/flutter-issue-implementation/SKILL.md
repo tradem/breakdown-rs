@@ -70,8 +70,8 @@ The scripts live at the monorepo root, so resolve it first (a session started in
 
 ```bash
 root=$(git rev-parse --show-toplevel)
-bash "$root/scripts/check-graph-freshness.sh"       # report: fresh / stale
-bash "$root/scripts/reindex-graph.sh" --if-stale    # only when the index lags
+task dev:check-graph-freshness                      # report: fresh / stale
+task dev:reindex-graph -- --if-stale               # only when the index lags
 ```
 
 ```bash
@@ -112,7 +112,7 @@ The canonical bullet list lives in `.github/PULL_REQUEST_TEMPLATE/flutter.md`,
 section "Discovery evidence" — one owner, so template and skill cannot drift
 apart. Translated to this area: "Text (occurrence)" names ARB keys, widget keys,
 problem `code`s and prose, and "Not the graph (and why)" names e.g. Riverpod
-`ref.watch` wiring → `scripts/who-watches.sh`, class construction →
+`ref.watch` wiring → `task dev:who-watches`, class construction →
 `analyze_ast_impact`.
 
 Rules that make the block a gate rather than another paragraph:

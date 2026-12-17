@@ -36,6 +36,6 @@
 
 ## 5. Contract + verification
 - [ ] `UPDATE_OPENAPI=1 cargo test -p api --test openapi_drift`
-- [ ] `bash scripts/regen-client.sh` → `vendor/breakdown_api/` byte-identical
+- [ ] `bash `task flutter:regen-client`` → `vendor/breakdown_api/` byte-identical
 - [ ] `cargo clippy --workspace --all-targets`, `cargo test -p core -p api`, architecture tests
 - [ ] ast-grep guardrails clean (cqrs-boundary, problem-code-registry, no-panic, discard-result)

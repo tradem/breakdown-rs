@@ -48,7 +48,7 @@ code-aware answer to the same result — a soft advisory, never a block. The
 same extension annotates a **cold whole-file `read`** of a sizeable code file
 with that file's symbol outline, because that (not `rg`) is where discovery
 budget actually goes; it is linked machine-wide by
-`scripts/install-pi-extensions.sh` so area sessions see it too. In the first
+`task dev:install-pi-extensions` so area sessions see it too. In the first
 5 tool calls of a session that read is **blocked** once per path and the
 outline comes back as the block reason (a retry always passes) — the start of a
 session is where the mode for the rest of it is set.
@@ -60,7 +60,7 @@ and `analyze_ast_impact` for *construction* sites (the graph models call edges,
 not `Widget()` instantiations). Everything else ast-bro offers is duplicated by
 a codebase-memory tool — use the codebase-memory one. The graph's `project`
 argument is optional (defaults to the artifact of the nearest
-`.codebase-memory/`, applied by `scripts/install-pi-extensions.sh`), so no call
+`.codebase-memory/`, applied by `task dev:install-pi-extensions`), so no call
 spends a `list_projects` round trip.
 
 | Question | Tool |
@@ -72,7 +72,7 @@ spends a `list_projects` round trip.
 | Public API surface of a package (re-exports resolved) | ast-bro `analyze_ast_surface` — the one question with no codebase-memory counterpart |
 | Non-trivial multi-hop aggregation | `query_graph` (Cypher) |
 | Projection-DTO ↔ screen wiring, "what did my branch touch" | `detect_changes` |
-| **"Who observes this Riverpod provider?"** (`ref.watch` is not a graph edge) | `scripts/who-watches.sh <provider>` — the graph definition plus the subscribing call sites (`ref.watch` / `ref.listen`); `ref.read` sites are listed separately because they do not subscribe |
+| **"Who observes this Riverpod provider?"** (`ref.watch` is not a graph edge) | `task dev:who-watches -- <provider>` — the graph definition plus the subscribing call sites (`ref.watch` / `ref.listen`); `ref.read` sites are listed separately because they do not subscribe |
 | **String literal, error/problem `code`, ARB key, config value, CWG text, YAML** | `grep` / `rg` — the graph indexes symbols, not literals |
 | Generated output, `.g.dart`, `vendor/**` contents | `read`, never a graph claim |
 
@@ -97,9 +97,9 @@ monorepo root).
 
 ```bash
 root=$(git rev-parse --show-toplevel)        # the scripts are monorepo-root assets
-bash "$root/scripts/check-graph-freshness.sh"       # report: fresh / stale / no index
-bash "$root/scripts/reindex-graph.sh" --if-stale    # refresh only when stale
-bash "$root/scripts/reindex-graph.sh" --mode moderate  # faster, filtered + semantic
+task dev:check-graph-freshness                      # report: fresh / stale / no index
+task dev:reindex-graph -- --if-stale               # refresh only when stale
+task dev:reindex-graph -- --mode moderate          # faster, filtered + semantic
 ```
 
 "Stale" covers two cases: the index lags HEAD, **and** the working tree holds
@@ -108,9 +108,9 @@ the indexer reads the working tree, not a commit — a symbol you just added is
 invisible until a reindex even though the commit matches.
 
 Git hooks `post-merge` / `post-checkout` / `post-rewrite` (in
-`backend/git-hooks/`) run `reindex-graph.sh --if-stale --background` only
+`backend/git-hooks/`) run `task dev:reindex-graph -- --if-stale --background` only
 **after activation**, once per clone: either run
-`scripts/install-git-hooks.sh` (links them into the git hooks directory) or set
+`task dev:install-git-hooks` (links them into the git hooks directory) or set
 `core.hooksPath` to `backend/git-hooks`. Without one of those, nothing refreshes
 the index automatically. Opt out with `CODEBASE_MEMORY_SKIP_AUTOINDEX=1`.
 
@@ -153,7 +153,7 @@ Rules of thumb:
 - **Global-loading check:** the advisory only fires when the session actually
   loaded `.pi/extensions/`. Project-local extensions are discovered from the
   session's own project directory, so an area session (`frontend-flutter/`)
-  needs the global link from `scripts/install-pi-extensions.sh`; a session that
+  needs the global link from `task dev:install-pi-extensions`; a session that
   shows no `── code-aware (codebase-memory · …)` block after a symbol-shaped
   `rg` or a cold whole-file read has not loaded it — check `/extensions`
   (and `/reload` after linking) before concluding the tool is broken. Silence is

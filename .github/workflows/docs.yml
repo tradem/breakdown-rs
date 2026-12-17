@@ -29,6 +29,8 @@ permissions:
   contents: read
 
 env:
+  TASK_VERSION: "3.55.0"
+  TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
   TYPST_VERSION: 0.15.1
   # Pin the official typst binary (musl, full features incl. `--features html`)
   # by SHA-256 of the tarball to avoid moving builds.
@@ -47,6 +49,17 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Task (pinned, checksummed)
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
+            -o /tmp/task.tar.gz
+          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
+          tar -xzf /tmp/task.tar.gz -C /tmp task
+          sudo install -m 0755 /tmp/task /usr/local/bin/task
+          task --version
 
       # --- determine version (tag api-vX.Y.Z -> X.Y.Z, otherwise dev-<sha>) ---
       - name: Compute docs version
@@ -144,8 +157,8 @@ jobs:
       # already exists (workflow re-run), skip: nothing can be attached or
       # recreated.
       #
-      # The release BODY comes from `backend/scripts/release-notes.sh`, which
-      # picks the reviewed source in this order: `backend/RELEASE-NOTES/<tag>.md`
+      # The release BODY comes from `devtool release-notes` (`task dev:release-notes`),
+      # which picks the reviewed source in this order: `backend/RELEASE-NOTES/<tag>.md`
       # when the release owner checked one in (curated prose, used verbatim), else
       # the tag's `## [api-vX.Y.Z]` section of `backend/CHANGELOG.md` rendered
       # under a mechanical preamble. The script **exits 2** when neither exists —
@@ -170,7 +183,7 @@ jobs:
           # Tag names only, so the renderer can name the previous `api-v*` tag for
           # the "Full diff" link without a full-history checkout.
           git fetch --tags --quiet
-          bash backend/scripts/release-notes.sh "${RELEASE_TAG}" \
+          task -x dev:release-notes -- "${RELEASE_TAG}" \
             --out "${RUNNER_TEMP}/release-notes.md"
           gh release create "${RELEASE_TAG}" \
             --title "Backend API image ${RELEASE_TAG}" \

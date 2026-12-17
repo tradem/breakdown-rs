@@ -98,8 +98,8 @@ search_code(pattern="<SymbolOrLiteral>", mode="compact")   # location + in/out c
 get_file_outline("<path>")                                  # before reading a whole file
 ```
 
-Freshness is a local duty: run `scripts/check-graph-freshness.sh` and, if stale,
-`scripts/reindex-graph.sh --if-stale` (repo root) — an empty graph result for code
+Freshness is a local duty: run `task dev:check-graph-freshness` and, if stale,
+`task dev:reindex-graph -- --if-stale` (repo root) — an empty graph result for code
 on disk means *stale index*, not *absent code*. `ast-bro` is the fallback only
 where the graph models nothing (`analyze_ast_surface`, Dart construction sites).
 
@@ -146,7 +146,7 @@ state therefore needs a justification comment **and**
 symbol question answered only with `rg` gets sent back:
 
 ```text
-- Index: project `breakdown-rs`; `scripts/check-graph-freshness.sh` *(repo root)* → fresh (or stale → reindexed)
+- Index: project `breakdown-rs`; `task dev:check-graph-freshness` *(repo root)* → fresh (or stale → reindexed)
 - Graph (meaning): `search_code("<x>")` → `path:Symbol (Label)`, in/out; `trace_path` → N edges
 - Text (occurrence): `rg -n "<x>"` for <problem code / config value / prose>
 - Coverage: `check_index_coverage(paths=[…])` → clean, or gaps: `path:ranges` verified by <read/rg>

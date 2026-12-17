@@ -14,10 +14,10 @@
 # the host — dev-only plaintext (`REQUIRE_IN_TRANSIT_TLS` stays unset), never
 # acceptable in production (ADR-024). Bucket + access-key provisioning and
 # the generated `.env.dev-ai.local` for the host-run API are handled by
-# `scripts/enable-dev-ai-import.sh`.
+# `devtool enable-dev-ai-import`.
 #
 # Usage (from `backend/`):
-#   ./scripts/enable-dev-ai-import.sh          # boot + provision + env file
+#   task dev:enable-dev-ai-import                # boot + provision + env file
 #   set -a; . ./.env.dev-ai.local; set +a      # load the generated env
 #   DATABASE_URL=postgres://postgres:postgres@localhost:5432/breakdown \
 #   SIERRADB_URL=redis://127.0.0.1:9090/?protocol=resp3 \

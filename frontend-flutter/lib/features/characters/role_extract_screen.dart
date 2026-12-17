@@ -42,7 +42,7 @@ class RoleExtractScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     // TODO(#611): replace the degraded pass-through with the generated
     // appearances read type (scene order + piece per scene) once backend
-    // issue #621 ships and the client is regenerated (`regen-client.sh`).
+    // issue #621 ships and the client is regenerated (`devtool regen-client`).
     // Until then: characters detail as today — no client-side fan-out.
     return CharacterDetailScreen(season: season, characterId: characterId);
   }

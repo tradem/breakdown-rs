@@ -197,7 +197,7 @@ def sierra_ping(port: int) -> bool:
     """Raw RESP3 `PING` — the image ships no client binary (issue #156).
 
     SierraDB answers a properly framed RESP array, not an inline `PING` (the same
-    reason `scripts/sierradb-healthcheck.sh` frames it explicitly).
+    reason ``task dev:sierradb-healthcheck`` frames it explicitly).
     """
     import socket
 

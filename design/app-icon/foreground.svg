@@ -11,7 +11,7 @@
   monochrome layers (Android 13+ themed icons reuse the same glyph:
   a single-color silhouette is the prerequisite). The Android
   VectorDrawable (drawable/ic_launcher_foreground.xml) mirrors this
-  file's glyph paths 1:1; scripts/gen-app-icon.sh verifies the path
+  file's glyph paths 1:1; `task flutter:gen-app-icon` verifies the path
   strings stay byte-identical and that these transform chains evaluate
   to the same affine matrix as the VectorDrawable's baked
   translate/scale groups.

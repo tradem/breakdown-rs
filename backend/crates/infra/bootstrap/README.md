@@ -31,7 +31,7 @@ connect).
 
 ## Dev runtime
 
-For local dev, the equivalent logic is in `scripts/postgres-init-roles.sh`,
+For local dev, the equivalent logic is in ``task dev:postgres-init-roles``,
 which is mounted into the Postgres container's `/docker-entrypoint-initdb.d/`
 directory by `docker-compose.dev.yml`.
 

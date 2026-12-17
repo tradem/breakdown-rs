@@ -7,7 +7,7 @@
 //   - breakdown_migrator (DDL, schema owner)
 //   - breakdown_app     (DML only, INSERT-only audit)
 //
-// They replicate the bootstrap logic from scripts/postgres-init-roles.sh and
+// They replicate the bootstrap logic from `task dev:postgres-init-roles` and
 // assert the production runtime guarantees:
 //   1. DML works for breakdown_app on all projection_* tables.
 //   2. DDL (CREATE TABLE / DROP TABLE) is denied for breakdown_app.
@@ -33,7 +33,7 @@ use sqlx::Executor;
 use testcontainers::runners::AsyncRunner;
 use testcontainers_modules::postgres::Postgres as PostgresImage;
 
-/// Mirror of `scripts/postgres-init-roles.sh`: create roles and set up
+/// Mirror of ``task dev:postgres-init-roles``: create roles and set up
 /// least-privilege permissions. Additionally revokes the Postgres-default
 /// `CREATE ON SCHEMA public FROM PUBLIC` so the app role truly cannot DDL.
 async fn setup_roles(pool: &sqlx::PgPool) -> Result<()> {

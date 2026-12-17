@@ -54,7 +54,7 @@ For auth-related work (OIDC flows), boot the optional IdP overlay:
 ```bash
 cd backend
 docker compose -f docker-compose.dev.yml -f docker-compose.idp.yml up -d
-./scripts/seed-logto-dev.sh  # Generates .env.idp with OIDC configuration
+task dev:seed-logto-dev  # Generates .env.idp with OIDC configuration
 ```
 
 This adds a self-hosted Logto IdP (`http://localhost:3301`) for local OIDC testing.
@@ -115,7 +115,7 @@ screen change must author or update its screen spec **before** the
 implementation tasks; the `design-wireframe-salt` pi skill
 (`frontend-flutter/.pi/skills/design-wireframe-salt/`) drives the
 format, and CI validates that all PlantUML blocks compile
-(`scripts/check-design-diagrams.sh` → `.github/workflows/docs-design-lint.yml`).
+(`task dev:check-design-diagrams` / `devtool check-design-diagrams` → `.github/workflows/docs-design-lint.yml`).
 
 ## Self-hosting
 

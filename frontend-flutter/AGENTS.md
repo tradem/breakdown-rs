@@ -41,11 +41,11 @@ a server-owned concern (API shape, error surface, auth), the backend wins.
 > never the wrong one of the two.
 >
 > The index is **machine-local and gitignored**, so CI cannot keep it fresh:
-> run `scripts/check-graph-freshness.sh` when a lookup comes back suspiciously
-> empty, then `scripts/reindex-graph.sh --if-stale`. The `post-merge`,
+> run `task dev:check-graph-freshness` when a lookup comes back suspiciously
+> empty, then `task dev:reindex-graph -- --if-stale`. The `post-merge`,
 > `post-checkout` and `post-rewrite` hooks in `backend/git-hooks/` refresh it in
 > the background **once activated per clone** — run
-> `scripts/install-git-hooks.sh` or set `core.hooksPath=backend/git-hooks`;
+> `task dev:install-git-hooks` or set `core.hooksPath=backend/git-hooks`;
 > `CODEBASE_MEMORY_SKIP_AUTOINDEX=1` opts out. An empty graph result for code
 > you can see on disk means *stale index*, not *broken tool* — except under
 > `vendor/breakdown_api/`, which the indexer prunes by design.
@@ -53,7 +53,7 @@ a server-owned concern (API shape, error surface, auth), the backend wins.
 > The `graph-first-nudge` advisory (it annotates symbol-shaped `rg`/`grep` and
 > cold whole-file reads) is a **global** extension: project-local extensions
 > only load for sessions started at *their* directory, so an area session like
-> this one needs `scripts/install-pi-extensions.sh` once per clone (it links
+> this one needs `task dev:install-pi-extensions` once per clone (it links
 > the monorepo's `.pi/extensions/*.ts` into `~/.pi/agent/extensions/`, or
 > `$PI_CODING_AGENT_DIR`). `/reload` activates it in a running session. No
 > `── code-aware (… )` block after a symbol-shaped grep means it is not
@@ -238,7 +238,7 @@ The backend type is `ProjectId`; the hierarchy above reads `Project` and the
 client follows. **The wire contract moved with it (issue #599, layer 3):** the
 OpenAPI field and query parameter are `project_id`, so the generated Dart
 accessor is `projectId` and every call site, cache column and Drift schema in
-the client moved in the same PR (`regen-client.sh` diff committed; hand-edits
+the client moved in the same PR (`devtool regen-client` diff committed; hand-edits
 in `vendor/breakdown_api/**` are forbidden). No `/v2` path version was cut:
 nothing had been released against `/v1`, so the rename landed in place
 (ADR-035 B5 outcome). `Season` and the `Series` term are the terms being
@@ -272,7 +272,7 @@ check).
   `lib/`, `pubspec.yaml`, `build.yaml` — and excludes two non-contract
   artifacts: `.dart_tool` (build output) and `pubspec.lock`
   (dependency resolution). The lock is excluded because
-  `scripts/regen-client.sh` wipes the output directory first, so the lock is
+  ``task flutter:regen-client`` wipes the output directory first, so the lock is
   resolved **fresh** on every regen and absorbs whatever transitive versions
   pub.dev published since the last commit — which made the gate fail on
   upstream publishes while `lib/` was byte-identical. The lock stays
@@ -475,7 +475,7 @@ CI runs:
     --dart-define=OIDC_ISS=http://localhost:3301
   ```
 - **Regenerating the Dart client:** The single source of truth is
-  `scripts/regen-client.sh` — run it from anywhere (it resolves the
+  ``task flutter:regen-client`` — run it from anywhere (it resolves the
   frontend-flutter root from its own location). It pins the generator version
   from the committed `frontend-flutter/openapitools.json`, strips generation
   timestamps, injects a `// GENERATED — do not edit` banner, pins `build_runner`,
@@ -491,7 +491,7 @@ CI runs:
   transitive versions on every run).
 
   ```bash
-  bash scripts/regen-client.sh
+  bash `task flutter:regen-client`
   ```
 
   The raw generator invocation it wraps (for reference only — prefer the
@@ -519,7 +519,7 @@ CI runs:
   Dart identifier changes; the JSON wire name stays `Update`). Other
   generator-7.25.0 workarounds (`source_gen`/`built_value` pins, rewriting the
   undefined inline-`oneOf`-enum type `OneOf0Enum` to `String`) live in
-  `scripts/regen-client.sh`, which remains the single source of truth.
+  ``task flutter:regen-client``, which remains the single source of truth.
   ```
   `--skip-validate-spec` is required because four backend PDF report routes
   (`/v1/shooting-days/{id}/report/*.pdf`) declare the `{id}` path parameter
@@ -620,20 +620,20 @@ CI runs:
 - **License:** AGPL-3.0 (same as the backend).
 - **SPDX headers:** `// SPDX-License-Identifier: AGPL-3.0` +
   `// Copyright (C) 2024-2026 Breakdown RS Contributors` on every `.dart`,
-  `.feature`, `.yaml` file. Run the backend's `./scripts/add-spdx-headers.sh`
-  (extended to cover `frontend-flutter/`) to add headers; `--check` verifies
-  without writing and is what the `spdx-headers` CI job runs. Never hand-edit
-  the tree to satisfy the check.
+  `.feature`, `.yaml` file. Run `task dev:spdx -- [path ...]` (or `devtool
+  spdx`) to add headers; `task dev:spdx-check` verifies without writing and
+  is what the `spdx-headers` CI job runs. Never hand-edit the tree to satisfy
+  the check.
 - **Header-exempt trees (by design, issue #814):**
   `lib/l10n/generated/**` is `flutter gen-l10n` output — the generator cannot
   emit a header, so adding one by hand breaks the gen-l10n drift gate; the
-  script skips it. Same class: `vendor/breakdown_api/**` (`regen-client.sh`),
+  script skips it. Same class: `vendor/breakdown_api/**` (`devtool regen-client`),
   `*.g.dart` / `*.freezed.dart` / `*.mocks.dart` (`build_runner`), and any file
   whose first line carries a `GENERATED` banner. "Fixing" a missing header in
   one of these is a regression, not a cleanup — if you believe a non-generated
   file is wrongly exempt, change the skip list in
-  `scripts/add-spdx-headers.sh` and extend its guard test
-  (`scripts/test-add-spdx-headers.sh`) in the same PR.
+  `scripts/devtool/spdx.py` and extend its guard test
+  (`scripts/devtool/tests/test_spdx.py`) in the same PR.
 - **Co-authors:** Same convention as backend — one
   `// Co-authored-by: <model> (<provider|tool>)` line per contributor
   (values from `$PI_MODEL` / `$PI_PROVIDER`), directly under the Copyright
@@ -700,4 +700,4 @@ spec's Markdown sections and tests). Use the `design-wireframe-salt`
 skill (`.pi/skills/design-wireframe-salt/`) to author, modify, and
 review specs and wireframes; CI validates that every PlantUML block
 under `docs/design/` compiles
-(`scripts/check-design-diagrams.sh` → `.github/workflows/docs-design-lint.yml`).
+(`task dev:check-design-diagrams` → `.github/workflows/docs-design-lint.yml`).

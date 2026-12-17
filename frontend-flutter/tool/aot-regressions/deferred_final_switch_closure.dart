@@ -18,7 +18,7 @@
 /// `.github/workflows/flutter-ci.yml` and `flutter-release.yml`.
 ///
 /// This file exists so that class of failure is caught by a PR gate instead of
-/// a release pipeline: `scripts/release/check-flutter-aot-regression.sh`
+/// a release pipeline: ``task flutter:check-flutter-aot-regression``
 /// compiles it with `dart compile aot-snapshot` (same `gen_snapshot` a release
 /// build uses, seconds instead of a Gradle build), and the
 /// `format-and-analyze` job of `.github/workflows/flutter-ci.yml` runs that

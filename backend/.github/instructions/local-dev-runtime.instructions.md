@@ -31,7 +31,7 @@ docker compose -f docker-compose.dev.yml up -d
 
 This starts:
 - **Postgres** on `localhost:5432` — user `postgres`, password `postgres`, database `breakdown`.
-  An init script (`scripts/postgres-init-roles.sh`) runs on first boot to
+  An init script (``task dev:postgres-init-roles``) runs on first boot to
   create two least-privilege roles: `breakdown_migrator` (DDL, schema owner)
   and `breakdown_app` (DML only).
 - **SierraDB** on `localhost:9090` (RESP3) — pinned to `tqwewe/sierradb:0.3.1`.
@@ -85,7 +85,7 @@ cargo run --bin api
 > job's preview (the suite cannot make the AI worker produce one on demand).
 > It is absent from release builds and from `openapi.yaml`, and it is
 > classified `Authenticated` (not block-scoped). Seeding needs durable AI
-> payload storage, so the harness boot is: `scripts/enable-dev-ai-import.sh`
+> payload storage, so the harness boot is: `task dev:enable-dev-ai-import`
 > (Garage env) + `AI_IMPORT_ENABLED` (the job status screen renders from the
 > SSE stream, which only exists for an enabled import) + `cargo run --bin api
 > --features api/test-support`. It also seeds a placeholder *source* document
@@ -117,7 +117,7 @@ projectors that subscribe to SierraDB and update the Postgres projections.
 - `SIERRADB_URL` – SierraDB RESP3 connection string (default: `redis://127.0.0.1:9090/?protocol=resp3`). SierraDB speaks RESP3 only — keep `?protocol=resp3` (ADR-016). In production this is `rediss://stunnel:9091/?protocol=resp3` (TLS via the stunnel sidecar, ADR-024).
 - `SIERRADB_TLS_ROOT_CERT` – optional PEM path of the pinned root CA for the SierraDB link (the internal step-ca root in production). When set, the redis client is built with `Client::build_with_tls` and the URL must use `rediss://`.
 - `VAULT_ADDR` – base URL of the secrets vault (ADR-027). Default `http://127.0.0.1:8200` (the dev overlay URL); production uses `https://vault:8200` (internal DNS, ADR-024). The `VaultClient` is built lazily: endpoints that need a credential return `503` until the Vault is reachable.
-- `VAULT_APP_TOKEN_FILE` – path to a least-privilege Vault app token file (`breakdown-app` policy, 24 h). The dev overlay (`scripts/enable-dev-vault.sh` + `docker-compose.dev.vault.yml`, issue #468) writes it under `.vault-dev/app-token/app.token` (git-ignored).
+- `VAULT_APP_TOKEN_FILE` – path to a least-privilege Vault app token file (`breakdown-app` policy, 24 h). The dev overlay (`task dev:enable-dev-vault` + `docker-compose.dev.vault.yml`, issue #468) writes it under `.vault-dev/app-token/app.token` (git-ignored).
 - `VAULT_TLS_ROOT_CERT` – optional PEM path of the pinned root CA for an `https://` `VAULT_ADDR` (the internal step-ca root in production).
 - `BIND_ADDR` – HTTP bind address (default: `0.0.0.0:3000`)
 - `REQUIRE_IN_TRANSIT_TLS` – startup gate (default off). When `true`/`1`, the composition root refuses a production config whose `DATABASE_URL`/`MIGRATOR_DATABASE_URL` lack `sslmode=verify-full` + `sslrootcert`, whose `SIERRADB_URL` is not `rediss://`, whose `S3_ENDPOINT`/`REPORT_BACKUP_*_ENDPOINT`/`AI_PAYLOAD_S3_ENDPOINT` are not `https://`, or whose `AI_PAYLOAD_S3_ENDPOINT` uses `https://` without `AI_PAYLOAD_S3_TLS_ROOT_CERT` set (ADR-024). Set by `docker-compose.prod.yml`; never inferred from `OIDC_ISS` because the local IdP overlay must keep working against plaintext dev URLs.
@@ -158,13 +158,13 @@ For auth-related work, you can boot a self-hosted Logto IdP using the IdP overla
 
 ```bash
 # Generate the dev CA + leaf certs (IdP + API) — creates dev-certs/
-./scripts/generate-dev-certs.sh
+task dev:generate-dev-certs
 
 # Boot the full stack with IdP
 docker compose -f docker-compose.dev.yml -f docker-compose.idp.yml up -d
 
 # Seed the OIDC application (generates .env.idp)
-./scripts/seed-logto-dev.sh
+task dev:seed-logto-dev
 ```
 
 This starts:
@@ -179,7 +179,7 @@ After seeding, the `.env.idp` file contains:
 
 **Dev IdP TLS (D1 primary):** The IdP serves HTTPS on `:3301` with a leaf cert signed by the dev CA (`dev-certs/ca.pem`). The same CA signs the API cert (`dev-certs/api.pem`), so the Flutter client pins one CA set for both hosts. The leaf certs include `10.0.2.2` as a SAN for Android emulator reachability — the emulator connects to the IdP at `https://10.0.2.2:3301`.
 
-> **First-time setup:** Run `./scripts/generate-dev-certs.sh` before booting the IdP overlay — `docker-compose.idp.yml` mounts `dev-certs/idp.{pem,key}` into the Logto container. The generated certs are git-ignored (see `.gitignore`).
+> **First-time setup:** Run `task dev:generate-dev-certs` before booting the IdP overlay — `docker-compose.idp.yml` mounts `dev-certs/idp.{pem,key}` into the Logto container. The generated certs are git-ignored (see `.gitignore`).
 
 **Dev ≠ Prod IdP:** The backend validates standard OIDC JWTs and is IdP-agnostic. Dev uses self-hosted Logto for convenience; production may use Logto Cloud or Zitadel per ADR-010. No code changes are needed to switch IdPs — only the environment variables change.
 
@@ -194,7 +194,7 @@ AI-config `vault_key_id` flows need, so those endpoints return `503`. One
 command provisions a local Vault for the host-run API:
 
 ```bash
-./scripts/enable-dev-vault.sh
+task dev:enable-dev-vault
 ```
 
 This boots the Vault overlay (`docker-compose.dev.vault.yml`, mirroring the
@@ -218,7 +218,7 @@ re-provisioning). Reset: `docker compose -f docker-compose.dev.vault.yml down
 > survives while the API or a bootstrap re-run renews it inside the TTL; past
 > that, `GET /v1/health` shows `vault: Unhealthy` (everything else green — Vault
 > is reachable, so the env is fine). Repair in place:
-> `./scripts/enable-dev-vault.sh` mints a root token via `generate-root` from
+> `task dev:enable-dev-vault` mints a root token via `generate-root` from
 > the persisted unseal share, issues a fresh app token, revokes root again — no
 > restart, no state loss. The dev seed is never a token.
 
@@ -230,7 +230,7 @@ re-provisioning). Reset: `docker compose -f docker-compose.dev.vault.yml down
 
 > **Sealed-restart (found while testing issue #468):** `vault status` exits 2
 > for both a never-initialized and an initialized-but-sealed Vault. The shared
-> `vault-bootstrap.sh` now runs `operator init` only when the report shows
+> `devtool vault-bootstrap` now runs `operator init` only when the report shows
 > `Initialized false`; a sealed restart falls through to the unseal path and
 > renews the app token. Before this, a container restart made the one-shot
 > abort with "Vault is already initialized" in prod and dev.
@@ -248,11 +248,11 @@ up (dev auth), one command drives `series → season → block` and waits for th
 membership projector:
 
 ```bash
-DEV_AUTH_SUB=dev-user ./scripts/bootstrap-dev-credential-role.sh
+DEV_AUTH_SUB=dev-user task dev:bootstrap-dev-credential-role
 ```
 
 It exits early when the role is already active (idempotent). The same step is
-folded into `enable-dev-ai-import.sh --run` (below), so the full one-command
+folded into `task dev:enable-dev-ai-import -- --run` (below), so the full one-command
 stack also bootstraps the role.
 
 ### Optional: AI import for the host-run dev API (issue #428/#468)
@@ -264,14 +264,14 @@ Garage payload storage, the Vault the settings/AI-config credential
 gate flows need (issue #468), and the dev credential-role bootstrap:
 
 ```bash
-./scripts/enable-dev-ai-import.sh            # boot + provision + env file
-# or: ./scripts/enable-dev-ai-import.sh --run   (also starts the API afterwards
+task dev:enable-dev-ai-import                  # boot + provision + env file
+# or: task dev:enable-dev-ai-import -- --run   (also starts the API afterwards
 #                                             and bootstraps the dev role)
 ```
 
 The script:
 
-1. Enables the Vault overlay first (`scripts/enable-dev-vault.sh` + the
+1. Enables the Vault overlay first (`task dev:enable-dev-vault` + the
    `docker-compose.dev.vault.yml` overlay, see above) — init/unseal/engines/
    policy/app-token persisting into `.vault-dev/`, `VAULT_ADDR` +
    `VAULT_APP_TOKEN_FILE` written to `.env.dev-vault.local`.
@@ -301,7 +301,7 @@ set -a; . ./.env.local; . ./.env.dev-ai.local; set +a; cargo run --bin api
 ```
 
 With `--run`, the script starts the API in the background, waits for it, and
-then runs `scripts/bootstrap-dev-credential-role.sh` so the AUTHZ-GATED
+then runs `task dev:bootstrap-dev-credential-role` so the AUTHZ-GATED
 `/v1/ai-import/*` + `/settings*` endpoints are reachable. From there the
 app's settings UI (or `curl`) stores a real provider key via
 `POST /v1/settings/credentials` and the AI-config wizard references its
@@ -316,9 +316,9 @@ re-run the script.
 
 > **Garage config rendering (issue #428 fix):** the base dev compose now
 > renders the Garage TOML via the same `garage-config` one-shot pattern as
-> prod (`scripts/garage-config.sh` mounted into an alpine one-shot, digest
+> prod (``task dev:garage-config`` mounted into an alpine one-shot, digest
 > pinned). The dev RPC secret default is derived deterministically inside
-> `garage-config.sh` when `$GARAGE_RPC_SECRET` is unset (Garage validates a
+> the garage-config one-shot when `$GARAGE_RPC_SECRET` is unset (Garage validates a
 > 32-byte value; a hex literal default would trip gitleaks). Before this, the
 > dev Garage service crash-looped ("Invalid RPC secret key") and its
 > CMD-SHELL healthcheck could never spawn (no shell in the image) — the

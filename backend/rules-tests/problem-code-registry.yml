@@ -3,7 +3,7 @@
 # Co-authored-by: deepseek-v4-flash (opencode-go)
 
 # Rule tests for `problem-code-registry` (issue #232). Run via
-# `scripts/check-problem-code-registry.sh --self-test`, which invokes
+# `devtool check-problem-code-registry --self-test`, which invokes
 # `ast-grep test -c sgconfig.yml -t rules/tests`.
 #
 # `valid` cases must NOT match (no standalone `pub const …: ProblemCode`);

@@ -301,7 +301,7 @@ container model behind them is not.
   **RESOLVED by issue #599 (2026-10-08) — layer 3.** The projection columns and
   the 29 OpenAPI properties/`?series_id=` parameters moved to `project_id` in
   one change (migration + queries + projectors + `utoipa` pins removed +
-  `regen-client.sh` diff). Layer 2's rule held exactly as written: events kept
+  `devtool regen-client` diff). Layer 2's rule held exactly as written: events kept
   the pinned `series_id` serde key, so the audit `event_key` derivation is
   unchanged and replay idempotency is intact — pinned by
   `crates/integration-tests/tests/project_id_rename_replay.rs`. Layer 3's

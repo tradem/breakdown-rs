@@ -49,7 +49,7 @@ copy key.
 > Slint, and GPUI implementations.
 >
 > **Every PlantUML block under `docs/design/` must compile.** CI runs
-> `scripts/check-design-diagrams.sh` (PlantUML `-checkonly`); a block
+> `task dev:check-design-diagrams` (`devtool check-design-diagrams`, PlantUML `-checkonly`); a block
 > that does not parse fails the pipeline with file name and error
 > output.
 

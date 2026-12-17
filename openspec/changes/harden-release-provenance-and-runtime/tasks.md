@@ -14,7 +14,7 @@
 
 ## 2. Android Draft-First and Provenance
 
-- [ ] 2.1 Update `frontend-flutter/scripts/release/publish-release.sh` to create or reuse a draft, require exactly the three split APKs plus AAB, and fail closed on missing, duplicate, or unexpected assets while retaining dry-run support.
+- [ ] 2.1 Update ``task flutter:publish-release`` to create or reuse a draft, require exactly the three split APKs plus AAB, and fail closed on missing, duplicate, or unexpected assets while retaining dry-run support.
 - [ ] 2.2 Update the Android publication flow so signature/fingerprint verification completes before attestation and final draft publication; preserve the existing one-key custody contract and avoid logging secrets.
 - [ ] 2.3 Add job-scoped `id-token: write` and `attestations: write`, then create a SHA-pinned GitHub Artifact Attestation for each APK and the AAB before publishing the draft.
 - [ ] 2.4 Extend release-script tests for first run, rerun with existing draft, missing artifact, failed signature, failed attestation, and attempted asset replacement; prove that none publishes a partial release.

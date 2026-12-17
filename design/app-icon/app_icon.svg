@@ -20,7 +20,7 @@
   The path strings here, in foreground.svg, and in the VectorDrawable
   must stay byte-identical, and the glyph transform chains must evaluate
   to the same layout as the VectorDrawable's baked translate/scale groups
-  — scripts/gen-app-icon.sh verifies both.
+  — `task flutter:gen-app-icon` verifies both.
 
   Layout (108dp canvas, Android adaptive-icon spec):
     - checkroom glyph centered at (54, 42), scale 0.06, width 48dp
