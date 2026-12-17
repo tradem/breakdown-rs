@@ -9,6 +9,7 @@ on:
   pull_request:
     paths:
       - backend/Cargo.lock
+      - "scripts/ci/**"
   workflow_dispatch:
 
 env:

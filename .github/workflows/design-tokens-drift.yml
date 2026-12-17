@@ -32,6 +32,7 @@ on:
     paths:
       - "design/**"
       - "scripts/devtool/**"
+      - "scripts/ci/**"
       - "tasks/dev.yml"
       - "frontend-flutter/lib/design/gen/**"
       - ".github/workflows/design-tokens-drift.yml"
@@ -39,6 +40,7 @@ on:
     paths:
       - "design/**"
       - "scripts/devtool/**"
+      - "scripts/ci/**"
       - "tasks/dev.yml"
       - "frontend-flutter/lib/design/gen/**"
       - ".github/workflows/design-tokens-drift.yml"

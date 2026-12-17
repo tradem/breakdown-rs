@@ -21,12 +21,14 @@ on:
     paths:
       - "docs/design/**"
       - "scripts/devtool/**"
+      - "scripts/ci/**"
       - "tasks/dev.yml"
       - ".github/workflows/docs-design-lint.yml"
   pull_request:
     paths:
       - "docs/design/**"
       - "scripts/devtool/**"
+      - "scripts/ci/**"
       - "tasks/dev.yml"
       - ".github/workflows/docs-design-lint.yml"
 
