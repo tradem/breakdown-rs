@@ -35,6 +35,7 @@ pub mod costume_category;
 pub mod episode;
 pub mod error;
 pub mod error_registry;
+pub mod es;
 pub mod membership;
 pub mod ops;
 pub mod outfit;

@@ -34,6 +34,14 @@ generated notes are never used.
 
 ### Changed
 
+- **Framework-free Event Sourcing ports in `core` and `kameo_es` bridge
+  (issue #1140, ADR-044).** `crates/core/src/es.rs` defines `Aggregate`,
+  `DomainEvent`, `CommandName`, `HandleCommand`, `ExpectedVersion`,
+  `StoredEvent`, `AppendResult`, `EventStore` and `GivenAggregate` with no
+  `kameo`/`kameo_es`/`sqlx`/`Arc` imports;
+  `infra::event_store::kameo_bridge` adapts migrated aggregates back to
+  `kameo_es` for the Wave 2 parallel change. Versions: `core` 0.95.0 → 0.96.0
+  (MINOR), `infra` 0.102.0 → 0.103.0 (MINOR), `api` 0.78.3 → 0.78.4 (PATCH).
 - **Domain ports moved to `core` and multi-query read models snapshot
   consistently (issue #1139, ADR-044).** `AiPreviewStore`, `AiDocumentStore`,
   `AiDocumentSource`, `AiUsageSpool` and `ReportDataLoader` now live in
