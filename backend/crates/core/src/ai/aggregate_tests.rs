@@ -10,12 +10,11 @@
 
 use std::collections::HashMap;
 
-use kameo_es::test_utils::GivenEntity;
-use kameo_es::{Apply, Entity, Metadata};
+use crate::es::{Aggregate, GivenAggregate};
 use uuid::Uuid;
 
 use crate::ai::vision::is_curated_vision_model;
-use crate::shared::{AggregateVersion, UserId};
+use crate::shared::{AggregateVersion, EventMetadata, UserId};
 
 use super::{
     AiConfig, AiConfigError, AiConfigEvent, CostDisplayPreference, CreateAiConfig, DocumentKind,
@@ -108,7 +107,9 @@ fn create_config_emits_single_created_event() {
     let cmd = make_create_cmd();
     let expected = created_event(&cmd);
 
-    AiConfig::given(vec![]).when(cmd).then(vec![expected]);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_events(vec![expected]);
 }
 
 #[test]
@@ -117,9 +118,9 @@ fn create_config_rejects_empty_model() {
         assistant_model: "  ".into(),
         ..make_create_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::EmptyModel);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::EmptyModel);
 }
 
 #[test]
@@ -128,9 +129,9 @@ fn create_config_rejects_empty_vault_key() {
         vault_key_id: "  ".into(),
         ..make_create_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::EmptyVaultKey);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::EmptyVaultKey);
 }
 
 #[test]
@@ -139,9 +140,9 @@ fn create_config_rejects_empty_prompt() {
         prompts: HashMap::from([(DocumentKind::Script, "  ".into())]),
         ..make_create_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::EmptyPrompt);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::EmptyPrompt);
 }
 
 // --- UpdateAiConfig -------------------------------------------------------
@@ -151,9 +152,9 @@ fn update_config_emits_single_updated_event() {
     let create_cmd = make_create_cmd();
     let update_cmd = make_update_cmd(create_cmd.id, AggregateVersion::INITIAL);
 
-    AiConfig::given(vec![created_event(&create_cmd)])
-        .when(update_cmd)
-        .then(vec![AiConfigEvent::Updated {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&create_cmd)])
+        .when_command(update_cmd)
+        .expect_events(vec![AiConfigEvent::Updated {
             id: create_cmd.id,
             provider: LlmProvider::OpenAI,
             assistant_model: "gpt-4o-mini".into(),
@@ -179,15 +180,15 @@ fn update_config_rejects_if_revoked() {
     let create_cmd = make_create_cmd();
     let id = create_cmd.id;
 
-    AiConfig::given(vec![
+    GivenAggregate::<AiConfig>::given_events(vec![
         created_event(&create_cmd),
         AiConfigEvent::Revoked {
             id,
             version: AggregateVersion::INITIAL.next(),
         },
     ])
-    .when(make_update_cmd(id, AggregateVersion::INITIAL.next()))
-    .then_error(AiConfigError::AlreadyRevoked);
+    .when_command(make_update_cmd(id, AggregateVersion::INITIAL.next()))
+    .expect_err(&AiConfigError::AlreadyRevoked);
 }
 
 #[test]
@@ -195,13 +196,13 @@ fn update_config_rejects_provider_mismatch_with_old_vault_key() {
     let create_cmd = make_create_cmd();
     let id = create_cmd.id;
 
-    AiConfig::given(vec![created_event(&create_cmd)])
-        .when(UpdateAiConfig {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&create_cmd)])
+        .when_command(UpdateAiConfig {
             provider: LlmProvider::Ollama, // different from Created
             vault_key_id: "key-123".into(),
             ..make_update_cmd(id, AggregateVersion::INITIAL)
         })
-        .then_error(AiConfigError::ProviderMismatch);
+        .expect_err(&AiConfigError::ProviderMismatch);
 }
 
 #[test]
@@ -209,13 +210,13 @@ fn update_config_accepts_provider_replacement_with_new_vault_key() {
     let create_cmd = make_create_cmd();
     let id = create_cmd.id;
 
-    AiConfig::given(vec![created_event(&create_cmd)])
-        .when(UpdateAiConfig {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&create_cmd)])
+        .when_command(UpdateAiConfig {
             provider: LlmProvider::Ollama,
             vault_key_id: "key-789".into(),
             ..make_update_cmd(id, AggregateVersion::INITIAL)
         })
-        .then(vec![AiConfigEvent::Updated {
+        .expect_events(vec![AiConfigEvent::Updated {
             id,
             provider: LlmProvider::Ollama,
             assistant_model: "gpt-4o-mini".into(),
@@ -241,12 +242,12 @@ fn update_config_rejects_version_mismatch() {
     let create_cmd = make_create_cmd();
     let id = create_cmd.id;
 
-    AiConfig::given(vec![created_event(&create_cmd)])
-        .when(UpdateAiConfig {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&create_cmd)])
+        .when_command(UpdateAiConfig {
             version: AggregateVersion::INITIAL.next(), // wrong version
             ..make_update_cmd(id, AggregateVersion::INITIAL)
         })
-        .then_error(AiConfigError::VersionMismatch {
+        .expect_err(&AiConfigError::VersionMismatch {
             expected: AggregateVersion::INITIAL.next(),
             actual: AggregateVersion::INITIAL,
         });
@@ -257,12 +258,12 @@ fn update_config_rejects_empty_model() {
     let create_cmd = make_create_cmd();
     let id = create_cmd.id;
 
-    AiConfig::given(vec![created_event(&create_cmd)])
-        .when(UpdateAiConfig {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&create_cmd)])
+        .when_command(UpdateAiConfig {
             assistant_model: "  ".into(),
             ..make_update_cmd(id, AggregateVersion::INITIAL)
         })
-        .then_error(AiConfigError::EmptyModel);
+        .expect_err(&AiConfigError::EmptyModel);
 }
 
 // --- RevokeAiConfig -------------------------------------------------------
@@ -272,12 +273,12 @@ fn revoke_config_emits_single_revoked_event() {
     let create_cmd = make_create_cmd();
     let id = create_cmd.id;
 
-    AiConfig::given(vec![created_event(&create_cmd)])
-        .when(RevokeAiConfig {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&create_cmd)])
+        .when_command(RevokeAiConfig {
             id,
             version: AggregateVersion::INITIAL,
         })
-        .then(vec![AiConfigEvent::Revoked {
+        .expect_events(vec![AiConfigEvent::Revoked {
             id,
             version: AggregateVersion::INITIAL.next(),
         }]);
@@ -285,12 +286,12 @@ fn revoke_config_emits_single_revoked_event() {
 
 #[test]
 fn revoke_config_rejects_if_not_created() {
-    AiConfig::given(vec![])
-        .when(RevokeAiConfig {
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(RevokeAiConfig {
             id: Uuid::now_v7(),
             version: AggregateVersion::INITIAL,
         })
-        .then_error(AiConfigError::NotFound);
+        .expect_err(&AiConfigError::NotFound);
 }
 
 #[test]
@@ -298,18 +299,18 @@ fn revoke_config_rejects_if_already_revoked() {
     let create_cmd = make_create_cmd();
     let id = create_cmd.id;
 
-    AiConfig::given(vec![
+    GivenAggregate::<AiConfig>::given_events(vec![
         created_event(&create_cmd),
         AiConfigEvent::Revoked {
             id,
             version: AggregateVersion::INITIAL.next(),
         },
     ])
-    .when(RevokeAiConfig {
+    .when_command(RevokeAiConfig {
         id,
         version: AggregateVersion::INITIAL.next(),
     })
-    .then_error(AiConfigError::AlreadyRevoked);
+    .expect_err(&AiConfigError::AlreadyRevoked);
 }
 
 #[test]
@@ -317,12 +318,12 @@ fn revoke_config_rejects_version_mismatch() {
     let create_cmd = make_create_cmd();
     let id = create_cmd.id;
 
-    AiConfig::given(vec![created_event(&create_cmd)])
-        .when(RevokeAiConfig {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&create_cmd)])
+        .when_command(RevokeAiConfig {
             id,
             version: AggregateVersion::INITIAL.next(), // wrong version
         })
-        .then_error(AiConfigError::VersionMismatch {
+        .expect_err(&AiConfigError::VersionMismatch {
             expected: AggregateVersion::INITIAL.next(),
             actual: AggregateVersion::INITIAL,
         });
@@ -343,7 +344,9 @@ fn create_config_carries_energy_display_preference() {
     cmd.cost_display_preference = CostDisplayPreference::Energy;
     let expected = created_event(&cmd);
 
-    AiConfig::given(vec![]).when(cmd).then(vec![expected]);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_events(vec![expected]);
 }
 
 #[test]
@@ -381,8 +384,8 @@ fn update_with_omitted_preference_keeps_the_current_value() {
     let create_cmd = make_create_cmd();
     let id = create_cmd.id;
 
-    AiConfig::given(vec![created_event(&create_cmd)])
-        .when(UpdateAiConfig {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&create_cmd)])
+        .when_command(UpdateAiConfig {
             decision_provider: None,
             decision_model: None,
             decision_vault_key_id: None,
@@ -390,7 +393,7 @@ fn update_with_omitted_preference_keeps_the_current_value() {
             cost_display_preference: None,
             ..make_update_cmd(id, AggregateVersion::INITIAL)
         })
-        .then(vec![AiConfigEvent::Updated {
+        .expect_events(vec![AiConfigEvent::Updated {
             id,
             provider: LlmProvider::OpenAI,
             assistant_model: "gpt-4o-mini".into(),
@@ -421,9 +424,9 @@ fn applying_updated_without_preference_keeps_energy() {
     create_cmd.cost_display_preference = CostDisplayPreference::Energy;
 
     let mut agg = AiConfig::default();
-    agg.apply(created_event(&create_cmd), Metadata::default());
+    agg.apply(&created_event(&create_cmd), &EventMetadata::default());
     agg.apply(
-        AiConfigEvent::Updated {
+        &AiConfigEvent::Updated {
             id: create_cmd.id,
             provider: LlmProvider::OpenAI,
             assistant_model: "gpt-4o-mini".into(),
@@ -442,7 +445,7 @@ fn applying_updated_without_preference_keeps_energy() {
             vision_zdr_attested: false,
             version: AggregateVersion::INITIAL.next(),
         },
-        Metadata::default(),
+        &EventMetadata::default(),
     );
 
     assert_eq!(agg.cost_display_preference, CostDisplayPreference::Energy);
@@ -515,7 +518,9 @@ fn create_config_accepts_curated_decision_model() {
     let cmd = make_decision_cmd();
     // Accept-case: the DSL's `then(vec![..])` asserts the expected events.
     let expected = vec![created_event(&cmd)];
-    AiConfig::given(vec![]).when(cmd).then(expected);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_events(expected);
 }
 
 #[test]
@@ -524,9 +529,9 @@ fn create_config_rejects_non_decision_provider() {
         decision_provider: Some(LlmProvider::OpenAI),
         ..make_decision_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::DecisionProviderUnsupported);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::DecisionProviderUnsupported);
 }
 
 #[test]
@@ -539,9 +544,9 @@ fn create_config_rejects_partial_decision_config() {
         reasoning_effort: ReasoningEffortChoice::Auto,
         ..make_create_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::DecisionProviderRequired);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::DecisionProviderRequired);
     // Model without provider → incomplete.
     let cmd = CreateAiConfig {
         decision_provider: None,
@@ -550,9 +555,9 @@ fn create_config_rejects_partial_decision_config() {
         reasoning_effort: ReasoningEffortChoice::Auto,
         ..make_create_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::DecisionProviderRequired);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::DecisionProviderRequired);
     // Vault key without provider → incomplete.
     let cmd = CreateAiConfig {
         decision_provider: None,
@@ -561,9 +566,9 @@ fn create_config_rejects_partial_decision_config() {
         reasoning_effort: ReasoningEffortChoice::Auto,
         ..make_create_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::DecisionProviderRequired);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::DecisionProviderRequired);
 }
 
 #[test]
@@ -574,24 +579,24 @@ fn create_config_rejects_uncurated_decision_model() {
         decision_model: Some("metis".into()),
         ..make_decision_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::DecisionModelUnknown);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::DecisionModelUnknown);
     let cmd = CreateAiConfig {
         decision_model: Some("  ".into()),
         ..make_decision_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::EmptyDecisionModel);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::EmptyDecisionModel);
     let cmd = CreateAiConfig {
         decision_vault_key_id: Some("  ".into()),
         reasoning_effort: ReasoningEffortChoice::Auto,
         ..make_decision_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::EmptyDecisionVaultKey);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::EmptyDecisionVaultKey);
 }
 
 #[test]
@@ -605,9 +610,9 @@ fn update_config_resolves_tri_state_decision_slot() {
         assistant_model: "gpt-4o-mini".into(),
         ..make_update_cmd(id, AggregateVersion::INITIAL)
     };
-    AiConfig::given(vec![created_event(&cmd)])
-        .when(kept.clone())
-        .then(vec![AiConfigEvent::Updated {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&cmd)])
+        .when_command(kept.clone())
+        .expect_events(vec![AiConfigEvent::Updated {
             id,
             provider: kept.provider,
             assistant_model: kept.assistant_model.clone(),
@@ -634,9 +639,9 @@ fn update_config_resolves_tri_state_decision_slot() {
         reasoning_effort: None,
         ..make_update_cmd(id, AggregateVersion::INITIAL)
     };
-    AiConfig::given(vec![created_event(&cmd)])
-        .when(clear.clone())
-        .then(vec![AiConfigEvent::Updated {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&cmd)])
+        .when_command(clear.clone())
+        .expect_events(vec![AiConfigEvent::Updated {
             id,
             provider: clear.provider,
             assistant_model: clear.assistant_model.clone(),
@@ -666,17 +671,17 @@ fn update_config_validates_the_resolved_decision_slot() {
         decision_provider: Some(None),
         ..make_update_cmd(id, AggregateVersion::INITIAL)
     };
-    AiConfig::given(vec![created_event(&cmd)])
-        .when(partial)
-        .then_error(AiConfigError::DecisionProviderRequired);
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&cmd)])
+        .when_command(partial)
+        .expect_err(&AiConfigError::DecisionProviderRequired);
     // Swapping to an uncurated model is rejected.
     let uncurated = UpdateAiConfig {
         decision_model: Some(Some("not-a-model".into())),
         ..make_update_cmd(id, AggregateVersion::INITIAL)
     };
-    AiConfig::given(vec![created_event(&cmd)])
-        .when(uncurated)
-        .then_error(AiConfigError::DecisionModelUnknown);
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&cmd)])
+        .when_command(uncurated)
+        .expect_err(&AiConfigError::DecisionModelUnknown);
 }
 
 #[test]
@@ -761,18 +766,18 @@ fn update_with_an_unchanged_rotated_model_is_accepted() {
     ));
     // Negative direction first: the very same rotated-out id is still checked
     // and rejected on a fresh create (a CHANGED model is always curated-checked).
-    AiConfig::given(vec![])
-        .when(cmd.clone())
-        .then_error(AiConfigError::DecisionModelUnknown);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd.clone())
+        .expect_err(&AiConfigError::DecisionModelUnknown);
 
     // Prompt-only update with the stored (rotated) model untouched → ok.
     let update = UpdateAiConfig {
         assistant_model: "gpt-4o-mini".into(),
         ..make_update_cmd(id, AggregateVersion::INITIAL)
     };
-    AiConfig::given(vec![created_event(&cmd)])
-        .when(update)
-        .then(vec![AiConfigEvent::Updated {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&cmd)])
+        .when_command(update)
+        .expect_events(vec![AiConfigEvent::Updated {
             id,
             provider: LlmProvider::OpenAI,
             assistant_model: "gpt-4o-mini".into(),
@@ -848,7 +853,9 @@ fn a_declared_level_is_accepted_and_carried_on_the_event() {
         } => assert_eq!(*reasoning_effort, ReasoningEffortChoice::Low),
         other => panic!("helper must build a Created event, got {other:?}"),
     }
-    AiConfig::given(vec![]).when(cmd).then(vec![expected]);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_events(vec![expected]);
 }
 
 /// `eurouter/mistral-large-3` declares no `reasoning_effort`, so naming a level is
@@ -861,9 +868,9 @@ fn an_undeclared_parameter_is_refused_at_save_time() {
         reasoning_effort: ReasoningEffortChoice::Low,
         ..make_create_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::ReasoningEffortUnsupported);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::ReasoningEffortUnsupported);
 }
 
 /// The value set is per model, not global: this endpoint takes `low|high|max`.
@@ -875,9 +882,9 @@ fn a_level_outside_the_model_set_is_refused() {
         reasoning_effort: ReasoningEffortChoice::Medium,
         ..make_create_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::ReasoningEffortUnsupported);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::ReasoningEffortUnsupported);
 }
 
 #[test]
@@ -889,7 +896,9 @@ fn a_level_inside_the_model_set_is_accepted() {
         ..make_create_cmd()
     };
     let expected = created_event(&cmd);
-    AiConfig::given(vec![]).when(cmd).then(vec![expected]);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_events(vec![expected]);
 }
 
 #[test]
@@ -903,7 +912,9 @@ fn auto_is_always_valid() {
         ..make_create_cmd()
     };
     let expected = created_event(&cmd);
-    AiConfig::given(vec![]).when(cmd).then(vec![expected]);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_events(vec![expected]);
 }
 
 /// An omitted field (an older client) KEEPS the stored choice.
@@ -914,9 +925,9 @@ fn update_keeps_the_stored_choice_when_the_field_is_omitted() {
     let id = create.id;
     let created = created_event(&create);
     let update = make_update_cmd(id, AggregateVersion::INITIAL);
-    AiConfig::given(vec![created])
-        .when(update)
-        .then(vec![expected_updated(id, ReasoningEffortChoice::Auto)]);
+    GivenAggregate::<AiConfig>::given_events(vec![created])
+        .when_command(update)
+        .expect_events(vec![expected_updated(id, ReasoningEffortChoice::Auto)]);
 }
 
 /// Issue #968: the zero-data-retention attestation is sticky unless the update
@@ -930,8 +941,8 @@ fn the_zdr_attestation_is_sticky_and_explicitly_revocable() {
     create_cmd.zdr_attested = true;
     // Omitted (`None`) keeps the stored attestation — while the CREDENTIAL it
     // was given for is unchanged, so this update reuses `key-123`.
-    AiConfig::given(vec![created_event(&create_cmd)])
-        .when(UpdateAiConfig {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&create_cmd)])
+        .when_command(UpdateAiConfig {
             vault_key_id: "key-123".into(),
             zdr_attested: None,
             vision_provider: None,
@@ -940,7 +951,7 @@ fn the_zdr_attestation_is_sticky_and_explicitly_revocable() {
             vision_zdr_attested: None,
             ..make_update_cmd(create_cmd.id, AggregateVersion::INITIAL)
         })
-        .then(vec![AiConfigEvent::Updated {
+        .expect_events(vec![AiConfigEvent::Updated {
             id: create_cmd.id,
             provider: LlmProvider::OpenAI,
             assistant_model: "gpt-4o-mini".into(),
@@ -961,8 +972,8 @@ fn the_zdr_attestation_is_sticky_and_explicitly_revocable() {
         }]);
 
     // An explicit `Some(false)` revokes it — the only way it can be lost.
-    AiConfig::given(vec![created_event(&create_cmd)])
-        .when(UpdateAiConfig {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&create_cmd)])
+        .when_command(UpdateAiConfig {
             zdr_attested: Some(false),
             vision_provider: None,
             vision_model: None,
@@ -970,7 +981,7 @@ fn the_zdr_attestation_is_sticky_and_explicitly_revocable() {
             vision_zdr_attested: None,
             ..make_update_cmd(create_cmd.id, AggregateVersion::INITIAL)
         })
-        .then(vec![AiConfigEvent::Updated {
+        .expect_events(vec![AiConfigEvent::Updated {
             id: create_cmd.id,
             provider: LlmProvider::OpenAI,
             assistant_model: "gpt-4o-mini".into(),
@@ -1003,8 +1014,8 @@ fn the_zdr_attestation_does_not_survive_a_credential_change() {
     create_cmd.zdr_attested = true;
     // Omitted (`None`) + a NEW vault key: the old account's attestation is
     // dropped, and the field still travels as a resolved value.
-    AiConfig::given(vec![created_event(&create_cmd)])
-        .when(UpdateAiConfig {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&create_cmd)])
+        .when_command(UpdateAiConfig {
             vault_key_id: "key-456".into(),
             zdr_attested: None,
             vision_provider: None,
@@ -1013,7 +1024,7 @@ fn the_zdr_attestation_does_not_survive_a_credential_change() {
             vision_zdr_attested: None,
             ..make_update_cmd(create_cmd.id, AggregateVersion::INITIAL)
         })
-        .then(vec![AiConfigEvent::Updated {
+        .expect_events(vec![AiConfigEvent::Updated {
             id: create_cmd.id,
             provider: LlmProvider::OpenAI,
             assistant_model: "gpt-4o-mini".into(),
@@ -1034,8 +1045,8 @@ fn the_zdr_attestation_does_not_survive_a_credential_change() {
         }]);
 
     // Re-attesting the replacement account in the SAME request keeps `true`.
-    AiConfig::given(vec![created_event(&create_cmd)])
-        .when(UpdateAiConfig {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&create_cmd)])
+        .when_command(UpdateAiConfig {
             vault_key_id: "key-456".into(),
             zdr_attested: Some(true),
             vision_provider: None,
@@ -1044,7 +1055,7 @@ fn the_zdr_attestation_does_not_survive_a_credential_change() {
             vision_zdr_attested: None,
             ..make_update_cmd(create_cmd.id, AggregateVersion::INITIAL)
         })
-        .then(vec![AiConfigEvent::Updated {
+        .expect_events(vec![AiConfigEvent::Updated {
             id: create_cmd.id,
             provider: LlmProvider::OpenAI,
             assistant_model: "gpt-4o-mini".into(),
@@ -1096,9 +1107,9 @@ fn update_resets_the_level_with_an_explicit_auto() {
         reasoning_effort: Some(ReasoningEffortChoice::Auto),
         ..make_update_cmd(Uuid::nil(), AggregateVersion::INITIAL)
     };
-    AiConfig::given(vec![stored])
-        .when(update)
-        .then(vec![AiConfigEvent::Updated {
+    GivenAggregate::<AiConfig>::given_events(vec![stored])
+        .when_command(update)
+        .expect_events(vec![AiConfigEvent::Updated {
             id: Uuid::nil(),
             provider: LlmProvider::Neuralwatt,
             assistant_model: "glm-5.3-flash".into(),
@@ -1154,9 +1165,9 @@ fn an_unchanged_stored_level_is_not_revalidated() {
         prompts: HashMap::from([(DocumentKind::Script, "New prompt".into())]),
         ..make_update_cmd(Uuid::nil(), AggregateVersion::INITIAL)
     };
-    AiConfig::given(vec![stored])
-        .when(update)
-        .then(vec![AiConfigEvent::Updated {
+    GivenAggregate::<AiConfig>::given_events(vec![stored])
+        .when_command(update)
+        .expect_events(vec![AiConfigEvent::Updated {
             id: Uuid::nil(),
             provider: LlmProvider::EURouter,
             assistant_model: "mistral-large-3".into(),
@@ -1215,9 +1226,9 @@ fn a_provider_change_revalidates_an_unchanged_level() {
         reasoning_effort: None,
         ..make_update_cmd(Uuid::nil(), AggregateVersion::INITIAL)
     };
-    AiConfig::given(vec![stored])
-        .when(update)
-        .then_error(AiConfigError::ReasoningEffortUnsupported);
+    GivenAggregate::<AiConfig>::given_events(vec![stored])
+        .when_command(update)
+        .expect_err(&AiConfigError::ReasoningEffortUnsupported);
 }
 
 // ===========================================================================
@@ -1242,7 +1253,9 @@ fn make_vision_cmd() -> CreateAiConfig {
 fn create_config_accepts_a_compliant_vision_slot() {
     let cmd = make_vision_cmd();
     let expected = vec![created_event(&cmd)];
-    AiConfig::given(vec![]).when(cmd).then(expected);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_events(expected);
 }
 
 #[test]
@@ -1257,7 +1270,9 @@ fn create_config_accepts_vision_same_key_reuse_within_one_provider() {
         ..make_create_cmd()
     };
     let expected = vec![created_event(&cmd)];
-    AiConfig::given(vec![]).when(cmd).then(expected);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_events(expected);
 }
 
 #[test]
@@ -1268,9 +1283,9 @@ fn create_config_rejects_vision_same_key_reuse_across_providers() {
         vision_vault_key_id: Some("key-123".into()),
         ..make_vision_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::VisionVaultKeyMismatch);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::VisionVaultKeyMismatch);
 }
 
 #[test]
@@ -1281,9 +1296,9 @@ fn create_config_rejects_a_non_compliant_vision_provider() {
         vision_provider: Some(LlmProvider::OpenAI),
         ..make_vision_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::VisionProviderUnsupported);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::VisionProviderUnsupported);
 }
 
 #[test]
@@ -1295,9 +1310,9 @@ fn create_config_requires_the_attestation_for_an_account_zdr_provider() {
         vision_model: Some("Qwen/Qwen3.8-27B".into()),
         ..make_vision_cmd()
     };
-    AiConfig::given(vec![])
-        .when(unattested)
-        .then_error(AiConfigError::VisionProviderUnsupported);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(unattested)
+        .expect_err(&AiConfigError::VisionProviderUnsupported);
     // …and the attestation lifts exactly that one flag.
     let attested = CreateAiConfig {
         vision_provider: Some(LlmProvider::Nebius),
@@ -1306,7 +1321,9 @@ fn create_config_requires_the_attestation_for_an_account_zdr_provider() {
         ..make_vision_cmd()
     };
     let expected = vec![created_event(&attested)];
-    AiConfig::given(vec![]).when(attested).then(expected);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(attested)
+        .expect_events(expected);
 }
 
 #[test]
@@ -1318,9 +1335,9 @@ fn create_config_rejects_a_partial_vision_slot() {
         vision_zdr_attested: false,
         ..make_vision_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::VisionProviderRequired);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::VisionProviderRequired);
     // Model without provider.
     let cmd = CreateAiConfig {
         vision_provider: None,
@@ -1328,9 +1345,9 @@ fn create_config_rejects_a_partial_vision_slot() {
         vision_zdr_attested: false,
         ..make_vision_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::VisionProviderRequired);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::VisionProviderRequired);
     // An attestation without a vision provider describes an account nothing
     // uses — refused instead of stored.
     let cmd = CreateAiConfig {
@@ -1340,9 +1357,9 @@ fn create_config_rejects_a_partial_vision_slot() {
         vision_zdr_attested: true,
         ..make_vision_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::VisionProviderRequired);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::VisionProviderRequired);
 }
 
 #[test]
@@ -1351,16 +1368,16 @@ fn create_config_rejects_an_empty_vision_model_or_vault_key() {
         vision_model: Some("   ".into()),
         ..make_vision_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::EmptyVisionModel);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::EmptyVisionModel);
     let cmd = CreateAiConfig {
         vision_vault_key_id: Some("  ".into()),
         ..make_vision_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::EmptyVisionVaultKey);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::EmptyVisionVaultKey);
 }
 
 #[test]
@@ -1373,9 +1390,9 @@ fn update_config_resolves_the_tri_state_vision_slot() {
         assistant_model: "gpt-4o-mini".into(),
         ..make_update_cmd(id, AggregateVersion::INITIAL)
     };
-    AiConfig::given(vec![created_event(&cmd)])
-        .when(kept.clone())
-        .then(vec![AiConfigEvent::Updated {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&cmd)])
+        .when_command(kept.clone())
+        .expect_events(vec![AiConfigEvent::Updated {
             id,
             provider: kept.provider,
             assistant_model: kept.assistant_model.clone(),
@@ -1403,9 +1420,9 @@ fn update_config_resolves_the_tri_state_vision_slot() {
         vision_zdr_attested: Some(false),
         ..make_update_cmd(id, AggregateVersion::INITIAL)
     };
-    AiConfig::given(vec![created_event(&cmd)])
-        .when(clear.clone())
-        .then(vec![AiConfigEvent::Updated {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&cmd)])
+        .when_command(clear.clone())
+        .expect_events(vec![AiConfigEvent::Updated {
             id,
             provider: clear.provider,
             assistant_model: clear.assistant_model.clone(),
@@ -1444,18 +1461,18 @@ fn update_config_drops_the_vision_attestation_when_the_credential_changes() {
         vision_zdr_attested: None,
         ..make_update_cmd(id, AggregateVersion::INITIAL)
     };
-    AiConfig::given(vec![created_event(&cmd)])
-        .when(replacement)
-        .then_error(AiConfigError::VisionProviderUnsupported);
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&cmd)])
+        .when_command(replacement)
+        .expect_err(&AiConfigError::VisionProviderUnsupported);
     // Re-asserting the attestation in the same request carries it over.
     let replacement = UpdateAiConfig {
         vision_vault_key_id: Some(Some("settings-abc:other-vision-key".into())),
         vision_zdr_attested: Some(true),
         ..make_update_cmd(id, AggregateVersion::INITIAL)
     };
-    AiConfig::given(vec![created_event(&cmd)])
-        .when(replacement.clone())
-        .then(vec![AiConfigEvent::Updated {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&cmd)])
+        .when_command(replacement.clone())
+        .expect_events(vec![AiConfigEvent::Updated {
             id,
             provider: replacement.provider,
             assistant_model: replacement.assistant_model.clone(),
@@ -1521,9 +1538,9 @@ fn create_config_rejects_an_uncurated_vision_model_for_a_verified_catalogue() {
         vision_model: Some("gpt-4o".into()),
         ..make_vision_cmd()
     };
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::VisionModelUnknown);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::VisionModelUnknown);
 }
 
 #[test]
@@ -1550,9 +1567,9 @@ fn a_vision_model_is_revalidated_only_when_it_changes() {
         assistant_model: "gpt-4o-mini".into(),
         ..make_update_cmd(id, AggregateVersion::INITIAL)
     };
-    AiConfig::given(vec![created_event(&created)])
-        .when(keep.clone())
-        .then(vec![AiConfigEvent::Updated {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&created)])
+        .when_command(keep.clone())
+        .expect_events(vec![AiConfigEvent::Updated {
             id,
             provider: keep.provider,
             assistant_model: keep.assistant_model.clone(),
@@ -1576,9 +1593,9 @@ fn a_vision_model_is_revalidated_only_when_it_changes() {
         vision_model: Some(Some("not-a-vision-model".into())),
         ..make_update_cmd(id, AggregateVersion::INITIAL)
     };
-    AiConfig::given(vec![created_event(&created)])
-        .when(swap)
-        .then_error(AiConfigError::VisionModelUnknown);
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&created)])
+        .when_command(swap)
+        .expect_err(&AiConfigError::VisionModelUnknown);
 }
 
 // ===========================================================================
@@ -1600,16 +1617,18 @@ fn create_config_rejects_a_model_measured_outside_the_extraction_band() {
     // runs after every lever (docs/ai/model-parity-band.md), so a NEW configuration
     // must not be allowed to spend an import's output budget on it.
     let cmd = band_create_cmd("deepseek-v4.1-flash");
-    AiConfig::given(vec![])
-        .when(cmd)
-        .then_error(AiConfigError::ExtractionModelOutOfBand);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_err(&AiConfigError::ExtractionModelOutOfBand);
 }
 
 #[test]
 fn create_config_accepts_an_extraction_model_measured_inside_the_band() {
     let cmd = band_create_cmd("glm-5.3");
     let expected = created_event(&cmd);
-    AiConfig::given(vec![]).when(cmd).then(vec![expected]);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_events(vec![expected]);
 }
 
 #[test]
@@ -1618,7 +1637,9 @@ fn create_config_accepts_an_unmeasured_extraction_model() {
     // `kimi-k3.1-pro` (no band row) saves exactly like before lever (5).
     let cmd = band_create_cmd("kimi-k3.1-pro");
     let expected = created_event(&cmd);
-    AiConfig::given(vec![]).when(cmd).then(vec![expected]);
+    GivenAggregate::<AiConfig>::given_events(vec![])
+        .when_command(cmd)
+        .expect_events(vec![expected]);
 }
 
 #[test]
@@ -1633,9 +1654,9 @@ fn an_extraction_model_is_revalidated_only_when_it_changes() {
         assistant_model: "deepseek-v4.1-flash".into(),
         ..make_update_cmd(id, AggregateVersion::INITIAL)
     };
-    AiConfig::given(vec![created_event(&stored)])
-        .when(keep.clone())
-        .then(vec![AiConfigEvent::Updated {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&stored)])
+        .when_command(keep.clone())
+        .expect_events(vec![AiConfigEvent::Updated {
             id,
             provider: LlmProvider::Neuralwatt,
             assistant_model: "deepseek-v4.1-flash".into(),
@@ -1662,10 +1683,10 @@ fn an_extraction_model_is_revalidated_only_when_it_changes() {
         ..make_update_cmd(id, AggregateVersion::INITIAL)
     };
     let stored_in_band = band_create_cmd("glm-5.3");
-    AiConfig::given(vec![created_event(&stored_in_band)])
-        .when(UpdateAiConfig {
+    GivenAggregate::<AiConfig>::given_events(vec![created_event(&stored_in_band)])
+        .when_command(UpdateAiConfig {
             id: stored_in_band.id,
             ..swap
         })
-        .then_error(AiConfigError::ExtractionModelOutOfBand);
+        .expect_err(&AiConfigError::ExtractionModelOutOfBand);
 }

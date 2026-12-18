@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 use serde::{Deserialize, Serialize};
 
 use crate::photo::binding::PhotoBinding;
@@ -59,7 +60,7 @@ pub enum PhotoEvent {
     },
 }
 
-impl kameo_es::EventType for PhotoEvent {
+impl crate::es::DomainEvent for PhotoEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::PhotoUploaded { .. } => "PhotoUploaded",

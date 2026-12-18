@@ -4,9 +4,9 @@
 
 //! Events of the project-scoped membership aggregate.
 
-use kameo_es::EventType;
 use serde::{Deserialize, Serialize};
 
+use crate::es::DomainEvent;
 use crate::membership::Role;
 use crate::shared::{ProjectId, UserId};
 
@@ -33,7 +33,7 @@ pub enum ProjectMembershipEvent {
     },
 }
 
-impl EventType for ProjectMembershipEvent {
+impl DomainEvent for ProjectMembershipEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::ProjectOwnerBootstrapped { .. } => "project_owner_bootstrapped",

@@ -14,11 +14,10 @@
     clippy::dbg_macro,
     reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
+use breakdown_core::es::HandleCommand;
 use breakdown_core::scene::events::SceneSource;
 use breakdown_core::scene::*;
 use breakdown_core::shared::{AggregateVersion, EpisodeId, ProjectId, ShootingDayId};
-use kameo_es::Command;
-use test_support::make_ctx;
 use uuid::Uuid;
 
 fn project_id() -> ProjectId {
@@ -45,7 +44,7 @@ fn create_scene() -> SceneAggregate {
             details: details.clone(),
             source: SceneSource::Manual,
         },
-        make_ctx(),
+        0,
     );
     let _ = events;
     let mut applied = SceneAggregate::default();
@@ -58,7 +57,7 @@ fn create_scene() -> SceneAggregate {
                 details,
                 source: SceneSource::Manual,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut applied, events);
@@ -86,7 +85,7 @@ fn test_create_scene_success() {
             details,
             source: SceneSource::Manual,
         },
-        make_ctx(),
+        0,
     );
     assert!(result.is_ok());
     let events = result.unwrap();
@@ -128,7 +127,7 @@ fn test_update_scene_details_success() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     test_support::replay_events(&mut agg, event.unwrap());
     assert_eq!(agg.details.scene_number, Some(10));
@@ -144,7 +143,7 @@ fn test_update_scene_details_idempotency() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     assert!(result.is_err());
     assert!(matches!(
@@ -168,7 +167,7 @@ fn test_update_scene_details_wrong_version() {
             project_id: Some(project_id()),
             version: AggregateVersion(99),
         },
-        make_ctx(),
+        0,
     );
     assert!(result.is_err());
     assert!(matches!(
@@ -205,7 +204,7 @@ fn test_all_mutating_commands_reject_stale_version_as_version_mismatch() {
                 project_id: Some(project_id()),
                 version: stale,
             },
-            make_ctx(),
+            0,
         ),
         agg.handle(
             AssignCharacter {
@@ -214,7 +213,7 @@ fn test_all_mutating_commands_reject_stale_version_as_version_mismatch() {
                 project_id: Some(project_id()),
                 version: stale,
             },
-            make_ctx(),
+            0,
         ),
         agg.handle(
             RemoveCharacter {
@@ -223,7 +222,7 @@ fn test_all_mutating_commands_reject_stale_version_as_version_mismatch() {
                 project_id: Some(project_id()),
                 version: stale,
             },
-            make_ctx(),
+            0,
         ),
         agg.handle(
             ScheduleSceneOnShootingDay {
@@ -232,7 +231,7 @@ fn test_all_mutating_commands_reject_stale_version_as_version_mismatch() {
                 project_id: Some(project_id()),
                 version: stale,
             },
-            make_ctx(),
+            0,
         ),
         agg.handle(
             UnscheduleSceneFromShootingDay {
@@ -241,7 +240,7 @@ fn test_all_mutating_commands_reject_stale_version_as_version_mismatch() {
                 project_id: Some(project_id()),
                 version: stale,
             },
-            make_ctx(),
+            0,
         ),
     ] {
         match result {
@@ -266,7 +265,7 @@ fn test_assign_character_success() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -286,7 +285,7 @@ fn test_assign_character_conflict() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -297,7 +296,7 @@ fn test_assign_character_conflict() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     assert!(result.is_err());
     assert!(matches!(
@@ -318,7 +317,7 @@ fn test_remove_character_success() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -330,7 +329,7 @@ fn test_remove_character_success() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -348,7 +347,7 @@ fn test_remove_character_not_assigned() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     assert!(result.is_err());
     assert!(matches!(
@@ -358,7 +357,7 @@ fn test_remove_character_not_assigned() {
 }
 
 #[test]
-fn test_schedule_scene_double_schedule_is_state_idempotent() {
+fn test_schedule_scene_double_schedule_is_idempotent() {
     let mut agg = create_scene();
     let day = ShootingDayId::new();
     let events = agg
@@ -369,13 +368,13 @@ fn test_schedule_scene_double_schedule_is_state_idempotent() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
     assert_eq!(agg.shooting_day_ids, vec![day]);
 
-    // The command service consults `is_state_idempotent` first: re-scheduling
+    // The command service consults `is_idempotent` first: re-scheduling
     // an already-linked day is a no-op (ExecuteResult::Idempotent), not a
     // conflict — that is what lets a crashed AI schedule-apply retry converge
     // instead of stranding its idempotency mapping (issue #179).
@@ -386,13 +385,13 @@ fn test_schedule_scene_double_schedule_is_state_idempotent() {
         version: agg.version,
     };
     assert!(
-        agg.is_state_idempotent(&cmd, make_ctx()),
+        agg.is_idempotent(&cmd, 0),
         "an already-linked shooting day must be reported as state-idempotent"
     );
 
     // `handle` keeps its defensive rejection (unreachable through the command
     // service) so a direct call still emits no duplicate event.
-    let result = agg.handle(cmd, make_ctx());
+    let result = agg.handle(cmd, 0);
     assert!(matches!(
         result,
         Err(SceneError::AlreadyScheduled { shooting_day_id }) if shooting_day_id == day
@@ -403,14 +402,14 @@ fn test_schedule_scene_double_schedule_is_state_idempotent() {
     // hook has to discriminate, not blanket-skip the command.
     let other_day = ShootingDayId::new();
     assert!(
-        !agg.is_state_idempotent(
+        !agg.is_idempotent(
             &ScheduleSceneOnShootingDay {
                 id: agg.id,
                 shooting_day_id: other_day,
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx()
+            0
         ),
         "an unlinked shooting day must still be scheduled"
     );
@@ -427,7 +426,7 @@ fn test_unschedule_not_scheduled_rejected() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     assert!(matches!(
         result,
@@ -447,7 +446,7 @@ fn test_unschedule_removes_link() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -459,7 +458,7 @@ fn test_unschedule_removes_link() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -483,7 +482,7 @@ fn test_summary_round_trips_through_update_guard() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -497,7 +496,7 @@ fn test_summary_round_trips_through_update_guard() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     assert!(matches!(
         unchanged,
@@ -522,7 +521,7 @@ fn test_script_day_round_trips_through_update_guard() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -536,7 +535,7 @@ fn test_script_day_round_trips_through_update_guard() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     assert!(matches!(
         unchanged,
@@ -560,7 +559,7 @@ fn scene_with_character() -> SceneAggregate {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     test_support::replay_events(&mut agg, event.unwrap());
     agg
@@ -577,7 +576,7 @@ fn add_beat(agg: &mut SceneAggregate, character_id: Uuid, outfit_id: Uuid, note:
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(agg, event);
@@ -613,7 +612,7 @@ fn test_add_beat_for_character_not_in_scene_rejected() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     match result {
         Err(SceneError::CharacterNotInScene { character_id }) => {
@@ -636,7 +635,7 @@ fn test_add_beat_rejects_stale_version() {
             project_id: Some(project_id()),
             version: AggregateVersion::INITIAL, // stale: agg.version is INITIAL.next()
         },
-        make_ctx(),
+        0,
     );
     assert!(matches!(result, Err(SceneError::VersionMismatch { .. })));
 }
@@ -656,7 +655,7 @@ fn test_consecutive_identical_beat_guard() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     assert!(matches!(result, Err(SceneError::ValidationError(_))));
 }
@@ -680,7 +679,7 @@ fn test_same_outfit_with_a_new_note_is_a_valid_rewear() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .expect("the same outfit with a new cue is a valid re-wear");
     test_support::replay_events(&mut agg, event);
@@ -719,7 +718,7 @@ fn test_update_beat_edits_in_place_and_never_renumbers() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, event);
@@ -741,7 +740,7 @@ fn test_update_beat_not_found() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     match result {
         Err(SceneError::BeatNotFound {
@@ -771,7 +770,7 @@ fn test_remove_middle_beat_keeps_surviving_orders_untouched() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, event);
@@ -796,7 +795,7 @@ fn test_remove_beat_not_found() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     assert!(matches!(result, Err(SceneError::BeatNotFound { .. })));
 }
@@ -816,7 +815,7 @@ fn test_clear_all_beats_of_character() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, event);
@@ -835,7 +834,7 @@ fn test_clear_all_with_no_beats_is_a_validation_error() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     // Surfaced as the dedicated 422 `scene.beat-not-found` code
     // (`NoOutfitBeats`), not the generic `scene.validation` — a client
@@ -867,7 +866,7 @@ fn test_legacy_scene_without_beats_replays_with_empty_beats() {
                 details: SceneDetails::default(),
                 source: SceneSource::Manual,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, event);
@@ -904,7 +903,7 @@ fn test_remove_character_clears_beats_first() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
 
@@ -938,7 +937,7 @@ fn test_remove_character_without_beats_emits_one_event() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert_eq!(events.len(), 1);
@@ -957,7 +956,7 @@ fn test_clear_all_without_beats_is_beat_not_found_code() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     match result {
         Err(SceneError::NoOutfitBeats { character_id: c }) => assert_eq!(c, character_id),
@@ -1071,7 +1070,7 @@ fn test_update_details_preserves_creation_scores() {
                 details: scored,
                 source: SceneSource::Manual,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     let mut agg = SceneAggregate::default();
@@ -1095,7 +1094,7 @@ fn test_update_details_preserves_creation_scores() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     match &events[0] {
@@ -1134,7 +1133,7 @@ fn test_score_only_change_is_unchanged() {
                 details: scored,
                 source: SceneSource::Manual,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     let mut agg = SceneAggregate::default();
@@ -1154,7 +1153,7 @@ fn test_score_only_change_is_unchanged() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     assert!(matches!(
         result.unwrap_err(),
@@ -1181,7 +1180,7 @@ fn test_create_scene_rejects_out_of_range_scores() {
                 },
                 source: SceneSource::Manual,
             },
-            make_ctx(),
+            0,
         );
         assert!(
             matches!(
@@ -1210,7 +1209,7 @@ fn test_create_scene_accepts_boundary_scores() {
                 },
                 source: SceneSource::Manual,
             },
-            make_ctx(),
+            0,
         );
         assert!(result.is_ok(), "boundary score {score} must be accepted");
     }

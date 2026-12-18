@@ -9,7 +9,7 @@
 //!
 //! `MembershipCommands` is the **write** seam (command-in) and
 //! `MembershipRepository` is the **read** seam (flat views-out). Persistence is
-//! owned by the `kameo_es` adapter in `infra`.
+//! owned by the command adapter in `infra`.
 
 use crate::error::DomainError;
 use crate::membership::Role;
@@ -25,7 +25,7 @@ use async_trait::async_trait;
 /// Async write port for the `BlockMembership` aggregate.
 ///
 /// Every method takes the authenticated `actor` (`UserId`). The adapter attaches
-/// it as `kameo_es` command `Metadata` for audit (Decision 6); for `LeaveBlock`
+/// it as trusted command metadata for audit (Decision 6); for `LeaveBlock`
 /// the actor is also the member being removed. Command payloads are unchanged.
 #[async_trait]
 pub trait MembershipCommands: Send + Sync {

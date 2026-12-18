@@ -6,7 +6,7 @@
 //!
 //! The domain owns its event-sourcing vocabulary here: aggregates, events,
 //! command handling, the expected-version contract and the event-store port.
-//! Nothing in this module may import `kameo`, `kameo_es`, `sqlx` or
+//! Nothing in this module may import an actor framework, `sqlx` or
 //! shared-ownership primitives (`Arc`/`Rc`/`RefCell`) — aggregates are
 //! uniquely owned plain data, and the framework details stay behind the
 //! adapters in `crates/infra`.
@@ -166,7 +166,7 @@ pub trait EventStore: Send + Sync {
     async fn stream_version(&self, stream_id: &str) -> Result<Option<u64>, DomainError>;
 }
 
-/// Test harness helper replacing `kameo_es::test_utils::GivenEntity`.
+/// Test harness helper replacing the framework's `GivenEntity` harness.
 ///
 /// Replays events into a fresh aggregate and drives commands against it
 /// without an event store. The tracked `version` follows the canonical

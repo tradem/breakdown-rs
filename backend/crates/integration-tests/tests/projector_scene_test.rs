@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 #![allow(
     clippy::unwrap_used,
@@ -14,12 +15,13 @@ use jiff::Timestamp;
 mod fixtures;
 
 use anyhow::Result;
+use breakdown_core::es::{Aggregate, DomainEvent};
 use breakdown_core::scene::aggregate::SceneAggregate;
 use breakdown_core::scene::events::{SceneDetails, SceneEvent, SceneSource};
 use breakdown_core::shared::{AggregateVersion, EpisodeId};
+use infra::event_store::kameo_bridge::KameoEventBridge;
 use infra::projectors::SceneProjector;
 use kameo_es::event_handler::EntityEventHandler;
-use kameo_es::{Entity, EventType};
 use kameo_es::{Event, Metadata, StreamId};
 use sqlx::Row;
 use uuid::Uuid;
@@ -59,7 +61,7 @@ async fn scene_created_event_projects_to_projection_scene() -> Result<()> {
         stream_version: 1,
         stream_id: StreamId::new_from_parts(SceneAggregate::category(), scene_id),
         name: event.event_type().to_string(),
-        data: event,
+        data: KameoEventBridge(event),
         metadata: Metadata::default(),
         timestamp: Timestamp::now(),
     };
@@ -143,7 +145,7 @@ async fn scene_scores_persist_on_create_and_survive_details_update() -> Result<(
                 stream_version: 1,
                 stream_id: StreamId::new_from_parts(SceneAggregate::category(), scene_id),
                 name: create.event_type().to_string(),
-                data: create,
+                data: KameoEventBridge(create),
                 metadata: Metadata::default(),
                 timestamp: Timestamp::now(),
             },
@@ -198,7 +200,7 @@ async fn scene_scores_persist_on_create_and_survive_details_update() -> Result<(
                 stream_version: 2,
                 stream_id: StreamId::new_from_parts(SceneAggregate::category(), scene_id),
                 name: update.event_type().to_string(),
-                data: update,
+                data: KameoEventBridge(update),
                 metadata: Metadata::default(),
                 timestamp: Timestamp::now(),
             },

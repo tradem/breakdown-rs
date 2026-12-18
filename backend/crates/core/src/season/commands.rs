@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Season domain commands.
 
@@ -32,7 +33,7 @@ pub struct RenameSeason {
     pub version: AggregateVersion,
 }
 
-impl kameo_es::CommandName for CreateSeason {
+impl crate::es::CommandName for CreateSeason {
     fn command_name() -> &'static str {
         "CreateSeason"
     }
@@ -56,13 +57,13 @@ pub struct ArchiveSeason {
     pub version: AggregateVersion,
 }
 
-impl kameo_es::CommandName for RenameSeason {
+impl crate::es::CommandName for RenameSeason {
     fn command_name() -> &'static str {
         "RenameSeason"
     }
 }
 
-impl kameo_es::CommandName for ArchiveSeason {
+impl crate::es::CommandName for ArchiveSeason {
     fn command_name() -> &'static str {
         "ArchiveSeason"
     }

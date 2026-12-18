@@ -154,7 +154,7 @@ pub enum SceneEvent {
     SceneDeleted { id: Uuid, version: AggregateVersion },
 }
 
-impl kameo_es::EventType for SceneEvent {
+impl crate::es::DomainEvent for SceneEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::SceneCreated { .. } => "SceneCreated",

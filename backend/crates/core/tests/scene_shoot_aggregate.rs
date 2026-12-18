@@ -3,6 +3,7 @@
 // Co-authored-by: omen-alpha (opencode-go)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
 // Co-authored-by: mimo-v2.5 (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 #![allow(
     clippy::unwrap_used,
@@ -23,8 +24,8 @@ use breakdown_core::shared::{
 };
 use jiff::{SignedDuration, Timestamp};
 
-use kameo_es::Command;
-use test_support::{make_ctx, replay_events};
+use breakdown_core::es::HandleCommand;
+use test_support::replay_events;
 use uuid::Uuid;
 
 fn project_id() -> ProjectId {
@@ -52,7 +53,7 @@ fn make_shooting_day_id() -> ShootingDayId {
 /// Helper: emit a plan event from a PlanSceneShoot command via the handler.
 fn plan_and_apply(cmd: PlanSceneShoot) -> (SceneShootAggregate, Vec<SceneShootEvent>) {
     let agg = SceneShootAggregate::default();
-    let events = agg.handle(cmd, make_ctx()).unwrap();
+    let events = agg.handle(cmd, 0).unwrap();
     let mut state = agg;
     replay_events(&mut state, events.clone());
     (state, events)
@@ -102,7 +103,7 @@ fn start_transitions_to_in_progress_and_records_start_dt() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     let mut state = state;
@@ -136,7 +137,7 @@ fn setting_actual_order_transitions_to_in_progress() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     let mut state = state;
@@ -163,7 +164,7 @@ fn finish_transitions_to_shot() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     replay_events(&mut state, events);
@@ -178,7 +179,7 @@ fn finish_transitions_to_shot() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     replay_events(&mut state, events.clone());
@@ -217,7 +218,7 @@ fn frozen_commands_reject_mismatched_shooting_day_id() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap_err();
     assert!(matches!(err, SceneShootError::ValidationError(_)));
@@ -232,7 +233,7 @@ fn frozen_commands_reject_mismatched_shooting_day_id() {
                 project_id: Some(project_id()),
                 author: None,
             },
-            make_ctx(),
+            0,
         )
         .unwrap_err();
     assert!(matches!(err, SceneShootError::ValidationError(_)));
@@ -247,7 +248,7 @@ fn frozen_commands_reject_mismatched_shooting_day_id() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert_eq!(ok.len(), 1);
@@ -267,7 +268,7 @@ fn skip_transitions_to_skipped() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     replay_events(&mut state, events.clone());
@@ -296,7 +297,7 @@ fn finish_only_allowed_from_in_progress() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap_err();
 
@@ -323,7 +324,7 @@ fn planned_order_editable_before_execution_data() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     replay_events(&mut state, events.clone());
@@ -354,7 +355,7 @@ fn planned_order_frozen_after_start_dt_set() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     replay_events(&mut state, events);
@@ -367,7 +368,7 @@ fn planned_order_frozen_after_start_dt_set() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap_err();
 
@@ -392,7 +393,7 @@ fn planned_order_frozen_after_actual_order_set() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     replay_events(&mut state, events);
@@ -405,7 +406,7 @@ fn planned_order_frozen_after_actual_order_set() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap_err();
 
@@ -434,7 +435,7 @@ fn add_note_appends_to_notes() {
                 body: "First note".into(),
                 author: None,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     replay_events(&mut state, events.clone());
@@ -461,7 +462,7 @@ fn update_note_body_changes_body() {
                 body: "Original".into(),
                 author: None,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     replay_events(&mut state, events);
@@ -476,7 +477,7 @@ fn update_note_body_changes_body() {
                 body: "Updated".into(),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     replay_events(&mut state, events.clone());
@@ -502,7 +503,7 @@ fn remove_note_removes_from_notes() {
                 body: "To be removed".into(),
                 author: None,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     replay_events(&mut state, events);
@@ -516,7 +517,7 @@ fn remove_note_removes_from_notes() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     replay_events(&mut state, events.clone());
@@ -533,7 +534,7 @@ fn duplicate_plan_same_scene_and_day_is_rejected() {
     let day_id = make_shooting_day_id();
     let (state, _) = plan_and_apply(make_plan_cmd(scene_id, day_id));
 
-    let result = state.handle(make_plan_cmd(scene_id, day_id), make_ctx());
+    let result = state.handle(make_plan_cmd(scene_id, day_id), 0);
     assert!(result.is_err());
     assert!(matches!(
         result.unwrap_err(),
@@ -558,7 +559,7 @@ fn link_continuity_photo_adds_to_set() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     replay_events(&mut state, events.clone());
@@ -582,7 +583,7 @@ fn link_same_photo_twice_is_rejected() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     replay_events(&mut state, events);
@@ -594,7 +595,7 @@ fn link_same_photo_twice_is_rejected() {
             project_id: Some(project_id()),
             version: state.version,
         },
-        make_ctx(),
+        0,
     );
     assert!(result.is_err());
     assert!(matches!(
@@ -618,7 +619,7 @@ fn unlink_continuity_photo_removes_from_set() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     replay_events(&mut state, events);
@@ -631,7 +632,7 @@ fn unlink_continuity_photo_removes_from_set() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     replay_events(&mut state, events.clone());

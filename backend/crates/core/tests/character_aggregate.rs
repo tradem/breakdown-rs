@@ -4,6 +4,7 @@
 // Co-authored-by: mimo-v2.5 (opencode-go)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
 // Co-authored-by: qwen3.8-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 #![allow(
     clippy::unwrap_used,
@@ -15,11 +16,11 @@
     reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 use breakdown_core::character::*;
+use breakdown_core::es::{Aggregate, HandleCommand};
+use breakdown_core::shared::EventMetadata;
 use breakdown_core::shared::{AggregateVersion, ProjectId, SeasonId};
-use kameo_es::{Apply, Command};
 use rust_decimal::Decimal;
 use std::str::FromStr;
-use test_support::make_ctx;
 use uuid::Uuid;
 
 fn project_id() -> ProjectId {
@@ -35,9 +36,7 @@ fn create_character(name: &str, category: CharacterCategory) -> CharacterAggrega
         name: name.to_string(),
         category,
     };
-    let events = CharacterAggregate::default()
-        .handle(cmd, make_ctx())
-        .unwrap();
+    let events = CharacterAggregate::default().handle(cmd, 0).unwrap();
     let mut agg = CharacterAggregate::default();
     test_support::replay_events(&mut agg, events);
     agg
@@ -53,7 +52,7 @@ fn test_create_character_success() {
         name: "Hans Müller".to_string(),
         category: CharacterCategory::MainCast,
     };
-    let result = CharacterAggregate::default().handle(cmd, make_ctx());
+    let result = CharacterAggregate::default().handle(cmd, 0);
     assert!(result.is_ok());
     let evt = result.unwrap().into_iter().next().unwrap();
     match evt {
@@ -83,7 +82,7 @@ fn test_create_character_empty_name() {
         name: String::new(),
         category: CharacterCategory::MainCast,
     };
-    let result = CharacterAggregate::default().handle(cmd, make_ctx());
+    let result = CharacterAggregate::default().handle(cmd, 0);
     assert!(result.is_err());
     assert!(matches!(
         result.unwrap_err(),
@@ -105,7 +104,7 @@ fn test_update_measurements_success() {
         project_id: Some(project_id()),
         version: agg.version,
     };
-    let events = agg.handle(cmd, make_ctx()).unwrap();
+    let events = agg.handle(cmd, 0).unwrap();
     assert_eq!(events.len(), 1);
     if let CharacterEvent::MeasurementsUpdated { version, .. } = &events[0] {
         assert_eq!(*version, AggregateVersion(2));
@@ -129,7 +128,7 @@ fn test_update_measurements_idempotency() {
         project_id: Some(project_id()),
         version: agg.version,
     };
-    let result = agg.handle(cmd, make_ctx());
+    let result = agg.handle(cmd, 0);
     assert!(result.is_err());
     assert!(matches!(
         result.unwrap_err(),
@@ -149,7 +148,7 @@ fn test_update_measurements_wrong_version() {
         project_id: Some(project_id()),
         version: AggregateVersion(99),
     };
-    let result = agg.handle(cmd, make_ctx());
+    let result = agg.handle(cmd, 0);
     assert!(result.is_err());
     assert!(matches!(
         result.unwrap_err(),
@@ -173,7 +172,7 @@ fn test_update_contact_info_success() {
         project_id: Some(project_id()),
         version: agg.version,
     };
-    let event = agg.handle(cmd, make_ctx());
+    let event = agg.handle(cmd, 0);
     test_support::replay_events(&mut agg, event.unwrap());
     assert_eq!(agg.contact_info.phone, contact.phone);
     assert_eq!(agg.contact_info.email, contact.email);
@@ -188,7 +187,7 @@ fn test_update_contact_info_idempotency() {
         project_id: Some(project_id()),
         version: agg.version,
     };
-    let result = agg.handle(cmd, make_ctx());
+    let result = agg.handle(cmd, 0);
     assert!(result.is_err());
     assert!(matches!(
         result.unwrap_err(),
@@ -208,7 +207,7 @@ fn test_update_contact_info_wrong_version() {
         project_id: Some(project_id()),
         version: AggregateVersion(99),
     };
-    let result = agg.handle(cmd, make_ctx());
+    let result = agg.handle(cmd, 0);
     assert!(result.is_err());
     assert!(matches!(
         result.unwrap_err(),
@@ -226,12 +225,11 @@ fn test_update_contact_info_wrong_version() {
 /// default (empty name).
 #[test]
 fn test_apply_updates_state() {
-    use kameo_es::Metadata;
     let mut agg = CharacterAggregate::default();
     let id = Uuid::now_v7();
     let season_id = SeasonId::new();
     agg.apply(
-        CharacterEvent::CharacterCreated {
+        &CharacterEvent::CharacterCreated {
             id,
             season_id,
             name: "Liese".into(),
@@ -240,7 +238,7 @@ fn test_apply_updates_state() {
             contact_info: ContactInfo::default(),
             version: AggregateVersion::INITIAL,
         },
-        Metadata::default(),
+        &EventMetadata::default(),
     );
     assert_eq!(agg.name, "Liese", "apply() should set the character name");
     assert_eq!(agg.id, id, "apply() should set the character id");
@@ -252,14 +250,13 @@ fn test_apply_updates_state() {
 /// `==`), so passing identical contact info correctly returns an error.
 #[test]
 fn test_update_contact_info_idempotency_uses_not_equal() {
-    use kameo_es::Metadata;
     let mut agg = CharacterAggregate::default();
     // Start with contact info set.
     let id = Uuid::now_v7();
     let season_id = SeasonId::new();
     let phone = "+49 170 111".to_string();
     agg.apply(
-        CharacterEvent::CharacterCreated {
+        &CharacterEvent::CharacterCreated {
             id,
             season_id,
             name: "Test".into(),
@@ -268,11 +265,11 @@ fn test_update_contact_info_idempotency_uses_not_equal() {
             contact_info: ContactInfo::default(),
             version: AggregateVersion::INITIAL,
         },
-        Metadata::default(),
+        &EventMetadata::default(),
     );
     // Apply a ContactInfoUpdated to set the contact info.
     agg.apply(
-        CharacterEvent::ContactInfoUpdated {
+        &CharacterEvent::ContactInfoUpdated {
             id,
             contact_info: ContactInfo {
                 phone: Some(phone.clone()),
@@ -280,7 +277,7 @@ fn test_update_contact_info_idempotency_uses_not_equal() {
             },
             version: AggregateVersion(2),
         },
-        Metadata::default(),
+        &EventMetadata::default(),
     );
     // Now sending UpdateContactInfo with the SAME info should fail
     // (idempotency check: `cmd.contact_info != self.contact_info`).
@@ -294,7 +291,7 @@ fn test_update_contact_info_idempotency_uses_not_equal() {
             },
             version: AggregateVersion(2),
         },
-        make_ctx(),
+        0,
     );
     assert!(
         result.is_err(),
@@ -334,7 +331,7 @@ fn test_create_character_accepts_the_scripts_name_form_verbatim() {
                 name: draft_name.to_string(),
                 category: CharacterCategory::MainCast,
             },
-            make_ctx(),
+            0,
         );
         assert!(result.is_ok(), "{draft_name:?} must be accepted");
         match result.unwrap().into_iter().next().unwrap() {
@@ -370,7 +367,7 @@ fn test_create_character_rejects_only_the_empty_string() {
                 name: blank.to_string(),
                 category: CharacterCategory::MainCast,
             },
-            make_ctx(),
+            0,
         );
         assert!(
             result.is_ok(),
@@ -385,7 +382,7 @@ fn test_create_character_rejects_only_the_empty_string() {
             name: String::new(),
             category: CharacterCategory::MainCast,
         },
-        make_ctx(),
+        0,
     );
     assert!(result.is_err(), "the empty name must stay refused");
 }
@@ -404,7 +401,7 @@ fn test_update_category_success_emits_next_version() {
             category: CharacterCategory::Extra,
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     let events = result.unwrap();
     assert_eq!(events.len(), 1);
@@ -435,7 +432,7 @@ fn test_update_category_rejects_a_version_mismatch() {
             // (the same optimistic-lock shape as the sibling commands).
             version: AggregateVersion(99),
         },
-        make_ctx(),
+        0,
     );
     match result {
         Err(CharacterError::VersionMismatch {
@@ -449,7 +446,7 @@ fn test_update_category_rejects_a_version_mismatch() {
 #[test]
 fn test_update_category_with_an_unchanged_category_is_an_idempotent_no_op() {
     // CodeRabbit #693: a repeat write with the current category succeeds
-    // with NO event (kameo_es maps the empty list to
+    // with NO event (the command service maps the empty list to
     // `ExecuteResult::Idempotent`, the adapter answers the current
     // version) — the caller's desired state is already achieved.
     let agg = create_character("BEN", CharacterCategory::MainCast);
@@ -461,7 +458,7 @@ fn test_update_category_with_an_unchanged_category_is_an_idempotent_no_op() {
                 category: CharacterCategory::MainCast,
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap_or_else(|error| {
             panic!("an unchanged-category write must be an idempotent no-op, got {error:?}")

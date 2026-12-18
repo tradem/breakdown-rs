@@ -14,10 +14,10 @@
 //! Aggregate tests for the `Outfit` (character look) domain
 //! (OpenSpec change `separate-piece-and-outfit-domain`).
 
+use breakdown_core::es::{Aggregate, HandleCommand};
 use breakdown_core::outfit::*;
+use breakdown_core::shared::EventMetadata;
 use breakdown_core::shared::{AggregateVersion, ProjectId};
-use kameo_es::{Apply, Command};
-use test_support::make_ctx;
 use uuid::Uuid;
 
 fn project_id() -> ProjectId {
@@ -35,7 +35,7 @@ fn make_outfit(name: &str, piece_ids: Vec<Uuid>) -> OutfitAggregate {
                 piece_ids,
                 project_id: Some(project_id()),
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     let mut applied = OutfitAggregate::default();
@@ -56,7 +56,7 @@ fn test_create_outfit_binds_exactly_one_character() {
                 piece_ids: Vec::new(),
                 project_id: Some(project_id()),
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert_eq!(events.len(), 1);
@@ -95,7 +95,7 @@ fn test_blank_name_is_rejected() {
                 piece_ids: Vec::new(),
                 project_id: Some(project_id()),
             },
-            make_ctx(),
+            0,
         )
         .unwrap_err();
     assert_eq!(err, OutfitError::EmptyName);
@@ -129,7 +129,7 @@ fn test_add_piece_is_idempotent() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert!(events.is_empty(), "adding an existing piece emits no event");
@@ -147,7 +147,7 @@ fn test_add_piece_appends_with_aggregate_computed_position() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     match &events[0] {
@@ -174,7 +174,7 @@ fn test_remove_absent_piece_is_a_noop() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert!(events.is_empty());
@@ -197,7 +197,7 @@ fn test_variant_is_an_independent_copy() {
                 notes: source.notes.clone(),
                 project_id: Some(project_id()),
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     let mut variant = OutfitAggregate::default();
@@ -216,7 +216,7 @@ fn test_variant_is_an_independent_copy() {
                 project_id: Some(project_id()),
                 version: variant.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut variant, events);
@@ -240,7 +240,7 @@ fn test_rename_identical_name_is_a_noop() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert!(events.is_empty());
@@ -258,7 +258,7 @@ fn test_stale_version_is_a_typed_mismatch() {
                 project_id: Some(project_id()),
                 version: stale,
             },
-            make_ctx(),
+            0,
         )
         .unwrap_err();
     assert_eq!(
@@ -272,11 +272,10 @@ fn test_stale_version_is_a_typed_mismatch() {
 
 #[test]
 fn test_photo_link_and_unlink_are_idempotent() {
-    use kameo_es::Metadata;
     let mut agg = OutfitAggregate::default();
     let photo_id = Uuid::now_v7();
     agg.apply(
-        OutfitEvent::OutfitCreated {
+        &OutfitEvent::OutfitCreated {
             id: Uuid::now_v7(),
             character_id: Uuid::now_v7(),
             name: "OP".into(),
@@ -285,7 +284,7 @@ fn test_photo_link_and_unlink_are_idempotent() {
             notes: String::new(),
             version: AggregateVersion::INITIAL,
         },
-        Metadata::default(),
+        &EventMetadata::default(),
     );
     let events = agg
         .handle(
@@ -295,7 +294,7 @@ fn test_photo_link_and_unlink_are_idempotent() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert!(events.is_empty(), "a repeat link emits no event");
@@ -308,7 +307,7 @@ fn test_photo_link_and_unlink_are_idempotent() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert!(

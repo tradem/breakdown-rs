@@ -5,6 +5,7 @@
 // Co-authored-by: mimo-v2.5 (opencode-go)
 // Co-authored-by: deepseek-v4-flash (neuralwatt)
 // Co-authored-by: qwen3.8-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 #![allow(
     clippy::unwrap_used,
@@ -16,10 +17,10 @@
     reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 
+use breakdown_core::es::{Aggregate, HandleCommand};
 use breakdown_core::piece::*;
+use breakdown_core::shared::EventMetadata;
 use breakdown_core::shared::{AggregateVersion, CostumeCategoryId, ProjectId, SeasonId};
-use kameo_es::{Apply, Command};
-use test_support::make_ctx;
 use uuid::Uuid;
 fn project_id() -> ProjectId {
     ProjectId::new()
@@ -36,7 +37,7 @@ fn make_piece() -> PieceAggregate {
                 season_id: None,
                 project_id: Some(project_id()),
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     let mut applied = PieceAggregate::default();
@@ -54,7 +55,7 @@ fn test_create_piece_success() {
             season_id: None,
             project_id: Some(project_id()),
         },
-        make_ctx(),
+        0,
     );
     assert!(result.is_ok());
     match result.unwrap().into_iter().next().unwrap() {
@@ -81,7 +82,7 @@ fn test_update_piece_notes_success() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -98,7 +99,7 @@ fn test_update_piece_notes_idempotency() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     assert!(result.is_err());
 }
@@ -113,7 +114,7 @@ fn test_update_piece_notes_wrong_version() {
             project_id: Some(project_id()),
             version: AggregateVersion(99),
         },
-        make_ctx(),
+        0,
     );
     assert!(result.is_err());
     // The stale-version guard is a typed VersionMismatch (issue #478) so the
@@ -161,7 +162,7 @@ fn test_all_mutating_commands_reject_stale_version_as_version_mismatch() {
                 project_id: Some(project_id()),
                 version: stale,
             },
-            make_ctx(),
+            0,
         ),
         stale,
     );
@@ -177,7 +178,7 @@ fn test_all_mutating_commands_reject_stale_version_as_version_mismatch() {
                 project_id: Some(project_id()),
                 version: stale,
             },
-            make_ctx(),
+            0,
         ),
         stale,
     );
@@ -189,7 +190,7 @@ fn test_all_mutating_commands_reject_stale_version_as_version_mismatch() {
                 project_id: Some(project_id()),
                 version: stale,
             },
-            make_ctx(),
+            0,
         ),
         stale,
     );
@@ -201,7 +202,7 @@ fn test_all_mutating_commands_reject_stale_version_as_version_mismatch() {
                 project_id: Some(project_id()),
                 version: stale,
             },
-            make_ctx(),
+            0,
         ),
         stale,
     );
@@ -213,7 +214,7 @@ fn test_all_mutating_commands_reject_stale_version_as_version_mismatch() {
                 project_id: Some(project_id()),
                 version: stale,
             },
-            make_ctx(),
+            0,
         ),
         stale,
     );
@@ -228,7 +229,7 @@ fn test_all_mutating_commands_reject_stale_version_as_version_mismatch() {
                 project_id: Some(project_id()),
                 version: stale,
             },
-            make_ctx(),
+            0,
         ),
         stale,
     );
@@ -240,7 +241,7 @@ fn test_all_mutating_commands_reject_stale_version_as_version_mismatch() {
                 project_id: Some(project_id()),
                 version: stale,
             },
-            make_ctx(),
+            0,
         ),
         stale,
     );
@@ -262,7 +263,7 @@ fn test_add_detail_success() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -286,7 +287,7 @@ fn test_remove_detail_success() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -298,7 +299,7 @@ fn test_remove_detail_success() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -315,7 +316,7 @@ fn test_remove_detail_not_found() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     assert!(result.is_err());
     // Issue #544: a dedicated variant, not a `ValidationError` string, so the
@@ -346,7 +347,7 @@ fn piece_with_detail(text: &str) -> (PieceAggregate, Uuid) {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -369,7 +370,7 @@ fn test_update_detail_success() {
                 project_id: Some(project_id()),
                 version: version_before,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     // Exactly ONE event — the acceptance criterion for issue #544.
@@ -400,7 +401,7 @@ fn test_update_detail_keeps_position_in_details() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -417,7 +418,7 @@ fn test_update_detail_keeps_position_in_details() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -443,7 +444,7 @@ fn test_update_detail_not_found_emits_no_event() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     // The real validation the issue asks for: an unknown `detail_id` errors
     // and the aggregate never grows a second row.
@@ -474,7 +475,7 @@ fn test_update_detail_version_chain() {
                     project_id: Some(project_id()),
                     version,
                 },
-                make_ctx(),
+                0,
             )
             .unwrap();
         test_support::replay_events(&mut agg, events);
@@ -495,7 +496,7 @@ fn test_update_detail_version_chain() {
             project_id: Some(project_id()),
             version: AggregateVersion::INITIAL,
         },
-        make_ctx(),
+        0,
     );
     assert!(matches!(
         result.unwrap_err(),
@@ -516,7 +517,7 @@ fn test_link_photo_success() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -535,7 +536,7 @@ fn test_link_photo_already_linked() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -546,7 +547,7 @@ fn test_link_photo_already_linked() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     assert!(result.is_err());
     assert!(matches!(
@@ -567,7 +568,7 @@ fn test_unlink_photo_success() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -579,7 +580,7 @@ fn test_unlink_photo_success() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -596,7 +597,7 @@ fn test_unlink_photo_not_linked() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     assert!(result.is_err());
     assert!(matches!(
@@ -612,12 +613,11 @@ fn test_unlink_photo_not_linked() {
 /// notes.
 #[test]
 fn test_apply_updates_state() {
-    use kameo_es::Metadata;
     let mut agg = PieceAggregate::default();
     let id = Uuid::now_v7();
     let notes = "Silk lining needs repair".to_string();
     agg.apply(
-        PieceEvent::PieceCreated {
+        &PieceEvent::PieceCreated {
             id,
             name: "Fundus-Piece".to_string(),
             category_id: None,
@@ -627,7 +627,7 @@ fn test_apply_updates_state() {
             photos: Vec::new(),
             version: AggregateVersion::INITIAL,
         },
-        Metadata::default(),
+        &EventMetadata::default(),
     );
     assert_eq!(agg.notes, notes, "apply() should set the piece notes");
     assert_eq!(agg.id, id);
@@ -639,13 +639,12 @@ fn test_apply_updates_state() {
 /// rejected as if it were not linked.
 #[test]
 fn test_unlink_photo_uses_negation() {
-    use kameo_es::Metadata;
     let mut agg = PieceAggregate::default();
     let id = Uuid::now_v7();
     let photo_id = Uuid::now_v7();
     // Create piece with one linked photo.
     agg.apply(
-        PieceEvent::PieceCreated {
+        &PieceEvent::PieceCreated {
             id,
             name: "Fundus-Piece".to_string(),
             category_id: None,
@@ -655,7 +654,7 @@ fn test_unlink_photo_uses_negation() {
             photos: vec![photo_id],
             version: AggregateVersion::INITIAL,
         },
-        Metadata::default(),
+        &EventMetadata::default(),
     );
     // Unlinking the linked photo should succeed.
     let result = agg.handle(
@@ -665,7 +664,7 @@ fn test_unlink_photo_uses_negation() {
             project_id: Some(project_id()),
             version: AggregateVersion::INITIAL,
         },
-        make_ctx(),
+        0,
     );
     assert!(
         result.is_ok(),
@@ -689,7 +688,7 @@ fn test_add_detail_accepts_enriched_detail() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -740,7 +739,7 @@ fn test_set_piece_category_sets_and_bumps_version() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert_eq!(events.len(), 1, "a real change emits exactly one event");
@@ -782,8 +781,8 @@ fn test_set_piece_category_none_clears() {
         version: AggregateVersion(1),
     };
     let mut agg = PieceAggregate::default();
-    agg.apply(created, kameo_es::Metadata::default());
-    agg.apply(set, kameo_es::Metadata::default());
+    agg.apply(&created, &EventMetadata::default());
+    agg.apply(&set, &EventMetadata::default());
     assert_eq!(agg.category_id, Some(cat_id));
 
     let events = agg
@@ -794,7 +793,7 @@ fn test_set_piece_category_none_clears() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert_eq!(events.len(), 1);
@@ -827,7 +826,7 @@ fn test_set_piece_category_same_value_is_a_state_based_noop() {
     let id = Uuid::now_v7();
     let mut agg = PieceAggregate::default();
     agg.apply(
-        PieceEvent::PieceCreated {
+        &PieceEvent::PieceCreated {
             id,
             name: "Fundus-Piece".to_string(),
             category_id: None,
@@ -837,15 +836,15 @@ fn test_set_piece_category_same_value_is_a_state_based_noop() {
             photos: vec![],
             version: AggregateVersion::INITIAL,
         },
-        kameo_es::Metadata::default(),
+        &EventMetadata::default(),
     );
     agg.apply(
-        PieceEvent::PieceCategorySet {
+        &PieceEvent::PieceCategorySet {
             id,
             category_id: Some(cat_id),
             version: AggregateVersion(1),
         },
-        kameo_es::Metadata::default(),
+        &EventMetadata::default(),
     );
     let events = agg
         .handle(
@@ -855,7 +854,7 @@ fn test_set_piece_category_same_value_is_a_state_based_noop() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert!(
@@ -865,7 +864,7 @@ fn test_set_piece_category_same_value_is_a_state_based_noop() {
     // Clearing an already-empty category is also a no-op.
     let mut empty = PieceAggregate::default();
     empty.apply(
-        PieceEvent::PieceCreated {
+        &PieceEvent::PieceCreated {
             id,
             name: "Fundus-Piece".to_string(),
             category_id: None,
@@ -875,7 +874,7 @@ fn test_set_piece_category_same_value_is_a_state_based_noop() {
             photos: vec![],
             version: AggregateVersion::INITIAL,
         },
-        kameo_es::Metadata::default(),
+        &EventMetadata::default(),
     );
     let events = empty
         .handle(
@@ -885,7 +884,7 @@ fn test_set_piece_category_same_value_is_a_state_based_noop() {
                 project_id: Some(project_id()),
                 version: empty.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert!(
@@ -904,7 +903,7 @@ fn test_set_piece_category_version_mismatch() {
             project_id: Some(project_id()),
             version: agg.version.next(),
         },
-        make_ctx(),
+        0,
     );
     assert!(
         matches!(result, Err(PieceError::VersionMismatch { .. })),
@@ -916,11 +915,10 @@ fn test_set_piece_category_version_mismatch() {
 /// category (and version) — both must change exactly as the event says.
 #[test]
 fn test_apply_piece_category_set_mutates_state() {
-    use kameo_es::Metadata;
     let mut agg = PieceAggregate::default();
     let id = Uuid::now_v7();
     agg.apply(
-        PieceEvent::PieceCreated {
+        &PieceEvent::PieceCreated {
             id,
             name: "Fundus-Piece".to_string(),
             category_id: None,
@@ -930,16 +928,16 @@ fn test_apply_piece_category_set_mutates_state() {
             photos: vec![],
             version: AggregateVersion::INITIAL,
         },
-        Metadata::default(),
+        &EventMetadata::default(),
     );
     let cat_id = CostumeCategoryId::new();
     agg.apply(
-        PieceEvent::PieceCategorySet {
+        &PieceEvent::PieceCategorySet {
             id,
             category_id: Some(cat_id),
             version: AggregateVersion(1),
         },
-        Metadata::default(),
+        &EventMetadata::default(),
     );
     assert_eq!(
         agg.category_id,
@@ -949,12 +947,12 @@ fn test_apply_piece_category_set_mutates_state() {
     assert_eq!(agg.version, AggregateVersion(1));
     // Clearing via the event arm too.
     agg.apply(
-        PieceEvent::PieceCategorySet {
+        &PieceEvent::PieceCategorySet {
             id,
             category_id: None,
             version: AggregateVersion(2),
         },
-        Metadata::default(),
+        &EventMetadata::default(),
     );
     assert!(agg.category_id.is_none(), "apply(None) must clear");
     assert_eq!(agg.version, AggregateVersion(2));
@@ -975,7 +973,7 @@ fn make_piece_in_season(season_id: Option<SeasonId>) -> PieceAggregate {
                 season_id,
                 project_id: Some(project_id()),
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     let mut applied = PieceAggregate::default();
@@ -1006,7 +1004,7 @@ fn test_add_piece_to_season_success() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert_eq!(events.len(), 1);
@@ -1042,7 +1040,7 @@ fn test_add_piece_to_season_idempotent_no_event() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     assert_eq!(result.unwrap(), Vec::<PieceEvent>::new());
 }
@@ -1062,7 +1060,7 @@ fn test_add_second_season_extends_repertoire() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     // Delta-replay: the add event applies ONTO the existing state (the
@@ -1085,7 +1083,7 @@ fn test_remove_piece_from_season_success() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     let mut with_two = agg;
@@ -1099,7 +1097,7 @@ fn test_remove_piece_from_season_success() {
                 project_id: Some(project_id()),
                 version: with_two.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert_eq!(remove_events.len(), 1);
@@ -1131,7 +1129,7 @@ fn test_remove_piece_from_season_idempotent_no_event() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     assert_eq!(result.unwrap(), Vec::<PieceEvent>::new());
 }
@@ -1151,7 +1149,7 @@ fn test_remove_last_season_allowed_empty_repertoire() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     let mut replayed = PieceAggregate::default();
@@ -1176,7 +1174,7 @@ fn test_repertoire_version_chain() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     let mut v2 = agg;
@@ -1191,7 +1189,7 @@ fn test_repertoire_version_chain() {
                 project_id: Some(project_id()),
                 version: v2.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     let mut v3 = v2.clone();

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Block domain events.
 
@@ -39,7 +40,7 @@ pub enum BlockEvent {
     },
 }
 
-impl kameo_es::EventType for BlockEvent {
+impl crate::es::DomainEvent for BlockEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::BlockCreated { .. } => "BlockCreated",

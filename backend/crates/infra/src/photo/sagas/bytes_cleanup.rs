@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
 use anyhow::Result;
 use breakdown_core::photo::aggregate::PhotoAggregate;
 use breakdown_core::photo::events::PhotoEvent;
@@ -40,14 +41,14 @@ impl EventHandler<()> for PhotoBytesCleanupSaga {
     type Error = anyhow::Error;
 }
 
-impl EntityEventHandler<PhotoAggregate, ()> for PhotoBytesCleanupSaga {
+impl EntityEventHandler<KameoEntityBridge<PhotoAggregate>, ()> for PhotoBytesCleanupSaga {
     async fn handle(
         &mut self,
         _ctx: &mut (),
         _id: PhotoId,
-        event: Event<PhotoEvent, EventMetadata>,
+        event: Event<KameoEventBridge<PhotoEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
-        if let PhotoEvent::PhotoDeleted { id, .. } = event.data {
+        if let PhotoEvent::PhotoDeleted { id, .. } = event.data.0 {
             // Retry transient ServiceUnavailable (Vault recovery, issue #165):
             // a deletion that cannot reach storage must not be dropped.
             retry_transient(|| async {
@@ -60,7 +61,9 @@ impl EntityEventHandler<PhotoAggregate, ()> for PhotoBytesCleanupSaga {
     }
 }
 
-impl EventProcessor<(PhotoAggregate,), PhotoBytesCleanupSaga> for PhotoBytesCleanupSaga {
+impl EventProcessor<(KameoEntityBridge<PhotoAggregate>,), PhotoBytesCleanupSaga>
+    for PhotoBytesCleanupSaga
+{
     type Context = ();
     type Error = anyhow::Error;
 
@@ -72,22 +75,27 @@ impl EventProcessor<(PhotoAggregate,), PhotoBytesCleanupSaga> for PhotoBytesClea
         &mut self,
         event: Event,
     ) -> Result<(), EventHandlerError<Self::Error, <Self as EventHandler<()>>::Error>> {
-        if event.stream_id.category() != PhotoAggregate::category() {
+        if event.stream_id.category() != KameoEntityBridge::<PhotoAggregate>::category() {
             return Ok(());
         }
         let id = event
-            .entity_id::<PhotoAggregate>()
+            .entity_id::<KameoEntityBridge<PhotoAggregate>>()
             .map_err(|_| EventHandlerError::ParseID(event.stream_id.cardinal_id().to_string()))?;
         let event = event
-            .as_entity::<PhotoAggregate>()
+            .as_entity::<KameoEntityBridge<PhotoAggregate>>()
             .map_err(|(event, err)| EventHandlerError::DeserializeEvent {
-                entity: PhotoAggregate::category(),
+                entity: KameoEntityBridge::<PhotoAggregate>::category(),
                 event: event.name,
                 err,
             })?;
-        EntityEventHandler::<PhotoAggregate, ()>::handle(self, &mut (), id, event)
-            .await
-            .map_err(EventHandlerError::Handler)
+        EntityEventHandler::<KameoEntityBridge<PhotoAggregate>, ()>::handle(
+            self,
+            &mut (),
+            id,
+            event,
+        )
+        .await
+        .map_err(EventHandlerError::Handler)
     }
 }
 
@@ -104,8 +112,11 @@ pub async fn spawn_photo_bytes_cleanup_saga(
         let client = Arc::clone(&redis_client);
         async move {
             let mut manager = client.subscription_manager().await?;
-            let mut stream =
-                <(PhotoAggregate,)>::event_handler_stream(&mut manager, &mut saga).await?;
+            let mut stream = <(KameoEntityBridge<PhotoAggregate>,)>::event_handler_stream(
+                &mut manager,
+                &mut saga,
+            )
+            .await?;
             stream
                 .run(&mut saga)
                 .await

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: gpt-5.6-luna (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 //
 // Architecture tests enforcing hexagonal boundary rules (ADR-017).
 // Replaces the defunct arch_test-based guardrail (Issue #27).
@@ -55,6 +56,11 @@ const FORBIDDEN_CORE_DEPS: &[&str] = &[
     "axum",
     "redis",
     "sierradb-client",
+    // ADR-044 Wave 2 (issues #1141/#1142): the domain vocabulary is
+    // framework-free (`crates/core/src/es.rs`); the event-store / actor
+    // framework stays behind the infra adapters.
+    "kameo",
+    "kameo_es",
     "tokio",
     "schemars",
     "reqwest",
@@ -108,6 +114,49 @@ fn core_cargo_toml_must_not_list_forbidden_dependencies() {
     );
 }
 
+/// ADR-044 Wave 2 (issue #1142): `crates/core` must stay free of the actor
+/// framework (`kameo`, `kameo_es`) and of every event-store / cache client
+/// (`sierradb-client`, `redis`). The domain owns its event-sourcing
+/// vocabulary in `crates/core/src/es.rs`; only the infra adapters may name the
+/// external frameworks.
+///
+/// Layer 1 (this test) reads `crates/core/Cargo.toml` as text, so a
+/// dependency added to any section fails here before CI builds the crate; the
+/// `FORBIDDEN_CORE_DEPS` test above covers the broader hexagonal-incarnation
+/// rule.
+const ADR_044_FORBIDDEN_CORE_DEPS: &[&str] = &["kameo", "kameo_es", "sierradb-client", "redis"];
+
+#[test]
+fn core_cargo_toml_must_not_depend_on_actor_framework_or_event_store() {
+    let ws_root = workspace_root();
+    let core_toml_path = std::path::Path::new(&ws_root).join(CORE_CARGO_TOML);
+    let content = std::fs::read_to_string(&core_toml_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", core_toml_path.display()));
+    let toml_value: toml::Value = toml::from_str(&content)
+        .unwrap_or_else(|e| panic!("failed to parse {}: {e}", core_toml_path.display()));
+
+    let mut violations: Vec<(&str, &str)> = Vec::new();
+    for section in &[
+        "dependencies",
+        "dev-dependencies",
+        "build-dependencies",
+        "workspace.dependencies",
+    ] {
+        if let Some(table) = toml_value.get(section).and_then(|v| v.as_table()) {
+            for dep_name in table.keys() {
+                if ADR_044_FORBIDDEN_CORE_DEPS.contains(&dep_name.as_str()) {
+                    violations.push((section, dep_name.as_str()));
+                }
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "ADR-044 W2: {CORE_CARGO_TOML} must not depend on {ADR_044_FORBIDDEN_CORE_DEPS:?}, found {violations:?}",
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Layer 2 — Source-level enforcement via rust_arkitect
 // ---------------------------------------------------------------------------
@@ -128,6 +177,8 @@ fn core_must_not_depend_on_infrastructure_crates() {
             "axum",
             "redis",
             "sierradb_client",
+            "kameo",
+            "kameo_es",
             "breakdown_infra",
             "api",
             "schemars",

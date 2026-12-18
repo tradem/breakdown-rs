@@ -3,9 +3,11 @@
 // Co-authored-by: qwen3.6-35b (neuralwatt)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
 // Co-authored-by: omen-alpha (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Season projection handler: `SeasonEvent` -> `projection_season`.
 
+use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
 use breakdown_core::season::aggregate::SeasonAggregate;
 use breakdown_core::season::events::SeasonEvent;
 use breakdown_core::shared::EventMetadata;
@@ -25,16 +27,18 @@ impl EventHandler<Transaction<'_, Postgres>> for SeasonProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<SeasonAggregate, Transaction<'a, Postgres>> for SeasonProjector {
+impl<'a> EntityEventHandler<KameoEntityBridge<SeasonAggregate>, Transaction<'a, Postgres>>
+    for SeasonProjector
+{
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: Uuid,
-        event: Event<SeasonEvent, EventMetadata>,
+        event: Event<KameoEventBridge<SeasonEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
         let updated_at = event.timestamp;
 
-        match event.data {
+        match event.data.0 {
             SeasonEvent::SeasonCreated {
                 id,
                 project_id,

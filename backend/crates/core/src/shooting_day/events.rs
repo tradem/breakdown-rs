@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Events and the import-provenance source discriminator for `ShootingDay`.
 
@@ -85,7 +86,7 @@ pub enum ShootingDayEvent {
     },
 }
 
-impl kameo_es::EventType for ShootingDayEvent {
+impl crate::es::DomainEvent for ShootingDayEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::ShootingDayCreated { .. } => "ShootingDayCreated",

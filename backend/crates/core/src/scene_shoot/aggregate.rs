@@ -3,11 +3,12 @@
 // Co-authored-by: omen-alpha (opencode-go)
 // Co-authored-by: mimo-v2.5 (opencode-go)
 // Co-authored-by: longcat-2.0 (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! The `SceneShoot` event-sourced aggregate.
 
+use crate::es::{Aggregate, HandleCommand};
 use jiff::Timestamp;
-use kameo_es::{Apply, Command, Context, Entity, Metadata};
 use uuid::Uuid;
 
 use super::commands::{
@@ -66,13 +67,122 @@ impl Default for SceneShootAggregate {
     }
 }
 
-impl Entity for SceneShootAggregate {
-    type ID = SceneShootId;
+impl Aggregate for SceneShootAggregate {
+    type Id = SceneShootId;
     type Event = SceneShootEvent;
-    type Metadata = EventMetadata;
 
     fn category() -> &'static str {
         "scene_shoot"
+    }
+
+    fn apply(&mut self, event: &Self::Event, _meta: &EventMetadata) {
+        match event {
+            // Issue #770 (dev data reset): the delete carries no further state
+            // change — the projector removes the projection row and the stream
+            // keeps its history for the audit trail.
+            SceneShootEvent::SceneShootDeleted { version, .. } => {
+                self.deleted = true;
+                self.version = *version;
+            }
+            SceneShootEvent::SceneShootPlanned {
+                id,
+                scene_id,
+                shooting_day_id,
+                planned_order,
+                status,
+                version,
+            } => {
+                self.id = *id;
+                self.scene_id = *scene_id;
+                self.shooting_day_id = *shooting_day_id;
+                self.planned_order.clone_from(planned_order);
+                self.status = *status;
+                self.actual_order = None;
+                self.start_dt = None;
+                self.end_dt = None;
+                self.notes = Vec::new();
+                self.continuity_photos = Vec::new();
+                self.version = *version;
+            }
+            SceneShootEvent::SceneShootReplanned {
+                planned_order,
+                version,
+                ..
+            } => {
+                self.planned_order.clone_from(planned_order);
+                self.version = *version;
+            }
+            SceneShootEvent::SceneShootStarted {
+                start_dt, version, ..
+            } => {
+                self.start_dt = Some(*start_dt);
+                self.status = self.transition_on_execution();
+                self.version = *version;
+            }
+            SceneShootEvent::SceneShootActualOrderSet {
+                actual_order,
+                version,
+                ..
+            } => {
+                self.actual_order = Some(actual_order.clone());
+                self.status = self.transition_on_execution();
+                self.version = *version;
+            }
+            SceneShootEvent::SceneShootFinished {
+                end_dt, version, ..
+            } => {
+                self.end_dt = Some(*end_dt);
+                self.status = SceneShootStatus::Shot;
+                self.version = *version;
+            }
+            SceneShootEvent::SceneShootSkipped { version, .. } => {
+                self.status = SceneShootStatus::Skipped;
+                self.version = *version;
+            }
+            SceneShootEvent::ShootDayNoteAdded {
+                note_id,
+                body,
+                author,
+                version,
+                ..
+            } => {
+                self.notes.push(SceneShootNote {
+                    id: *note_id,
+                    body: body.clone(),
+                    author: author.clone(),
+                });
+                self.version = *version;
+            }
+            SceneShootEvent::ShootDayNoteUpdated {
+                note_id,
+                body,
+                version,
+                ..
+            } => {
+                if let Some(note) = self.notes.iter_mut().find(|n| n.id == *note_id) {
+                    note.body.clone_from(body);
+                }
+                self.version = *version;
+            }
+            SceneShootEvent::ShootDayNoteRemoved {
+                note_id, version, ..
+            } => {
+                self.notes.retain(|n| n.id != *note_id);
+                self.version = *version;
+            }
+            SceneShootEvent::ContinuityPhotoLinked {
+                photo_id, version, ..
+            } => {
+                self.continuity_photos.push(*photo_id);
+                self.version = *version;
+            }
+            SceneShootEvent::ContinuityPhotoUnlinked {
+                photo_id, version, ..
+            } => {
+                self.continuity_photos.retain(|p| *p != *photo_id);
+                self.version = *version;
+            }
+        }
     }
 }
 
@@ -145,126 +255,10 @@ impl SceneShootAggregate {
     }
 }
 
-impl Apply for SceneShootAggregate {
-    fn apply(&mut self, event: Self::Event, _metadata: Metadata<EventMetadata>) {
-        match event {
-            // Issue #770 (dev data reset): the delete carries no further state
-            // change — the projector removes the projection row and the stream
-            // keeps its history for the audit trail.
-            SceneShootEvent::SceneShootDeleted { version, .. } => {
-                self.deleted = true;
-                self.version = version;
-            }
-            SceneShootEvent::SceneShootPlanned {
-                id,
-                scene_id,
-                shooting_day_id,
-                planned_order,
-                status,
-                version,
-            } => {
-                self.id = id;
-                self.scene_id = scene_id;
-                self.shooting_day_id = shooting_day_id;
-                self.planned_order = planned_order;
-                self.status = status;
-                self.actual_order = None;
-                self.start_dt = None;
-                self.end_dt = None;
-                self.notes = Vec::new();
-                self.continuity_photos = Vec::new();
-                self.version = version;
-            }
-            SceneShootEvent::SceneShootReplanned {
-                planned_order,
-                version,
-                ..
-            } => {
-                self.planned_order = planned_order;
-                self.version = version;
-            }
-            SceneShootEvent::SceneShootStarted {
-                start_dt, version, ..
-            } => {
-                self.start_dt = Some(start_dt);
-                self.status = self.transition_on_execution();
-                self.version = version;
-            }
-            SceneShootEvent::SceneShootActualOrderSet {
-                actual_order,
-                version,
-                ..
-            } => {
-                self.actual_order = Some(actual_order);
-                self.status = self.transition_on_execution();
-                self.version = version;
-            }
-            SceneShootEvent::SceneShootFinished {
-                end_dt, version, ..
-            } => {
-                self.end_dt = Some(end_dt);
-                self.status = SceneShootStatus::Shot;
-                self.version = version;
-            }
-            SceneShootEvent::SceneShootSkipped { version, .. } => {
-                self.status = SceneShootStatus::Skipped;
-                self.version = version;
-            }
-            SceneShootEvent::ShootDayNoteAdded {
-                note_id,
-                body,
-                author,
-                version,
-                ..
-            } => {
-                self.notes.push(SceneShootNote {
-                    id: note_id,
-                    body,
-                    author,
-                });
-                self.version = version;
-            }
-            SceneShootEvent::ShootDayNoteUpdated {
-                note_id,
-                body,
-                version,
-                ..
-            } => {
-                if let Some(note) = self.notes.iter_mut().find(|n| n.id == note_id) {
-                    note.body = body;
-                }
-                self.version = version;
-            }
-            SceneShootEvent::ShootDayNoteRemoved {
-                note_id, version, ..
-            } => {
-                self.notes.retain(|n| n.id != note_id);
-                self.version = version;
-            }
-            SceneShootEvent::ContinuityPhotoLinked {
-                photo_id, version, ..
-            } => {
-                self.continuity_photos.push(photo_id);
-                self.version = version;
-            }
-            SceneShootEvent::ContinuityPhotoUnlinked {
-                photo_id, version, ..
-            } => {
-                self.continuity_photos.retain(|p| *p != photo_id);
-                self.version = version;
-            }
-        }
-    }
-}
-
-impl Command<PlanSceneShoot> for SceneShootAggregate {
+impl HandleCommand<PlanSceneShoot> for SceneShootAggregate {
     type Error = SceneShootError;
 
-    fn handle(
-        &self,
-        cmd: PlanSceneShoot,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: PlanSceneShoot, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneShootError::Deleted { id: self.id });
         }
@@ -286,13 +280,13 @@ impl Command<PlanSceneShoot> for SceneShootAggregate {
     }
 }
 
-impl Command<ReplanSceneShoot> for SceneShootAggregate {
+impl HandleCommand<ReplanSceneShoot> for SceneShootAggregate {
     type Error = SceneShootError;
 
     fn handle(
         &self,
         cmd: ReplanSceneShoot,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneShootError::Deleted { id: self.id });
@@ -314,14 +308,10 @@ impl Command<ReplanSceneShoot> for SceneShootAggregate {
     }
 }
 
-impl Command<StartSceneShoot> for SceneShootAggregate {
+impl HandleCommand<StartSceneShoot> for SceneShootAggregate {
     type Error = SceneShootError;
 
-    fn handle(
-        &self,
-        cmd: StartSceneShoot,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: StartSceneShoot, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneShootError::Deleted { id: self.id });
         }
@@ -348,14 +338,10 @@ impl Command<StartSceneShoot> for SceneShootAggregate {
     }
 }
 
-impl Command<SetActualOrder> for SceneShootAggregate {
+impl HandleCommand<SetActualOrder> for SceneShootAggregate {
     type Error = SceneShootError;
 
-    fn handle(
-        &self,
-        cmd: SetActualOrder,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: SetActualOrder, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneShootError::Deleted { id: self.id });
         }
@@ -372,13 +358,13 @@ impl Command<SetActualOrder> for SceneShootAggregate {
     }
 }
 
-impl Command<FinishSceneShoot> for SceneShootAggregate {
+impl HandleCommand<FinishSceneShoot> for SceneShootAggregate {
     type Error = SceneShootError;
 
     fn handle(
         &self,
         cmd: FinishSceneShoot,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneShootError::Deleted { id: self.id });
@@ -403,14 +389,10 @@ impl Command<FinishSceneShoot> for SceneShootAggregate {
     }
 }
 
-impl Command<SkipSceneShoot> for SceneShootAggregate {
+impl HandleCommand<SkipSceneShoot> for SceneShootAggregate {
     type Error = SceneShootError;
 
-    fn handle(
-        &self,
-        cmd: SkipSceneShoot,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: SkipSceneShoot, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneShootError::Deleted { id: self.id });
         }
@@ -426,13 +408,13 @@ impl Command<SkipSceneShoot> for SceneShootAggregate {
     }
 }
 
-impl Command<AddSceneShootNote> for SceneShootAggregate {
+impl HandleCommand<AddSceneShootNote> for SceneShootAggregate {
     type Error = SceneShootError;
 
     fn handle(
         &self,
         cmd: AddSceneShootNote,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneShootError::Deleted { id: self.id });
@@ -451,13 +433,13 @@ impl Command<AddSceneShootNote> for SceneShootAggregate {
     }
 }
 
-impl Command<UpdateSceneShootNote> for SceneShootAggregate {
+impl HandleCommand<UpdateSceneShootNote> for SceneShootAggregate {
     type Error = SceneShootError;
 
     fn handle(
         &self,
         cmd: UpdateSceneShootNote,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneShootError::Deleted { id: self.id });
@@ -482,13 +464,13 @@ impl Command<UpdateSceneShootNote> for SceneShootAggregate {
     }
 }
 
-impl Command<RemoveSceneShootNote> for SceneShootAggregate {
+impl HandleCommand<RemoveSceneShootNote> for SceneShootAggregate {
     type Error = SceneShootError;
 
     fn handle(
         &self,
         cmd: RemoveSceneShootNote,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneShootError::Deleted { id: self.id });
@@ -512,13 +494,13 @@ impl Command<RemoveSceneShootNote> for SceneShootAggregate {
     }
 }
 
-impl Command<LinkContinuityPhoto> for SceneShootAggregate {
+impl HandleCommand<LinkContinuityPhoto> for SceneShootAggregate {
     type Error = SceneShootError;
 
     fn handle(
         &self,
         cmd: LinkContinuityPhoto,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneShootError::Deleted { id: self.id });
@@ -541,13 +523,13 @@ impl Command<LinkContinuityPhoto> for SceneShootAggregate {
     }
 }
 
-impl Command<UnlinkContinuityPhoto> for SceneShootAggregate {
+impl HandleCommand<UnlinkContinuityPhoto> for SceneShootAggregate {
     type Error = SceneShootError;
 
     fn handle(
         &self,
         cmd: UnlinkContinuityPhoto,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneShootError::Deleted { id: self.id });
@@ -566,12 +548,12 @@ impl Command<UnlinkContinuityPhoto> for SceneShootAggregate {
 
 // Issue #770 (dev data reset): the delete path for a SceneShoot. See
 // `DeleteSceneShoot` for why it has no HTTP route and no port method.
-impl Command<DeleteSceneShoot> for SceneShootAggregate {
+impl HandleCommand<DeleteSceneShoot> for SceneShootAggregate {
     type Error = SceneShootError;
     fn handle(
         &self,
         cmd: DeleteSceneShoot,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         // Idempotent: deleting an already-deleted aggregate is a no-op.
         if self.deleted {

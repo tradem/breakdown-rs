@@ -115,7 +115,7 @@ pub enum PieceEvent {
     PieceDeleted { id: Uuid, version: AggregateVersion },
 }
 
-impl kameo_es::EventType for PieceEvent {
+impl crate::es::DomainEvent for PieceEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::PieceCreated { .. } => "PieceCreated",

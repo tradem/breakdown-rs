@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: glm-5.2 (neuralwatt)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Membership domain commands.
 
 use crate::shared::{BlockId, ProjectId, UserId};
-use kameo_es::CommandName;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -84,37 +84,37 @@ pub struct BootstrapOwner {
     pub role: Role,
 }
 
-impl CommandName for InviteMember {
+impl crate::es::CommandName for InviteMember {
     fn command_name() -> &'static str {
         "InviteMember"
     }
 }
 
-impl CommandName for AcceptInvitation {
+impl crate::es::CommandName for AcceptInvitation {
     fn command_name() -> &'static str {
         "AcceptInvitation"
     }
 }
 
-impl CommandName for GrantRole {
+impl crate::es::CommandName for GrantRole {
     fn command_name() -> &'static str {
         "GrantRole"
     }
 }
 
-impl CommandName for RemoveMember {
+impl crate::es::CommandName for RemoveMember {
     fn command_name() -> &'static str {
         "RemoveMember"
     }
 }
 
-impl CommandName for LeaveBlock {
+impl crate::es::CommandName for LeaveBlock {
     fn command_name() -> &'static str {
         "LeaveBlock"
     }
 }
 
-impl CommandName for BootstrapOwner {
+impl crate::es::CommandName for BootstrapOwner {
     fn command_name() -> &'static str {
         "BootstrapOwner"
     }

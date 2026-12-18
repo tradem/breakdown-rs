@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: kimi-k3 (neuralwatt)
 // Co-authored-by: gemini-4-carbon (google)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 #import "template.typ": *
 
@@ -26,7 +27,7 @@ wire contract (`backend/openapi.yaml`).
   [`crates/api`], [Axum `/v1` handlers, OIDC + AuthZ middleware, RFC 9457 builder, `main.rs` composition root], [`axum`, `utoipa`, `core`, `infra`],
   [`crates/architecture`], [Source-level boundary tests (`rust_arkitect`, #adr-ref(num: "017", slug: "architecture-testing-strategy", title: "Architecture Testing"))], [`core`, `infra`, `api`],
   [`crates/integration-tests`], [Black-box Tier 1–4 tests against live PostgreSQL and SierraDB containers], [`testcontainers`, `core`, `infra`],
-  [`crates/test_support`], [Shared deterministic test context helpers (`make_ctx`)], [`core`],
+  [`crates/test_support`], [Shared test helpers (`replay_events`)], [`core`],
   [`crates/fuzz-targets`], [Nightly `cargo-fuzz` targets for request deserialization], [`libfuzzer-sys`, `api`, `core`],
 )
 

@@ -15,13 +15,13 @@
 mod fixtures;
 
 use anyhow::Result;
+use breakdown_core::es::{Aggregate, HandleCommand};
+use breakdown_core::shared::EventMetadata;
 use breakdown_core::{
     piece::{commands::CreatePiece, events::PieceEvent},
     shared::AggregateVersion,
 };
 use fixtures::spawn_postgres;
-use kameo_es::{Apply, Command, Metadata};
-use test_support::make_ctx;
 
 use breakdown_core::piece::aggregate::PieceAggregate;
 
@@ -39,7 +39,7 @@ async fn postgres_harness_supports_piece_round_trip_template() -> Result<()> {
             season_id: None,
             project_id: None,
         },
-        make_ctx::<PieceAggregate>(),
+        0,
     )?;
 
     assert_eq!(events.len(), 1);
@@ -54,7 +54,7 @@ async fn postgres_harness_supports_piece_round_trip_template() -> Result<()> {
 
     let mut replayed = PieceAggregate::default();
     for event in events {
-        replayed.apply(event, Metadata::default());
+        replayed.apply(&event, &EventMetadata::default());
     }
     // A piece is character-free: the character binding lives on the outfit.
     assert!(replayed.seasons.is_empty());

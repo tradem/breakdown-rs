@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024 Breakdown RS Contributors
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Photo domain commands.
 
@@ -87,27 +88,27 @@ pub struct DeletePhoto {
     pub version: AggregateVersion,
 }
 
-impl kameo_es::CommandName for UploadPhoto {
+impl crate::es::CommandName for UploadPhoto {
     fn command_name() -> &'static str {
         "UploadPhoto"
     }
 }
-impl kameo_es::CommandName for NormalizeOriginal {
+impl crate::es::CommandName for NormalizeOriginal {
     fn command_name() -> &'static str {
         "NormalizeOriginal"
     }
 }
-impl kameo_es::CommandName for GenerateVariant {
+impl crate::es::CommandName for GenerateVariant {
     fn command_name() -> &'static str {
         "GenerateVariant"
     }
 }
-impl kameo_es::CommandName for MarkVariantFailed {
+impl crate::es::CommandName for MarkVariantFailed {
     fn command_name() -> &'static str {
         "MarkVariantFailed"
     }
 }
-impl kameo_es::CommandName for DeletePhoto {
+impl crate::es::CommandName for DeletePhoto {
     fn command_name() -> &'static str {
         "DeletePhoto"
     }

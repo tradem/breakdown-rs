@@ -4,7 +4,6 @@
 
 //! Commands of the project-scoped membership aggregate.
 
-use kameo_es::CommandName;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -18,7 +17,7 @@ pub struct BootstrapProjectOwner {
     pub user_id: UserId,
 }
 
-impl CommandName for BootstrapProjectOwner {
+impl crate::es::CommandName for BootstrapProjectOwner {
     fn command_name() -> &'static str {
         "bootstrap_project_owner"
     }
@@ -32,7 +31,7 @@ pub struct GrantProjectRole {
     pub role: Role,
 }
 
-impl CommandName for GrantProjectRole {
+impl crate::es::CommandName for GrantProjectRole {
     fn command_name() -> &'static str {
         "grant_project_role"
     }
@@ -45,7 +44,7 @@ pub struct RevokeProjectRole {
     pub user_id: UserId,
 }
 
-impl CommandName for RevokeProjectRole {
+impl crate::es::CommandName for RevokeProjectRole {
     fn command_name() -> &'static str {
         "revoke_project_role"
     }

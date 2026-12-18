@@ -22,6 +22,7 @@
 //! envelope (`Event::stream_version`); the `ProjectMembershipEvent` payloads
 //! carry none.
 
+use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
 use breakdown_core::project_membership::ProjectMembership;
 use breakdown_core::project_membership::events::ProjectMembershipEvent;
 use breakdown_core::shared::EventMetadata;
@@ -47,19 +48,19 @@ impl EventHandler<Transaction<'_, Postgres>> for ProjectMembershipProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<ProjectMembership, Transaction<'a, Postgres>>
+impl<'a> EntityEventHandler<KameoEntityBridge<ProjectMembership>, Transaction<'a, Postgres>>
     for ProjectMembershipProjector
 {
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: uuid::Uuid,
-        event: Event<ProjectMembershipEvent, EventMetadata>,
+        event: Event<KameoEventBridge<ProjectMembershipEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
         let updated_at = event.timestamp;
         let stream_version = event.stream_version as i64;
 
-        match event.data {
+        match event.data.0 {
             ProjectMembershipEvent::ProjectOwnerBootstrapped {
                 project_id,
                 user_id,

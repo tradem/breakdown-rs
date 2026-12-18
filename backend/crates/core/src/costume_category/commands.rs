@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024 Breakdown RS Contributors
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! CostumeCategory commands.
 
@@ -64,22 +65,22 @@ pub struct ArchiveCostumeCategory {
     pub version: AggregateVersion,
 }
 
-impl kameo_es::CommandName for CreateCostumeCategory {
+impl crate::es::CommandName for CreateCostumeCategory {
     fn command_name() -> &'static str {
         "CreateCostumeCategory"
     }
 }
-impl kameo_es::CommandName for RenameCostumeCategory {
+impl crate::es::CommandName for RenameCostumeCategory {
     fn command_name() -> &'static str {
         "RenameCostumeCategory"
     }
 }
-impl kameo_es::CommandName for ReorderCostumeCategory {
+impl crate::es::CommandName for ReorderCostumeCategory {
     fn command_name() -> &'static str {
         "ReorderCostumeCategory"
     }
 }
-impl kameo_es::CommandName for ArchiveCostumeCategory {
+impl crate::es::CommandName for ArchiveCostumeCategory {
     fn command_name() -> &'static str {
         "ArchiveCostumeCategory"
     }

@@ -5,6 +5,7 @@
 // Co-authored-by: longcat-2.0 (opencode-go)
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
+use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
 use breakdown_core::photo::aggregate::PhotoAggregate;
 use breakdown_core::photo::binding::PhotoBinding;
 use breakdown_core::photo::events::PhotoEvent;
@@ -22,16 +23,18 @@ impl EventHandler<Transaction<'_, Postgres>> for PhotoProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<PhotoAggregate, Transaction<'a, Postgres>> for PhotoProjector {
+impl<'a> EntityEventHandler<KameoEntityBridge<PhotoAggregate>, Transaction<'a, Postgres>>
+    for PhotoProjector
+{
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: PhotoId,
-        event: Event<PhotoEvent, EventMetadata>,
+        event: Event<KameoEventBridge<PhotoEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
         let updated_at = event.timestamp;
 
-        match event.data {
+        match event.data.0 {
             PhotoEvent::PhotoUploaded {
                 id,
                 content_type,

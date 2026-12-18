@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Season domain events.
 
@@ -40,7 +41,7 @@ pub enum SeasonEvent {
     SeasonArchived { id: Uuid, version: AggregateVersion },
 }
 
-impl kameo_es::EventType for SeasonEvent {
+impl crate::es::DomainEvent for SeasonEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::SeasonCreated { .. } => "SeasonCreated",

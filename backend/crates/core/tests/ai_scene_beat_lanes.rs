@@ -26,12 +26,11 @@ use breakdown_core::ai::{
     character_mapping_ref, scene_beat_lanes,
 };
 use breakdown_core::character::category::CharacterCategory;
+use breakdown_core::es::HandleCommand;
 use breakdown_core::scene::aggregate::SceneAggregate;
 use breakdown_core::scene::commands::{AddOutfitBeat, AssignCharacter, CreateScene};
 use breakdown_core::scene::events::{SceneDetails, SceneSource};
 use breakdown_core::shared::{AggregateVersion, EpisodeId, ProjectId};
-use kameo_es::Command;
-use test_support::make_ctx;
 use uuid::Uuid;
 
 fn project_id() -> ProjectId {
@@ -191,7 +190,7 @@ fn test_ai_scene_chain_advances_exactly_one_version_per_step() {
                     confidence: None,
                 },
             },
-            make_ctx(),
+            0,
         )
         .expect("create accepted");
     test_support::replay_events(&mut agg, events);
@@ -210,7 +209,7 @@ fn test_ai_scene_chain_advances_exactly_one_version_per_step() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .expect("assign accepted");
     assert_eq!(events.len(), 1, "an assign appends exactly one event");
@@ -228,7 +227,7 @@ fn test_ai_scene_chain_advances_exactly_one_version_per_step() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .expect("beat accepted");
     assert_eq!(events.len(), 1, "a beat appends exactly one event");
@@ -244,7 +243,7 @@ fn test_ai_scene_chain_advances_exactly_one_version_per_step() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .expect("assign accepted");
     test_support::replay_events(&mut agg, events);
@@ -261,7 +260,7 @@ fn test_ai_scene_chain_advances_exactly_one_version_per_step() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .expect("beat accepted");
     test_support::replay_events(&mut agg, events);
@@ -292,7 +291,7 @@ fn add_costume_beat_refuses_identical_last_as_the_only_validation_error() {
                 details: SceneDetails::default(),
                 source: SceneSource::Manual,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -304,7 +303,7 @@ fn add_costume_beat_refuses_identical_last_as_the_only_validation_error() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -318,7 +317,7 @@ fn add_costume_beat_refuses_identical_last_as_the_only_validation_error() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -334,7 +333,7 @@ fn add_costume_beat_refuses_identical_last_as_the_only_validation_error() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     let error = result.expect_err("the identical-last guard must refuse");
     assert!(
@@ -355,7 +354,7 @@ fn add_costume_beat_refuses_identical_last_as_the_only_validation_error() {
             // The version from BEFORE the crashed beat append.
             version: AggregateVersion(2),
         },
-        make_ctx(),
+        0,
     );
     let error = result.expect_err("the replayed beat must be refused");
     assert!(

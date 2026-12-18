@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! CostumeCategory events.
 
@@ -35,7 +36,7 @@ pub enum CostumeCategoryEvent {
     CostumeCategoryArchived { id: Uuid, version: AggregateVersion },
 }
 
-impl kameo_es::EventType for CostumeCategoryEvent {
+impl crate::es::DomainEvent for CostumeCategoryEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::CostumeCategoryCreated { .. } => "CostumeCategoryCreated",

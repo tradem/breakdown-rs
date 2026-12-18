@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Hexagonal ports for the CostumeCategory context.
 //!
 //! `CostumeCategoryCommands` is the **write** seam (command-in) and
 //! `CostumeCategoryRepository` is the **read** seam (flat views-out). No
 //! event-store abstraction leaks into `core`; persistence is owned by the
-//! `kameo_es` adapter in `infra`.
+//! command adapter in `infra`.
 
 use uuid::Uuid;
 

@@ -2,6 +2,7 @@
 // Copyright (C) 2024 Breakdown RS Contributors
 // Co-authored-by: glm-5.3-flash-flex (neuralwatt)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Character domain commands.
 
@@ -66,25 +67,25 @@ pub struct UpdateCharacterCategory {
     pub version: AggregateVersion,
 }
 
-impl kameo_es::CommandName for CreateCharacter {
+impl crate::es::CommandName for CreateCharacter {
     fn command_name() -> &'static str {
         "CreateCharacter"
     }
 }
 
-impl kameo_es::CommandName for UpdateMeasurements {
+impl crate::es::CommandName for UpdateMeasurements {
     fn command_name() -> &'static str {
         "UpdateMeasurements"
     }
 }
 
-impl kameo_es::CommandName for UpdateContactInfo {
+impl crate::es::CommandName for UpdateContactInfo {
     fn command_name() -> &'static str {
         "UpdateContactInfo"
     }
 }
 
-impl kameo_es::CommandName for UpdateCharacterCategory {
+impl crate::es::CommandName for UpdateCharacterCategory {
     fn command_name() -> &'static str {
         "UpdateCharacterCategory"
     }
@@ -106,7 +107,7 @@ pub struct DeleteCharacter {
     pub id: Uuid,
 }
 
-impl kameo_es::CommandName for DeleteCharacter {
+impl crate::es::CommandName for DeleteCharacter {
     fn command_name() -> &'static str {
         "DeleteCharacter"
     }

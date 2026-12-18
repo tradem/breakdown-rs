@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use kameo_es::{Apply, Command, Context, Entity, Metadata};
+use crate::es::{Aggregate, HandleCommand};
 use uuid::Uuid;
 
 use crate::membership::Role;
@@ -49,18 +49,15 @@ impl ProjectMembership {
     }
 }
 
-impl Entity for ProjectMembership {
-    type ID = Uuid;
+impl Aggregate for ProjectMembership {
+    type Id = Uuid;
     type Event = ProjectMembershipEvent;
-    type Metadata = EventMetadata;
 
     fn category() -> &'static str {
         "project_membership"
     }
-}
 
-impl Apply for ProjectMembership {
-    fn apply(&mut self, event: Self::Event, _metadata: Metadata<EventMetadata>) {
+    fn apply(&mut self, event: &Self::Event, _meta: &EventMetadata) {
         match event {
             ProjectMembershipEvent::ProjectOwnerBootstrapped {
                 project_id,
@@ -72,27 +69,27 @@ impl Apply for ProjectMembership {
                 user_id,
                 role,
             } => {
-                self.project_id = project_id;
-                self.members.insert(user_id, role);
+                self.project_id = *project_id;
+                self.members.insert(user_id.clone(), *role);
             }
             ProjectMembershipEvent::ProjectRoleRevoked {
                 project_id,
                 user_id,
             } => {
-                self.project_id = project_id;
-                self.members.remove(&user_id);
+                self.project_id = *project_id;
+                self.members.remove(user_id);
             }
         }
     }
 }
 
-impl Command<BootstrapProjectOwner> for ProjectMembership {
+impl HandleCommand<BootstrapProjectOwner> for ProjectMembership {
     type Error = ProjectMembershipError;
 
     fn handle(
         &self,
         cmd: BootstrapProjectOwner,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         // The bootstrap is the same shape as an explicit grant; a distinct
         // event keeps its origin visible in the audit trail.
@@ -105,18 +102,18 @@ impl Command<BootstrapProjectOwner> for ProjectMembership {
 
     /// A second season in the same project must not re-bootstrap: the state
     /// already carries the creator's role.
-    fn is_state_idempotent(&self, cmd: &BootstrapProjectOwner, _ctx: Context<'_, Self>) -> bool {
+    fn is_idempotent(&self, cmd: &BootstrapProjectOwner, _version: u64) -> bool {
         self.role_of(&cmd.user_id).is_some()
     }
 }
 
-impl Command<GrantProjectRole> for ProjectMembership {
+impl HandleCommand<GrantProjectRole> for ProjectMembership {
     type Error = ProjectMembershipError;
 
     fn handle(
         &self,
         cmd: GrantProjectRole,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if !is_costume_role(cmd.role) {
             return Err(ProjectMembershipError::NonCostumeRole(cmd.role));
@@ -129,18 +126,18 @@ impl Command<GrantProjectRole> for ProjectMembership {
     }
 
     /// Re-granting the role the user already holds is a no-op.
-    fn is_state_idempotent(&self, cmd: &GrantProjectRole, _ctx: Context<'_, Self>) -> bool {
+    fn is_idempotent(&self, cmd: &GrantProjectRole, _version: u64) -> bool {
         self.role_of(&cmd.user_id) == Some(cmd.role)
     }
 }
 
-impl Command<RevokeProjectRole> for ProjectMembership {
+impl HandleCommand<RevokeProjectRole> for ProjectMembership {
     type Error = ProjectMembershipError;
 
     fn handle(
         &self,
         cmd: RevokeProjectRole,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![ProjectMembershipEvent::ProjectRoleRevoked {
             project_id: cmd.project_id,
@@ -149,7 +146,7 @@ impl Command<RevokeProjectRole> for ProjectMembership {
     }
 
     /// Revoking a grant the user does not hold is a no-op.
-    fn is_state_idempotent(&self, cmd: &RevokeProjectRole, _ctx: Context<'_, Self>) -> bool {
+    fn is_idempotent(&self, cmd: &RevokeProjectRole, _version: u64) -> bool {
         self.role_of(&cmd.user_id).is_none()
     }
 }
@@ -162,8 +159,8 @@ mod tests {
         (ProjectId::new(), UserId("dev-user".into()))
     }
 
-    fn apply(state: &mut ProjectMembership, event: ProjectMembershipEvent) {
-        Apply::apply(state, event, Metadata::default());
+    fn apply(state: &mut ProjectMembership, event: &ProjectMembershipEvent) {
+        state.apply(event, &EventMetadata::default());
     }
 
     #[test]
@@ -176,8 +173,8 @@ mod tests {
             role: Role::WardrobeSupervisor,
         };
         // A redelivered event must not duplicate the row.
-        apply(&mut state, grant.clone());
-        apply(&mut state, grant);
+        apply(&mut state, &grant);
+        apply(&mut state, &grant);
         assert_eq!(state.role_of(&user_id), Some(Role::WardrobeSupervisor));
         assert_eq!(state.members.len(), 1);
         assert_eq!(state.project_id, project_id);
@@ -186,8 +183,8 @@ mod tests {
             project_id,
             user_id,
         };
-        apply(&mut state, revoke.clone());
-        apply(&mut state, revoke);
+        apply(&mut state, &revoke);
+        apply(&mut state, &revoke);
         assert!(state.members.is_empty(), "revoke twice stays empty");
     }
 
@@ -197,7 +194,7 @@ mod tests {
         let mut state = ProjectMembership::default();
         apply(
             &mut state,
-            ProjectMembershipEvent::ProjectOwnerBootstrapped {
+            &ProjectMembershipEvent::ProjectOwnerBootstrapped {
                 project_id,
                 user_id: user_id.clone(),
                 role: Role::CostumeDesigner,

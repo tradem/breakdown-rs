@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024 Breakdown RS Contributors
 // Co-authored-by: mimo-v2.5 (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-//! CostumeCategory aggregate using `kameo_es` event-sourced actor pattern.
+//! CostumeCategory aggregate — framework-free event-sourced aggregate (`crate::es`).
 
-use kameo_es::{Apply, Command, Context, Entity, Metadata};
+use crate::es::{Aggregate, HandleCommand};
 use uuid::Uuid;
 
 use crate::shared::{AggregateVersion, CostumeCategoryId, EventMetadata, LexicalSortKey, SeasonId};
@@ -43,20 +44,15 @@ impl Default for CostumeCategoryAggregate {
     }
 }
 
-impl Entity for CostumeCategoryAggregate {
-    type ID = Uuid;
+impl Aggregate for CostumeCategoryAggregate {
+    type Id = Uuid;
     type Event = CostumeCategoryEvent;
-    type Metadata = EventMetadata;
 
     fn category() -> &'static str {
         "costume_category"
     }
-}
 
-// ADR-002 (Event Sourcing / CQRS): Apply replays past events to rebuild
-// aggregate state. Every command handler emits events that are applied here.
-impl Apply for CostumeCategoryAggregate {
-    fn apply(&mut self, event: Self::Event, _metadata: Metadata<EventMetadata>) {
+    fn apply(&mut self, event: &Self::Event, _meta: &EventMetadata) {
         match event {
             CostumeCategoryEvent::CostumeCategoryCreated {
                 id,
@@ -65,39 +61,39 @@ impl Apply for CostumeCategoryAggregate {
                 order_key,
                 version,
             } => {
-                self.id = id;
-                self.season_id = season_id;
-                self.name = name;
-                self.order_key = order_key;
+                self.id = *id;
+                self.season_id = *season_id;
+                self.name.clone_from(name);
+                self.order_key.clone_from(order_key);
                 self.archived = false;
-                self.version = version;
+                self.version = *version;
             }
             CostumeCategoryEvent::CostumeCategoryRenamed { name, version, .. } => {
-                self.name = name;
-                self.version = version;
+                self.name.clone_from(name);
+                self.version = *version;
             }
             CostumeCategoryEvent::CostumeCategoryReordered {
                 order_key, version, ..
             } => {
-                self.order_key = order_key;
-                self.version = version;
+                self.order_key.clone_from(order_key);
+                self.version = *version;
             }
             CostumeCategoryEvent::CostumeCategoryArchived { version, .. } => {
                 self.archived = true;
-                self.version = version;
+                self.version = *version;
             }
         }
     }
 }
 
 // ADR-002 (Event Sourcing / CQRS): Commands validate invariants and emit
-// events. The aggregate state is never mutated directly — only via Apply.
-impl Command<CreateCostumeCategory> for CostumeCategoryAggregate {
+// events. The aggregate state is never mutated directly — only via `apply`.
+impl HandleCommand<CreateCostumeCategory> for CostumeCategoryAggregate {
     type Error = CostumeCategoryError;
     fn handle(
         &self,
         cmd: CreateCostumeCategory,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if cmd.name.trim().is_empty() {
             return Err(CostumeCategoryError::ValidationError(
@@ -114,12 +110,12 @@ impl Command<CreateCostumeCategory> for CostumeCategoryAggregate {
     }
 }
 
-impl Command<RenameCostumeCategory> for CostumeCategoryAggregate {
+impl HandleCommand<RenameCostumeCategory> for CostumeCategoryAggregate {
     type Error = CostumeCategoryError;
     fn handle(
         &self,
         cmd: RenameCostumeCategory,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.archived {
             return Err(CostumeCategoryError::ArchivedCannotBeMutated {
@@ -146,12 +142,12 @@ impl Command<RenameCostumeCategory> for CostumeCategoryAggregate {
     }
 }
 
-impl Command<ReorderCostumeCategory> for CostumeCategoryAggregate {
+impl HandleCommand<ReorderCostumeCategory> for CostumeCategoryAggregate {
     type Error = CostumeCategoryError;
     fn handle(
         &self,
         cmd: ReorderCostumeCategory,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.archived {
             return Err(CostumeCategoryError::ArchivedCannotBeMutated {
@@ -173,12 +169,12 @@ impl Command<ReorderCostumeCategory> for CostumeCategoryAggregate {
     }
 }
 
-impl Command<ArchiveCostumeCategory> for CostumeCategoryAggregate {
+impl HandleCommand<ArchiveCostumeCategory> for CostumeCategoryAggregate {
     type Error = CostumeCategoryError;
     fn handle(
         &self,
         cmd: ArchiveCostumeCategory,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if cmd.version != self.version {
             return Err(CostumeCategoryError::VersionMismatch {

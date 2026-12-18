@@ -3,6 +3,7 @@
 // Co-authored-by: qwen3.6-35b (neuralwatt)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
 // Co-authored-by: grok-4.5 (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Report-archival job enqueue triggers.
 //!
@@ -19,6 +20,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
 use anyhow::Result;
 use breakdown_core::reporting::{
     ArchivalTrigger, EnqueueArchivalRequest, ReportArchivalQueue, ReportKind, ReportLocale,
@@ -194,14 +196,14 @@ impl EventHandler<()> for ReportArchivalOnWrapSaga {
     type Error = anyhow::Error;
 }
 
-impl EntityEventHandler<ShootingDayAggregate, ()> for ReportArchivalOnWrapSaga {
+impl EntityEventHandler<KameoEntityBridge<ShootingDayAggregate>, ()> for ReportArchivalOnWrapSaga {
     async fn handle(
         &mut self,
         _ctx: &mut (),
         _id: ShootingDayId,
-        event: Event<ShootingDayEvent, EventMetadata>,
+        event: Event<KameoEventBridge<ShootingDayEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
-        if let ShootingDayEvent::ShootingDayWrapped { id, .. } = event.data {
+        if let ShootingDayEvent::ShootingDayWrapped { id, .. } = event.data.0 {
             let created = enqueue_for_day(&self.queue, id, ArchivalTrigger::Wrapped).await?;
             info!(
                 day = %id.0,
@@ -213,7 +215,7 @@ impl EntityEventHandler<ShootingDayAggregate, ()> for ReportArchivalOnWrapSaga {
     }
 }
 
-impl EventProcessor<(ShootingDayAggregate,), ReportArchivalOnWrapSaga>
+impl EventProcessor<(KameoEntityBridge<ShootingDayAggregate>,), ReportArchivalOnWrapSaga>
     for ReportArchivalOnWrapSaga
 {
     type Context = ();
@@ -228,22 +230,27 @@ impl EventProcessor<(ShootingDayAggregate,), ReportArchivalOnWrapSaga>
         &mut self,
         event: Event,
     ) -> Result<(), EventHandlerError<Self::Error, <Self as EventHandler<()>>::Error>> {
-        if event.stream_id.category() != ShootingDayAggregate::category() {
+        if event.stream_id.category() != KameoEntityBridge::<ShootingDayAggregate>::category() {
             return Ok(());
         }
         let id = event
-            .entity_id::<ShootingDayAggregate>()
+            .entity_id::<KameoEntityBridge<ShootingDayAggregate>>()
             .map_err(|_| EventHandlerError::ParseID(event.stream_id.cardinal_id().to_string()))?;
         let event = event
-            .as_entity::<ShootingDayAggregate>()
+            .as_entity::<KameoEntityBridge<ShootingDayAggregate>>()
             .map_err(|(event, err)| EventHandlerError::DeserializeEvent {
-                entity: ShootingDayAggregate::category(),
+                entity: KameoEntityBridge::<ShootingDayAggregate>::category(),
                 event: event.name,
                 err,
             })?;
-        EntityEventHandler::<ShootingDayAggregate, ()>::handle(self, &mut (), id, event)
-            .await
-            .map_err(EventHandlerError::Handler)
+        EntityEventHandler::<KameoEntityBridge<ShootingDayAggregate>, ()>::handle(
+            self,
+            &mut (),
+            id,
+            event,
+        )
+        .await
+        .map_err(EventHandlerError::Handler)
     }
 }
 
@@ -259,8 +266,11 @@ pub async fn spawn_wrap_archival_saga(
         let client = Arc::clone(&redis_client_inner);
         async move {
             let mut manager = client.subscription_manager().await?;
-            let mut stream =
-                <(ShootingDayAggregate,)>::event_handler_stream(&mut manager, &mut saga).await?;
+            let mut stream = <(KameoEntityBridge<ShootingDayAggregate>,)>::event_handler_stream(
+                &mut manager,
+                &mut saga,
+            )
+            .await?;
             stream.run(&mut saga).await.map_err(anyhow::Error::from)
         }
     })?;

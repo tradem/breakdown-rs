@@ -2,11 +2,12 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: hy4-preview (opencode-go)
 // Co-authored-by: omen-alpha (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Block-scoped membership Bounded Context.
 //!
 //! Models membership and roles per `BlockId` (Decision 3). The aggregate
-//! `BlockMembership` is event-sourced via `kameo_es` and owns only the
+//! `BlockMembership` is event-sourced via `crate::es` and owns only the
 //! membership map — never block metadata (see `block-membership` spec).
 
 pub mod aggregate;

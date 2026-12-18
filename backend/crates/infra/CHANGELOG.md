@@ -17,6 +17,18 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.104.0] - Unreleased
+### Changed (issues #1141, #1142, ADR-044)
+
+- **All command adapters, projectors, sagas and dev-reset dispatchers drive the
+  migrated aggregates through `event_store::kameo_bridge`.** Every
+  `*CommandsImpl` adapter, the 13 projectors (`EntityEventHandler`), the
+  photo/reporting/season-seeding sagas and `dev_reset::imports` now dispatch and
+  subscribe via `KameoEntityBridge<Aggregate>`, `KameoEventBridge<Event>` and
+  `KameoCommandBridge<Command>`; the external framework dependency stays in
+  `infra` until Wave 5 (SierraDB removal). No wire-format, error-type or
+  projection-schema change; event payloads remain byte-identical.
+
 ## [0.103.0] - Unreleased
 ### Added (issue #1140, ADR-044)
 

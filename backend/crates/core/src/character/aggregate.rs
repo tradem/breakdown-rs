@@ -3,10 +3,11 @@
 // Co-authored-by: glm-5.3-flash-flex (neuralwatt)
 // Co-authored-by: deepseek-v4-flash (neuralwatt)
 // Co-authored-by: mimo-v2.5 (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-//! Character aggregate using `kameo_es` event-sourced actor pattern.
+//! Character aggregate — framework-free event-sourced aggregate (`crate::es`).
 
-use kameo_es::{Apply, Command, Context, Entity, Metadata};
+use crate::es::{Aggregate, HandleCommand};
 use uuid::Uuid;
 
 use crate::shared::{AggregateVersion, EventMetadata, SeasonId};
@@ -38,27 +39,22 @@ pub struct CharacterAggregate {
     pub version: AggregateVersion,
 }
 
-impl Entity for CharacterAggregate {
-    type ID = Uuid;
+impl Aggregate for CharacterAggregate {
+    type Id = Uuid;
     type Event = CharacterEvent;
-    type Metadata = EventMetadata;
 
     fn category() -> &'static str {
         "character"
     }
-}
 
-// ADR-002 (Event Sourcing / CQRS): Apply replays past events to rebuild
-// aggregate state. Every command handler emits events that are applied here.
-impl Apply for CharacterAggregate {
-    fn apply(&mut self, event: Self::Event, _metadata: Metadata<EventMetadata>) {
+    fn apply(&mut self, event: &Self::Event, _meta: &EventMetadata) {
         match event {
             // Issue #770 (dev data reset): the delete carries no further state
             // change — the projector removes the projection row and the stream
             // keeps its history for the audit trail.
             CharacterEvent::CharacterDeleted { version, .. } => {
                 self.deleted = true;
-                self.version = version;
+                self.version = *version;
             }
             CharacterEvent::CharacterCreated {
                 id,
@@ -69,49 +65,45 @@ impl Apply for CharacterAggregate {
                 contact_info,
                 version,
             } => {
-                self.id = id;
-                self.season_id = season_id;
-                self.name = name;
-                self.category = category;
-                self.measurements = measurements;
-                self.contact_info = contact_info;
-                self.version = version;
+                self.id = *id;
+                self.season_id = *season_id;
+                self.name.clone_from(name);
+                self.category = *category;
+                self.measurements.clone_from(measurements);
+                self.contact_info.clone_from(contact_info);
+                self.version = *version;
             }
             CharacterEvent::MeasurementsUpdated {
                 measurements,
                 version,
                 ..
             } => {
-                self.measurements = measurements;
-                self.version = version;
+                self.measurements.clone_from(measurements);
+                self.version = *version;
             }
             CharacterEvent::ContactInfoUpdated {
                 contact_info,
                 version,
                 ..
             } => {
-                self.contact_info = contact_info;
-                self.version = version;
+                self.contact_info.clone_from(contact_info);
+                self.version = *version;
             }
             CharacterEvent::CategoryChanged {
                 category, version, ..
             } => {
-                self.category = category;
-                self.version = version;
+                self.category = *category;
+                self.version = *version;
             }
         }
     }
 }
 
 // ADR-002 (Event Sourcing / CQRS): Commands validate invariants and emit
-// events. The aggregate state is never mutated directly — only via Apply.
-impl Command<CreateCharacter> for CharacterAggregate {
+// events. The aggregate state is never mutated directly — only via `apply`.
+impl HandleCommand<CreateCharacter> for CharacterAggregate {
     type Error = CharacterError;
-    fn handle(
-        &self,
-        cmd: CreateCharacter,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: CreateCharacter, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(CharacterError::Deleted { id: self.id });
         }
@@ -132,12 +124,12 @@ impl Command<CreateCharacter> for CharacterAggregate {
     }
 }
 
-impl Command<UpdateMeasurements> for CharacterAggregate {
+impl HandleCommand<UpdateMeasurements> for CharacterAggregate {
     type Error = CharacterError;
     fn handle(
         &self,
         cmd: UpdateMeasurements,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(CharacterError::Deleted { id: self.id });
@@ -162,12 +154,12 @@ impl Command<UpdateMeasurements> for CharacterAggregate {
     }
 }
 
-impl Command<UpdateContactInfo> for CharacterAggregate {
+impl HandleCommand<UpdateContactInfo> for CharacterAggregate {
     type Error = CharacterError;
     fn handle(
         &self,
         cmd: UpdateContactInfo,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(CharacterError::Deleted { id: self.id });
@@ -192,12 +184,12 @@ impl Command<UpdateContactInfo> for CharacterAggregate {
     }
 }
 
-impl Command<UpdateCharacterCategory> for CharacterAggregate {
+impl HandleCommand<UpdateCharacterCategory> for CharacterAggregate {
     type Error = CharacterError;
     fn handle(
         &self,
         cmd: UpdateCharacterCategory,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(CharacterError::Deleted { id: self.id });
@@ -211,9 +203,9 @@ impl Command<UpdateCharacterCategory> for CharacterAggregate {
         if cmd.category == self.category {
             // State-based idempotent no-op (same pattern as the costume
             // repertoire add/remove): a repeat write with the current
-            // category changes nothing and emits no event. kameo_es maps
-            // the empty event list to `ExecuteResult::Idempotent`, which
-            // the command adapter answers with the CURRENT version — a
+            // category changes nothing and emits no event. The command
+            // service maps the empty event list to `ExecuteResult::Idempotent`,
+            // which the command adapter answers with the CURRENT version — a
             // repeat caller gets 200 + the version it already knew
             // (CodeRabbit #693), not a 422 refusal.
             return Ok(vec![]);
@@ -229,13 +221,9 @@ impl Command<UpdateCharacterCategory> for CharacterAggregate {
 
 // Issue #770 (dev data reset): the delete path for a Character. See
 // `DeleteCharacter` for why it has no HTTP route and no port method.
-impl Command<DeleteCharacter> for CharacterAggregate {
+impl HandleCommand<DeleteCharacter> for CharacterAggregate {
     type Error = CharacterError;
-    fn handle(
-        &self,
-        cmd: DeleteCharacter,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: DeleteCharacter, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         // Idempotent: deleting an already-deleted aggregate is a no-op.
         if self.deleted {
             return Ok(vec![]);

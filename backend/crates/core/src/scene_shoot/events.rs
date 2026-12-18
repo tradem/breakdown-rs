@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Events emitted by the `SceneShootAggregate`.
 
@@ -110,7 +111,7 @@ pub enum SceneShootEvent {
     },
 }
 
-impl kameo_es::EventType for SceneShootEvent {
+impl crate::es::DomainEvent for SceneShootEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::SceneShootPlanned { .. } => "SceneShootPlanned",

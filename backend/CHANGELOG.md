@@ -34,6 +34,16 @@ generated notes are never used.
 
 ### Changed
 
+- **`crates/core` is fully decoupled from the Event Sourcing framework
+  (issues #1141, #1142, ADR-044 Wave 2).** All 15 aggregates migrate to
+  `breakdown_core::es` (`Aggregate`/`HandleCommand`/`DomainEvent`/`CommandName`)
+  and the actor-framework dependencies are removed from `crates/core`; the
+  command adapters, projectors, sagas and dev-reset dispatchers reach the
+  aggregates through `infra::event_store::kameo_bridge` while SierraDB stays
+  active until Wave 5. `crates/architecture` locks the core dependency rule
+  (no actor framework, no `sierradb-client`/`redis`). Versions: `core` 0.96.0 →
+  0.97.0 (MINOR), `infra` 0.103.0 → 0.104.0 (MINOR), `api` 0.78.4 → 0.78.5
+  (PATCH).
 - **Framework-free Event Sourcing ports in `core` and `kameo_es` bridge
   (issue #1140, ADR-044).** `crates/core/src/es.rs` defines `Aggregate`,
   `DomainEvent`, `CommandName`, `HandleCommand`, `ExpectedVersion`,

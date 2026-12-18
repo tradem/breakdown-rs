@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: mimo-v2.5 (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-//! BlockMembership aggregate using `kameo_es` event-sourced actor pattern.
+//! BlockMembership aggregate — framework-free event-sourced aggregate (`crate::es`).
 
 use std::collections::HashMap;
 
-use kameo_es::{Apply, Command, Context, Entity, Metadata};
+use crate::es::{Aggregate, HandleCommand};
 use uuid::Uuid;
 
 use crate::shared::{BlockId, EventMetadata};
@@ -45,13 +46,58 @@ pub struct BlockMembership {
     pub members: HashMap<crate::shared::UserId, MembershipState>,
 }
 
-impl Entity for BlockMembership {
-    type ID = Uuid;
+impl Aggregate for BlockMembership {
+    type Id = Uuid;
     type Event = MembershipEvent;
-    type Metadata = EventMetadata;
 
     fn category() -> &'static str {
         "membership"
+    }
+
+    fn apply(&mut self, event: &Self::Event, _meta: &EventMetadata) {
+        match event {
+            MembershipEvent::MemberInvited {
+                block_id,
+                user_id,
+                role,
+            } => {
+                self.block_id = *block_id;
+                self.members
+                    .insert(user_id.clone(), MembershipState::Pending { role: *role });
+            }
+            MembershipEvent::InvitationAccepted {
+                block_id,
+                user_id,
+                role,
+            } => {
+                self.block_id = *block_id;
+                self.members
+                    .insert(user_id.clone(), MembershipState::Active { role: *role });
+            }
+            MembershipEvent::RoleGranted {
+                block_id,
+                user_id,
+                role,
+            } => {
+                self.block_id = *block_id;
+                if let Some(MembershipState::Active { role: r }) = self.members.get_mut(user_id) {
+                    *r = *role;
+                }
+            }
+            MembershipEvent::MemberRemoved { block_id, user_id } => {
+                self.block_id = *block_id;
+                self.members.remove(user_id);
+            }
+            MembershipEvent::OwnerBootstrapped {
+                block_id,
+                user_id,
+                role,
+            } => {
+                self.block_id = *block_id;
+                self.members
+                    .insert(user_id.clone(), MembershipState::Active { role: *role });
+            }
+        }
     }
 }
 
@@ -60,63 +106,12 @@ impl Entity for BlockMembership {
 // `apply` MUST be idempotent: the projector redelivers events, so re-applying
 // the same event leaves state unchanged (insert/remove are naturally
 // idempotent; role replacement only touches an existing active member).
-impl Apply for BlockMembership {
-    fn apply(&mut self, event: Self::Event, _metadata: Metadata<EventMetadata>) {
-        match event {
-            MembershipEvent::MemberInvited {
-                block_id,
-                user_id,
-                role,
-            } => {
-                self.block_id = block_id;
-                self.members
-                    .insert(user_id, MembershipState::Pending { role });
-            }
-            MembershipEvent::InvitationAccepted {
-                block_id,
-                user_id,
-                role,
-            } => {
-                self.block_id = block_id;
-                self.members
-                    .insert(user_id, MembershipState::Active { role });
-            }
-            MembershipEvent::RoleGranted {
-                block_id,
-                user_id,
-                role,
-            } => {
-                self.block_id = block_id;
-                if let Some(MembershipState::Active { role: r }) = self.members.get_mut(&user_id) {
-                    *r = role;
-                }
-            }
-            MembershipEvent::MemberRemoved { block_id, user_id } => {
-                self.block_id = block_id;
-                self.members.remove(&user_id);
-            }
-            MembershipEvent::OwnerBootstrapped {
-                block_id,
-                user_id,
-                role,
-            } => {
-                self.block_id = block_id;
-                self.members
-                    .insert(user_id, MembershipState::Active { role });
-            }
-        }
-    }
-}
 
 // ADR-002 (Event Sourcing / CQRS): Commands validate invariants and emit
 // events. The aggregate state is never mutated directly — only via `apply`.
-impl Command<InviteMember> for BlockMembership {
+impl HandleCommand<InviteMember> for BlockMembership {
     type Error = MembershipError;
-    fn handle(
-        &self,
-        cmd: InviteMember,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: InviteMember, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.members.contains_key(&cmd.user_id) {
             return Err(MembershipError::AlreadyInvited {
                 user_id: cmd.user_id,
@@ -130,12 +125,12 @@ impl Command<InviteMember> for BlockMembership {
     }
 }
 
-impl Command<AcceptInvitation> for BlockMembership {
+impl HandleCommand<AcceptInvitation> for BlockMembership {
     type Error = MembershipError;
     fn handle(
         &self,
         cmd: AcceptInvitation,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         let role = match self.members.get(&cmd.user_id) {
             Some(MembershipState::Pending { role }) => *role,
@@ -153,13 +148,9 @@ impl Command<AcceptInvitation> for BlockMembership {
     }
 }
 
-impl Command<GrantRole> for BlockMembership {
+impl HandleCommand<GrantRole> for BlockMembership {
     type Error = MembershipError;
-    fn handle(
-        &self,
-        cmd: GrantRole,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: GrantRole, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         match self.members.get(&cmd.user_id) {
             Some(MembershipState::Active { .. }) => Ok(vec![MembershipEvent::RoleGranted {
                 block_id: cmd.block_id,
@@ -173,13 +164,9 @@ impl Command<GrantRole> for BlockMembership {
     }
 }
 
-impl Command<RemoveMember> for BlockMembership {
+impl HandleCommand<RemoveMember> for BlockMembership {
     type Error = MembershipError;
-    fn handle(
-        &self,
-        cmd: RemoveMember,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: RemoveMember, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         match self.members.get(&cmd.user_id) {
             Some(MembershipState::Active { .. }) => Ok(vec![MembershipEvent::MemberRemoved {
                 block_id: cmd.block_id,
@@ -192,17 +179,22 @@ impl Command<RemoveMember> for BlockMembership {
     }
 }
 
-impl Command<LeaveBlock> for BlockMembership {
+impl HandleCommand<LeaveBlock> for BlockMembership {
     type Error = MembershipError;
-    fn handle(
+
+    // The leaving member is the authenticated actor (Decision 6): it is
+    // carried in the command metadata, not in the payload, so this command
+    // reads it through `handle_with_metadata`.
+    fn handle_with_metadata(
         &self,
         cmd: LeaveBlock,
-        ctx: Context<'_, Self>,
+        _version: u64,
+        metadata: &EventMetadata,
     ) -> Result<Vec<Self::Event>, Self::Error> {
-        // The leaving member is the authenticated actor (Decision 6): it is
-        // carried in command metadata, not in the payload.
-        let actor = ctx.metadata.data.as_ref().and_then(|m| m.actor.clone());
-        let user_id = actor.ok_or(MembershipError::MissingActor)?;
+        let user_id = metadata
+            .actor
+            .clone()
+            .ok_or(MembershipError::MissingActor)?;
         match self.members.get(&user_id) {
             Some(MembershipState::Active { .. }) => Ok(vec![MembershipEvent::MemberRemoved {
                 block_id: cmd.block_id,
@@ -211,15 +203,15 @@ impl Command<LeaveBlock> for BlockMembership {
             _ => Err(MembershipError::NotActiveMember { user_id }),
         }
     }
+
+    fn handle(&self, _cmd: LeaveBlock, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
+        Err(MembershipError::MissingActor)
+    }
 }
 
-impl Command<BootstrapOwner> for BlockMembership {
+impl HandleCommand<BootstrapOwner> for BlockMembership {
     type Error = MembershipError;
-    fn handle(
-        &self,
-        cmd: BootstrapOwner,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: BootstrapOwner, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         // Bootstrap is only allowed on an empty block: once any member exists
         // the chicken-and-egg is already broken and ownership must change via
         // the normal invite/accept/grant flow, not by re-bootstrapping.

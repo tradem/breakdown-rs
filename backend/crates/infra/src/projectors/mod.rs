@@ -84,6 +84,8 @@ use breakdown_core::shooting_day::aggregate::ShootingDayAggregate;
 use kameo::actor::Spawn;
 use kameo_es::event_handler::postgres::PostgresProcessor;
 use kameo_es::event_handler::{EventErrorClassify, EventHandlerStreamBuilder};
+
+use crate::event_store::kameo_bridge::KameoEntityBridge;
 use redis::Client as RedisClient;
 use sierradb_client::SierraAsyncClientExt;
 use sqlx::PgPool;
@@ -173,47 +175,65 @@ use sqlx::Postgres;
 use std::fmt;
 use std::time::Duration;
 
-type SceneProcessor = PostgresProcessor<(SceneAggregate,), SceneProjector>;
-type SceneShootProcessor = PostgresProcessor<(SceneShootAggregate,), SceneShootProjector>;
-type CharacterProcessor = PostgresProcessor<(CharacterAggregate,), CharacterProjector>;
-type PieceProcessor = PostgresProcessor<(PieceAggregate,), PieceProjector>;
-type OutfitProcessor = PostgresProcessor<(OutfitAggregate,), OutfitProjector>;
+type SceneProcessor = PostgresProcessor<(KameoEntityBridge<SceneAggregate>,), SceneProjector>;
+type SceneShootProcessor =
+    PostgresProcessor<(KameoEntityBridge<SceneShootAggregate>,), SceneShootProjector>;
+type CharacterProcessor =
+    PostgresProcessor<(KameoEntityBridge<CharacterAggregate>,), CharacterProjector>;
+type PieceProcessor = PostgresProcessor<(KameoEntityBridge<PieceAggregate>,), PieceProjector>;
+type OutfitProcessor = PostgresProcessor<(KameoEntityBridge<OutfitAggregate>,), OutfitProjector>;
 type CostumeCategoryProcessor =
-    PostgresProcessor<(CostumeCategoryAggregate,), CostumeCategoryProjector>;
-type SeasonProcessor = PostgresProcessor<(SeasonAggregate,), SeasonProjector>;
-type BlockProcessor = PostgresProcessor<(BlockAggregate,), BlockProjector>;
-type EpisodeProcessor = PostgresProcessor<(EpisodeAggregate,), EpisodeProjector>;
-type MembershipProcessor = PostgresProcessor<(BlockMembership,), MembershipProjector>;
+    PostgresProcessor<(KameoEntityBridge<CostumeCategoryAggregate>,), CostumeCategoryProjector>;
+type SeasonProcessor = PostgresProcessor<(KameoEntityBridge<SeasonAggregate>,), SeasonProjector>;
+type BlockProcessor = PostgresProcessor<(KameoEntityBridge<BlockAggregate>,), BlockProjector>;
+type EpisodeProcessor = PostgresProcessor<(KameoEntityBridge<EpisodeAggregate>,), EpisodeProjector>;
+type MembershipProcessor =
+    PostgresProcessor<(KameoEntityBridge<BlockMembership>,), MembershipProjector>;
 // Project-scoped costume membership: one stream per PROJECT (`project_membership`
 // category, stream id = project id) — the additive second scope that a
 // block-less season can be authorized against.
 type ProjectMembershipProcessor =
-    PostgresProcessor<(ProjectMembership,), ProjectMembershipProjector>;
-type SettingsProcessor = PostgresProcessor<(SettingsAggregate,), SettingsProjector>;
-type AiConfigProcessor = PostgresProcessor<(AiConfig,), AiConfigProjector>;
+    PostgresProcessor<(KameoEntityBridge<ProjectMembership>,), ProjectMembershipProjector>;
+type SettingsProcessor =
+    PostgresProcessor<(KameoEntityBridge<SettingsAggregate>,), SettingsProjector>;
+type AiConfigProcessor = PostgresProcessor<(KameoEntityBridge<AiConfig>,), AiConfigProjector>;
 // Category-specific audit processors (one per aggregate).
 // These subscribe to SierraDB streams per-aggregate so the
 // generalized auditor covers all 11 entity categories.
-type SeasonAuditProcessor = PostgresProcessor<(SeasonAggregate,), SeasonAuditProjector>;
-type BlockAuditProcessor = PostgresProcessor<(BlockAggregate,), BlockAuditProjector>;
-type EpisodeAuditProcessor = PostgresProcessor<(EpisodeAggregate,), EpisodeAuditProjector>;
-type SceneAuditProcessor = PostgresProcessor<(SceneAggregate,), SceneAuditProjector>;
-type SceneShootAuditProcessor = PostgresProcessor<(SceneShootAggregate,), SceneShootAuditProjector>;
+type SeasonAuditProcessor =
+    PostgresProcessor<(KameoEntityBridge<SeasonAggregate>,), SeasonAuditProjector>;
+type BlockAuditProcessor =
+    PostgresProcessor<(KameoEntityBridge<BlockAggregate>,), BlockAuditProjector>;
+type EpisodeAuditProcessor =
+    PostgresProcessor<(KameoEntityBridge<EpisodeAggregate>,), EpisodeAuditProjector>;
+type SceneAuditProcessor =
+    PostgresProcessor<(KameoEntityBridge<SceneAggregate>,), SceneAuditProjector>;
+type SceneShootAuditProcessor =
+    PostgresProcessor<(KameoEntityBridge<SceneShootAggregate>,), SceneShootAuditProjector>;
 type ShootingDayAuditProcessor =
-    PostgresProcessor<(ShootingDayAggregate,), ShootingDayAuditProjector>;
-type CharacterAuditProcessor = PostgresProcessor<(CharacterAggregate,), CharacterAuditProjector>;
-type PieceAuditProcessor = PostgresProcessor<(PieceAggregate,), PieceAuditProjector>;
-type OutfitAuditProcessor = PostgresProcessor<(OutfitAggregate,), OutfitAuditProjector>;
-type CostumeCategoryAuditProcessor =
-    PostgresProcessor<(CostumeCategoryAggregate,), CostumeCategoryAuditProjector>;
-type PhotoAuditProcessor = PostgresProcessor<(PhotoAggregate,), PhotoAuditProjector>;
-type MembershipAuditProcessor = PostgresProcessor<(BlockMembership,), MembershipAuditProjector>;
-type SettingsAuditProcessor = PostgresProcessor<(SettingsAggregate,), SettingsAuditProjector>;
+    PostgresProcessor<(KameoEntityBridge<ShootingDayAggregate>,), ShootingDayAuditProjector>;
+type CharacterAuditProcessor =
+    PostgresProcessor<(KameoEntityBridge<CharacterAggregate>,), CharacterAuditProjector>;
+type PieceAuditProcessor =
+    PostgresProcessor<(KameoEntityBridge<PieceAggregate>,), PieceAuditProjector>;
+type OutfitAuditProcessor =
+    PostgresProcessor<(KameoEntityBridge<OutfitAggregate>,), OutfitAuditProjector>;
+type CostumeCategoryAuditProcessor = PostgresProcessor<
+    (KameoEntityBridge<CostumeCategoryAggregate>,),
+    CostumeCategoryAuditProjector,
+>;
+type PhotoAuditProcessor =
+    PostgresProcessor<(KameoEntityBridge<PhotoAggregate>,), PhotoAuditProjector>;
+type MembershipAuditProcessor =
+    PostgresProcessor<(KameoEntityBridge<BlockMembership>,), MembershipAuditProjector>;
+type SettingsAuditProcessor =
+    PostgresProcessor<(KameoEntityBridge<SettingsAggregate>,), SettingsAuditProjector>;
 
 // Backward-compat alias — the original v1 used a single `BlockMembership` stream.
 // (Already re-exported via the block above; left here for clarity.)
-type ShootingDayProcessor = PostgresProcessor<(ShootingDayAggregate,), ShootingDayProjector>;
-type PhotoProcessor = PostgresProcessor<(PhotoAggregate,), PhotoProjector>;
+type ShootingDayProcessor =
+    PostgresProcessor<(KameoEntityBridge<ShootingDayAggregate>,), ShootingDayProjector>;
+type PhotoProcessor = PostgresProcessor<(KameoEntityBridge<PhotoAggregate>,), PhotoProjector>;
 
 /// ADR-036: claim-lifecycle projector for the synthetic `reservation`
 /// category (observability + reaper candidate selection). The aggregate
@@ -341,7 +361,12 @@ pub async fn spawn_scene_projector(
         .await?,
     );
     let actor_ref = SceneProcessor::spawn(processor);
-    let supervisor = run_projection_stream!(SceneAggregate, "scene", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<SceneAggregate>,
+        "scene",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
@@ -363,8 +388,12 @@ pub async fn spawn_character_projector(
         .await?,
     );
     let actor_ref = CharacterProcessor::spawn(processor);
-    let supervisor =
-        run_projection_stream!(CharacterAggregate, "character", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<CharacterAggregate>,
+        "character",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
@@ -387,7 +416,12 @@ pub async fn spawn_piece_projector(
         .await?,
     );
     let actor_ref = PieceProcessor::spawn(processor);
-    let supervisor = run_projection_stream!(PieceAggregate, "piece", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<PieceAggregate>,
+        "piece",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
@@ -410,7 +444,12 @@ pub async fn spawn_outfit_projector(
         .await?,
     );
     let actor_ref = OutfitProcessor::spawn(processor);
-    let supervisor = run_projection_stream!(OutfitAggregate, "outfit", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<OutfitAggregate>,
+        "outfit",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
@@ -433,7 +472,7 @@ pub async fn spawn_costume_category_projector(
     );
     let actor_ref = CostumeCategoryProcessor::spawn(processor);
     let supervisor = run_projection_stream!(
-        CostumeCategoryAggregate,
+        KameoEntityBridge<CostumeCategoryAggregate>,
         "costume_category",
         redis_client,
         actor_ref
@@ -459,7 +498,12 @@ pub async fn spawn_season_projector(
         .await?,
     );
     let actor_ref = SeasonProcessor::spawn(processor);
-    let supervisor = run_projection_stream!(SeasonAggregate, "season", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<SeasonAggregate>,
+        "season",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
@@ -481,7 +525,12 @@ pub async fn spawn_block_projector(
         .await?,
     );
     let actor_ref = BlockProcessor::spawn(processor);
-    let supervisor = run_projection_stream!(BlockAggregate, "block", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<BlockAggregate>,
+        "block",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
@@ -503,7 +552,12 @@ pub async fn spawn_episode_projector(
         .await?,
     );
     let actor_ref = EpisodeProcessor::spawn(processor);
-    let supervisor = run_projection_stream!(EpisodeAggregate, "episode", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<EpisodeAggregate>,
+        "episode",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
@@ -531,7 +585,7 @@ pub async fn spawn_project_membership_projector(
     );
     let actor_ref = ProjectMembershipProcessor::spawn(processor);
     let supervisor = run_projection_stream!(
-        ProjectMembership,
+        KameoEntityBridge<ProjectMembership>,
         "project_membership",
         redis_client,
         actor_ref
@@ -587,8 +641,12 @@ pub async fn spawn_membership_projector(
         .await?,
     );
     let actor_ref = MembershipProcessor::spawn(processor);
-    let supervisor =
-        run_projection_stream!(BlockMembership, "membership", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<BlockMembership>,
+        "membership",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
@@ -612,8 +670,12 @@ pub async fn spawn_season_audit_projector(
         .await?,
     );
     let actor_ref = SeasonAuditProcessor::spawn(processor);
-    let supervisor =
-        run_projection_stream!(SeasonAggregate, "audit:season", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<SeasonAggregate>,
+        "audit:season",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
@@ -635,8 +697,12 @@ pub async fn spawn_block_audit_projector(
         .await?,
     );
     let actor_ref = BlockAuditProcessor::spawn(processor);
-    let supervisor =
-        run_projection_stream!(BlockAggregate, "audit:block", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<BlockAggregate>,
+        "audit:block",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
@@ -658,8 +724,12 @@ pub async fn spawn_episode_audit_projector(
         .await?,
     );
     let actor_ref = EpisodeAuditProcessor::spawn(processor);
-    let supervisor =
-        run_projection_stream!(EpisodeAggregate, "audit:episode", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<EpisodeAggregate>,
+        "audit:episode",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
@@ -681,8 +751,12 @@ pub async fn spawn_scene_audit_projector(
         .await?,
     );
     let actor_ref = SceneAuditProcessor::spawn(processor);
-    let supervisor =
-        run_projection_stream!(SceneAggregate, "audit:scene", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<SceneAggregate>,
+        "audit:scene",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
@@ -705,7 +779,7 @@ pub async fn spawn_scene_shoot_audit_projector(
     );
     let actor_ref = SceneShootAuditProcessor::spawn(processor);
     let supervisor = run_projection_stream!(
-        SceneShootAggregate,
+        KameoEntityBridge<SceneShootAggregate>,
         "audit:scene_shoot",
         redis_client,
         actor_ref
@@ -732,7 +806,7 @@ pub async fn spawn_shooting_day_audit_projector(
     );
     let actor_ref = ShootingDayAuditProcessor::spawn(processor);
     let supervisor = run_projection_stream!(
-        ShootingDayAggregate,
+        KameoEntityBridge<ShootingDayAggregate>,
         "audit:shooting_day",
         redis_client,
         actor_ref
@@ -759,7 +833,7 @@ pub async fn spawn_character_audit_projector(
     );
     let actor_ref = CharacterAuditProcessor::spawn(processor);
     let supervisor = run_projection_stream!(
-        CharacterAggregate,
+        KameoEntityBridge<CharacterAggregate>,
         "audit:character",
         redis_client,
         actor_ref
@@ -785,8 +859,12 @@ pub async fn spawn_piece_audit_projector(
         .await?,
     );
     let actor_ref = PieceAuditProcessor::spawn(processor);
-    let supervisor =
-        run_projection_stream!(PieceAggregate, "audit:piece", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<PieceAggregate>,
+        "audit:piece",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
@@ -808,8 +886,12 @@ pub async fn spawn_outfit_audit_projector(
         .await?,
     );
     let actor_ref = OutfitAuditProcessor::spawn(processor);
-    let supervisor =
-        run_projection_stream!(OutfitAggregate, "audit:outfit", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<OutfitAggregate>,
+        "audit:outfit",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
@@ -832,7 +914,7 @@ pub async fn spawn_costume_category_audit_projector(
     );
     let actor_ref = CostumeCategoryAuditProcessor::spawn(processor);
     let supervisor = run_projection_stream!(
-        CostumeCategoryAggregate,
+        KameoEntityBridge<CostumeCategoryAggregate>,
         "audit:costume_category",
         redis_client,
         actor_ref
@@ -858,8 +940,12 @@ pub async fn spawn_photo_audit_projector(
         .await?,
     );
     let actor_ref = PhotoAuditProcessor::spawn(processor);
-    let supervisor =
-        run_projection_stream!(PhotoAggregate, "audit:photo", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<PhotoAggregate>,
+        "audit:photo",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
@@ -978,7 +1064,12 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = SeasonAuditProcessor::spawn(processor);
-            let handle = run_projection_stream!(SeasonAggregate, "audit:season", redis_client, ar)?;
+            let handle = run_projection_stream!(
+                KameoEntityBridge<SeasonAggregate>,
+                "audit:season",
+                redis_client,
+                ar
+            )?;
             handlers.store(AuditCategory::Season as usize, handle);
         }
         AuditCategory::Block => {
@@ -994,7 +1085,12 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = BlockAuditProcessor::spawn(processor);
-            let handle = run_projection_stream!(BlockAggregate, "audit:block", redis_client, ar)?;
+            let handle = run_projection_stream!(
+                KameoEntityBridge<BlockAggregate>,
+                "audit:block",
+                redis_client,
+                ar
+            )?;
             handlers.store(AuditCategory::Block as usize, handle);
         }
         AuditCategory::Episode => {
@@ -1010,8 +1106,12 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = EpisodeAuditProcessor::spawn(processor);
-            let handle =
-                run_projection_stream!(EpisodeAggregate, "audit:episode", redis_client, ar)?;
+            let handle = run_projection_stream!(
+                KameoEntityBridge<EpisodeAggregate>,
+                "audit:episode",
+                redis_client,
+                ar
+            )?;
             handlers.store(AuditCategory::Episode as usize, handle);
         }
         AuditCategory::Scene => {
@@ -1027,7 +1127,12 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = SceneAuditProcessor::spawn(processor);
-            let handle = run_projection_stream!(SceneAggregate, "audit:scene", redis_client, ar)?;
+            let handle = run_projection_stream!(
+                KameoEntityBridge<SceneAggregate>,
+                "audit:scene",
+                redis_client,
+                ar
+            )?;
             handlers.store(AuditCategory::Scene as usize, handle);
         }
         AuditCategory::SceneShoot => {
@@ -1043,8 +1148,12 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = SceneShootAuditProcessor::spawn(processor);
-            let handle =
-                run_projection_stream!(SceneShootAggregate, "audit:scene_shoot", redis_client, ar)?;
+            let handle = run_projection_stream!(
+                KameoEntityBridge<SceneShootAggregate>,
+                "audit:scene_shoot",
+                redis_client,
+                ar
+            )?;
             handlers.store(AuditCategory::SceneShoot as usize, handle);
         }
         AuditCategory::ShootingDay => {
@@ -1061,7 +1170,7 @@ pub async fn spawn_single_audit_projector(
             );
             let ar = ShootingDayAuditProcessor::spawn(processor);
             let handle = run_projection_stream!(
-                ShootingDayAggregate,
+                KameoEntityBridge<ShootingDayAggregate>,
                 "audit:shooting_day",
                 redis_client,
                 ar
@@ -1081,8 +1190,12 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = CharacterAuditProcessor::spawn(processor);
-            let handle =
-                run_projection_stream!(CharacterAggregate, "audit:character", redis_client, ar)?;
+            let handle = run_projection_stream!(
+                KameoEntityBridge<CharacterAggregate>,
+                "audit:character",
+                redis_client,
+                ar
+            )?;
             handlers.store(AuditCategory::Character as usize, handle);
         }
         AuditCategory::Piece => {
@@ -1098,7 +1211,12 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = PieceAuditProcessor::spawn(processor);
-            let handle = run_projection_stream!(PieceAggregate, "audit:piece", redis_client, ar)?;
+            let handle = run_projection_stream!(
+                KameoEntityBridge<PieceAggregate>,
+                "audit:piece",
+                redis_client,
+                ar
+            )?;
             handlers.store(AuditCategory::Piece as usize, handle);
         }
         AuditCategory::Outfit => {
@@ -1114,7 +1232,12 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = OutfitAuditProcessor::spawn(processor);
-            let handle = run_projection_stream!(OutfitAggregate, "audit:outfit", redis_client, ar)?;
+            let handle = run_projection_stream!(
+                KameoEntityBridge<OutfitAggregate>,
+                "audit:outfit",
+                redis_client,
+                ar
+            )?;
             handlers.store(AuditCategory::Outfit as usize, handle);
         }
         AuditCategory::CostumeCategory => {
@@ -1131,7 +1254,7 @@ pub async fn spawn_single_audit_projector(
             );
             let ar = CostumeCategoryAuditProcessor::spawn(processor);
             let handle = run_projection_stream!(
-                CostumeCategoryAggregate,
+                KameoEntityBridge<CostumeCategoryAggregate>,
                 "audit:costume_category",
                 redis_client,
                 ar
@@ -1151,7 +1274,12 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = PhotoAuditProcessor::spawn(processor);
-            let handle = run_projection_stream!(PhotoAggregate, "audit:photo", redis_client, ar)?;
+            let handle = run_projection_stream!(
+                KameoEntityBridge<PhotoAggregate>,
+                "audit:photo",
+                redis_client,
+                ar
+            )?;
             handlers.store(AuditCategory::Photo as usize, handle);
         }
         AuditCategory::Membership => {
@@ -1167,8 +1295,12 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = MembershipAuditProcessor::spawn(processor);
-            let handle =
-                run_projection_stream!(BlockMembership, "audit:membership", redis_client, ar)?;
+            let handle = run_projection_stream!(
+                KameoEntityBridge<BlockMembership>,
+                "audit:membership",
+                redis_client,
+                ar
+            )?;
             handlers.store(AuditCategory::Membership as usize, handle);
         }
         AuditCategory::Settings => {
@@ -1184,8 +1316,12 @@ pub async fn spawn_single_audit_projector(
                 .await?,
             );
             let ar = SettingsAuditProcessor::spawn(processor);
-            let handle =
-                run_projection_stream!(SettingsAggregate, "audit:settings", redis_client, ar)?;
+            let handle = run_projection_stream!(
+                KameoEntityBridge<SettingsAggregate>,
+                "audit:settings",
+                redis_client,
+                ar
+            )?;
             handlers.store(AuditCategory::Settings as usize, handle);
         }
     }
@@ -1210,8 +1346,12 @@ pub async fn spawn_membership_audit_projector(
         .await?,
     );
     let actor_ref = MembershipAuditProcessor::spawn(processor);
-    let supervisor =
-        run_projection_stream!(BlockMembership, "audit:membership", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<BlockMembership>,
+        "audit:membership",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
@@ -1227,8 +1367,12 @@ pub async fn spawn_settings_projector(
             .await?,
     );
     let actor_ref = SettingsProcessor::spawn(processor);
-    let supervisor =
-        run_projection_stream!(SettingsAggregate, "settings", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<SettingsAggregate>,
+        "settings",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
@@ -1250,7 +1394,12 @@ pub async fn spawn_ai_config_projector(
         .await?,
     );
     let actor_ref = AiConfigProcessor::spawn(processor);
-    let supervisor = run_projection_stream!(AiConfig, "ai_config", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<AiConfig>,
+        "ai_config",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
@@ -1273,7 +1422,7 @@ pub async fn spawn_shooting_day_projector(
     );
     let actor_ref = ShootingDayProcessor::spawn(processor);
     let supervisor = run_projection_stream!(
-        ShootingDayAggregate,
+        KameoEntityBridge<ShootingDayAggregate>,
         "shooting_day",
         redis_client,
         actor_ref
@@ -1299,7 +1448,12 @@ pub async fn spawn_photo_projector(
         .await?,
     );
     let actor_ref = PhotoProcessor::spawn(processor);
-    let supervisor = run_projection_stream!(PhotoAggregate, "photo", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<PhotoAggregate>,
+        "photo",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 
@@ -1321,8 +1475,12 @@ pub async fn spawn_scene_shoot_projector(
         .await?,
     );
     let actor_ref = SceneShootProcessor::spawn(processor);
-    let supervisor =
-        run_projection_stream!(SceneShootAggregate, "scene_shoot", redis_client, actor_ref)?;
+    let supervisor = run_projection_stream!(
+        KameoEntityBridge<SceneShootAggregate>,
+        "scene_shoot",
+        redis_client,
+        actor_ref
+    )?;
     Ok(ProjectorHandle::new(actor_ref, supervisor))
 }
 

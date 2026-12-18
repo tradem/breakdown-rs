@@ -2,7 +2,9 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: gpt-5.6-luna (opencode-go)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
+use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
 use breakdown_core::settings::aggregate::SettingsAggregate;
 use breakdown_core::settings::events::SettingsEvent;
 use breakdown_core::shared::EventMetadata;
@@ -20,12 +22,14 @@ impl EventHandler<Transaction<'_, Postgres>> for SettingsProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<SettingsAggregate, Transaction<'a, Postgres>> for SettingsProjector {
+impl<'a> EntityEventHandler<KameoEntityBridge<SettingsAggregate>, Transaction<'a, Postgres>>
+    for SettingsProjector
+{
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: Uuid,
-        event: Event<SettingsEvent, EventMetadata>,
+        event: Event<KameoEventBridge<SettingsEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
         let updated_at = event.timestamp;
         // The binding owner is the authenticated principal that dispatched the
@@ -39,7 +43,7 @@ impl<'a> EntityEventHandler<SettingsAggregate, Transaction<'a, Postgres>> for Se
             .as_ref()
             .and_then(|m| m.actor.as_ref())
             .map(|user| user.as_str().to_owned());
-        match event.data {
+        match event.data.0 {
             SettingsEvent::CredentialBound {
                 id,
                 provider,

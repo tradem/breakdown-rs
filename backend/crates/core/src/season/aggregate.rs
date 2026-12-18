@@ -2,10 +2,11 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: deepseek-v4-flash (neuralwatt)
 // Co-authored-by: mimo-v2.5 (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-//! Season aggregate using `kameo_es` event-sourced actor pattern.
+//! Season aggregate — framework-free event-sourced aggregate (`crate::es`).
 
-use kameo_es::{Apply, Command, Context, Entity, Metadata};
+use crate::es::{Aggregate, HandleCommand};
 use uuid::Uuid;
 
 use crate::shared::{AggregateVersion, EventMetadata, ProjectId};
@@ -31,20 +32,15 @@ pub struct SeasonAggregate {
     pub archived: bool,
 }
 
-impl Entity for SeasonAggregate {
-    type ID = Uuid;
+impl Aggregate for SeasonAggregate {
+    type Id = Uuid;
     type Event = SeasonEvent;
-    type Metadata = EventMetadata;
 
     fn category() -> &'static str {
         "season"
     }
-}
 
-// ADR-002 (Event Sourcing / CQRS): Apply replays past events to rebuild
-// aggregate state. Every command handler emits events that are applied here.
-impl Apply for SeasonAggregate {
-    fn apply(&mut self, event: Self::Event, _metadata: Metadata<EventMetadata>) {
+    fn apply(&mut self, event: &Self::Event, _meta: &EventMetadata) {
         match event {
             SeasonEvent::SeasonCreated {
                 id,
@@ -53,33 +49,29 @@ impl Apply for SeasonAggregate {
                 title,
                 version,
             } => {
-                self.id = id;
-                self.project_id = project_id;
-                self.number = number;
-                self.title = title;
-                self.version = version;
+                self.id = *id;
+                self.project_id = *project_id;
+                self.number = *number;
+                self.title.clone_from(title);
+                self.version = *version;
             }
             SeasonEvent::SeasonRenamed { title, version, .. } => {
-                self.title = title;
-                self.version = version;
+                self.title.clone_from(title);
+                self.version = *version;
             }
             SeasonEvent::SeasonArchived { version, .. } => {
                 self.archived = true;
-                self.version = version;
+                self.version = *version;
             }
         }
     }
 }
 
 // ADR-002 (Event Sourcing / CQRS): Commands validate invariants and emit
-// events. The aggregate state is never mutated directly — only via Apply.
-impl Command<CreateSeason> for SeasonAggregate {
+// events. The aggregate state is never mutated directly — only via `apply`.
+impl HandleCommand<CreateSeason> for SeasonAggregate {
     type Error = SeasonError;
-    fn handle(
-        &self,
-        cmd: CreateSeason,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: CreateSeason, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         // Project-global numbering uniqueness is enforced by a Postgres unique
         // index on (project_id, number) in the projection, NOT here (CQRS
         // write/read split — the aggregate cannot read its siblings).
@@ -93,13 +85,9 @@ impl Command<CreateSeason> for SeasonAggregate {
     }
 }
 
-impl Command<RenameSeason> for SeasonAggregate {
+impl HandleCommand<RenameSeason> for SeasonAggregate {
     type Error = SeasonError;
-    fn handle(
-        &self,
-        cmd: RenameSeason,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: RenameSeason, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         // Archived-season lock (issue #533): the lifecycle state terminal — no
         // further mutation, only reading stays possible.
         if self.archived {
@@ -125,13 +113,9 @@ impl Command<RenameSeason> for SeasonAggregate {
     }
 }
 
-impl Command<ArchiveSeason> for SeasonAggregate {
+impl HandleCommand<ArchiveSeason> for SeasonAggregate {
     type Error = SeasonError;
-    fn handle(
-        &self,
-        cmd: ArchiveSeason,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: ArchiveSeason, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if cmd.version != self.version {
             return Err(SeasonError::VersionMismatch {
                 expected: cmd.version,

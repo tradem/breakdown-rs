@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: space-bunny-free (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 #![allow(
     clippy::unwrap_used,
@@ -61,6 +62,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use breakdown_core::audit::ports::AuditRepository as _;
+use breakdown_core::es::Aggregate;
 use breakdown_core::season::aggregate::SeasonAggregate;
 use breakdown_core::season::events::SeasonEvent;
 use breakdown_core::season::ports::SeasonRepository as _;
@@ -68,7 +70,6 @@ use breakdown_core::shared::{AggregateVersion, EventMetadata, ProjectId};
 use ciborium::Value as Cbor;
 use infra::projectors::AuditCategory;
 use infra::queries::{AuditRepositoryImpl, SeasonRepositoryImpl};
-use kameo_es::{Apply, Metadata};
 use redis::Client as RedisClient;
 use serde_json::json;
 use uuid::Uuid;
@@ -244,7 +245,7 @@ fn pre_rename_event_rebuilds_aggregate_state() -> Result<()> {
 
     // (b) Aggregate replay: state is rebuilt from the pre-rename event.
     let mut aggregate = SeasonAggregate::default();
-    aggregate.apply(event, Metadata::default());
+    aggregate.apply(&event, &EventMetadata::default());
     assert_eq!(
         aggregate.project_id,
         ProjectId::from_uuid(legacy_project()),

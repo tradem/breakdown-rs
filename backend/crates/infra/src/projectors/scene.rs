@@ -6,6 +6,7 @@
 
 //! Scene projection handler: `SceneEvent` -> `projection_scene` + `projection_scene_character`.
 
+use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
 use breakdown_core::scene::aggregate::SceneAggregate;
 use breakdown_core::scene::events::SceneEvent;
 use breakdown_core::shared::EventMetadata;
@@ -24,16 +25,18 @@ impl EventHandler<Transaction<'_, Postgres>> for SceneProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<SceneAggregate, Transaction<'a, Postgres>> for SceneProjector {
+impl<'a> EntityEventHandler<KameoEntityBridge<SceneAggregate>, Transaction<'a, Postgres>>
+    for SceneProjector
+{
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: Uuid,
-        event: Event<SceneEvent, EventMetadata>,
+        event: Event<KameoEventBridge<SceneEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
         let updated_at = event.timestamp;
 
-        match event.data {
+        match event.data.0 {
             // Issue #770 (dev data reset): the delete removes the projection
             // row. The child tables whose rows one projector owns still hang
             // off it with `ON DELETE CASCADE` (`projection_scene_character`,

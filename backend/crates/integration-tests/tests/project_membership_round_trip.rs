@@ -713,17 +713,20 @@ async fn the_aggregate_refuses_a_non_costume_project_grant() -> Result<()> {
         init_project_membership().await?;
     let project_id = ProjectId::from_uuid(Uuid::now_v7());
 
-    let result = breakdown_core::project_membership::ProjectMembership::execute(
-        &cmd_svc,
-        project_id.0,
-        GrantProjectRole {
-            project_id,
-            user_id: UserId::from_sub("would-be-ops"),
-            role: Role::OpsAdmin,
-        },
-    )
-    .expected_version(ExpectedVersion::Any)
-    .await;
+    use infra::event_store::kameo_bridge::{KameoCommandBridge, KameoEntityBridge};
+
+    let result =
+        KameoEntityBridge::<breakdown_core::project_membership::ProjectMembership>::execute(
+            &cmd_svc,
+            project_id.0,
+            KameoCommandBridge(GrantProjectRole {
+                project_id,
+                user_id: UserId::from_sub("would-be-ops"),
+                role: Role::OpsAdmin,
+            }),
+        )
+        .expected_version(ExpectedVersion::Any)
+        .await;
     assert!(
         result.is_err(),
         "an ops_admin grant must be rejected by the aggregate"

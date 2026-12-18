@@ -5,9 +5,9 @@
 // Co-authored-by: longcat-2.0-free (opencode)
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-//! Scene aggregate using `kameo_es` event-sourced actor pattern.
+//! Scene aggregate — framework-free event-sourced aggregate (`crate::es`).
 
-use kameo_es::{Apply, Command, Context, Entity, Metadata};
+use crate::es::{Aggregate, HandleCommand};
 use uuid::Uuid;
 
 use crate::shared::{AggregateVersion, EpisodeId, EventMetadata, ShootingDayId};
@@ -48,27 +48,22 @@ pub struct SceneAggregate {
     pub version: AggregateVersion,
 }
 
-impl Entity for SceneAggregate {
-    type ID = Uuid;
+impl Aggregate for SceneAggregate {
+    type Id = Uuid;
     type Event = SceneEvent;
-    type Metadata = EventMetadata;
 
     fn category() -> &'static str {
         "scene"
     }
-}
 
-// ADR-002 (Event Sourcing / CQRS): Apply replays past events to rebuild
-// aggregate state. Every command handler emits events that are applied here.
-impl Apply for SceneAggregate {
-    fn apply(&mut self, event: Self::Event, _metadata: Metadata<EventMetadata>) {
+    fn apply(&mut self, event: &Self::Event, _meta: &EventMetadata) {
         match event {
             // Issue #770 (dev data reset): the delete carries no further state
             // change — the projector removes the projection row and the stream
             // keeps its history for the audit trail.
             SceneEvent::SceneDeleted { version, .. } => {
                 self.deleted = true;
-                self.version = version;
+                self.version = *version;
             }
             SceneEvent::SceneCreated {
                 id,
@@ -78,15 +73,15 @@ impl Apply for SceneAggregate {
                 source,
                 version,
             } => {
-                self.id = id;
-                self.episode_id = episode_id;
-                self.details = details;
-                self.assigned_characters = assigned_characters;
-                self.source = source;
+                self.id = *id;
+                self.episode_id = *episode_id;
+                self.details.clone_from(details);
+                self.assigned_characters.clone_from(assigned_characters);
+                self.source.clone_from(source);
                 // Legacy `SceneCreated` events carry no shooting-day links; the
                 // collection is always initialised empty and grown via commands.
                 self.shooting_day_ids = Vec::new();
-                self.version = version;
+                self.version = *version;
             }
             SceneEvent::SceneDetailsUpdated {
                 details, version, ..
@@ -96,47 +91,47 @@ impl Apply for SceneAggregate {
                 // does, so the aggregate state and the projection can never
                 // diverge on a details update — including legacy pre-#834
                 // events whose payloads carry no score keys at all.
-                let mut details = details;
+                let mut details = details.clone();
                 details.scene_score = self.details.scene_score;
                 details.synopsis_score = self.details.synopsis_score;
                 self.details = details;
-                self.version = version;
+                self.version = *version;
             }
             SceneEvent::CharacterAssigned {
                 character_id,
                 version,
                 ..
             } => {
-                if !self.assigned_characters.contains(&character_id) {
-                    self.assigned_characters.push(character_id);
+                if !self.assigned_characters.contains(character_id) {
+                    self.assigned_characters.push(*character_id);
                 }
-                self.version = version;
+                self.version = *version;
             }
             SceneEvent::CharacterRemoved {
                 character_id,
                 version,
                 ..
             } => {
-                self.assigned_characters.retain(|&id| id != character_id);
-                self.version = version;
+                self.assigned_characters.retain(|&id| id != *character_id);
+                self.version = *version;
             }
             SceneEvent::ShootingDayScheduled {
                 shooting_day_id,
                 version,
                 ..
             } => {
-                if !self.shooting_day_ids.contains(&shooting_day_id) {
-                    self.shooting_day_ids.push(shooting_day_id);
+                if !self.shooting_day_ids.contains(shooting_day_id) {
+                    self.shooting_day_ids.push(*shooting_day_id);
                 }
-                self.version = version;
+                self.version = *version;
             }
             SceneEvent::ShootingDayUnscheduled {
                 shooting_day_id,
                 version,
                 ..
             } => {
-                self.shooting_day_ids.retain(|&id| id != shooting_day_id);
-                self.version = version;
+                self.shooting_day_ids.retain(|&id| id != *shooting_day_id);
+                self.version = *version;
             }
             SceneEvent::OutfitBeatAdded {
                 character_id,
@@ -147,12 +142,12 @@ impl Apply for SceneAggregate {
                 ..
             } => {
                 self.outfit_beats.push(SceneOutfitBeat {
-                    character_id,
-                    outfit_id,
-                    order,
-                    note,
+                    character_id: *character_id,
+                    outfit_id: *outfit_id,
+                    order: *order,
+                    note: note.clone(),
                 });
-                self.version = version;
+                self.version = *version;
             }
             SceneEvent::OutfitBeatUpdated {
                 character_id,
@@ -165,12 +160,12 @@ impl Apply for SceneAggregate {
                 if let Some(beat) = self
                     .outfit_beats
                     .iter_mut()
-                    .find(|b| b.character_id == character_id && b.order == order)
+                    .find(|b| b.character_id == *character_id && b.order == *order)
                 {
-                    beat.outfit_id = outfit_id;
-                    beat.note = note;
+                    beat.outfit_id = *outfit_id;
+                    beat.note.clone_from(note);
                 }
-                self.version = version;
+                self.version = *version;
             }
             SceneEvent::OutfitBeatRemoved {
                 character_id,
@@ -179,30 +174,27 @@ impl Apply for SceneAggregate {
                 ..
             } => {
                 self.outfit_beats
-                    .retain(|b| !(b.character_id == character_id && b.order == order));
-                self.version = version;
+                    .retain(|b| !(b.character_id == *character_id && b.order == *order));
+                self.version = *version;
             }
             SceneEvent::OutfitBeatsCleared {
                 character_id,
                 version,
                 ..
             } => {
-                self.outfit_beats.retain(|b| b.character_id != character_id);
-                self.version = version;
+                self.outfit_beats
+                    .retain(|b| b.character_id != *character_id);
+                self.version = *version;
             }
         }
     }
 }
 
 // ADR-002 (Event Sourcing / CQRS): Commands validate invariants and emit
-// events. The aggregate state is never mutated directly — only via Apply.
-impl Command<CreateScene> for SceneAggregate {
+// events. The aggregate state is never mutated directly — only via `apply`.
+impl HandleCommand<CreateScene> for SceneAggregate {
     type Error = SceneError;
-    fn handle(
-        &self,
-        cmd: CreateScene,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: CreateScene, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneError::Deleted { id: self.id });
         }
@@ -236,12 +228,12 @@ impl Command<CreateScene> for SceneAggregate {
     }
 }
 
-impl Command<UpdateSceneDetails> for SceneAggregate {
+impl HandleCommand<UpdateSceneDetails> for SceneAggregate {
     type Error = SceneError;
     fn handle(
         &self,
         cmd: UpdateSceneDetails,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneError::Deleted { id: self.id });
@@ -276,13 +268,9 @@ impl Command<UpdateSceneDetails> for SceneAggregate {
     }
 }
 
-impl Command<AssignCharacter> for SceneAggregate {
+impl HandleCommand<AssignCharacter> for SceneAggregate {
     type Error = SceneError;
-    fn handle(
-        &self,
-        cmd: AssignCharacter,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: AssignCharacter, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneError::Deleted { id: self.id });
         }
@@ -304,13 +292,9 @@ impl Command<AssignCharacter> for SceneAggregate {
     }
 }
 
-impl Command<RemoveCharacter> for SceneAggregate {
+impl HandleCommand<RemoveCharacter> for SceneAggregate {
     type Error = SceneError;
-    fn handle(
-        &self,
-        cmd: RemoveCharacter,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: RemoveCharacter, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneError::Deleted { id: self.id });
         }
@@ -354,12 +338,12 @@ impl Command<RemoveCharacter> for SceneAggregate {
     }
 }
 
-impl Command<ScheduleSceneOnShootingDay> for SceneAggregate {
+impl HandleCommand<ScheduleSceneOnShootingDay> for SceneAggregate {
     type Error = SceneError;
     fn handle(
         &self,
         cmd: ScheduleSceneOnShootingDay,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneError::Deleted { id: self.id });
@@ -372,7 +356,7 @@ impl Command<ScheduleSceneOnShootingDay> for SceneAggregate {
         }
         if self.shooting_day_ids.contains(&cmd.shooting_day_id) {
             // Defensive guard: unreachable through the command service, which
-            // consults `is_state_idempotent` first and short-circuits to
+            // consults `is_idempotent` first and short-circuits to
             // `ExecuteResult::Idempotent`. Kept so a direct `handle` call (the
             // `core` unit tests) still honours "emit no duplicate event".
             return Err(SceneError::AlreadyScheduled {
@@ -389,7 +373,7 @@ impl Command<ScheduleSceneOnShootingDay> for SceneAggregate {
 
     /// Scheduling a day the scene already links is a no-op, not a conflict.
     ///
-    /// `kameo_es` turns this into `ExecuteResult::Idempotent { current_version }`,
+    /// The command service turns this into `ExecuteResult::Idempotent { current_version }`,
     /// which the command adapter maps to the current aggregate version. That is
     /// what makes a retried AI schedule-apply converge: after a crash between
     /// the event append and the idempotency-mapping write, the retry re-dispatches
@@ -399,12 +383,8 @@ impl Command<ScheduleSceneOnShootingDay> for SceneAggregate {
     /// Optimistic concurrency is unaffected: the actor validates
     /// `ExpectedVersion` against the stream *before* consulting this hook, so a
     /// stale command still fails with a version conflict.
-    fn is_state_idempotent(
-        &self,
-        cmd: &ScheduleSceneOnShootingDay,
-        _ctx: Context<'_, Self>,
-    ) -> bool {
-        // `kameo_es` asks this **before** `handle`, so the deleted guard in
+    fn is_idempotent(&self, cmd: &ScheduleSceneOnShootingDay, _version: u64) -> bool {
+        // The command service asks this **before** `handle`, so the deleted guard in
         // `handle` would never run for an already-linked day and a deleted scene
         // would answer 200 with the current version (issue #770 review). A
         // deleted aggregate is never idempotent — it must reach `handle` and be
@@ -413,12 +393,12 @@ impl Command<ScheduleSceneOnShootingDay> for SceneAggregate {
     }
 }
 
-impl Command<UnscheduleSceneFromShootingDay> for SceneAggregate {
+impl HandleCommand<UnscheduleSceneFromShootingDay> for SceneAggregate {
     type Error = SceneError;
     fn handle(
         &self,
         cmd: UnscheduleSceneFromShootingDay,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneError::Deleted { id: self.id });
@@ -443,13 +423,9 @@ impl Command<UnscheduleSceneFromShootingDay> for SceneAggregate {
     }
 }
 
-impl Command<AddOutfitBeat> for SceneAggregate {
+impl HandleCommand<AddOutfitBeat> for SceneAggregate {
     type Error = SceneError;
-    fn handle(
-        &self,
-        cmd: AddOutfitBeat,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: AddOutfitBeat, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneError::Deleted { id: self.id });
         }
@@ -500,12 +476,12 @@ impl Command<AddOutfitBeat> for SceneAggregate {
     }
 }
 
-impl Command<UpdateOutfitBeat> for SceneAggregate {
+impl HandleCommand<UpdateOutfitBeat> for SceneAggregate {
     type Error = SceneError;
     fn handle(
         &self,
         cmd: UpdateOutfitBeat,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneError::Deleted { id: self.id });
@@ -543,12 +519,12 @@ impl Command<UpdateOutfitBeat> for SceneAggregate {
     }
 }
 
-impl Command<RemoveOutfitBeat> for SceneAggregate {
+impl HandleCommand<RemoveOutfitBeat> for SceneAggregate {
     type Error = SceneError;
     fn handle(
         &self,
         cmd: RemoveOutfitBeat,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(SceneError::Deleted { id: self.id });
@@ -604,13 +580,9 @@ impl Command<RemoveOutfitBeat> for SceneAggregate {
 
 // Issue #770 (dev data reset): the delete path for a Scene. See
 // `DeleteScene` for why it has no HTTP route and no port method.
-impl Command<DeleteScene> for SceneAggregate {
+impl HandleCommand<DeleteScene> for SceneAggregate {
     type Error = SceneError;
-    fn handle(
-        &self,
-        cmd: DeleteScene,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: DeleteScene, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         // Idempotent: deleting an already-deleted aggregate is a no-op.
         if self.deleted {
             return Ok(vec![]);

@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: omen-alpha (opencode-go)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Commands for the `SceneShoot` aggregate.
 
@@ -212,57 +213,57 @@ pub struct UnlinkContinuityPhoto {
     pub version: AggregateVersion,
 }
 
-impl kameo_es::CommandName for PlanSceneShoot {
+impl crate::es::CommandName for PlanSceneShoot {
     fn command_name() -> &'static str {
         "PlanSceneShoot"
     }
 }
-impl kameo_es::CommandName for ReplanSceneShoot {
+impl crate::es::CommandName for ReplanSceneShoot {
     fn command_name() -> &'static str {
         "ReplanSceneShoot"
     }
 }
-impl kameo_es::CommandName for StartSceneShoot {
+impl crate::es::CommandName for StartSceneShoot {
     fn command_name() -> &'static str {
         "StartSceneShoot"
     }
 }
-impl kameo_es::CommandName for SetActualOrder {
+impl crate::es::CommandName for SetActualOrder {
     fn command_name() -> &'static str {
         "SetActualOrder"
     }
 }
-impl kameo_es::CommandName for FinishSceneShoot {
+impl crate::es::CommandName for FinishSceneShoot {
     fn command_name() -> &'static str {
         "FinishSceneShoot"
     }
 }
-impl kameo_es::CommandName for SkipSceneShoot {
+impl crate::es::CommandName for SkipSceneShoot {
     fn command_name() -> &'static str {
         "SkipSceneShoot"
     }
 }
-impl kameo_es::CommandName for AddSceneShootNote {
+impl crate::es::CommandName for AddSceneShootNote {
     fn command_name() -> &'static str {
         "AddSceneShootNote"
     }
 }
-impl kameo_es::CommandName for UpdateSceneShootNote {
+impl crate::es::CommandName for UpdateSceneShootNote {
     fn command_name() -> &'static str {
         "UpdateSceneShootNote"
     }
 }
-impl kameo_es::CommandName for RemoveSceneShootNote {
+impl crate::es::CommandName for RemoveSceneShootNote {
     fn command_name() -> &'static str {
         "RemoveSceneShootNote"
     }
 }
-impl kameo_es::CommandName for LinkContinuityPhoto {
+impl crate::es::CommandName for LinkContinuityPhoto {
     fn command_name() -> &'static str {
         "LinkContinuityPhoto"
     }
 }
-impl kameo_es::CommandName for UnlinkContinuityPhoto {
+impl crate::es::CommandName for UnlinkContinuityPhoto {
     fn command_name() -> &'static str {
         "UnlinkContinuityPhoto"
     }
@@ -284,7 +285,7 @@ pub struct DeleteSceneShoot {
     pub id: SceneShootId,
 }
 
-impl kameo_es::CommandName for DeleteSceneShoot {
+impl crate::es::CommandName for DeleteSceneShoot {
     fn command_name() -> &'static str {
         "DeleteSceneShoot"
     }

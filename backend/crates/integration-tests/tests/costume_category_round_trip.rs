@@ -914,8 +914,8 @@ async fn end_to_end_piece_categorisation_with_character() -> Result<()> {
 
 #[tokio::test]
 async fn piece_category_replay_parity_aggregate_vs_projector() -> Result<()> {
+    use breakdown_core::es::Aggregate;
     use breakdown_core::piece::aggregate::PieceAggregate;
-    use kameo_es::Apply;
 
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
     let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
@@ -983,7 +983,7 @@ async fn piece_category_replay_parity_aggregate_vs_projector() -> Result<()> {
 
     // 1. Aggregate side: replay the identical event bytes through `apply`.
     let mut aggregate = PieceAggregate::default();
-    aggregate.apply(legacy, kameo_es::Metadata::default());
+    aggregate.apply(&legacy, &breakdown_core::shared::EventMetadata::default());
     let aggregate_category = aggregate.category_id;
 
     // 2. Projector side: wait for the projection, then compare.

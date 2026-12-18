@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024 Breakdown RS Contributors
 // Co-authored-by: mimo-v2.5 (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 #![allow(
     clippy::unwrap_used,
@@ -32,12 +33,13 @@
 
 use proptest::prelude::*;
 
+use breakdown_core::es::Aggregate;
 use breakdown_core::membership::Role;
 use breakdown_core::membership::aggregate::BlockMembership;
 use breakdown_core::membership::aggregate::MembershipState;
 use breakdown_core::membership::events::MembershipEvent;
+use breakdown_core::shared::EventMetadata;
 use breakdown_core::shared::{BlockId, LexicalSortKey, UserId};
-use kameo_es::{Apply, Metadata};
 use uuid::Uuid;
 
 // ── Strategies ──────────────────────────────────────────────────────
@@ -237,7 +239,7 @@ fn initial_state() -> BlockMembership {
 fn apply_events(events: &[MembershipEvent]) -> BlockMembership {
     let mut agg = initial_state();
     for event in events {
-        agg.apply(event.clone(), Metadata::default());
+        agg.apply(&event.clone(), &EventMetadata::default());
     }
     agg
 }
@@ -304,13 +306,13 @@ proptest! {
     fn membership_reapply_does_not_change_state(events in any_event_sequence()) {
         let mut state = BlockMembership::default();
         for event in &events {
-            state.apply(event.clone(), Metadata::default());
+            state.apply(&event.clone(), &EventMetadata::default());
         }
         let state_after_first = state.clone();
 
         // Re-apply every event once more
         for event in &events {
-            state.apply(event.clone(), Metadata::default());
+            state.apply(&event.clone(), &EventMetadata::default());
         }
         prop_assert_eq!(
             state, state_after_first,

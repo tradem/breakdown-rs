@@ -89,7 +89,7 @@ pub enum OutfitEvent {
     OutfitDeleted { id: Uuid, version: AggregateVersion },
 }
 
-impl kameo_es::EventType for OutfitEvent {
+impl crate::es::DomainEvent for OutfitEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::OutfitCreated { .. } => "OutfitCreated",

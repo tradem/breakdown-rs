@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: mimo-v2.5 (opencode-go)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 #![allow(
     clippy::unwrap_used,
@@ -14,10 +15,10 @@
 )]
 
 use breakdown_core::block::*;
+use breakdown_core::es::{Aggregate, HandleCommand};
+use breakdown_core::shared::EventMetadata;
 use breakdown_core::shared::{AggregateVersion, ProjectId, SeasonId};
 use jiff::civil::Date;
-use kameo_es::{Apply, Command};
-use test_support::make_ctx;
 use uuid::Uuid;
 fn project_id() -> ProjectId {
     ProjectId::new()
@@ -32,7 +33,7 @@ fn make_block() -> BlockAggregate {
         start_date: None,
         end_date: None,
     };
-    let events = BlockAggregate::default().handle(cmd, make_ctx()).unwrap();
+    let events = BlockAggregate::default().handle(cmd, 0).unwrap();
     let mut agg = BlockAggregate::default();
     test_support::replay_events(&mut agg, events);
     agg
@@ -50,7 +51,7 @@ fn test_create_block_without_span() {
         start_date: None,
         end_date: None,
     };
-    let events = BlockAggregate::default().handle(cmd, make_ctx()).unwrap();
+    let events = BlockAggregate::default().handle(cmd, 0).unwrap();
     match events.into_iter().next().unwrap() {
         BlockEvent::BlockCreated {
             id,
@@ -85,7 +86,7 @@ fn test_create_block_with_span() {
         start_date: Some(d1),
         end_date: Some(d2),
     };
-    let events = BlockAggregate::default().handle(cmd, make_ctx()).unwrap();
+    let events = BlockAggregate::default().handle(cmd, 0).unwrap();
     match events.into_iter().next().unwrap() {
         BlockEvent::BlockCreated {
             start_date,
@@ -113,7 +114,7 @@ fn test_update_block_time_span_success() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, event);
@@ -133,7 +134,7 @@ fn test_update_block_time_span_wrong_version() {
             project_id: Some(project_id()),
             version: AggregateVersion(99),
         },
-        make_ctx(),
+        0,
     );
     assert!(result.is_err());
     assert!(matches!(
@@ -149,12 +150,11 @@ fn test_update_block_time_span_wrong_version() {
 /// that replace the `apply` body with `()`.
 #[test]
 fn test_apply_updates_state() {
-    use kameo_es::Metadata;
     let mut agg = BlockAggregate::default();
     let id = Uuid::now_v7();
     let d1 = Date::new(2024, 1, 1).unwrap();
     agg.apply(
-        BlockEvent::BlockCreated {
+        &BlockEvent::BlockCreated {
             id,
             season_id: SeasonId::new(),
             project_id: ProjectId::new(),
@@ -163,7 +163,7 @@ fn test_apply_updates_state() {
             end_date: None,
             version: AggregateVersion::INITIAL,
         },
-        Metadata::default(),
+        &EventMetadata::default(),
     );
     assert_eq!(agg.number, 4, "apply() should set the number");
     assert_eq!(agg.id, id);

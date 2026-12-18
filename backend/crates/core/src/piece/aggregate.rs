@@ -10,7 +10,7 @@
 //! membership, season existence/archived state, outfit membership) are
 //! API-edge pre-checks and never block replay.
 
-use kameo_es::{Apply, Command, Context, Entity, Metadata};
+use crate::es::{Aggregate, HandleCommand};
 use uuid::Uuid;
 
 use crate::shared::{AggregateVersion, CostumeCategoryId, EventMetadata, SeasonId};
@@ -58,25 +58,22 @@ fn normalize_name(raw: &str) -> Result<String, PieceError> {
     Ok(trimmed.to_string())
 }
 
-impl Entity for PieceAggregate {
-    type ID = Uuid;
+impl Aggregate for PieceAggregate {
+    type Id = Uuid;
     type Event = PieceEvent;
-    type Metadata = EventMetadata;
 
     fn category() -> &'static str {
         "piece"
     }
-}
 
-impl Apply for PieceAggregate {
-    fn apply(&mut self, event: Self::Event, _metadata: Metadata<EventMetadata>) {
+    fn apply(&mut self, event: &Self::Event, _meta: &EventMetadata) {
         match event {
             // Issue #770 (dev data reset): the delete carries no further state
             // change — the projector removes the projection row and the stream
             // keeps its history for the audit trail.
             PieceEvent::PieceDeleted { version, .. } => {
                 self.deleted = true;
-                self.version = version;
+                self.version = *version;
             }
             PieceEvent::PieceCreated {
                 id,
@@ -88,82 +85,82 @@ impl Apply for PieceAggregate {
                 photos,
                 version,
             } => {
-                self.id = id;
-                self.name = name;
-                self.category_id = category_id;
+                self.id = *id;
+                self.name.clone_from(name);
+                self.category_id = *category_id;
                 self.seasons = season_id.map(SeasonId).into_iter().collect();
-                self.notes = notes;
-                self.details = details;
-                self.photos = photos;
-                self.version = version;
+                self.notes.clone_from(notes);
+                self.details.clone_from(details);
+                self.photos.clone_from(photos);
+                self.version = *version;
             }
             PieceEvent::PieceRenamed { name, version, .. } => {
-                self.name = name;
-                self.version = version;
+                self.name.clone_from(name);
+                self.version = *version;
             }
             PieceEvent::PieceNotesUpdated { notes, version, .. } => {
-                self.notes = notes;
-                self.version = version;
+                self.notes.clone_from(notes);
+                self.version = *version;
             }
             PieceEvent::PieceAddedToSeason {
                 season_id, version, ..
             } => {
-                let season_id = SeasonId(season_id);
+                let season_id = SeasonId(*season_id);
                 if !self.seasons.contains(&season_id) {
                     self.seasons.push(season_id);
                 }
-                self.version = version;
+                self.version = *version;
             }
             PieceEvent::PieceRemovedFromSeason {
                 season_id, version, ..
             } => {
-                let season_id = SeasonId(season_id);
+                let season_id = SeasonId(*season_id);
                 self.seasons.retain(|s| *s != season_id);
-                self.version = version;
+                self.version = *version;
             }
             PieceEvent::PieceDetailAdded {
                 detail, version, ..
             } => {
-                self.details.push(detail);
-                self.version = version;
+                self.details.push(detail.clone());
+                self.version = *version;
             }
             PieceEvent::PieceDetailUpdated {
                 detail, version, ..
             } => {
                 if let Some(existing) = self.details.iter_mut().find(|d| d.id == detail.id) {
-                    *existing = detail;
+                    *existing = detail.clone();
                 } else {
-                    self.details.push(detail);
+                    self.details.push(detail.clone());
                 }
-                self.version = version;
+                self.version = *version;
             }
             PieceEvent::PieceDetailRemoved {
                 detail_id, version, ..
             } => {
-                self.details.retain(|d| d.id != detail_id);
-                self.version = version;
+                self.details.retain(|d| d.id != *detail_id);
+                self.version = *version;
             }
             PieceEvent::PieceCategorySet {
                 category_id,
                 version,
                 ..
             } => {
-                self.category_id = category_id;
-                self.version = version;
+                self.category_id = *category_id;
+                self.version = *version;
             }
             PieceEvent::PiecePhotoLinked {
                 photo_id, version, ..
             } => {
-                if !self.photos.contains(&photo_id) {
-                    self.photos.push(photo_id);
+                if !self.photos.contains(photo_id) {
+                    self.photos.push(*photo_id);
                 }
-                self.version = version;
+                self.version = *version;
             }
             PieceEvent::PiecePhotoUnlinked {
                 photo_id, version, ..
             } => {
-                self.photos.retain(|&id| id != photo_id);
-                self.version = version;
+                self.photos.retain(|&id| id != *photo_id);
+                self.version = *version;
             }
         }
     }
@@ -171,13 +168,9 @@ impl Apply for PieceAggregate {
 
 // ADR-002 (Event Sourcing / CQRS): commands validate invariants and emit
 // events. Aggregate state is mutated only through `Apply`.
-impl Command<CreatePiece> for PieceAggregate {
+impl HandleCommand<CreatePiece> for PieceAggregate {
     type Error = PieceError;
-    fn handle(
-        &self,
-        cmd: CreatePiece,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: CreatePiece, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(PieceError::Deleted { id: self.id });
         }
@@ -195,13 +188,9 @@ impl Command<CreatePiece> for PieceAggregate {
     }
 }
 
-impl Command<RenamePiece> for PieceAggregate {
+impl HandleCommand<RenamePiece> for PieceAggregate {
     type Error = PieceError;
-    fn handle(
-        &self,
-        cmd: RenamePiece,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: RenamePiece, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(PieceError::Deleted { id: self.id });
         }
@@ -224,12 +213,12 @@ impl Command<RenamePiece> for PieceAggregate {
     }
 }
 
-impl Command<UpdatePieceNotes> for PieceAggregate {
+impl HandleCommand<UpdatePieceNotes> for PieceAggregate {
     type Error = PieceError;
     fn handle(
         &self,
         cmd: UpdatePieceNotes,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(PieceError::Deleted { id: self.id });
@@ -251,12 +240,12 @@ impl Command<UpdatePieceNotes> for PieceAggregate {
     }
 }
 
-impl Command<AddPieceToSeason> for PieceAggregate {
+impl HandleCommand<AddPieceToSeason> for PieceAggregate {
     type Error = PieceError;
     fn handle(
         &self,
         cmd: AddPieceToSeason,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(PieceError::Deleted { id: self.id });
@@ -282,12 +271,12 @@ impl Command<AddPieceToSeason> for PieceAggregate {
     }
 }
 
-impl Command<RemovePieceFromSeason> for PieceAggregate {
+impl HandleCommand<RemovePieceFromSeason> for PieceAggregate {
     type Error = PieceError;
     fn handle(
         &self,
         cmd: RemovePieceFromSeason,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(PieceError::Deleted { id: self.id });
@@ -309,13 +298,9 @@ impl Command<RemovePieceFromSeason> for PieceAggregate {
     }
 }
 
-impl Command<AddPieceDetail> for PieceAggregate {
+impl HandleCommand<AddPieceDetail> for PieceAggregate {
     type Error = PieceError;
-    fn handle(
-        &self,
-        cmd: AddPieceDetail,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: AddPieceDetail, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(PieceError::Deleted { id: self.id });
         }
@@ -333,12 +318,12 @@ impl Command<AddPieceDetail> for PieceAggregate {
     }
 }
 
-impl Command<UpdatePieceDetail> for PieceAggregate {
+impl HandleCommand<UpdatePieceDetail> for PieceAggregate {
     type Error = PieceError;
     fn handle(
         &self,
         cmd: UpdatePieceDetail,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(PieceError::Deleted { id: self.id });
@@ -363,12 +348,12 @@ impl Command<UpdatePieceDetail> for PieceAggregate {
     }
 }
 
-impl Command<RemovePieceDetail> for PieceAggregate {
+impl HandleCommand<RemovePieceDetail> for PieceAggregate {
     type Error = PieceError;
     fn handle(
         &self,
         cmd: RemovePieceDetail,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(PieceError::Deleted { id: self.id });
@@ -390,12 +375,12 @@ impl Command<RemovePieceDetail> for PieceAggregate {
     }
 }
 
-impl Command<SetPieceCategory> for PieceAggregate {
+impl HandleCommand<SetPieceCategory> for PieceAggregate {
     type Error = PieceError;
     fn handle(
         &self,
         cmd: SetPieceCategory,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(PieceError::Deleted { id: self.id });
@@ -421,13 +406,9 @@ impl Command<SetPieceCategory> for PieceAggregate {
     }
 }
 
-impl Command<LinkPiecePhoto> for PieceAggregate {
+impl HandleCommand<LinkPiecePhoto> for PieceAggregate {
     type Error = PieceError;
-    fn handle(
-        &self,
-        cmd: LinkPiecePhoto,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: LinkPiecePhoto, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(PieceError::Deleted { id: self.id });
         }
@@ -448,12 +429,12 @@ impl Command<LinkPiecePhoto> for PieceAggregate {
     }
 }
 
-impl Command<UnlinkPiecePhoto> for PieceAggregate {
+impl HandleCommand<UnlinkPiecePhoto> for PieceAggregate {
     type Error = PieceError;
     fn handle(
         &self,
         cmd: UnlinkPiecePhoto,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(PieceError::Deleted { id: self.id });
@@ -477,13 +458,9 @@ impl Command<UnlinkPiecePhoto> for PieceAggregate {
 
 // Issue #770 (dev data reset): the delete path for a Piece. See
 // `DeletePiece` for why it has no HTTP route and no port method.
-impl Command<DeletePiece> for PieceAggregate {
+impl HandleCommand<DeletePiece> for PieceAggregate {
     type Error = PieceError;
-    fn handle(
-        &self,
-        cmd: DeletePiece,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: DeletePiece, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         // Idempotent: deleting an already-deleted aggregate is a no-op.
         if self.deleted {
             return Ok(vec![]);

@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: mimo-v2.5 (opencode-go)
 // Co-authored-by: glm-5.2 (neuralwatt)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 #![allow(
     clippy::unwrap_used,
@@ -13,44 +14,26 @@
     reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 
+use breakdown_core::es::{Aggregate, HandleCommand};
 use breakdown_core::membership::aggregate::MembershipState;
 use breakdown_core::membership::*;
 use breakdown_core::shared::{BlockId, EventMetadata, ProjectId, Provenance, UserId};
-use jiff::Timestamp;
-use kameo_es::{Apply, Command, Context, Metadata, StreamId};
-use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
-use std::time::Instant;
-type CausationTracking = HashMap<StreamId, (u64, HashSet<Cow<'static, str>>)>;
 
-/// Build a `Context` with the given `actor` in command metadata. Leaks a
-/// `Box`ed `Metadata` to obtain a `&'static` reference (test-only,
-/// mirroring `test_support::make_ctx` but for `Metadata =
-/// MembershipMetadata`).
-fn ctx_with(actor: Option<UserId>) -> Context<'static, BlockMembership> {
-    static TRACKING: LazyLock<CausationTracking> = LazyLock::new(HashMap::new);
-    let metadata: &'static Metadata<EventMetadata> = Box::leak(Box::new(Metadata {
-        data: Some(EventMetadata {
-            actor,
-            provenance: Provenance::Human,
-            project_id: None,
-        }),
-        ..Default::default()
-    }));
-    Context {
-        metadata,
-        causation_tracking: &TRACKING,
-        time: Timestamp::now(),
-        executed_at: Instant::now(),
+/// Build the trusted command metadata for the given `actor` (`LeaveBlock`
+/// reads the authenticated actor from it, Decision 6).
+fn actor_metadata(actor: Option<UserId>) -> EventMetadata {
+    EventMetadata {
+        actor,
+        provenance: Provenance::Human,
+        project_id: None,
     }
 }
 
-/// Replay events onto the aggregate (local variant: membership uses a
-/// non-`()` metadata, so `test_support::replay_events` does not apply).
+/// Replay events onto the aggregate (membership uses a non-`()` metadata, so
+/// `test_support::replay_events` does not apply).
 fn replay(agg: &mut BlockMembership, events: impl IntoIterator<Item = MembershipEvent>) {
     for e in events {
-        agg.apply(e, Metadata::default());
+        agg.apply(&e, &EventMetadata::default());
     }
 }
 
@@ -88,7 +71,7 @@ fn invite_emits_member_invited_and_is_pending() {
         user_id: user("alice"),
         role: Role::CostumeDesigner,
     };
-    let events = agg.handle(cmd, ctx_with(None)).unwrap();
+    let events = agg.handle(cmd, 0).unwrap();
     assert_eq!(events.len(), 1);
     assert!(matches!(
         events[0],
@@ -108,9 +91,9 @@ fn re_invite_existing_user_is_rejected() {
         user_id: user("alice"),
         role: Role::CostumeDesigner,
     };
-    run(&mut agg, |a| a.handle(cmd.clone(), ctx_with(None)));
+    run(&mut agg, |a| a.handle(cmd.clone(), 0));
 
-    let result = agg.handle(cmd, ctx_with(None));
+    let result = agg.handle(cmd, 0);
     assert!(matches!(
         result,
         Err(MembershipError::AlreadyInvited { .. })
@@ -130,7 +113,7 @@ fn accept_pending_invitation_becomes_active() {
                 user_id: alice.clone(),
                 role: Role::CostumeDesigner,
             },
-            ctx_with(None),
+            0,
         )
     });
 
@@ -141,7 +124,7 @@ fn accept_pending_invitation_becomes_active() {
                 project_id: project_id(),
                 user_id: alice.clone(),
             },
-            ctx_with(None),
+            0,
         )
         .unwrap();
     assert!(matches!(
@@ -169,7 +152,7 @@ fn accept_without_pending_is_rejected() {
             project_id: project_id(),
             user_id: user("bob"),
         },
-        ctx_with(None),
+        0,
     );
     assert!(matches!(
         result,
@@ -190,7 +173,7 @@ fn grant_role_to_active_member_replaces_role() {
                 user_id: bob.clone(),
                 role: Role::CostumeDesigner,
             },
-            ctx_with(None),
+            0,
         )
     });
     run(&mut agg, |a| {
@@ -200,7 +183,7 @@ fn grant_role_to_active_member_replaces_role() {
                 project_id: project_id(),
                 user_id: bob.clone(),
             },
-            ctx_with(None),
+            0,
         )
     });
 
@@ -212,7 +195,7 @@ fn grant_role_to_active_member_replaces_role() {
                 user_id: bob.clone(),
                 role: Role::WardrobeSupervisor,
             },
-            ctx_with(None),
+            0,
         )
         .unwrap();
     assert!(matches!(
@@ -241,7 +224,7 @@ fn grant_role_to_non_member_is_rejected() {
             user_id: user("carol"),
             role: Role::WardrobeSupervisor,
         },
-        ctx_with(None),
+        0,
     );
     assert!(matches!(
         result,
@@ -262,7 +245,7 @@ fn remove_active_member_emits_member_removed() {
                 user_id: dave.clone(),
                 role: Role::WardrobeSupervisor,
             },
-            ctx_with(None),
+            0,
         )
     });
     run(&mut agg, |a| {
@@ -272,7 +255,7 @@ fn remove_active_member_emits_member_removed() {
                 project_id: project_id(),
                 user_id: dave.clone(),
             },
-            ctx_with(None),
+            0,
         )
     });
 
@@ -283,7 +266,7 @@ fn remove_active_member_emits_member_removed() {
                 project_id: project_id(),
                 user_id: dave.clone(),
             },
-            ctx_with(None),
+            0,
         )
         .unwrap();
     assert!(matches!(events[0], MembershipEvent::MemberRemoved { .. }));
@@ -300,7 +283,7 @@ fn remove_non_member_is_rejected() {
             project_id: project_id(),
             user_id: user("eve"),
         },
-        ctx_with(None),
+        0,
     );
     assert!(matches!(
         result,
@@ -321,7 +304,7 @@ fn leave_block_as_active_member_removes_self() {
                 user_id: frank.clone(),
                 role: Role::CostumeDesigner,
             },
-            ctx_with(None),
+            0,
         )
     });
     run(&mut agg, |a| {
@@ -331,17 +314,18 @@ fn leave_block_as_active_member_removes_self() {
                 project_id: project_id(),
                 user_id: frank.clone(),
             },
-            ctx_with(None),
+            0,
         )
     });
 
     let events = agg
-        .handle(
+        .handle_with_metadata(
             LeaveBlock {
                 block_id: b,
                 project_id: project_id(),
             },
-            ctx_with(Some(frank.clone())),
+            0,
+            &actor_metadata(Some(frank.clone())),
         )
         .unwrap();
     assert!(matches!(
@@ -366,7 +350,7 @@ fn leave_block_without_actor_is_rejected() {
                 user_id: grace.clone(),
                 role: Role::CostumeDesigner,
             },
-            ctx_with(None),
+            0,
         )
     });
     run(&mut agg, |a| {
@@ -376,7 +360,7 @@ fn leave_block_without_actor_is_rejected() {
                 project_id: project_id(),
                 user_id: grace.clone(),
             },
-            ctx_with(None),
+            0,
         )
     });
 
@@ -385,7 +369,7 @@ fn leave_block_without_actor_is_rejected() {
             block_id: b,
             project_id: project_id(),
         },
-        ctx_with(None),
+        0,
     );
     assert!(matches!(result, Err(MembershipError::MissingActor)));
 }
@@ -393,12 +377,13 @@ fn leave_block_without_actor_is_rejected() {
 #[test]
 fn leave_block_as_non_member_is_rejected() {
     let agg = BlockMembership::default();
-    let result = agg.handle(
+    let result = agg.handle_with_metadata(
         LeaveBlock {
             block_id: block_id(),
             project_id: project_id(),
         },
-        ctx_with(Some(user("heidi"))),
+        0,
+        &actor_metadata(Some(user("heidi"))),
     );
     assert!(matches!(
         result,
@@ -412,14 +397,15 @@ fn bootstrap_owner_seeds_first_active_member() {
     let b = block_id();
     let owner = user("owner");
     let events = agg
-        .handle(
+        .handle_with_metadata(
             BootstrapOwner {
                 block_id: b,
                 project_id: project_id(),
                 user_id: owner.clone(),
                 role: Role::CostumeAssistant,
             },
-            ctx_with(Some(owner.clone())),
+            0,
+            &actor_metadata(Some(owner.clone())),
         )
         .unwrap();
     assert_eq!(events.len(), 1);
@@ -445,25 +431,27 @@ fn bootstrap_owner_twice_is_rejected() {
     let b = block_id();
     let owner = user("owner");
     run(&mut agg, |a| {
-        a.handle(
+        a.handle_with_metadata(
             BootstrapOwner {
                 block_id: b,
                 project_id: project_id(),
                 user_id: owner.clone(),
                 role: Role::CostumeAssistant,
             },
-            ctx_with(Some(owner.clone())),
+            0,
+            &actor_metadata(Some(owner.clone())),
         )
     });
 
-    let result = agg.handle(
+    let result = agg.handle_with_metadata(
         BootstrapOwner {
             block_id: b,
             project_id: project_id(),
             user_id: user("other"),
             role: Role::CostumeDesigner,
         },
-        ctx_with(Some(owner)),
+        0,
+        &actor_metadata(Some(owner)),
     );
     assert!(matches!(
         result,

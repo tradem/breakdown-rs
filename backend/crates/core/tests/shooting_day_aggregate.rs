@@ -3,6 +3,7 @@
 // Co-authored-by: omen-alpha (opencode-go)
 // Co-authored-by: mimo-v2.5 (opencode-go)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 #![allow(
     clippy::unwrap_used,
@@ -13,13 +14,12 @@
     clippy::dbg_macro,
     reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
+use breakdown_core::es::HandleCommand;
 use breakdown_core::shared::{
     AggregateVersion, EpisodeId, LexicalSortKey, ProjectId, ShootingDayId,
 };
 use breakdown_core::shooting_day::*;
 use jiff::SignedDuration;
-use kameo_es::Command;
-use test_support::make_ctx;
 
 fn project_id() -> ProjectId {
     ProjectId::new()
@@ -40,7 +40,7 @@ fn create_day(order_key: &str) -> ShootingDayAggregate {
                 date: None,
                 source: ShootingDaySource::Manual,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     let mut applied = ShootingDayAggregate::default();
@@ -60,7 +60,7 @@ fn test_create_shooting_day_success() {
             date: Some(jiff::civil::Date::new(2026, 1, 2).unwrap()),
             source: ShootingDaySource::Manual,
         },
-        make_ctx(),
+        0,
     );
     assert!(result.is_ok());
     let events = result.unwrap();
@@ -85,7 +85,7 @@ fn test_rename_preserves_order_key() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -105,7 +105,7 @@ fn test_reschedule_sets_and_clears_date() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -119,7 +119,7 @@ fn test_reschedule_sets_and_clears_date() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -142,7 +142,7 @@ fn test_reorder_with_midpoint_emits_single_event_between_siblings() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert_eq!(events.len(), 1, "reorder must emit exactly one event");
@@ -165,7 +165,7 @@ fn test_archive_is_terminal_and_blocks_mutations() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert_eq!(events.len(), 1);
@@ -181,7 +181,7 @@ fn test_archive_is_terminal_and_blocks_mutations() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         ),
         Err(ShootingDayError::ArchivedCannotBeMutated { .. })
     ));
@@ -193,7 +193,7 @@ fn test_archive_is_terminal_and_blocks_mutations() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         ),
         Err(ShootingDayError::ArchivedCannotBeMutated { .. })
     ));
@@ -205,7 +205,7 @@ fn test_archive_is_terminal_and_blocks_mutations() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         ),
         Err(ShootingDayError::ArchivedCannotBeMutated { .. })
     ));
@@ -218,7 +218,7 @@ fn test_archive_is_terminal_and_blocks_mutations() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         ),
         Err(ShootingDayError::ArchivedCannotBeMutated { .. })
     ));
@@ -236,7 +236,7 @@ fn test_version_mismatch_rejected() {
                 project_id: Some(project_id()),
                 version: wrong,
             },
-            make_ctx(),
+            0,
         ),
         Err(ShootingDayError::VersionMismatch { .. })
     ));
@@ -282,7 +282,7 @@ fn test_ensure_open_succeeds_without_events_on_open_day() {
     let state = create_day("a");
 
     let events = state
-        .handle(EnsureShootingDayOpen { id: state.id }, make_ctx())
+        .handle(EnsureShootingDayOpen { id: state.id }, 0)
         .unwrap();
 
     assert!(events.is_empty());
@@ -301,14 +301,14 @@ fn test_ensure_open_rejects_wrapped_day() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut state, events);
     assert!(state.wrapped_at.is_some());
 
     let err = state
-        .handle(EnsureShootingDayOpen { id: state.id }, make_ctx())
+        .handle(EnsureShootingDayOpen { id: state.id }, 0)
         .unwrap_err();
     assert_eq!(err, ShootingDayError::Wrapped { id: state.id });
 }
@@ -325,7 +325,7 @@ fn test_wrap_sets_wrapped_at() {
                 project_id: Some(project_id()),
                 version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut state, events.clone());
@@ -353,7 +353,7 @@ fn test_wrap_is_idempotent() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut state, events);
@@ -368,7 +368,7 @@ fn test_wrap_is_idempotent() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert_eq!(events.len(), 0);
@@ -387,7 +387,7 @@ fn test_wrap_does_not_block_archive() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut state, events);
@@ -401,7 +401,7 @@ fn test_wrap_does_not_block_archive() {
                 project_id: Some(project_id()),
                 version: state.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut state, events);
@@ -421,7 +421,7 @@ fn test_wrap_rejects_version_mismatch() {
                 project_id: Some(project_id()),
                 version: wrong_version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap_err();
 

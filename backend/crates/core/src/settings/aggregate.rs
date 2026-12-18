@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: gpt-5.6-luna (opencode-go)
-use kameo_es::{Apply, Command, Context, Entity, Metadata};
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
+use crate::es::{Aggregate, HandleCommand};
 use uuid::Uuid;
 
 use crate::shared::{AggregateVersion, EventMetadata};
@@ -21,18 +22,15 @@ pub struct SettingsAggregate {
     pub version: AggregateVersion,
 }
 
-impl Entity for SettingsAggregate {
-    type ID = Uuid;
+impl Aggregate for SettingsAggregate {
+    type Id = Uuid;
     type Event = SettingsEvent;
-    type Metadata = EventMetadata;
 
     fn category() -> &'static str {
         "settings"
     }
-}
 
-impl Apply for SettingsAggregate {
-    fn apply(&mut self, event: Self::Event, _metadata: Metadata<EventMetadata>) {
+    fn apply(&mut self, event: &Self::Event, _meta: &EventMetadata) {
         match event {
             SettingsEvent::CredentialBound {
                 id,
@@ -41,12 +39,12 @@ impl Apply for SettingsAggregate {
                 vault_version,
                 version,
             } => {
-                self.id = id;
-                self.provider = provider;
-                self.vault_key_id = vault_key_id;
-                self.vault_version = vault_version;
+                self.id = *id;
+                self.provider.clone_from(provider);
+                self.vault_key_id.clone_from(vault_key_id);
+                self.vault_version = *vault_version;
                 self.binding_state = Some(CredentialBindingState::Active);
-                self.version = version;
+                self.version = *version;
             }
             SettingsEvent::CredentialRotated {
                 provider,
@@ -55,27 +53,27 @@ impl Apply for SettingsAggregate {
                 version,
                 ..
             } => {
-                self.provider = provider;
-                self.vault_key_id = vault_key_id;
-                self.vault_version = vault_version;
+                self.provider.clone_from(provider);
+                self.vault_key_id.clone_from(vault_key_id);
+                self.vault_version = *vault_version;
                 self.binding_state = Some(CredentialBindingState::Active);
-                self.version = version;
+                self.version = *version;
             }
             SettingsEvent::CredentialRevoked { version, .. } => {
                 self.binding_state = Some(CredentialBindingState::Revoked);
-                self.version = version;
+                self.version = *version;
             }
         }
     }
 }
 
-impl Command<CreateCredentialBinding> for SettingsAggregate {
+impl HandleCommand<CreateCredentialBinding> for SettingsAggregate {
     type Error = SettingsError;
 
     fn handle(
         &self,
         cmd: CreateCredentialBinding,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if cmd.provider.trim().is_empty() {
             return Err(SettingsError::EmptyProvider);
@@ -93,13 +91,13 @@ impl Command<CreateCredentialBinding> for SettingsAggregate {
     }
 }
 
-impl Command<RotateCredentialBinding> for SettingsAggregate {
+impl HandleCommand<RotateCredentialBinding> for SettingsAggregate {
     type Error = SettingsError;
 
     fn handle(
         &self,
         cmd: RotateCredentialBinding,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.binding_state.is_none() {
             return Err(SettingsError::NotFound);
@@ -132,13 +130,13 @@ impl Command<RotateCredentialBinding> for SettingsAggregate {
     }
 }
 
-impl Command<RevokeCredential> for SettingsAggregate {
+impl HandleCommand<RevokeCredential> for SettingsAggregate {
     type Error = SettingsError;
 
     fn handle(
         &self,
         cmd: RevokeCredential,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.binding_state.is_none() {
             return Err(SettingsError::NotFound);

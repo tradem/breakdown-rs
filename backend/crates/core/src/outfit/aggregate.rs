@@ -10,7 +10,7 @@
 //! season not archived, piece exists) are API-edge pre-checks — the aggregate
 //! never queries a projection or another stream.
 
-use kameo_es::{Apply, Command, Context, Entity, Metadata};
+use crate::es::{Aggregate, HandleCommand};
 use uuid::Uuid;
 
 use crate::shared::{AggregateVersion, EventMetadata};
@@ -66,25 +66,22 @@ fn dedup_pieces(piece_ids: Vec<Uuid>) -> Vec<Uuid> {
     out
 }
 
-impl Entity for OutfitAggregate {
-    type ID = Uuid;
+impl Aggregate for OutfitAggregate {
+    type Id = Uuid;
     type Event = OutfitEvent;
-    type Metadata = EventMetadata;
 
     fn category() -> &'static str {
         "outfit"
     }
-}
 
-impl Apply for OutfitAggregate {
-    fn apply(&mut self, event: Self::Event, _metadata: Metadata<EventMetadata>) {
+    fn apply(&mut self, event: &Self::Event, _meta: &EventMetadata) {
         match event {
             // Issue #770 (dev data reset): the delete carries no further state
             // change — the projector removes the projection row and the stream
             // keeps its history for the audit trail.
             OutfitEvent::OutfitDeleted { version, .. } => {
                 self.deleted = true;
-                self.version = version;
+                self.version = *version;
             }
             OutfitEvent::OutfitCreated {
                 id,
@@ -95,14 +92,14 @@ impl Apply for OutfitAggregate {
                 notes,
                 version,
             } => {
-                self.id = id;
-                self.character_id = character_id;
-                self.name = name;
-                self.piece_ids = piece_ids;
+                self.id = *id;
+                self.character_id = *character_id;
+                self.name.clone_from(name);
+                self.piece_ids.clone_from(piece_ids);
                 self.variant_of = None;
-                self.photos = photos;
-                self.notes = notes;
-                self.version = version;
+                self.photos.clone_from(photos);
+                self.notes.clone_from(notes);
+                self.version = *version;
             }
             OutfitEvent::OutfitVariantCreated {
                 id,
@@ -114,50 +111,50 @@ impl Apply for OutfitAggregate {
                 notes,
                 version,
             } => {
-                self.id = id;
-                self.character_id = character_id;
-                self.name = name;
-                self.piece_ids = piece_ids;
-                self.variant_of = Some(source_outfit_id);
-                self.photos = photos;
-                self.notes = notes;
-                self.version = version;
+                self.id = *id;
+                self.character_id = *character_id;
+                self.name.clone_from(name);
+                self.piece_ids.clone_from(piece_ids);
+                self.variant_of = Some(*source_outfit_id);
+                self.photos.clone_from(photos);
+                self.notes.clone_from(notes);
+                self.version = *version;
             }
             OutfitEvent::OutfitRenamed { name, version, .. } => {
-                self.name = name;
-                self.version = version;
+                self.name.clone_from(name);
+                self.version = *version;
             }
             OutfitEvent::OutfitNotesUpdated { notes, version, .. } => {
-                self.notes = notes;
-                self.version = version;
+                self.notes.clone_from(notes);
+                self.version = *version;
             }
             OutfitEvent::OutfitPieceAdded {
                 piece_id, version, ..
             } => {
-                if !self.piece_ids.contains(&piece_id) {
-                    self.piece_ids.push(piece_id);
+                if !self.piece_ids.contains(piece_id) {
+                    self.piece_ids.push(*piece_id);
                 }
-                self.version = version;
+                self.version = *version;
             }
             OutfitEvent::OutfitPieceRemoved {
                 piece_id, version, ..
             } => {
-                self.piece_ids.retain(|id| *id != piece_id);
-                self.version = version;
+                self.piece_ids.retain(|id| *id != *piece_id);
+                self.version = *version;
             }
             OutfitEvent::OutfitPhotoLinked {
                 photo_id, version, ..
             } => {
-                if !self.photos.contains(&photo_id) {
-                    self.photos.push(photo_id);
+                if !self.photos.contains(photo_id) {
+                    self.photos.push(*photo_id);
                 }
-                self.version = version;
+                self.version = *version;
             }
             OutfitEvent::OutfitPhotoUnlinked {
                 photo_id, version, ..
             } => {
-                self.photos.retain(|&id| id != photo_id);
-                self.version = version;
+                self.photos.retain(|&id| id != *photo_id);
+                self.version = *version;
             }
         }
     }
@@ -165,13 +162,9 @@ impl Apply for OutfitAggregate {
 
 // ADR-002 (Event Sourcing / CQRS): commands validate invariants and emit
 // events. Aggregate state is mutated only through `Apply`.
-impl Command<CreateOutfit> for OutfitAggregate {
+impl HandleCommand<CreateOutfit> for OutfitAggregate {
     type Error = OutfitError;
-    fn handle(
-        &self,
-        cmd: CreateOutfit,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: CreateOutfit, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(OutfitError::Deleted { id: self.id });
         }
@@ -188,12 +181,12 @@ impl Command<CreateOutfit> for OutfitAggregate {
     }
 }
 
-impl Command<CreateOutfitVariant> for OutfitAggregate {
+impl HandleCommand<CreateOutfitVariant> for OutfitAggregate {
     type Error = OutfitError;
     fn handle(
         &self,
         cmd: CreateOutfitVariant,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(OutfitError::Deleted { id: self.id });
@@ -212,13 +205,9 @@ impl Command<CreateOutfitVariant> for OutfitAggregate {
     }
 }
 
-impl Command<RenameOutfit> for OutfitAggregate {
+impl HandleCommand<RenameOutfit> for OutfitAggregate {
     type Error = OutfitError;
-    fn handle(
-        &self,
-        cmd: RenameOutfit,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: RenameOutfit, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(OutfitError::Deleted { id: self.id });
         }
@@ -240,12 +229,12 @@ impl Command<RenameOutfit> for OutfitAggregate {
     }
 }
 
-impl Command<UpdateOutfitNotes> for OutfitAggregate {
+impl HandleCommand<UpdateOutfitNotes> for OutfitAggregate {
     type Error = OutfitError;
     fn handle(
         &self,
         cmd: UpdateOutfitNotes,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(OutfitError::Deleted { id: self.id });
@@ -267,12 +256,12 @@ impl Command<UpdateOutfitNotes> for OutfitAggregate {
     }
 }
 
-impl Command<AddPieceToOutfit> for OutfitAggregate {
+impl HandleCommand<AddPieceToOutfit> for OutfitAggregate {
     type Error = OutfitError;
     fn handle(
         &self,
         cmd: AddPieceToOutfit,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(OutfitError::Deleted { id: self.id });
@@ -303,12 +292,12 @@ impl Command<AddPieceToOutfit> for OutfitAggregate {
     }
 }
 
-impl Command<RemovePieceFromOutfit> for OutfitAggregate {
+impl HandleCommand<RemovePieceFromOutfit> for OutfitAggregate {
     type Error = OutfitError;
     fn handle(
         &self,
         cmd: RemovePieceFromOutfit,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(OutfitError::Deleted { id: self.id });
@@ -330,13 +319,9 @@ impl Command<RemovePieceFromOutfit> for OutfitAggregate {
     }
 }
 
-impl Command<LinkOutfitPhoto> for OutfitAggregate {
+impl HandleCommand<LinkOutfitPhoto> for OutfitAggregate {
     type Error = OutfitError;
-    fn handle(
-        &self,
-        cmd: LinkOutfitPhoto,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: LinkOutfitPhoto, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(OutfitError::Deleted { id: self.id });
         }
@@ -357,12 +342,12 @@ impl Command<LinkOutfitPhoto> for OutfitAggregate {
     }
 }
 
-impl Command<UnlinkOutfitPhoto> for OutfitAggregate {
+impl HandleCommand<UnlinkOutfitPhoto> for OutfitAggregate {
     type Error = OutfitError;
     fn handle(
         &self,
         cmd: UnlinkOutfitPhoto,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(OutfitError::Deleted { id: self.id });
@@ -386,13 +371,9 @@ impl Command<UnlinkOutfitPhoto> for OutfitAggregate {
 
 // Issue #770 (dev data reset): the delete path for a Outfit. See
 // `DeleteOutfit` for why it has no HTTP route and no port method.
-impl Command<DeleteOutfit> for OutfitAggregate {
+impl HandleCommand<DeleteOutfit> for OutfitAggregate {
     type Error = OutfitError;
-    fn handle(
-        &self,
-        cmd: DeleteOutfit,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: DeleteOutfit, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         // Idempotent: deleting an already-deleted aggregate is a no-op.
         if self.deleted {
             return Ok(vec![]);

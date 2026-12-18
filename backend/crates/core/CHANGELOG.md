@@ -18,6 +18,28 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.97.0] - Unreleased
+### Changed (issues #1141, #1142, ADR-044)
+
+- **All 15 domain aggregates implement the framework-free `crate::es` traits.**
+  `SeasonAggregate`, `BlockAggregate`, `EpisodeAggregate`, `BlockMembership`,
+  `ProjectMembership`, `SettingsAggregate` and `AiConfig` (batch 1, issue
+  #1141) plus `SceneAggregate`, `ShootingDayAggregate`, `SceneShootAggregate`,
+  `CharacterAggregate`, `CostumeCategoryAggregate`, `PieceAggregate`,
+  `OutfitAggregate` and `PhotoAggregate` (batch 2, issue #1142) now implement
+  `es::Aggregate`, `es::HandleCommand<C>`, `es::DomainEvent` and
+  `es::CommandName` — replacing the external actor-framework traits. The
+  `apply` hook takes `&Self::Event` and `&EventMetadata`; `handle` takes the
+  canonical domain `version: u64`. `is_state_idempotent` became
+  `HandleCommand::is_idempotent(cmd, version)`; `LeaveBlock` reads the
+  authenticated actor through `handle_with_metadata`.
+- **The external actor-framework dependencies are removed from `[dependencies]`**
+  (ADR-044 Wave 2). `crates/core` no longer depends on an actor framework or
+  event-store client; `crates/architecture` locks this as an architecture test
+  and the domain keeps its event-sourcing vocabulary in `core::es`.
+- Event serde formats, category strings, command names and error types are
+  unchanged (byte-identical persisted payloads).
+
 ## [0.96.0] - Unreleased
 ### Added (issue #1140, ADR-044)
 
@@ -25,7 +47,7 @@ commits (ADR-020 D5).
   `CommandName`, `Aggregate`, `HandleCommand`, `ExpectedVersion`,
   `StoredEvent`, `AppendResult`, the `EventStore` port and the
   `GivenAggregate` test harness now live in a framework-free module with no
-  `kameo`/`kameo_es`/`sqlx`/`Arc` imports. `HandleCommand` also offers
+  actor-framework/`sqlx`/`Arc` imports. `HandleCommand` also offers
   metadata-aware `handle_with_metadata`/`is_idempotent_with_metadata` hooks
   (defaulting to the metadata-free methods) so the authenticated actor reaches
   migrated handlers, and `GivenAggregate::when_command_with_metadata` supplies
@@ -1792,7 +1814,7 @@ path (`Display` is log-only).
   implementor must add it. `insert` is now documented as strictly monotonic in
   `aggregate_version` — it must never roll a confirmed row back.
 - `ScheduleSceneOnShootingDay` is now **state-idempotent**: `SceneAggregate`
-  implements `kameo_es`'s `is_state_idempotent` for it, so re-scheduling a day
+  implements the event framework's `is_state_idempotent` for it, so re-scheduling a day
   the scene already links yields `ExecuteResult::Idempotent` (the unchanged
   current version) instead of a `Conflict`. Previously a retried schedule-apply
   hit `SceneError::AlreadyScheduled` and could never confirm its idempotency
