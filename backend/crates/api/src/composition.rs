@@ -537,6 +537,21 @@ async fn build_app_inner(
                 warn!("could not revoke UPDATE/DELETE on audit table (roles not separated?): {e}");
             }
         }
+
+        // ADR-044 (issue #1143): the event log is append-only as well. The
+        // bootstrap defaults grant SELECT, INSERT, UPDATE on event_store tables;
+        // revoke UPDATE/DELETE on es_events so breakdown_app can only append.
+        match sqlx::query("REVOKE UPDATE, DELETE ON event_store.es_events FROM breakdown_app")
+            .execute(&migrator_pool)
+            .await
+        {
+            Ok(_) => info!("event store set to append-only for breakdown_app"),
+            Err(e) => {
+                warn!(
+                    "could not revoke UPDATE/DELETE on event_store.es_events (roles not separated?): {e}"
+                );
+            }
+        }
     }
 
     // Release the DDL pool; all subsequent queries use the app pool.

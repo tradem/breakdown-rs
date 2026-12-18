@@ -34,6 +34,17 @@ generated notes are never used.
 
 ### Changed
 
+- **PostgreSQL event-store schema expands beside SierraDB (issue #1143, ADR-044).**
+  Migration `20261217000001` creates the `event_store` schema (`es_streams`,
+  `es_events` with `UNIQUE (stream_id, stream_version)` and `UNIQUE event_id`,
+  `es_checkpoints`, `es_uniqueness_claims`) and the `read_models` schema with
+  its first derived view `v_unarchived_wrapped_shooting_days`; no existing
+  `projection_*` table or `sierradb_event_checkpoints` changes. The bootstrap
+  grants `breakdown_app` least-privilege access to both schemas and the
+  composition root revokes `UPDATE`/`DELETE` on `event_store.es_events` so the
+  event log is append-only, same pattern as `projection_audit`. Versions:
+  `core` 0.97.0 (none), `infra` 0.104.0 (none), `api` 0.78.5 (none) — no crate
+  API change.
 - **`crates/core` is fully decoupled from the Event Sourcing framework
   (issues #1141, #1142, ADR-044 Wave 2).** All 15 aggregates migrate to
   `breakdown_core::es` (`Aggregate`/`HandleCommand`/`DomainEvent`/`CommandName`)

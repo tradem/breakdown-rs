@@ -18,6 +18,15 @@ crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
 ## [0.104.0] - Unreleased
+### Added (issue #1143, ADR-044)
+
+- **Expand migration `20261217000001_postgresql_event_store` adds the
+  PostgreSQL event store (`event_store.es_streams`, `es_events`,
+  `es_checkpoints`, `es_uniqueness_claims`) and the `read_models` schema with
+  `read_models.v_unarchived_wrapped_shooting_days`.** Existing projections and
+  `sierradb_event_checkpoints` are untouched; the bootstrap grants the app role
+  least-privilege access and the composition root revokes `UPDATE`/`DELETE` on
+  `event_store.es_events`.
 ### Changed (issues #1141, #1142, ADR-044)
 
 - **All command adapters, projectors, sagas and dev-reset dispatchers drive the

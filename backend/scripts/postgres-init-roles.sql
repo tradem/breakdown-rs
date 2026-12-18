@@ -41,3 +41,20 @@
 
     -- Grant USAGE on all sequences (needed for any SERIAL/BIGSERIAL columns).
     GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO breakdown_app;
+
+    -- ADR-044 (issue #1143): event_store and read_models schemas. Mirrors
+    -- crates/infra/bootstrap/02_grant_app_permissions.sql. The schemas are
+    -- created before migrations run so the migrator owns them and the default
+    -- privileges cover the tables the expand migration creates later.
+    CREATE SCHEMA IF NOT EXISTS event_store AUTHORIZATION breakdown_migrator;
+    CREATE SCHEMA IF NOT EXISTS read_models AUTHORIZATION breakdown_migrator;
+
+    GRANT USAGE ON SCHEMA event_store TO breakdown_app;
+    GRANT USAGE ON SCHEMA read_models TO breakdown_app;
+
+    ALTER DEFAULT PRIVILEGES FOR ROLE breakdown_migrator IN SCHEMA event_store
+        GRANT SELECT, INSERT, UPDATE ON TABLES TO breakdown_app;
+    ALTER DEFAULT PRIVILEGES FOR ROLE breakdown_migrator IN SCHEMA event_store
+        GRANT USAGE, SELECT ON SEQUENCES TO breakdown_app;
+    ALTER DEFAULT PRIVILEGES FOR ROLE breakdown_migrator IN SCHEMA read_models
+        GRANT SELECT ON TABLES TO breakdown_app;
