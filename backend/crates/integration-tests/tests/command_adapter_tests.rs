@@ -1118,14 +1118,69 @@ async fn scene_shoot_start_rejected_on_wrapped_day_write_side() -> Result<()> {
     Ok(())
 }
 
+/// Bound for the advisory-lock-wait probe. The gate's own `lock_timeout` is
+/// 5 s, so a shorter test deadline reports the missing wait as a test failure
+/// instead of letting the holder time out first.
+const LOCK_WAIT_DEADLINE: Duration = Duration::from_secs(4);
+const LOCK_WAIT_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Unique `application_name` stamped on this test's lock connections. The
+/// `pg_stat_activity` probe filters on it, so under `TESTCONTAINERS_REUSE=1`
+/// (sibling tests in one binary sharing a PostgreSQL server and database) a
+/// waiter from another test cannot satisfy the probe.
+const LOCK_WAIT_APP_NAME: &str = "bd-wrap-finality-lock-wait";
+
+/// A pool onto the same database whose connections carry [LOCK_WAIT_APP_NAME],
+/// giving the probe a session filter that no other test can match.
+async fn scoped_pool(pool: &sqlx::PgPool) -> Result<sqlx::PgPool> {
+    let options = (*pool.connect_options())
+        .clone()
+        .application_name(LOCK_WAIT_APP_NAME);
+    Ok(sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .connect_with(options)
+        .await?)
+}
+
+/// Wait until PostgreSQL reports a backend blocked on the wrap-finality
+/// advisory lock (`pg_stat_activity`), the deterministic synchronisation
+/// point used instead of a bounded `yield_now()` loop: the lock wait is
+/// observable database state, not a scheduling guess.
+async fn await_wrap_advisory_lock_wait(pool: &sqlx::PgPool, context: &str) {
+    let deadline = tokio::time::Instant::now() + LOCK_WAIT_DEADLINE;
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*) FROM pg_stat_activity
+            WHERE wait_event_type = 'Lock'
+              AND application_name = $1
+              AND query LIKE '%pg_advisory_xact_lock%'
+            "#,
+        )
+        .bind(LOCK_WAIT_APP_NAME)
+        .fetch_one(pool)
+        .await
+        .expect("pg_stat_activity probe must succeed");
+        if waiting > 0 {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{context}: no backend ever waited on the wrap-finality advisory lock"
+        );
+        tokio::time::sleep(LOCK_WAIT_POLL_INTERVAL).await;
+    }
+}
+
 /// The wrap-finality gate serializes per day: a second acquisition of the
 /// same day's advisory lock blocks until the first guard drops, while a
-/// different day's lock is independent. Handshake-based — no wall-clock
-/// assertions (yield-bounded scheduling check instead).
+/// different day's lock is independent. Handshake-based, with the lock wait
+/// proved by `pg_stat_activity` instead of a bounded `yield_now()` loop.
 #[tokio::test]
 async fn wrap_finality_gate_serializes_per_day() -> Result<()> {
     let (_projectors, pool, _cmd_svc, _pg, _sierra) = init().await?;
-    let gate = infra::event_store::WrapFinalityGate::new(pool);
+    let lock_pool = scoped_pool(&pool).await?;
+    let gate = infra::event_store::WrapFinalityGate::new(lock_pool.clone());
     let day_a = ShootingDayId::new();
     let day_b = ShootingDayId::new();
 
@@ -1149,15 +1204,13 @@ async fn wrap_finality_gate_serializes_per_day() -> Result<()> {
         guard // hold the lock until the task is dropped
     });
 
-    // The blocked task must not have signalled while the first guard is
-    // held. Bounded cooperative yields instead of wall-clock waits.
-    for _ in 0..200 {
-        tokio::task::yield_now().await;
-        assert!(
-            acquired_rx.try_recv().is_err(),
-            "same-day lock must stay blocked while the first guard is held"
-        );
-    }
+    // PostgreSQL proves the second acquisition reached the lock wait. Only
+    // then is "the blocked task did not signal" a meaningful assertion.
+    await_wrap_advisory_lock_wait(&lock_pool, "same-day wrap lock").await;
+    assert!(
+        acquired_rx.try_recv().is_err(),
+        "same-day lock must stay blocked while the first guard is held"
+    );
 
     drop(first);
     holder.await.expect("lock task must not panic");

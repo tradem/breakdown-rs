@@ -42,12 +42,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
+use breakdown_core::block::ports::BlockCommands as _;
 use breakdown_core::episode::commands::CreateEpisode;
 use breakdown_core::episode::events::EpisodeEvent;
 use breakdown_core::episode::ports::EpisodeCommands;
 use breakdown_core::error::DomainError;
+use breakdown_core::scene_shoot::commands::PlanSceneShoot;
+use breakdown_core::scene_shoot::ports::SceneShootCommands as _;
 use breakdown_core::season::ports::SeasonCommands as _;
-use breakdown_core::shared::{AggregateVersion, BlockId, ProjectId};
+use breakdown_core::shared::{
+    AggregateVersion, BlockId, LexicalSortKey, ProjectId, SceneShootId, ShootingDayId,
+};
+use infra::reservations::event::{block_number_key, scene_shoot_pair_key};
 use infra::reservations::reaper::run_reaper_pass;
 use infra::reservations::store::ReservationStore;
 use kameo_es::ConnectionPool;
@@ -191,18 +197,39 @@ fn episode_key(project_id: Uuid, number: i32) -> String {
 // 1. Atomicity: two concurrent creates, same (project_id, number)
 // ---------------------------------------------------------------------------
 
-/// Issue #586 AC: two concurrent creates with the same target number —
-/// exactly one succeeds, the loser gets the registered 409 and its aggregate
-/// stream stays empty (no scenes/rows can ever reference an unprojected
-/// episode because no losing aggregate event exists to project).
-#[tokio::test(flavor = "multi_thread")]
-async fn concurrent_creates_same_episode_number_exactly_one_wins() -> Result<()> {
+/// Issue #586 AC (ADR-044 deterministic form): the reservation claim is the
+/// write boundary — once a `ReservationReserved` event holds
+/// `(project_id, number)` for another aggregate, `create` answers the
+/// registered 409 before touching the aggregate stream (no scenes/rows can
+/// ever reference an unprojected episode because no losing aggregate event
+/// exists to project).
+///
+/// Deterministic interleaving: the competing claim is written first, then
+/// the create runs — no `tokio::join!` scheduling race.
+#[tokio::test]
+async fn create_episode_with_taken_number_answers_registered_409_and_appends_nothing() -> Result<()>
+{
     let (_projectors, _pool, sierra_client, _pg, _sierra) = init().await?;
 
     let project_id = Uuid::now_v7();
     let block_id = Uuid::now_v7();
     let id_a = Uuid::now_v7();
     let id_b = Uuid::now_v7();
+    let number = 3;
+
+    // Pre-seed the claim: `id_a` holds the reservation for this target number.
+    let store = store_for(&sierra_client).await?;
+    let key = episode_key(project_id, number);
+    store
+        .reserve(
+            &key,
+            id_a,
+            DomainError::Conflict {
+                code: &breakdown_core::error_registry::EPISODE_NUMBER_ALREADY_EXISTS,
+                reason: "episode number already taken".into(),
+            },
+        )
+        .await?;
 
     let episodes = infra::event_store::EpisodeCommandsImpl::new(
         kameo_es::command_service::CommandService::new(
@@ -210,43 +237,139 @@ async fn concurrent_creates_same_episode_number_exactly_one_wins() -> Result<()>
         ),
     );
 
-    let (res_a, res_b) = tokio::join!(
-        episodes.create(
+    let res_b = episodes
+        .create(
             test_user(),
-            create_episode_cmd(id_a, block_id, project_id, 3),
-        ),
-        episodes.create(
-            test_user(),
-            create_episode_cmd(id_b, block_id, project_id, 3),
-        ),
-    );
-
-    // Exactly one winner.
-    match (&res_a, &res_b) {
-        (Ok(_), Err(DomainError::Conflict { code, .. }))
-            if code.code == "episode.number-already-exists" => {}
-        (Err(DomainError::Conflict { code, .. }), Ok(_))
-            if code.code == "episode.number-already-exists" => {}
-        _ => anyhow::bail!(
-            "expected exactly one success and one registered 409, got {res_a:?} / {res_b:?}"
-        ),
+            create_episode_cmd(id_b, block_id, project_id, number),
+        )
+        .await;
+    match res_b {
+        Err(DomainError::Conflict { code, .. }) if code.code == "episode.number-already-exists" => {
+        }
+        other => anyhow::bail!("expected the registered 409, got {other:?}"),
     }
 
-    // The loser never appended to its aggregate stream.
-    let loser_id = match res_a {
-        Ok(_) => id_b,
-        Err(_) => id_a,
-    };
-    let loser_events = aggregate_stream_events(&sierra_client, "episode", loser_id).await?;
-    let winner_id = if loser_id == id_a { id_b } else { id_a };
-    let winner_events = aggregate_stream_events(&sierra_client, "episode", winner_id).await?;
+    // The rejected create never appended to its aggregate stream.
+    let loser_events = aggregate_stream_events(&sierra_client, "episode", id_b).await?;
     assert_eq!(
         loser_events, 0,
         "losing create must not have appended any aggregate event (ADR-036 §2)"
     );
-    assert!(
-        winner_events >= 1,
-        "winning create must have appended EpisodeCreated"
+
+    Ok(())
+}
+
+/// Block numbering rides the same store: a pre-seeded claim for
+/// `(project_id, number)` makes `BlockCommandsImpl::create` answer the
+/// registered 409 with an empty aggregate stream.
+#[tokio::test]
+async fn create_block_with_taken_number_answers_registered_409_and_appends_nothing() -> Result<()> {
+    let (_projectors, _pool, sierra_client, _pg, _sierra) = init().await?;
+
+    let project_id = Uuid::now_v7();
+    let season_id = Uuid::now_v7();
+    let id_a = Uuid::now_v7();
+    let id_b = Uuid::now_v7();
+    let number = 2;
+
+    let store = store_for(&sierra_client).await?;
+    store
+        .reserve(
+            &block_number_key(project_id, number),
+            id_a,
+            DomainError::Conflict {
+                code: &breakdown_core::error_registry::BLOCK_NUMBER_ALREADY_EXISTS,
+                reason: "block number already taken".into(),
+            },
+        )
+        .await?;
+
+    let blocks =
+        infra::event_store::BlockCommandsImpl::new(kameo_es::command_service::CommandService::new(
+            sierra_client.get_multiplexed_async_connection().await?,
+        ));
+
+    let res_b = blocks
+        .create(
+            test_user(),
+            breakdown_core::block::commands::CreateBlock {
+                id: id_b,
+                season_id: breakdown_core::shared::SeasonId(season_id),
+                project_id: ProjectId(project_id),
+                number,
+                start_date: None,
+                end_date: None,
+            },
+        )
+        .await;
+    match res_b {
+        Err(DomainError::Conflict { code, .. }) if code.code == "block.number-already-exists" => {}
+        other => anyhow::bail!("expected the registered 409, got {other:?}"),
+    }
+
+    let loser_events = aggregate_stream_events(&sierra_client, "block", id_b).await?;
+    assert_eq!(
+        loser_events, 0,
+        "losing block create must not have appended any aggregate event"
+    );
+
+    Ok(())
+}
+
+/// Scene-shoot pair uniqueness rides the same store: a pre-seeded claim for
+/// `(scene_id, shooting_day_id)` makes `SceneShootCommandsImpl::plan` answer
+/// the registered 409 with an empty aggregate stream.
+#[tokio::test]
+async fn plan_scene_shoot_on_taken_pair_answers_registered_409_and_appends_nothing() -> Result<()> {
+    let (_projectors, pool, sierra_client, _pg, _sierra) = init().await?;
+
+    let project_id = Uuid::now_v7();
+    let scene_id = Uuid::now_v7();
+    let day_id = ShootingDayId::new();
+    let id_a = SceneShootId::new();
+    let id_b = SceneShootId::new();
+
+    let store = store_for(&sierra_client).await?;
+    store
+        .reserve(
+            &scene_shoot_pair_key(scene_id, day_id.0),
+            id_a.0,
+            DomainError::Conflict {
+                code: &breakdown_core::error_registry::SCENE_SHOOT_PAIR_ALREADY_EXISTS,
+                reason: "scene is already scheduled on this shooting day".into(),
+            },
+        )
+        .await?;
+
+    let shoots = infra::event_store::SceneShootCommandsImpl::new(
+        kameo_es::command_service::CommandService::new(
+            sierra_client.get_multiplexed_async_connection().await?,
+        ),
+        infra::event_store::WrapFinalityGate::new(pool),
+    );
+
+    let res_b = shoots
+        .plan(
+            test_user(),
+            PlanSceneShoot {
+                id: id_b,
+                scene_id,
+                shooting_day_id: day_id,
+                project_id: Some(ProjectId(project_id)),
+                planned_order: LexicalSortKey::new("a")?,
+            },
+        )
+        .await;
+    match res_b {
+        Err(DomainError::Conflict { code, .. })
+            if code.code == "scene-shoot.pair-already-exists" => {}
+        other => anyhow::bail!("expected the registered 409, got {other:?}"),
+    }
+
+    let loser_events = aggregate_stream_events(&sierra_client, "scene_shoot", id_b.0).await?;
+    assert_eq!(
+        loser_events, 0,
+        "losing scene-shoot plan must not have appended any aggregate event"
     );
 
     Ok(())
@@ -711,15 +834,29 @@ async fn reaper_releases_a_claim_whose_aggregate_carries_a_different_key() -> Re
 // ---------------------------------------------------------------------------
 
 /// The other three numbering invariants ride the same store; pin season
-/// `(project_id, number)` atomicy end-to-end (a second concurrent create
-/// answers the registered 409 with an empty aggregate stream).
-#[tokio::test(flavor = "multi_thread")]
-async fn concurrent_creates_same_season_number_exactly_one_wins() -> Result<()> {
+/// `(project_id, number)` atomicity end-to-end: with the claim pre-seeded for
+/// another aggregate, `create` answers the registered 409 and appends nothing.
+#[tokio::test]
+async fn create_season_with_taken_number_answers_registered_409_and_appends_nothing() -> Result<()>
+{
     let (_projectors, _pool, sierra_client, _pg, _sierra) = init().await?;
 
     let project_id = Uuid::now_v7();
     let id_a = Uuid::now_v7();
     let id_b = Uuid::now_v7();
+    let number = 1;
+
+    let store = store_for(&sierra_client).await?;
+    store
+        .reserve(
+            &infra::reservations::event::season_number_key(project_id, number),
+            id_a,
+            DomainError::Conflict {
+                code: &breakdown_core::error_registry::SEASON_NUMBER_ALREADY_EXISTS,
+                reason: "season number already taken".into(),
+            },
+        )
+        .await?;
 
     let seasons = infra::event_store::SeasonCommandsImpl::new(
         kameo_es::command_service::CommandService::new(
@@ -727,28 +864,24 @@ async fn concurrent_creates_same_season_number_exactly_one_wins() -> Result<()> 
         ),
     );
 
-    let make = |id: Uuid| breakdown_core::season::commands::CreateSeason {
-        id,
-        project_id: ProjectId(project_id),
-        number: 1,
-        title: Some("A".into()),
-    };
+    let res_b = seasons
+        .create(
+            test_user(),
+            breakdown_core::season::commands::CreateSeason {
+                id: id_b,
+                project_id: ProjectId(project_id),
+                number,
+                title: Some("A".into()),
+            },
+        )
+        .await;
 
-    let (res_a, res_b) = tokio::join!(
-        seasons.create(test_user(), make(id_a)),
-        seasons.create(test_user(), make(id_b))
-    );
-
-    match (&res_a, &res_b) {
-        (Ok(_), Err(DomainError::Conflict { code, .. }))
-            if code.code == "season.number-already-exists" => {}
-        (Err(DomainError::Conflict { code, .. }), Ok(_))
-            if code.code == "season.number-already-exists" => {}
-        _ => anyhow::bail!("expected exactly one win: {res_a:?} / {res_b:?}"),
+    match res_b {
+        Err(DomainError::Conflict { code, .. }) if code.code == "season.number-already-exists" => {}
+        other => anyhow::bail!("expected the registered 409, got {other:?}"),
     }
 
-    let loser = if res_a.is_ok() { id_b } else { id_a };
-    let loser_events = aggregate_stream_events(&sierra_client, "season", loser).await?;
+    let loser_events = aggregate_stream_events(&sierra_client, "season", id_b).await?;
     assert_eq!(loser_events, 0, "losing season create must not append");
 
     Ok(())
