@@ -110,6 +110,25 @@ async fn blocked_reclaim_deletes(pool: &PgPool) -> i64 {
 /// the admission boundary deterministically instead of sweeping `yield_now()`.
 const ADMISSION_LOCK_ID: i64 = 4_704_396_028_463_170_336;
 
+/// Unique `application_name` stamped on this test's pool connections. The
+/// `pg_stat_activity` lock-wait probe filters on it, so under
+/// `TESTCONTAINERS_REUSE=1` (sibling tests in one binary sharing a PostgreSQL
+/// server and database) a waiter from another test cannot satisfy the probe.
+const ADMISSION_LOCK_APP_NAME: &str = "bd-ai-admission-lock-cancellation";
+
+/// A pool onto the same database whose connections carry
+/// [ADMISSION_LOCK_APP_NAME], giving the probe a session filter that no other
+/// test can match.
+async fn scoped_pool(pool: &PgPool) -> Result<PgPool> {
+    let options = (*pool.connect_options())
+        .clone()
+        .application_name(ADMISSION_LOCK_APP_NAME);
+    Ok(sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .connect_with(options)
+        .await?)
+}
+
 /// Count the backends currently BLOCKED on the limiter's admission advisory
 /// lock — the observable proof that a `try_acquire` reached the lock wait.
 async fn blocked_on_admission_lock(pool: &PgPool) -> i64 {
@@ -117,9 +136,11 @@ async fn blocked_on_admission_lock(pool: &PgPool) -> i64 {
         r#"
         SELECT COUNT(*) FROM pg_stat_activity
         WHERE wait_event_type = 'Lock'
+          AND application_name = $1
           AND query LIKE '%pg_advisory_xact_lock%'
         "#,
     )
+    .bind(ADMISSION_LOCK_APP_NAME)
     .fetch_one(pool)
     .await
     .unwrap()
@@ -351,10 +372,11 @@ async fn operation_error_propagates_and_still_releases() -> Result<()> {
 #[tokio::test]
 async fn cancelling_an_acquisition_leaves_no_orphan_permit() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;
-    let limiter = Arc::new(single_slot(&pool)?);
+    let scoped = scoped_pool(&pool).await?;
+    let limiter = Arc::new(single_slot(&scoped)?);
 
     // Transaction A pins the admission boundary the limiter serialises on.
-    let mut tx_a = pool.begin().await?;
+    let mut tx_a = scoped.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(ADMISSION_LOCK_ID)
         .execute(&mut *tx_a)
@@ -365,7 +387,7 @@ async fn cancelling_an_acquisition_leaves_no_orphan_permit() -> Result<()> {
         tokio::spawn(async move { acquiring.try_acquire("commit-race-user").await.map(drop) });
 
     // Deterministic synchronisation point: B is parked on the advisory lock.
-    await_admission_lock_wait(&pool, "cancelled try_acquire").await;
+    await_admission_lock_wait(&scoped, "cancelled try_acquire").await;
 
     task.abort();
     drop(task.await);

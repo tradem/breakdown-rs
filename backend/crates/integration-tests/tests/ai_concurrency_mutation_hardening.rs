@@ -31,15 +31,35 @@ const ADMISSION_LOCK_ID: i64 = 4_704_396_028_463_170_336;
 const LOCK_WAIT_DEADLINE: Duration = Duration::from_secs(5);
 const LOCK_WAIT_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
+/// Unique `application_name` stamped on this test's pool connections. The
+/// `pg_stat_activity` lock-wait probe is scoped to it, so under
+/// `TESTCONTAINERS_REUSE=1` (sibling tests in one binary sharing a PostgreSQL
+/// server and database) a waiter from another test cannot satisfy the probe.
+const LOCK_WAIT_APP_NAME: &str = "bd-ai-admission-lock-global-limit";
+
+/// A pool onto the same database whose connections carry [LOCK_WAIT_APP_NAME],
+/// giving the probe a session filter that no other test can match.
+async fn scoped_pool(pool: &sqlx::PgPool) -> Result<sqlx::PgPool> {
+    let options = (*pool.connect_options())
+        .clone()
+        .application_name(LOCK_WAIT_APP_NAME);
+    Ok(sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .connect_with(options)
+        .await?)
+}
+
 /// Count backends currently BLOCKED on the limiter's admission advisory lock.
 async fn blocked_on_admission_lock(pool: &sqlx::PgPool) -> i64 {
     sqlx::query_scalar(
         r#"
         SELECT COUNT(*) FROM pg_stat_activity
         WHERE wait_event_type = 'Lock'
+          AND application_name = $1
           AND query LIKE '%pg_advisory_xact_lock%'
         "#,
     )
+    .bind(LOCK_WAIT_APP_NAME)
     .fetch_one(pool)
     .await
     .unwrap()
@@ -415,11 +435,12 @@ async fn expired_permits_are_reclaimed_before_admission() -> Result<()> {
 #[tokio::test]
 async fn concurrent_try_acquire_respects_global_limit_deterministically() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;
-    let limiter = Arc::new(single_slot(&pool)?);
+    let scoped = scoped_pool(&pool).await?;
+    let limiter = Arc::new(single_slot(&scoped)?);
 
     // Transaction A takes the admission lock and inserts one live permit row
     // without committing: the slot is used but not yet visible to others.
-    let mut tx_a = pool.begin().await?;
+    let mut tx_a = scoped.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(ADMISSION_LOCK_ID)
         .execute(&mut *tx_a)
@@ -441,7 +462,7 @@ async fn concurrent_try_acquire_respects_global_limit_deterministically() -> Res
     let task = tokio::spawn(async move { acquiring.try_acquire("user-2").await });
 
     // Deterministic synchronisation point: task B is parked on the lock.
-    await_admission_lock_wait(&pool, "concurrent try_acquire").await;
+    await_admission_lock_wait(&scoped, "concurrent try_acquire").await;
 
     // Committing A publishes the permit row and releases the lock in one
     // transaction, so B's COUNT sees the occupied slot.
