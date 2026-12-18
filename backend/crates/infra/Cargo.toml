@@ -62,7 +62,7 @@ toml = "1.1"
 
 # S3-compatible object storage via OpenDAL (Garage adapter).
 # services-gdrive: report archival external provider (ADR-022 D6 spike).
-opendal = { version = "0.59", features = ["services-s3", "services-gdrive"] }
+opendal = { version = "0.60", features = ["services-s3", "services-gdrive"] }
 
 # HTTP client used to pin the step-ca root CA on the https:// Garage/Caddy
 # endpoint (ADR-024 / issue #156). Same version + TLS backend as OpenDAL's
@@ -126,7 +126,7 @@ typst-layout = { version = "=0.15.1", default-features = false }
 #     Apache-2.0 OR MIT, `#![forbid(unsafe_code)]`.
 # PNG encoding reuses the `image` dependency below; no encoder is added.
 pdf-inspector = { version = "=1.27.2", default-features = false }
-hayro = { version = "=0.9.0" }
+hayro = { version = "=0.10.0" }
 
 [dev-dependencies]
 # Bundled fonts (`fonts` feature) so the report-template render tests exercise

@@ -679,6 +679,43 @@ async fn concurrent_claims_do_not_double_claim() -> Result<()> {
     Ok(())
 }
 
+/// `FOR UPDATE SKIP LOCKED` under a deterministic open transaction (ADR-044):
+/// a pending job whose row is locked by another transaction is skipped
+/// (claim answers `Ok(None)`), and the same claim succeeds once the lock is
+/// released — no `tokio::join!` scheduling race.
+#[tokio::test]
+async fn claim_next_skips_row_locked_by_open_transaction() -> Result<()> {
+    let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let queue = PgAiImportQueue::new(pool.clone());
+
+    let request = make_enqueue_request("user-1", DocumentKind::Script);
+    let job_id = request.id;
+    queue.enqueue(request).await?;
+
+    // Transaction A holds the row lock for the whole claim attempt.
+    let mut tx_a = pool.begin().await?;
+    sqlx::query("SELECT id FROM ai_import.ai_import_job WHERE id = $1 FOR UPDATE")
+        .bind(job_id.0)
+        .fetch_one(&mut *tx_a)
+        .await?;
+
+    let skipped = queue.claim_next("worker-2").await?;
+    assert!(
+        skipped.is_none(),
+        "a pending row locked by an open transaction must be skipped"
+    );
+
+    tx_a.rollback().await?;
+
+    let claimed = queue
+        .claim_next("worker-2")
+        .await?
+        .expect("claim must succeed once the lock is released");
+    assert_eq!(claimed.id, job_id);
+
+    Ok(())
+}
+
 #[tokio::test]
 async fn duplicate_dedup_key_returns_existing() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;

@@ -104,6 +104,64 @@ async fn blocked_reclaim_deletes(pool: &PgPool) -> i64 {
     .unwrap()
 }
 
+/// The limiter's admission advisory-lock key, mirroring the private
+/// `ADMISSION_LOCK_ID` in `infra/src/ai/pg_concurrency.rs` (the lock id is not
+/// part of the public API). Taking the same lock in a test transaction pins
+/// the admission boundary deterministically instead of sweeping `yield_now()`.
+const ADMISSION_LOCK_ID: i64 = 4_704_396_028_463_170_336;
+
+/// Unique `application_name` stamped on this test's pool connections. The
+/// `pg_stat_activity` lock-wait probe filters on it, so under
+/// `TESTCONTAINERS_REUSE=1` (sibling tests in one binary sharing a PostgreSQL
+/// server and database) a waiter from another test cannot satisfy the probe.
+const ADMISSION_LOCK_APP_NAME: &str = "bd-ai-admission-lock-cancellation";
+
+/// A pool onto the same database whose connections carry
+/// [ADMISSION_LOCK_APP_NAME], giving the probe a session filter that no other
+/// test can match.
+async fn scoped_pool(pool: &PgPool) -> Result<PgPool> {
+    let options = (*pool.connect_options())
+        .clone()
+        .application_name(ADMISSION_LOCK_APP_NAME);
+    Ok(sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .connect_with(options)
+        .await?)
+}
+
+/// Count the backends currently BLOCKED on the limiter's admission advisory
+/// lock — the observable proof that a `try_acquire` reached the lock wait.
+async fn blocked_on_admission_lock(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*) FROM pg_stat_activity
+        WHERE wait_event_type = 'Lock'
+          AND application_name = $1
+          AND query LIKE '%pg_advisory_xact_lock%'
+        "#,
+    )
+    .bind(ADMISSION_LOCK_APP_NAME)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Bounded poll until [`blocked_on_admission_lock`] reports a waiter — the
+/// deterministic proof that the test's `try_acquire` is parked on the lock.
+async fn await_admission_lock_wait(pool: &PgPool, context: &str) {
+    let deadline = tokio::time::Instant::now() + RECLAIM_DEADLINE;
+    loop {
+        if blocked_on_admission_lock(pool).await > 0 {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{context}: no backend ever waited on the admission advisory lock"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// Hold a conflicting row lock on the permit [id] until the returned guard is
 /// dropped — the database-level fault the reclaimer has to cope with.
 ///
@@ -299,48 +357,51 @@ async fn operation_error_propagates_and_still_releases() -> Result<()> {
     Ok(())
 }
 
+/// Deterministic cancellation at the admission boundary (ADR-044): a
+/// cancelled `try_acquire` must not strand the slot.
+///
+/// Transaction A holds the limiter's admission advisory lock, so task B's
+/// `try_acquire` blocks on it before it can count or insert anything. The
+/// lock wait is proved by `pg_stat_activity` (not a `yield_now()` sweep), B
+/// is aborted while parked there, and A's rollback releases the lock: no
+/// permit row was ever committed, so capacity stays untouched.
+///
+/// The reclaimer is deliberately NOT spawned: an orphaned row could not be
+/// reclaimed behind the assertion's back, so `in_flight() == 0` is the real
+/// invariant rather than a reclaimer-assisted recovery.
 #[tokio::test]
 async fn cancelling_an_acquisition_leaves_no_orphan_permit() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;
-    let (limiter, mut reclaimer) = single_slot(&pool)?.spawn_reclaimer();
-    let limiter = Arc::new(limiter);
+    let scoped = scoped_pool(&pool).await?;
+    let limiter = Arc::new(single_slot(&scoped)?);
 
-    // Cancel `try_acquire` itself, repeatedly, at ever-later points inside the
-    // call. The interesting instant is the final `commit()`: PostgreSQL may
-    // have durably written the row even though the future never returned, so
-    // the id must already be owned by a permit whose drop hook can reclaim it.
-    //
-    // The sweep is best-effort *coverage*, not a timing assertion — which is
-    // precisely why the test cannot flake. Nothing below depends on a
-    // particular iteration landing inside the commit window; the invariant
-    // asserted afterward ("capacity comes back without a lease wait") must
-    // hold for every cancellation point, including the ones that cancel before
-    // the INSERT or after the permit is already returned. A deterministic
-    // synchronisation hook at the commit boundary would pin the window exactly,
-    // but it would also mean a test-only branch inside a production hot path,
-    // which `rules/test-shim-leak.yml` forbids.
-    for attempt in 0..40u32 {
-        let acquiring = Arc::clone(&limiter);
-        let task =
-            tokio::spawn(async move { acquiring.try_acquire("commit-race-user").await.map(drop) });
-        for _ in 0..attempt {
-            tokio::task::yield_now().await;
-        }
-        task.abort();
-        // Either outcome is fine: cancelled, or completed before the abort.
-        // What must never happen is a committed row with no local owner.
-        drop(task.await);
-    }
+    // Transaction A pins the admission boundary the limiter serialises on.
+    let mut tx_a = scoped.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(ADMISSION_LOCK_ID)
+        .execute(&mut *tx_a)
+        .await?;
 
-    // Whatever the races did, capacity must come back on its own — without
-    // waiting out a lease.
-    await_capacity_released(&limiter, "after cancelled acquisitions").await;
+    let acquiring = Arc::clone(&limiter);
+    let task =
+        tokio::spawn(async move { acquiring.try_acquire("commit-race-user").await.map(drop) });
+
+    // Deterministic synchronisation point: B is parked on the advisory lock.
+    await_admission_lock_wait(&scoped, "cancelled try_acquire").await;
+
+    task.abort();
+    drop(task.await);
+
+    // Releasing A lets the abandoned transaction roll back (its connection is
+    // dropped by the pool), so nothing was committed by the cancelled call.
+    tx_a.rollback().await?;
+
+    await_capacity_released(&limiter, "after the cancelled acquisition").await;
     assert!(
         limiter.try_acquire("commit-race-user").await?.is_some(),
         "a cancelled acquisition must not strand the slot"
     );
 
-    reclaimer.abort();
     Ok(())
 }
 
