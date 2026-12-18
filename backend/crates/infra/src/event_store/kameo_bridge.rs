@@ -18,17 +18,20 @@ use breakdown_core::shared::EventMetadata;
 use kameo_es::{Apply, Command, Context, Entity, EventType, Metadata};
 use serde::{Deserialize, Serialize};
 
-/// `kameo_es`'s `Context` does not expose the aggregate's current stream
-/// version, so the bridge cannot supply the real value to the core port.
-///
-/// During the Wave 2 parallel-change window a migrated aggregate still reads
-/// its own `version` field (rebuilt by `Apply`) for optimistic checks; the
-/// PostgreSQL executor introduced later supplies the real stream version.
-const BRIDGE_STREAM_VERSION: u64 = 0;
-
 /// Adapts a framework-free [`Aggregate`] to the `kameo_es` entity traits.
-#[derive(Debug, Default)]
-pub struct KameoEntityBridge<A>(pub A);
+///
+/// The bridge tracks the canonical 1-based domain version as the number of
+/// events passed through [`Apply::apply`] (`0` for an empty stream, `N` after
+/// `N` applied events), which is the `version` handed to
+/// [`breakdown_core::es::HandleCommand`]. `kameo_es`'s `Context` does not
+/// expose the stream version itself, but the framework applies every persisted
+/// event through `Apply` before invoking a command, so the count stays in sync
+/// with the stream.
+///
+/// The second field is private: constructs start at version `0` through
+/// [`Default`].
+#[derive(Debug, Default, Clone)]
+pub struct KameoEntityBridge<A>(pub A, u64);
 
 /// `kameo_es` event wrapper required by `kameo_es::Entity`.
 ///
@@ -84,6 +87,7 @@ where
         let KameoEventBridge(event) = event;
         let meta = metadata.data.unwrap_or_default();
         self.0.apply(&event, &meta);
+        self.1 += 1;
     }
 }
 
@@ -100,15 +104,19 @@ where
     fn handle(
         &self,
         cmd: KameoCommandBridge<C>,
-        _ctx: Context<'_, Self>,
+        ctx: Context<'_, Self>,
     ) -> Result<Vec<Self::Event>, Self::Error> {
+        let default_metadata = EventMetadata::default();
+        let metadata = ctx.metadata.data.as_ref().unwrap_or(&default_metadata);
         self.0
-            .handle(cmd.0, BRIDGE_STREAM_VERSION)
+            .handle_with_metadata(cmd.0, self.1, metadata)
             .map(|events| events.into_iter().map(KameoEventBridge).collect::<Vec<_>>())
     }
 
     fn is_idempotent(&self, cmd: &KameoCommandBridge<C>, ctx: Context<'_, Self>) -> bool {
-        ctx.should_skip() || self.0.is_idempotent(&cmd.0, BRIDGE_STREAM_VERSION)
+        let default_metadata = EventMetadata::default();
+        let metadata = ctx.metadata.data.as_ref().unwrap_or(&default_metadata);
+        ctx.should_skip() || self.0.is_idempotent_with_metadata(&cmd.0, self.1, metadata)
     }
 }
 
@@ -118,6 +126,7 @@ mod tests {
     use std::time::Instant;
 
     use breakdown_core::es::CommandName as CoreCommandName;
+    use breakdown_core::shared::UserId;
     use jiff::Timestamp;
     use serde::{Deserialize, Serialize};
 
@@ -183,8 +192,99 @@ mod tests {
         }
     }
 
-    fn with_context<R>(f: impl FnOnce(Context<'_, KameoEntityBridge<Counter>>) -> R) -> R {
-        let metadata = Metadata::default();
+    #[derive(Debug)]
+    struct RecordVersion;
+
+    impl CoreCommandName for RecordVersion {
+        fn command_name() -> &'static str {
+            "record_version"
+        }
+    }
+
+    impl HandleCommand<RecordVersion> for Counter {
+        type Error = &'static str;
+
+        fn handle(
+            &self,
+            _cmd: RecordVersion,
+            version: u64,
+        ) -> Result<Vec<CounterEvent>, Self::Error> {
+            Ok(vec![CounterEvent::Added {
+                delta: i64::try_from(version).unwrap_or(i64::MAX),
+            }])
+        }
+    }
+
+    #[derive(Debug)]
+    struct SkipAtVersion {
+        expected_version: u64,
+    }
+
+    impl CoreCommandName for SkipAtVersion {
+        fn command_name() -> &'static str {
+            "skip_at_version"
+        }
+    }
+
+    impl HandleCommand<SkipAtVersion> for Counter {
+        type Error = &'static str;
+
+        fn handle(
+            &self,
+            _cmd: SkipAtVersion,
+            _version: u64,
+        ) -> Result<Vec<CounterEvent>, Self::Error> {
+            Ok(Vec::new())
+        }
+
+        fn is_idempotent(&self, cmd: &SkipAtVersion, version: u64) -> bool {
+            version == cmd.expected_version
+        }
+    }
+
+    #[derive(Debug)]
+    struct ActorGated;
+
+    impl CoreCommandName for ActorGated {
+        fn command_name() -> &'static str {
+            "actor_gated"
+        }
+    }
+
+    impl HandleCommand<ActorGated> for Counter {
+        type Error = &'static str;
+
+        fn handle(
+            &self,
+            _cmd: ActorGated,
+            _version: u64,
+        ) -> Result<Vec<CounterEvent>, Self::Error> {
+            Err("missing actor")
+        }
+
+        fn handle_with_metadata(
+            &self,
+            _cmd: ActorGated,
+            _version: u64,
+            metadata: &EventMetadata,
+        ) -> Result<Vec<CounterEvent>, Self::Error> {
+            if metadata.actor.is_some() {
+                Ok(vec![CounterEvent::Added { delta: 1 }])
+            } else {
+                Err("missing actor")
+            }
+        }
+    }
+
+    fn with_metadata_context<R>(
+        data: Option<EventMetadata>,
+        f: impl FnOnce(Context<'_, KameoEntityBridge<Counter>>) -> R,
+    ) -> R {
+        let metadata = Metadata {
+            causation_command: None,
+            causation_event: None,
+            data,
+        };
         let causation_tracking = HashMap::new();
         let ctx = Context {
             metadata: &metadata,
@@ -193,6 +293,10 @@ mod tests {
             executed_at: Instant::now(),
         };
         f(ctx)
+    }
+
+    fn with_context<R>(f: impl FnOnce(Context<'_, KameoEntityBridge<Counter>>) -> R) -> R {
+        with_metadata_context(None, f)
     }
 
     #[test]
@@ -232,8 +336,75 @@ mod tests {
     }
 
     #[test]
+    fn apply_tracks_domain_version_for_handle_and_idempotency() {
+        let mut bridge = KameoEntityBridge::<Counter>::default();
+        Apply::apply(
+            &mut bridge,
+            KameoEventBridge(CounterEvent::Added { delta: 1 }),
+            Metadata::default(),
+        );
+        Apply::apply(
+            &mut bridge,
+            KameoEventBridge(CounterEvent::Added { delta: 2 }),
+            Metadata::default(),
+        );
+        assert_eq!(bridge.0.total, 3);
+        assert_eq!(bridge.1, 2);
+
+        with_context(|ctx| {
+            let events =
+                Command::handle(&bridge, KameoCommandBridge(RecordVersion), ctx).expect("succeeds");
+            assert_eq!(
+                events,
+                vec![KameoEventBridge(CounterEvent::Added { delta: 2 })]
+            );
+        });
+
+        with_context(|ctx| {
+            assert!(Command::is_idempotent(
+                &bridge,
+                &KameoCommandBridge(SkipAtVersion {
+                    expected_version: 2,
+                }),
+                ctx,
+            ));
+            assert!(!Command::is_idempotent(
+                &bridge,
+                &KameoCommandBridge(SkipAtVersion {
+                    expected_version: 1,
+                }),
+                ctx,
+            ));
+        });
+    }
+
+    #[test]
+    fn handle_forwards_trusted_command_metadata() {
+        let bridge = KameoEntityBridge::<Counter>::default();
+        let metadata = EventMetadata {
+            actor: Some(UserId::from_sub("user-1")),
+            ..EventMetadata::default()
+        };
+
+        with_metadata_context(Some(metadata), |ctx| {
+            let events =
+                Command::handle(&bridge, KameoCommandBridge(ActorGated), ctx).expect("succeeds");
+            assert_eq!(
+                events,
+                vec![KameoEventBridge(CounterEvent::Added { delta: 1 })]
+            );
+        });
+
+        with_context(|ctx| {
+            let err = Command::handle(&bridge, KameoCommandBridge(ActorGated), ctx)
+                .expect_err("rejected");
+            assert_eq!(err, "missing actor");
+        });
+    }
+
+    #[test]
     fn is_idempotent_delegates_to_core_hook() {
-        let low = KameoEntityBridge(Counter { total: 1 });
+        let low = KameoEntityBridge(Counter { total: 1 }, 0);
         with_context(|ctx| {
             assert!(!Command::is_idempotent(
                 &low,
@@ -242,7 +413,7 @@ mod tests {
             ));
         });
 
-        let high = KameoEntityBridge(Counter { total: 11 });
+        let high = KameoEntityBridge(Counter { total: 11 }, 0);
         with_context(|ctx| {
             assert!(Command::is_idempotent(
                 &high,

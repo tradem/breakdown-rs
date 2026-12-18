@@ -26,7 +26,9 @@ commits (ADR-020 D5).
   `Aggregate`/`HandleCommand`; `KameoEventBridge`/`KameoCommandBridge` satisfy
   the framework trait bounds without an orphan-rule or core-dependency leak
   (the event wrapper is serde-transparent so payloads stay byte-identical).
-  Existing aggregates are not migrated yet.
+  The bridge tracks the canonical domain version (number of events applied
+  through `Apply`) for both core hooks and forwards trusted `EventMetadata`
+  from the `kameo_es` command context. Existing aggregates are not migrated yet.
 
 ## [0.102.0] - Unreleased
 ### Changed (issue #1139, ADR-044)

@@ -50,21 +50,53 @@ pub trait Aggregate: Default + Send + Sync + 'static {
 
 /// Command handling for an [`Aggregate`].
 ///
-/// `version` is the current stream version supplied by the event store (see
-/// the `EventStore` port below). Aggregates must not mutate state in
-/// `handle`; they only validate and return the events to append.
+/// `version` uses the canonical **domain version** convention: the number of
+/// events already applied to the aggregate — `0` for an empty stream and `N`
+/// after `N` applied events (the 1-based `AggregateVersion` of the last applied
+/// event). This is deliberately not the zero-based storage `stream_version` of
+/// [`StoredEvent`] or [`EventStore::stream_version`]: adapters translate
+/// `domain_version = stream_version + 1` at the boundary. Aggregates must not
+/// mutate state in `handle`; they only validate and return the events to
+/// append.
 pub trait HandleCommand<C: CommandName>: Aggregate {
     /// Error type returned when a command violates an aggregate invariant.
     type Error: Send + Sync + 'static;
 
     /// Validate `cmd` against the current state (rebuilt by [`Aggregate`])
-    /// and return the events to append.
+    /// and return the events to append. `version` is the canonical domain
+    /// version (number of applied events; `0` when empty).
     fn handle(&self, cmd: C, version: u64) -> Result<Vec<Self::Event>, Self::Error>;
 
+    /// Metadata-aware variant of [`HandleCommand::handle`], used by adapters
+    /// that carry trusted command metadata (e.g. the authenticated actor in
+    /// [`EventMetadata::actor`] required by membership departure). Defaults to
+    /// delegating to [`HandleCommand::handle`]; aggregates that read metadata
+    /// override this method.
+    fn handle_with_metadata(
+        &self,
+        cmd: C,
+        version: u64,
+        _metadata: &EventMetadata,
+    ) -> Result<Vec<Self::Event>, Self::Error> {
+        self.handle(cmd, version)
+    }
+
     /// Whether `cmd` is a no-op for the current state (duplicate or
-    /// out-of-order delivery). Defaults to `false`.
+    /// out-of-order delivery). `version` follows the same canonical domain
+    /// version convention as [`HandleCommand::handle`]. Defaults to `false`.
     fn is_idempotent(&self, _cmd: &C, _version: u64) -> bool {
         false
+    }
+
+    /// Metadata-aware variant of [`HandleCommand::is_idempotent`]; defaults to
+    /// delegating to [`HandleCommand::is_idempotent`].
+    fn is_idempotent_with_metadata(
+        &self,
+        cmd: &C,
+        version: u64,
+        _metadata: &EventMetadata,
+    ) -> bool {
+        self.is_idempotent(cmd, version)
     }
 }
 
@@ -75,7 +107,7 @@ pub enum ExpectedVersion {
     Any,
     /// The stream must not exist yet.
     Empty,
-    /// The stream must be at exactly this version.
+    /// The stream must be at exactly this zero-based stream version.
     Exact(u64),
 }
 
@@ -88,7 +120,7 @@ pub struct StoredEvent {
     pub event_id: uuid::Uuid,
     /// Stream the event belongs to.
     pub stream_id: String,
-    /// Position of this event inside its stream.
+    /// Zero-based position of this event inside its stream (first event = 0).
     pub stream_version: u64,
     /// Aggregate category owning the stream.
     pub category: String,
@@ -105,7 +137,7 @@ pub struct StoredEvent {
 /// Result of a successful stream append.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppendResult {
-    /// Version of the last event appended to the stream.
+    /// Zero-based stream version of the last event appended to the stream.
     pub new_version: u64,
     /// Global position assigned to the last appended event.
     pub last_global_position: i64,
@@ -114,7 +146,8 @@ pub struct AppendResult {
 /// Storage port for event streams.
 #[async_trait]
 pub trait EventStore: Send + Sync {
-    /// Read every event of `stream_id` in stream order.
+    /// Read every event of `stream_id` in stream order. Each
+    /// [`StoredEvent::stream_version`] is zero-based.
     async fn read_stream(&self, stream_id: &str) -> Result<Vec<StoredEvent>, DomainError>;
 
     /// Append `events` (each `(event_type, payload)`) to `stream_id` after
@@ -128,16 +161,18 @@ pub trait EventStore: Send + Sync {
         metadata: &EventMetadata,
     ) -> Result<AppendResult, DomainError>;
 
-    /// Return the current version of `stream_id`, or `None` when the stream
-    /// does not exist.
+    /// Return the current zero-based stream version of `stream_id`, or `None`
+    /// when the stream does not exist.
     async fn stream_version(&self, stream_id: &str) -> Result<Option<u64>, DomainError>;
 }
 
 /// Test harness helper replacing `kameo_es::test_utils::GivenEntity`.
 ///
 /// Replays events into a fresh aggregate and drives commands against it
-/// without an event store. The tracked stream version is the number of
-/// replayed events.
+/// without an event store. The tracked `version` follows the canonical
+/// domain-version convention of [`HandleCommand::handle`]: the number of
+/// applied events (`0` for an empty stream, `N` after `N` events), not the
+/// zero-based storage stream version.
 #[derive(Debug)]
 pub struct GivenAggregate<A: Aggregate> {
     aggregate: A,
@@ -164,7 +199,8 @@ impl<A: Aggregate> GivenAggregate<A> {
         &self.aggregate
     }
 
-    /// The tracked stream version (number of replayed events).
+    /// The tracked canonical domain version (number of replayed events,
+    /// starting at `0` for an empty stream).
     pub fn version(&self) -> u64 {
         self.version
     }
@@ -175,11 +211,29 @@ impl<A: Aggregate> GivenAggregate<A> {
         A: HandleCommand<C>,
         C: CommandName,
     {
-        let idempotent = self.aggregate.is_idempotent(&cmd, self.version);
+        self.when_command_with_metadata(cmd, &EventMetadata::default())
+    }
+
+    /// Execute `cmd` against the replayed state with explicit trusted command
+    /// metadata (for example the authenticated actor required by membership
+    /// departure), awaiting an expectation.
+    pub fn when_command_with_metadata<C>(
+        self,
+        cmd: C,
+        metadata: &EventMetadata,
+    ) -> WhenCommand<A, C>
+    where
+        A: HandleCommand<C>,
+        C: CommandName,
+    {
+        let idempotent = self
+            .aggregate
+            .is_idempotent_with_metadata(&cmd, self.version, metadata);
         let result = if idempotent {
             Ok(Vec::new())
         } else {
-            self.aggregate.handle(cmd, self.version)
+            self.aggregate
+                .handle_with_metadata(cmd, self.version, metadata)
         };
         WhenCommand {
             given: self,
@@ -389,6 +443,13 @@ mod tests {
 
         assert_eq!(given.aggregate().total, 0);
         assert_eq!(given.version(), 0);
+
+        // Empty stream hands version 0 to the command hook.
+        let given = given
+            .when_command(RecordVersion)
+            .expect_events(vec![CounterEvent::Added { delta: 0 }]);
+        assert_eq!(given.aggregate().total, 0);
+        assert_eq!(given.version(), 1);
     }
 
     #[test]
@@ -438,6 +499,19 @@ mod tests {
 
         assert_eq!(given.aggregate().total, 5);
         assert_eq!(given.version(), 1);
+    }
+
+    #[test]
+    fn metadata_hooks_default_to_metadata_free_hooks() {
+        let counter = Counter { total: 2 };
+        let meta = EventMetadata::default();
+
+        assert_eq!(
+            counter.handle_with_metadata(Add { delta: 3 }, 2, &meta),
+            counter.handle(Add { delta: 3 }, 2)
+        );
+        assert!(counter.is_idempotent_with_metadata(&AddIfBelow { delta: 0, limit: 0 }, 1, &meta));
+        assert!(counter.is_idempotent(&AddIfBelow { delta: 0, limit: 0 }, 1));
     }
 
     #[test]

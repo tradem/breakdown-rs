@@ -40,7 +40,8 @@ generated notes are never used.
   `StoredEvent`, `AppendResult`, `EventStore` and `GivenAggregate` with no
   `kameo`/`kameo_es`/`sqlx`/`Arc` imports;
   `infra::event_store::kameo_bridge` adapts migrated aggregates back to
-  `kameo_es` for the Wave 2 parallel change. Versions: `core` 0.95.0 → 0.96.0
+  `kameo_es` for the Wave 2 parallel change, tracking the applied-event domain
+  version and forwarding trusted command metadata. Versions: `core` 0.95.0 → 0.96.0
   (MINOR), `infra` 0.102.0 → 0.103.0 (MINOR), `api` 0.78.3 → 0.78.4 (PATCH).
 - **Domain ports moved to `core` and multi-query read models snapshot
   consistently (issue #1139, ADR-044).** `AiPreviewStore`, `AiDocumentStore`,
