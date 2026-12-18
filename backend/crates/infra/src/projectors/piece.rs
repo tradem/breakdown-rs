@@ -6,9 +6,10 @@
 //! details and photos.
 //!
 //! The piece is character-free (the character binding lives on `Outfit`), so
-//! this projector writes no `character_id`. `category_name` is resolved
-//! best-effort at write time (a dangling category reference stays `NULL` and
-//! never fails the event). All statements are version-guarded and idempotent so
+//! this projector writes no `character_id`. `category_name` is resolved at
+//! read time by joining `projection_costume_category` (ADR-044: one projector
+//! never reads another projector's table); the denormalised column stays
+//! `NULL` here. All statements are version-guarded and idempotent so
 //! at-least-once redelivery cannot duplicate rows.
 
 use breakdown_core::piece::aggregate::PieceAggregate;
@@ -62,8 +63,6 @@ impl<'a> EntityEventHandler<PieceAggregate, Transaction<'a, Postgres>> for Piece
                 version,
             } => {
                 let version = version.0 as i64;
-                let category_name =
-                    Self::resolve_category_name(ctx, category_id.map(|c| c.0)).await?;
                 sqlx::query(
                     r#"
                     INSERT INTO projection_piece
@@ -84,7 +83,7 @@ impl<'a> EntityEventHandler<PieceAggregate, Transaction<'a, Postgres>> for Piece
                 .bind(id)
                 .bind(&name)
                 .bind(category_id.map(|c| c.0))
-                .bind(category_name)
+                .bind(Option::<String>::None)
                 .bind(notes)
                 .bind(version)
                 .bind(PROJECTOR_VERSION)
@@ -282,10 +281,8 @@ impl<'a> EntityEventHandler<PieceAggregate, Transaction<'a, Postgres>> for Piece
                 version,
             } => {
                 let version = version.0 as i64;
-                // Best-effort name resolution (audit metadata never blocks):
-                // a dangling reference stays `category_name = NULL`.
-                let category_name =
-                    Self::resolve_category_name(ctx, category_id.map(|c| c.0)).await?;
+                // The category name is resolved at read time (LEFT JOIN in
+                // `queries::piece`); the denormalised column stays NULL.
                 sqlx::query(
                     r#"
                     UPDATE projection_piece
@@ -295,7 +292,7 @@ impl<'a> EntityEventHandler<PieceAggregate, Transaction<'a, Postgres>> for Piece
                 )
                 .bind(id)
                 .bind(category_id.map(|c| c.0))
-                .bind(category_name)
+                .bind(Option::<String>::None)
                 .bind(version)
                 .bind(sql_ts(updated_at))
                 .execute(&mut **ctx)
@@ -330,25 +327,6 @@ impl PieceProjector {
         .execute(&mut **ctx)
         .await?;
         Ok(())
-    }
-
-    /// Resolve a `CostumeCategory`'s name for denormalised storage. Returns
-    /// `None` when the piece has no `category_id` or the category is unknown
-    /// (e.g. not yet projected) — a dangling reference stays `None` and never
-    /// fails the event.
-    async fn resolve_category_name(
-        ctx: &mut Transaction<'_, Postgres>,
-        category_id: Option<Uuid>,
-    ) -> Result<Option<String>, sqlx::Error> {
-        let Some(category_id) = category_id else {
-            return Ok(None);
-        };
-        let name: Option<String> =
-            sqlx::query_scalar("SELECT name FROM projection_costume_category WHERE id = $1")
-                .bind(category_id)
-                .fetch_optional(&mut **ctx)
-                .await?;
-        Ok(name)
     }
 
     async fn touch_parent(

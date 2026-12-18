@@ -52,10 +52,9 @@ impl<'a> EntityEventHandler<ShootingDayAggregate, Transaction<'a, Postgres>>
                     .await?;
                 sqlx::query(
                     r#"
-                    DELETE FROM projection_continuity_photo
-                    WHERE scene_shoot_id IN (
-                        SELECT id FROM projection_scene_shoot WHERE shooting_day_id = $1
-                    )
+                    DELETE FROM projection_continuity_photo cp
+                    USING projection_scene_shoot ss
+                    WHERE cp.scene_shoot_id = ss.id AND ss.shooting_day_id = $1
                     "#,
                 )
                 .bind(id.0)

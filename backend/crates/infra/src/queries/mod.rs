@@ -11,9 +11,12 @@ mod block;
 mod character;
 mod costume_category;
 mod episode;
+mod internal_queries;
 mod membership;
 mod outfit;
+mod photo;
 mod piece;
+mod projector_health;
 mod reports;
 mod scene;
 mod scene_shoot;
@@ -27,9 +30,15 @@ pub use block::BlockRepositoryImpl;
 pub use character::CharacterRepositoryImpl;
 pub use costume_category::CostumeCategoryRepositoryImpl;
 pub use episode::EpisodeRepositoryImpl;
+pub use internal_queries::{
+    PgAppliedEpisodeSummaryQuery, PgArchivalCandidateQueries, PgDatabaseHealthCheck,
+    PgPhotoReferenceCountQuery, PgReservationCandidateQuery, ReservationCandidateQuery,
+};
 pub use membership::MembershipRepositoryImpl;
 pub use outfit::OutfitRepositoryImpl;
+pub use photo::PhotoRepositoryImpl;
 pub use piece::PieceRepositoryImpl;
+pub use projector_health::ProjectorHealthRepository;
 pub use reports::SceneShootReportRepositoryImpl;
 pub use scene::SceneRepositoryImpl;
 pub use scene_shoot::SceneShootRepositoryImpl;

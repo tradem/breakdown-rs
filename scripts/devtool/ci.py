@@ -381,6 +381,25 @@ def ast_grep_cqrs(repo_root: Path) -> int:
     return 0
 
 
+def ast_grep_projection_read_boundary(repo_root: Path) -> int:
+    files = _crate_rs_files(repo_root, ["crates"], under_src=True)
+    files = [
+        f for f in files
+        if not f.startswith("crates/infra/src/queries/")
+        and not f.startswith("crates/infra/src/dev_reset/")
+        and not f.endswith("/tests.rs")
+    ]
+    if files:
+        rc = _ast_grep(
+            repo_root,
+            ["scan", "-r", "rules/projection-read-boundary.yml", *files],
+        )
+        if rc != 0:
+            return rc
+    print("OK: no projection_* reads outside crates/infra/src/queries")
+    return 0
+
+
 def ast_grep_test_shim_leak(repo_root: Path) -> int:
     files = _crate_rs_files(repo_root, ["crates/api/src"], under_src=True)
     if files:
@@ -1023,6 +1042,7 @@ COMMANDS: dict[str, Callable[[Path], int]] = {
     "docs-publish-release": docs_publish_release,
     "no-string-interpolation-sql": no_string_interpolation_sql,
     "ast-grep-cqrs": ast_grep_cqrs,
+    "ast-grep-projection-read-boundary": ast_grep_projection_read_boundary,
     "ast-grep-test-shim-leak": ast_grep_test_shim_leak,
     "ast-grep-error-hygiene": ast_grep_error_hygiene,
     "ast-grep-arc-discipline": ast_grep_arc_discipline,

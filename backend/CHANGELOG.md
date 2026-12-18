@@ -34,6 +34,14 @@ generated notes are never used.
 
 ### Changed
 
+- **Projection reads are confined to `infra::queries` (issue #1138, ADR-044).**
+  The AI-import applied-episode summary, report-archival candidates, photo
+  reference counts, reservation-reaper candidates and the database health probe
+  now go through core Query Ports and adapters under
+  `crates/infra/src/queries/internal_queries.rs`; the piece projector no longer
+  reads `projection_costume_category` (its name is joined at read time), and the
+  new `projection-read-boundary` ast-grep rule fails CI on inline
+  `projection_*` SELECT/JOIN SQL outside `queries/`.
 - **AI import: a blank extracted `location` is backfilled from the scene
   heading (issue #1113, ASD-ST100).** `core::ai::parse_location_from_heading`
   reads the place from the German short form and the long forms; the script

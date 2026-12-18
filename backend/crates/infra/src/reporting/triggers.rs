@@ -27,15 +27,14 @@ use breakdown_core::reporting::{
 use breakdown_core::shared::{EventMetadata, ShootingDayId};
 use breakdown_core::shooting_day::aggregate::ShootingDayAggregate;
 use breakdown_core::shooting_day::events::ShootingDayEvent;
+use breakdown_core::shooting_day::ports::ArchivalCandidateQueries;
 use kameo_es::event_handler::{
     EntityEventHandler, EventHandler, EventHandlerError, EventHandlerStreamBuilder, EventProcessor,
 };
 use kameo_es::{Entity, Event};
 use redis::Client as RedisClient;
 use sierradb_client::SierraAsyncClientExt;
-use sqlx::PgPool;
 use tracing::{info, warn};
-use uuid::Uuid;
 
 use crate::projectors::supervisor;
 use crate::reporting::jobs::PgReportArchivalQueue;
@@ -131,12 +130,12 @@ a reference cannot be captured by `tokio::spawn`"
 )]
 /// Spawn the schedule ticker loop.
 ///
-/// Returns its join handle: the loop polls forever with `pool`, and a discarded
-/// handle detaches it (CodeRabbit review, PR #1060).
+/// Returns its join handle: the loop polls forever, and a discarded handle
+/// detaches it (CodeRabbit review, PR #1060).
 #[must_use]
 pub fn spawn_schedule_ticker(
-    pool: PgPool,
     queue: PgReportArchivalQueue,
+    candidates: Arc<dyn ArchivalCandidateQueries>,
     config: ScheduleConfig,
 ) -> Option<tokio::task::JoinHandle<()>> {
     if !config.enabled {
@@ -145,7 +144,7 @@ pub fn spawn_schedule_ticker(
     }
     Some(tokio::spawn(async move {
         loop {
-            if let Err(e) = run_schedule_once(&pool, &queue).await {
+            if let Err(e) = run_schedule_once(candidates.as_ref(), &queue).await {
                 warn!(error = %e, "report archival schedule tick failed");
             }
             tokio::time::sleep(config.interval).await;
@@ -153,35 +152,20 @@ pub fn spawn_schedule_ticker(
     }))
 }
 
-async fn run_schedule_once(pool: &PgPool, queue: &PgReportArchivalQueue) -> Result<()> {
+async fn run_schedule_once(
+    candidates: &dyn ArchivalCandidateQueries,
+    queue: &PgReportArchivalQueue,
+) -> Result<()> {
     // Days wrapped but not yet successfully archived for `dispo` under the
-    // current template version (static SQL, bound template version).
-    let rows = sqlx::query_scalar::<_, Uuid>(
-        r#"
-        SELECT d.id
-        FROM projection_shooting_day d
-        WHERE d.wrapped_at IS NOT NULL
-          AND d.archived = false
-          AND NOT EXISTS (
-              SELECT 1
-              FROM report_ops.report_job j
-              WHERE j.shooting_day_id = d.id
-                AND j.kind = 'dispo'
-                AND j.template_version = $1
-                AND j.status = 'succeeded'
-          )
-        ORDER BY d.wrapped_at ASC
-        LIMIT 50
-        "#,
-    )
-    .bind(TEMPLATE_VERSION)
-    .fetch_all(pool)
-    .await?;
+    // current template version (query port in `infra::queries`).
+    let rows = candidates
+        .list_unarchived_wrapped_days(TEMPLATE_VERSION, 50)
+        .await?;
 
     for id in rows {
-        if let Err(e) = enqueue_for_day(queue, ShootingDayId(id), ArchivalTrigger::Schedule).await {
+        if let Err(e) = enqueue_for_day(queue, id, ArchivalTrigger::Schedule).await {
             // The sweep runs periodically; the next pass re-enqueues missing jobs.
-            warn!(shooting_day_id = %id, error = %e, "failed to enqueue archival jobs");
+            warn!(shooting_day_id = %id.0, error = %e, "failed to enqueue archival jobs");
         }
     }
     Ok(())

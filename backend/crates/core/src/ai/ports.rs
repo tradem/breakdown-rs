@@ -12,6 +12,7 @@
 use async_trait::async_trait;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::pin::Pin;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -33,7 +34,7 @@ use super::preview::{SchedulePageExtraction, ScriptContext, ShootingSchedule};
 use super::provider_health::{BreakerCounters, BreakerDecision, ProviderOutcome};
 
 use super::views::{
-    AiImportAttempt, AiImportJob, AiImportJobId, AiImportProgress, AiImportTarget,
+    AiImportAttempt, AiImportJob, AiImportJobId, AiImportProgress, AiImportTarget, AppliedEpisode,
     ApplyImportSummary, ApplyProgress, ApplyRunId, ApplyRunState, DocumentKind, ModelPricing,
     ProviderBreakerState, ProviderHold, SourceFormat, Telemetry,
 };
@@ -2623,4 +2624,23 @@ pub enum ChunkSetState {
     /// attempt starts at chunk 0. Carries the components that changed, so the
     /// caller can log `#871 chunk resume invalidated: <components>`.
     Invalidated(Vec<&'static str>),
+}
+
+/// Read query for the applied-episode summary of AI import jobs (issue #864).
+///
+/// The summary is derived from the durable apply mappings and the scene/episode
+/// projections at read time. The read edge owns that derivation so a cancelled
+/// apply request cannot lose the summary; a consumer outside `infra::queries`
+/// reaches it through this port instead of inline `projection_*` SQL.
+#[async_trait]
+pub trait AppliedEpisodeSummaryQuery: Send + Sync {
+    /// Derive the applied-episode summary for `job_ids`, keyed by job id.
+    ///
+    /// A job with no applied scene mapping has no entry (an empty list, never a
+    /// placeholder). Jobs are returned in the same order as the query: by job
+    /// id and then episode number (`NULLS LAST`), episode id.
+    async fn summarize_for_jobs(
+        &self,
+        job_ids: &[AiImportJobId],
+    ) -> Result<HashMap<AiImportJobId, Vec<AppliedEpisode>>, DomainError>;
 }

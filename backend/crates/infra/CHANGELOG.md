@@ -17,6 +17,23 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.101.0] - Unreleased
+### Changed (issue #1138, ADR-044)
+
+- **All projection reads now live under `infra::queries`.** The new
+  `queries::internal_queries` module implements `PgAppliedEpisodeSummaryQuery`,
+  `PgArchivalCandidateQueries`, `PgPhotoReferenceCountQuery`,
+  `PgReservationCandidateQuery` and `PgDatabaseHealthCheck`; the AI import queue,
+  report-archival ticker, photo repository, reservation reaper and API health
+  check call those adapters instead of spelling `projection_*` SQL. The piece
+  projector no longer reads `projection_costume_category`; `PieceRepositoryImpl`
+  and the outfit-piece enrichment resolve `category_name` with a `LEFT JOIN` at
+  read time. The photo and projector-health read adapters moved under
+  `queries/` with compatibility re-exports at the old paths, and the ADR-042
+  child deletes in the scene/shooting-day projectors use `DELETE ... USING`
+  instead of a `SELECT` subquery. A new ast-grep rule
+  (`projection-read-boundary`) enforces the boundary in CI.
+
 ## [0.100.3] - Unreleased
 ### Fixed (issue #1113, ASD-ST100)
 

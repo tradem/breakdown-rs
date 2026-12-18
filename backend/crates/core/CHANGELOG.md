@@ -18,6 +18,17 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.94.0] - Unreleased
+### Added (issue #1138, ADR-044)
+
+- **Three read-only Query Ports for internal projection consumers.**
+  `ai::ports::AppliedEpisodeSummaryQuery` derives the AI-import applied-episode
+  summary for one or more jobs, `shooting_day::ports::ArchivalCandidateQueries`
+  lists wrapped, unarchived days without a succeeded archival job, and
+  `photo::ports::PhotoReferenceCountQuery` counts the wardrobe links of a photo.
+  Each replaces inline `projection_*` SQL in an `infra` adapter; the domain core
+  gains no storage dependency.
+
 ## [0.93.0] - Unreleased
 ### Added (issue #1113, ASD-ST100)
 

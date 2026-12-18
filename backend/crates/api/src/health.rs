@@ -205,14 +205,14 @@ pub async fn get_health<P: Ports>(State(state): State<AppState<P>>) -> Response 
     (report.status.http_status(), Json(report)).into_response()
 }
 
-/// Postgres reachability check.
+/// Postgres reachability check (the SQL probe lives in `infra`).
 pub struct PostgresHealthCheck {
-    pool: sqlx::PgPool,
+    db: infra::queries::PgDatabaseHealthCheck,
 }
 
 impl PostgresHealthCheck {
-    pub fn new(pool: sqlx::PgPool) -> Self {
-        Self { pool }
+    pub fn new(db: infra::queries::PgDatabaseHealthCheck) -> Self {
+        Self { db }
     }
 }
 
@@ -227,11 +227,8 @@ impl HealthCheck for PostgresHealthCheck {
     }
 
     async fn check(&self) -> HealthCheckOutcome {
-        match sqlx::query_scalar::<_, i32>("SELECT 1")
-            .fetch_one(&self.pool)
-            .await
-        {
-            Ok(_) => HealthCheckOutcome::healthy(),
+        match self.db.check().await {
+            Ok(()) => HealthCheckOutcome::healthy(),
             Err(error) => {
                 tracing::warn!(%error, "postgres health check failed");
                 HealthCheckOutcome::unhealthy("Postgres did not answer a trivial query")

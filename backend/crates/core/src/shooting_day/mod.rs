@@ -24,5 +24,5 @@ pub use commands::{
 };
 pub use error::ShootingDayError;
 pub use events::{ShootingDayEvent, ShootingDaySource};
-pub use ports::{ShootingDayCommands, ShootingDayRepository};
+pub use ports::{ArchivalCandidateQueries, ShootingDayCommands, ShootingDayRepository};
 pub use views::ShootingDayView;

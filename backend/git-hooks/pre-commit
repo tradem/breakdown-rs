@@ -147,6 +147,13 @@ if [ -n "$STAGED_RS_FILES" ]; then
         if [ -n "$ADAPTER_PROD_FILES" ]; then
             echo "$ADAPTER_PROD_FILES" | xargs -r ast-grep scan -r rules/arc-non-di-container.yml
         fi
+        # Projection read boundary (ADR-044, issue #1138): no inline
+        # projection_* SQL reads outside crates/infra/src/queries.
+        PROJECTION_SCAN_FILES=$(echo "$PROD_FILES" \
+            | grep -vE '^crates/infra/src/(queries|dev_reset)/' || true)
+        if [ -n "$PROJECTION_SCAN_FILES" ]; then
+            echo "$PROJECTION_SCAN_FILES" | xargs -r ast-grep scan -r rules/projection-read-boundary.yml
+        fi
         # UUIDv7-only rule also applies to test files (AGENTS.md §3).
         TEST_FILES=$(echo "$STAGED_RS_FILES" | grep -E '(/tests/.*\.rs$|_tests\.rs$|_test\.rs$)' || true)
         if [ -n "$TEST_FILES" ]; then

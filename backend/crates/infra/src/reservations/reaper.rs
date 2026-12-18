@@ -42,7 +42,7 @@ use super::event::{
     ReservationKind, block_number_key, episode_number_key, scene_shoot_pair_key, season_number_key,
 };
 use super::store::{LifecycleVariant, ReservationStore, StreamState, decode_lifecycle};
-use crate::db_time::sql_ts;
+use crate::queries::{PgReservationCandidateQuery, ReservationCandidateQuery};
 
 /// Reaper configuration (env; documented with the other env contract in
 /// `AGENTS.md`-adjacent docs and the runbook). Default TTL 600 s: the
@@ -171,20 +171,10 @@ async fn run_reaper_pass_locked(
         .checked_sub(Duration::from_secs(config.claim_ttl_secs))
         .unwrap_or(jiff::Timestamp::MIN);
 
-    let candidates = sqlx::query_as::<_, (String, Uuid)>(
-        r#"
-        SELECT reservation_key, aggregate_id
-        FROM projection_number_reservation
-        WHERE state = 'reserved'
-            AND reserved_at < $1
-        ORDER BY reserved_at
-        LIMIT $2
-        "#,
-    )
-    .bind(sql_ts(cutoff))
-    .bind(config.batch_size)
-    .fetch_all(pool)
-    .await?;
+    let candidates_query = PgReservationCandidateQuery::new(pool.clone());
+    let candidates = candidates_query
+        .list_reserved_candidates(cutoff, config.batch_size)
+        .await?;
 
     if candidates.is_empty() {
         return Ok(());

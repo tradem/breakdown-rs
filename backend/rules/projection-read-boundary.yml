@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# Projection read boundary (ADR-044, issue #1138).
+#
+# `projection_*` tables are owned by their projector. A read path must go
+# through a query adapter in `crates/infra/src/queries/` (behind a core Query
+# Port where the consumer is not a read adapter itself). Inline `SELECT` /
+# `JOIN` SQL against a `projection_*` table outside `queries/`, `dev_reset/`
+# and `migrations/` is how one projector ends up reading another projector's
+# table (for example `projectors/piece.rs` reading
+# `projection_costume_category` — ADR-044 §4.1).
+#
+# Allowed: projector `DELETE FROM projection_*` statements (event handlers must
+# clean their own projection rows, including the ADR-042 spelled-out child
+# deletes; `DELETE ... USING` is a delete, not a read).
+#
+# Scan scope (CI job `projection-read-boundary` and the pre-commit hook):
+# production Rust files under `crates/**/src/**`, excluding
+# `crates/infra/src/queries/`, `crates/infra/src/dev_reset/` and test files.
+# A suppression keeps the one legitimate exception visible:
+#   // ast-grep-ignore: projection-read-boundary
+# on the line carrying the literal, with a justification comment above it.
+id: projection-read-boundary
+message: >-
+  SQL in this string reads a `projection_*` table outside
+  `crates/infra/src/queries/`. Route the read through a query adapter in
+  `infra::queries` (and a core Query Port when the consumer is a worker,
+  repository or saga) instead of inline `projection_*` SQL — one projector
+  must never read another projector's table (ADR-044 §4.1). Projector
+  `DELETE FROM projection_*` statements are allowed.
+severity: error
+language: Rust
+rule:
+  any:
+    - kind: string_literal
+      regex: '(?is)(?:\bSELECT\b[^;]*\bFROM\s+projection_|\bJOIN\s+projection_|\bUPDATE\b[^;]*\bFROM\s+projection_)'
+    - kind: raw_string_literal
+      regex: '(?is)(?:\bSELECT\b[^;]*\bFROM\s+projection_|\bJOIN\s+projection_|\bUPDATE\b[^;]*\bFROM\s+projection_)'

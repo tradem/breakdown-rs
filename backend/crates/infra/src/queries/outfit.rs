@@ -36,9 +36,11 @@ impl OutfitRepositoryImpl {
     async fn enrich(&self, view: OutfitView) -> Result<OutfitView, DomainError> {
         let piece_rows = sqlx::query(
             r#"
-            SELECT op.piece_id, op.position, p.name, p.category_id, p.category_name
+            SELECT op.piece_id, op.position, p.name, p.category_id,
+                   c.name AS category_name
             FROM projection_outfit_piece op
             LEFT JOIN projection_piece p ON p.id = op.piece_id
+            LEFT JOIN projection_costume_category c ON c.id = p.category_id
             WHERE op.outfit_id = $1
             ORDER BY op.position, op.piece_id
             "#,
