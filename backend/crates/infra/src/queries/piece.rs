@@ -36,9 +36,11 @@ impl PieceRepositoryImpl {
     async fn piece_find_by_id_with_children(&self, id: Uuid) -> Result<PieceView, DomainError> {
         let row = sqlx::query(
             r#"
-            SELECT id, name, category_id, category_name, notes, version, updated_at
-            FROM projection_piece
-            WHERE id = $1
+            SELECT p.id, p.name, p.category_id, c.name AS category_name, p.notes,
+                   p.version, p.updated_at
+            FROM projection_piece p
+            LEFT JOIN projection_costume_category c ON c.id = p.category_id
+            WHERE p.id = $1
             "#,
         )
         .bind(id)
@@ -311,9 +313,11 @@ impl PieceRepository for PieceRepositoryImpl {
     ) -> Result<Vec<PieceView>, DomainError> {
         let rows = sqlx::query(
             r#"
-            SELECT p.id, p.name, p.category_id, p.category_name, p.notes, p.version, p.updated_at
+            SELECT p.id, p.name, p.category_id, c.name AS category_name, p.notes,
+                   p.version, p.updated_at
             FROM projection_piece p
             JOIN projection_piece_season ps ON ps.piece_id = p.id
+            LEFT JOIN projection_costume_category c ON c.id = p.category_id
             WHERE ps.season_id = $1
             ORDER BY p.updated_at DESC
             LIMIT $2 OFFSET $3

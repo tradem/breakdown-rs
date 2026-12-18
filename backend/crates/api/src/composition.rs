@@ -807,7 +807,12 @@ async fn build_app_inner(
     info!("projectors spawned");
 
     // Create repositories first (commands depend on them for project_id resolution)
-    let photo_repo = PhotoRepositoryImpl::new(pool.clone());
+    let photo_repo = PhotoRepositoryImpl::with_reference_counts(
+        pool.clone(),
+        Arc::new(infra::queries::PgPhotoReferenceCountQuery::new(
+            pool.clone(),
+        )),
+    );
     let piece_repo = PieceRepositoryImpl::new(pool.clone());
     let outfit_repo = OutfitRepositoryImpl::new(pool.clone());
     let character_repo = CharacterRepositoryImpl::new(pool.clone());
@@ -924,6 +929,9 @@ async fn build_app_inner(
     // queue the workers claim from and the switch the operator sets are the same
     // decision.
     let ai_import_queue = infra::ai::PgAiImportQueue::new(pool.clone())
+        .with_applied_episode_query(Arc::new(infra::queries::PgAppliedEpisodeSummaryQuery::new(
+            pool.clone(),
+        )))
         .with_breaker_filter(AiImportBounds::from_env().breaker_enabled);
     // Capture the SSE event hub before the queue moves into `ProductionPorts`
     // (issue #664): the PgListener bridge forwards cross-instance pg_notify
@@ -1040,8 +1048,10 @@ async fn build_app_inner(
     // (CodeRabbit review, PR #1060).
     early_tasks.extend(
         spawn_schedule_ticker(
-            pool.clone(),
             report_archival_queue.clone(),
+            Arc::new(infra::queries::PgArchivalCandidateQueries::new(
+                pool.clone(),
+            )),
             ScheduleConfig::from_env(),
         )
         .map(infra::tasks::AbortOnDrop::new),
@@ -1096,7 +1106,9 @@ async fn build_app_inner(
     }
 
     let mut health_checks: Vec<Arc<dyn crate::health::HealthCheck>> = vec![
-        Arc::new(crate::health::PostgresHealthCheck::new(pool.clone())),
+        Arc::new(crate::health::PostgresHealthCheck::new(
+            infra::queries::PgDatabaseHealthCheck::new(pool.clone()),
+        )),
         Arc::new(crate::health::SierraDbHealthCheck::new(Arc::clone(
             &redis_client,
         ))),

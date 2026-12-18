@@ -51,10 +51,9 @@ impl<'a> EntityEventHandler<SceneAggregate, Transaction<'a, Postgres>> for Scene
             SceneEvent::SceneDeleted { id, .. } => {
                 sqlx::query(
                     r#"
-                    DELETE FROM projection_continuity_photo
-                    WHERE scene_shoot_id IN (
-                        SELECT id FROM projection_scene_shoot WHERE scene_id = $1
-                    )
+                    DELETE FROM projection_continuity_photo cp
+                    USING projection_scene_shoot ss
+                    WHERE cp.scene_shoot_id = ss.id AND ss.scene_id = $1
                     "#,
                 )
                 .bind(id)

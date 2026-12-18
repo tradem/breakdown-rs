@@ -20,6 +20,8 @@ permissions:
 #            no `Arc`/`Rc` in the domain core (`no-arc-in-core`) and no `Arc<container>`
 #            outside Poor Man's DI in infra/api (`arc-non-di-container`) — issue #1001;
 #            the rule test-suite (`ast-grep test`) must stay green
+#            projection_* SQL reads are confined to `crates/infra/src/queries/`
+#            (`projection-read-boundary`, ADR-044 / issue #1138)
 #   Layer 7: problem-code-registry — every `pub const …: ProblemCode` must be declared through the problem_codes!
 #            macro in error_registry.rs (a standalone declaration would compile but never be registered, issue #232)
 #   Layer 8: gitleaks — blocks accidental secret commits against 150+ patterns
@@ -120,6 +122,36 @@ jobs:
         working-directory: .
       - name: Forbid read-model find_by_id in write-side code (ast-grep)
         run: task -x rust:cqrs-boundary
+        working-directory: .
+
+  projection-read-boundary:
+    name: Projection read boundary (no projection_* SQL outside queries/)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Read-only job: no authenticated git commands are run after checkout.
+          persist-credentials: false
+
+      - name: Install ast-grep 0.51.3 (SHA-pinned)
+        run: |
+          set -e
+          curl -fsSL -o /tmp/ast-grep.zip https://github.com/ast-grep/ast-grep/releases/download/0.51.3/app-x86_64-unknown-linux-gnu.zip
+          echo "22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef47342c1ec7d80897ca47  /tmp/ast-grep.zip" | sha256sum -c -
+          unzip -q /tmp/ast-grep.zip -d /tmp/ast-grep-install
+          sudo mv /tmp/ast-grep-install/ast-grep /usr/local/bin/
+          ast-grep --version
+
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
+      - name: Forbid projection_* SQL reads outside infra queries (ast-grep)
+        run: task -x rust:projection-read-boundary
         working-directory: .
 
   test-shim-leak:

@@ -100,6 +100,13 @@ tasks:
       PYTHONPATH: '{{.ROOT_DIR}}/scripts'
     cmds:
       - "python3 -m devtool ci ast-grep-cqrs"
+  projection-read-boundary:
+    desc: "Forbid projection_* SQL reads outside infra queries (ast-grep)"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ast-grep-projection-read-boundary"
   test-shim-leak:
     desc: "Forbid test-only helpers in production API code (ast-grep)"
     dir: '{{.ROOT_DIR}}'

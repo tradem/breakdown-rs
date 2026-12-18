@@ -1,0 +1,51 @@
+id: projection-read-boundary
+snapshots:
+  "// A DELETE whose subquery reads another projector's table still reads.\nasync fn cascade(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {\n    sqlx::query(\n        r#\"\n        DELETE FROM projection_continuity_photo\n        WHERE scene_shoot_id IN (\n            SELECT id FROM projection_scene_shoot WHERE scene_id = $1\n        )\n        \"#,\n    )\n    .bind(1)\n    .execute(pool)\n    .await?;\n    Ok(())\n}\n":
+    labels:
+    - source: |-
+        r#"
+                DELETE FROM projection_continuity_photo
+                WHERE scene_shoot_id IN (
+                    SELECT id FROM projection_scene_shoot WHERE scene_id = $1
+                )
+                "#
+      style: primary
+      start: 164
+      end: 340
+  "// A JOIN-only spelling in a non-raw string.\nfn join_category() -> &'static str {\n    \"SELECT p.id, c.name FROM projection_piece p JOIN projection_costume_category c ON c.id = p.category_id\"\n}\n":
+    labels:
+    - source: "\"SELECT p.id, c.name FROM projection_piece p JOIN projection_costume_category c ON c.id = p.category_id\""
+      style: primary
+      start: 86
+      end: 190
+  "// A multi-line raw SELECT with a JOIN to a second projection.\nfn read_summary() -> &'static str {\n    r#\"\n    SELECT mapping.preview_id, scene.episode_id\n    FROM ai_import.projection_ai_import_mapping AS mapping\n    JOIN projection_scene AS scene ON scene.id = mapping.aggregate_id\n    LEFT JOIN projection_episode AS episode ON episode.id = scene.episode_id\n    WHERE mapping.aggregate_kind = $1\n    \"#\n}\n":
+    labels:
+    - source: |-
+        r#"
+            SELECT mapping.preview_id, scene.episode_id
+            FROM ai_import.projection_ai_import_mapping AS mapping
+            JOIN projection_scene AS scene ON scene.id = mapping.aggregate_id
+            LEFT JOIN projection_episode AS episode ON episode.id = scene.episode_id
+            WHERE mapping.aggregate_kind = $1
+            "#
+      style: primary
+      start: 103
+      end: 405
+  "// A plain SELECT against a projection table.\nfn read_piece() -> &'static str {\n    \"SELECT id, name FROM projection_piece WHERE id = $1\"\n}\n":
+    labels:
+    - source: "\"SELECT id, name FROM projection_piece WHERE id = $1\""
+      style: primary
+      start: 84
+      end: 137
+  "// A schema-qualified SELECT with no unqualified JOIN.\nfn read_schema_qualified() -> &'static str {\n    \"SELECT id FROM ai_import.projection_ai_import_mapping WHERE id = $1\"\n}\n":
+    labels:
+    - source: "\"SELECT id FROM ai_import.projection_ai_import_mapping WHERE id = $1\""
+      style: primary
+      start: 104
+      end: 173
+  "// UPDATE ... FROM also reads the projection table.\nfn update_from() -> &'static str {\n    \"UPDATE projection_piece p SET name = '$1' FROM projection_costume_category c WHERE c.id = p.category_id\"\n}\n":
+    labels:
+    - source: "\"UPDATE projection_piece p SET name = '$1' FROM projection_costume_category c WHERE c.id = p.category_id\""
+      style: primary
+      start: 91
+      end: 196

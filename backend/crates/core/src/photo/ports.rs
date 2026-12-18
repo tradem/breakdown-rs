@@ -83,3 +83,14 @@ pub trait PhotoRepository: Send + Sync {
     /// Count how many costume links reference this photo (refcount check).
     async fn count_links(&self, photo_id: PhotoId) -> Result<u64, DomainError>;
 }
+
+/// Read query counting how many wardrobe links reference one photo.
+///
+/// The refcount spans `projection_piece_photo` and `projection_outfit_photo`;
+/// the query adapter owns that join so a consumer does not spell `projection_*`
+/// SQL itself.
+#[async_trait]
+pub trait PhotoReferenceCountQuery: Send + Sync {
+    /// Count all direct piece and outfit links to `photo_id`.
+    async fn count_references(&self, photo_id: PhotoId) -> Result<i64, DomainError>;
+}

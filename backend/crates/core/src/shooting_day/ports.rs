@@ -4,6 +4,8 @@
 
 //! Ports for the `ShootingDay` aggregate (command dispatch + read model).
 
+use async_trait::async_trait;
+
 use crate::error::DomainError;
 use crate::scene::views::SceneView;
 use crate::shared::{AggregateVersion, EpisodeId, ShootingDayId, UserId};
@@ -88,4 +90,20 @@ pub trait ShootingDayRepository: Send + Sync {
         &self,
         shooting_day_id: ShootingDayId,
     ) -> Result<Vec<SceneView>, DomainError>;
+}
+
+/// Read query for shooting days that still need report archival (issue #637).
+///
+/// The candidate list is a read-model query: it joins the shooting-day
+/// projection against the report job queue to skip days that already have a
+/// succeeded job for the template version.
+#[async_trait]
+pub trait ArchivalCandidateQueries: Send + Sync {
+    /// Oldest wrapped, unarchived day ids without a succeeded archival job for
+    /// `template_version`, bounded to `limit` rows.
+    async fn list_unarchived_wrapped_days(
+        &self,
+        template_version: &str,
+        limit: i64,
+    ) -> Result<Vec<ShootingDayId>, DomainError>;
 }

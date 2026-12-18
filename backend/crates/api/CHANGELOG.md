@@ -18,6 +18,14 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.78.2] - Unreleased
+### Changed (issue #1138, ADR-044)
+
+- Dependency pins: `core` 0.93.0 → 0.94.0, `infra` 0.100.3 → 0.101.0. The
+  Postgres health check now delegates its `SELECT 1` probe to
+  `infra::queries::PgDatabaseHealthCheck`, wired in the composition root; the
+  API health module carries no SQL.
+
 ## [0.78.1] - Unreleased
 ### Changed (issue #1113, ASD-ST100)
 

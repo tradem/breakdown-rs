@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# Rule tests for `projection-read-boundary` (issue #1138). Run via
+# `ast-grep test -c sgconfig.yml -t rules-tests`.
+#
+# `valid` cases must NOT match (projector DELETE statements, reads of
+# non-projection tables, prose in comments, and a raw DELETE ... USING);
+# `invalid` cases MUST match (SELECT/JOIN/UPDATE reads of `projection_*` in
+# plain and raw strings, including a read inside a DELETE subquery).
+id: projection-read-boundary
+language: Rust
+valid:
+  - |
+    // A projector deleting its own row is allowed.
+    async fn delete_piece(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM projection_piece WHERE id = $1")
+            .bind(1)
+            .execute(pool)
+            .await?;
+        Ok(())
+    }
+  - |
+    // ADR-042 spelled-out cascade: DELETE ... USING is a delete, not a read.
+    async fn cascade(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"
+            DELETE FROM projection_continuity_photo cp
+            USING projection_scene_shoot ss
+            WHERE cp.scene_shoot_id = ss.id AND ss.scene_id = $1
+            "#,
+        )
+        .bind(1)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+  - |
+    // A non-projection table is outside this boundary.
+    fn list_jobs() -> &'static str {
+        "SELECT id, status FROM ai_import.ai_import_job WHERE user_id = $1"
+    }
+  - |
+    // A doc comment that merely mentions the pattern is not SQL.
+    /// Never write `SELECT name FROM projection_costume_category` in a projector.
+    fn documented() {}
+invalid:
+  - |
+    // A schema-qualified SELECT with no unqualified JOIN.
+    fn read_schema_qualified() -> &'static str {
+        "SELECT id FROM ai_import.projection_ai_import_mapping WHERE id = $1"
+    }
+  - |
+    // A plain SELECT against a projection table.
+    fn read_piece() -> &'static str {
+        "SELECT id, name FROM projection_piece WHERE id = $1"
+    }
+  - |
+    // A multi-line raw SELECT with a JOIN to a second projection.
+    fn read_summary() -> &'static str {
+        r#"
+        SELECT mapping.preview_id, scene.episode_id
+        FROM ai_import.projection_ai_import_mapping AS mapping
+        JOIN projection_scene AS scene ON scene.id = mapping.aggregate_id
+        LEFT JOIN projection_episode AS episode ON episode.id = scene.episode_id
+        WHERE mapping.aggregate_kind = $1
+        "#
+    }
+  - |
+    // A JOIN-only spelling in a non-raw string.
+    fn join_category() -> &'static str {
+        "SELECT p.id, c.name FROM projection_piece p JOIN projection_costume_category c ON c.id = p.category_id"
+    }
+  - |
+    // A DELETE whose subquery reads another projector's table still reads.
+    async fn cascade(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"
+            DELETE FROM projection_continuity_photo
+            WHERE scene_shoot_id IN (
+                SELECT id FROM projection_scene_shoot WHERE scene_id = $1
+            )
+            "#,
+        )
+        .bind(1)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+  - |
+    // UPDATE ... FROM also reads the projection table.
+    fn update_from() -> &'static str {
+        "UPDATE projection_piece p SET name = '$1' FROM projection_costume_category c WHERE c.id = p.category_id"
+    }

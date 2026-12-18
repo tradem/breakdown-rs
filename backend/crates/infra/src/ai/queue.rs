@@ -6,14 +6,14 @@
 // Co-authored-by: longcat-2.0-free (opencode)
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-use breakdown_core::ai::ports::ProviderHealth as _;
+use breakdown_core::ai::ports::{AppliedEpisodeSummaryQuery, ProviderHealth as _};
 use breakdown_core::ai::{
     AiImportAttempt, AiImportEnqueueRequest, AiImportEnqueueResult, AiImportJob, AiImportJobId,
     AiImportProgress, AiImportQueue, AiImportTarget, AppliedEpisode, ApplyProgress, ApplyRunId,
     ApplyRunState, BreakerCounters, BreakerDecision, CostBreakdown, DecisionTelemetry,
     DocumentKind, HoldEvidence, JobStatus, JobTelemetrySummary, LlmProvider,
     ProviderBreakerSnapshot, ProviderBreakerState, ProviderHold, ProviderOutcome, SourceFormat,
-    TargetAttachOutcome, Telemetry, mapping_kind,
+    TargetAttachOutcome, Telemetry,
 };
 use breakdown_core::error::DomainError;
 use breakdown_core::error_registry::AI_IMPORT_APPLY_IN_FLIGHT;
@@ -22,12 +22,15 @@ use futures::Stream;
 use jiff::Timestamp;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
+use std::fmt;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
 use super::events::AiJobEventHub;
 use crate::db_time::{PgRowTimeExt, sql_ts};
+use crate::queries::PgAppliedEpisodeSummaryQuery;
 
 /// One ledger entry AS STORED: the domain call plus the `ledger_key` that
 /// appended it (issue #1093).
@@ -109,7 +112,7 @@ const ATTEMPT_HISTORY_LIMIT: i64 = 20;
 /// already refuses to back off further than this on its own.
 const MAX_JOB_RETRY_HINT_SECS: Duration = Duration::from_hours(6);
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PgAiImportQueue {
     pool: PgPool,
     lease: Duration,
@@ -121,18 +124,45 @@ pub struct PgAiImportQueue {
     /// `AI_IMPORT_BREAKER_ENABLED` (issue #871): when false the claim
     /// predicate admits every job, which is the pre-#871 behaviour.
     breaker_filter: bool,
+    /// Read port for the applied-episode summary (issue #864, ADR-044).
+    applied_episode_query: Arc<dyn AppliedEpisodeSummaryQuery>,
+}
+
+impl fmt::Debug for PgAiImportQueue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgAiImportQueue")
+            .field("pool", &self.pool)
+            .field("lease", &self.lease)
+            .field("hub", &self.hub)
+            .field("breaker_filter", &self.breaker_filter)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PgAiImportQueue {
     /// Build a queue with the lease window from `AI_IMPORT_LEASE_SECS`
     /// (default 900s, clamped to 30..=86400).
     pub fn new(pool: PgPool) -> Self {
+        let applied_episode_query: Arc<dyn AppliedEpisodeSummaryQuery> =
+            Arc::new(PgAppliedEpisodeSummaryQuery::new(pool.clone()));
         Self {
             pool,
             lease: lease_from_env(),
             hub: AiJobEventHub::new(),
             breaker_filter: true,
+            applied_episode_query,
         }
+    }
+
+    /// Replace the applied-episode summary query adapter (composition-root
+    /// seam; the default adapter reads the same PostgreSQL pool).
+    #[must_use]
+    pub fn with_applied_episode_query(
+        mut self,
+        query: Arc<dyn AppliedEpisodeSummaryQuery>,
+    ) -> Self {
+        self.applied_episode_query = query;
+        self
     }
 
     /// Override the claim lease window. Used by deployments that want a
@@ -209,60 +239,20 @@ impl PgAiImportQueue {
     async fn derived_applied_episodes(
         &self,
         ids: &[AiImportJobId],
-    ) -> HashMap<Uuid, Vec<AppliedEpisode>> {
+    ) -> HashMap<AiImportJobId, Vec<AppliedEpisode>> {
         if ids.is_empty() {
             return HashMap::new();
         }
-        let jobs: Vec<Uuid> = ids.iter().map(|id| id.as_uuid()).collect();
-        let rows = sqlx::query(
-            r#"
-            SELECT mapping.preview_id                AS job_id,
-                   scene.episode_id                  AS episode_id,
-                   episode.number                    AS episode_number,
-                   episode.name                      AS episode_name,
-                   count(*)                          AS applied_count
-            FROM ai_import.projection_ai_import_mapping AS mapping
-            JOIN projection_scene AS scene ON scene.id = mapping.aggregate_id
-            LEFT JOIN projection_episode AS episode ON episode.id = scene.episode_id
-            WHERE mapping.aggregate_kind = $1
-              AND mapping.preview_id = ANY($2)
-            GROUP BY mapping.preview_id, scene.episode_id, episode.number, episode.name
-            ORDER BY mapping.preview_id, episode.number NULLS LAST, scene.episode_id
-            "#,
-        )
-        .bind(mapping_kind::SCENE)
-        .bind(&jobs)
-        .fetch_all(&self.pool)
-        .await;
-        let rows = match rows {
-            Ok(rows) => rows,
+        match self.applied_episode_query.summarize_for_jobs(ids).await {
+            Ok(derived) => derived,
             Err(error) => {
                 tracing::warn!(
                     %error,
                     "failed to derive the AI import applied-episode summary; serving no recorded target"
                 );
-                return HashMap::new();
+                HashMap::new()
             }
-        };
-        let mut derived: HashMap<Uuid, Vec<AppliedEpisode>> = HashMap::new();
-        for row in rows {
-            let Ok(job_id) = row.try_get::<Uuid, _>("job_id") else {
-                continue;
-            };
-            let (Ok(episode_id), Ok(applied_count)) = (
-                row.try_get::<Uuid, _>("episode_id"),
-                row.try_get::<i64, _>("applied_count"),
-            ) else {
-                continue;
-            };
-            derived.entry(job_id).or_default().push(AppliedEpisode {
-                id: episode_id,
-                number: row.try_get("episode_number").ok().flatten(),
-                name: row.try_get("episode_name").ok().flatten(),
-                applied_count: u32::try_from(applied_count).unwrap_or(u32::MAX),
-            });
         }
-        derived
     }
 
     fn lease_secs(&self) -> f64 {
@@ -970,7 +960,7 @@ impl AiImportQueue for PgAiImportQueue {
                 job.applied_episodes = self
                     .derived_applied_episodes(std::slice::from_ref(&id))
                     .await
-                    .remove(&id.as_uuid())
+                    .remove(&id)
                     .unwrap_or_default();
                 Ok(Some(job))
             }
@@ -1020,7 +1010,7 @@ impl AiImportQueue for PgAiImportQueue {
         // ONE windowed query instead of one read per row.
         let mut attempts = self.newest_attempts(&ids).await;
         for job in &mut jobs {
-            job.applied_episodes = derived.remove(&job.id.as_uuid()).unwrap_or_default();
+            job.applied_episodes = derived.remove(&job.id).unwrap_or_default();
             job.attempts = attempts.remove(&job.id.as_uuid()).unwrap_or_default();
         }
         Ok(jobs)

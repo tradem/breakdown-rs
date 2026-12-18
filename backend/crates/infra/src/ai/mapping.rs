@@ -8,14 +8,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Instant;
 
-use breakdown_core::ai::{
-    AiImportJobId, AiImportMapping, AiImportMappingRepository, PRIMARY_ORDINAL,
-};
+use breakdown_core::ai::{AiImportJobId, AiImportMapping, AiImportMappingRepository};
 use breakdown_core::error::DomainError;
-use sqlx::{PgPool, Row};
-use uuid::Uuid;
+use sqlx::PgPool;
 
 use super::mapping_metrics::{MappingWriteOp, record_mapping_write};
+use crate::queries::{find_mapping, list_mappings_by_preview, map_mapping, map_sqlx_error};
 
 /// Full primary key of one mapping row: `(preview, draft_ref, kind, ordinal)`.
 type MappingKey = (AiImportJobId, String, String, i32);
@@ -189,22 +187,7 @@ impl AiImportMappingRepository for PgAiImportMappingRepository {
         aggregate_kind: &str,
         ordinal: i32,
     ) -> Result<Option<AiImportMapping>, DomainError> {
-        let row = sqlx::query(
-            r#"
-            SELECT preview_id, draft_ref, aggregate_kind, ordinal, aggregate_id, aggregate_version
-            FROM ai_import.projection_ai_import_mapping
-            WHERE preview_id = $1 AND draft_ref = $2
-              AND aggregate_kind = $3 AND ordinal = $4
-            "#,
-        )
-        .bind(preview_id.as_uuid())
-        .bind(draft_ref)
-        .bind(aggregate_kind)
-        .bind(ordinal)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|error| map_sqlx_error(&error))?;
-        row.map(|error| map_mapping(&error)).transpose()
+        find_mapping(&self.pool, preview_id, draft_ref, aggregate_kind, ordinal).await
     }
 
     async fn reserve(&self, mapping: AiImportMapping) -> Result<AiImportMapping, DomainError> {
@@ -328,19 +311,7 @@ impl AiImportMappingRepository for PgAiImportMappingRepository {
         // Every kind is returned — scene, character and costume rows included —
         // in a stable order, so a re-import of an updated document can re-suggest
         // the prior mapping for each of them (task 4.3).
-        let rows = sqlx::query(
-            r#"
-            SELECT preview_id, draft_ref, aggregate_kind, ordinal, aggregate_id, aggregate_version
-            FROM ai_import.projection_ai_import_mapping
-            WHERE preview_id = $1
-            ORDER BY draft_ref, aggregate_kind, ordinal
-            "#,
-        )
-        .bind(preview_id.as_uuid())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|error| map_sqlx_error(&error))?;
-        rows.into_iter().map(|error| map_mapping(&error)).collect()
+        list_mappings_by_preview(&self.pool, preview_id).await
     }
 }
 
@@ -449,49 +420,4 @@ fn version_to_db(version: breakdown_core::shared::AggregateVersion) -> Result<i6
             "AI mapping aggregate version exceeds database range: {error}"
         ))
     })
-}
-
-fn map_mapping(row: &sqlx::postgres::PgRow) -> Result<AiImportMapping, DomainError> {
-    let preview_id: Uuid = row
-        .try_get("preview_id")
-        .map_err(|error| map_sqlx_error(&error))?;
-    let aggregate_version: i64 = row
-        .try_get("aggregate_version")
-        .map_err(|error| map_sqlx_error(&error))?;
-    if aggregate_version < 0 {
-        return Err(DomainError::validation(
-            "AI mapping aggregate version cannot be negative",
-        ));
-    }
-    let ordinal: i32 = row
-        .try_get("ordinal")
-        .map_err(|error| map_sqlx_error(&error))?;
-    if ordinal < PRIMARY_ORDINAL {
-        // A negative ordinal would be unreadable by every `find` the apply
-        // performs, so surface the corruption instead of carrying it.
-        return Err(DomainError::validation(
-            "AI mapping ordinal cannot be negative",
-        ));
-    }
-    Ok(AiImportMapping {
-        preview_id: AiImportJobId::from_uuid(preview_id),
-        draft_ref: row
-            .try_get("draft_ref")
-            .map_err(|error| map_sqlx_error(&error))?,
-        aggregate_kind: row
-            .try_get("aggregate_kind")
-            .map_err(|error| map_sqlx_error(&error))?,
-        ordinal,
-        aggregate_id: row
-            .try_get("aggregate_id")
-            .map_err(|error| map_sqlx_error(&error))?,
-        aggregate_version: breakdown_core::shared::AggregateVersion(aggregate_version as u64),
-    })
-}
-
-fn map_sqlx_error(error: &sqlx::Error) -> DomainError {
-    // The mapping table is operational state, not business truth; a database
-    // failure is always retryable from the caller's point of view.
-    tracing::error!(%error, "AI mapping database error");
-    DomainError::service_unavailable("AI mapping database error")
 }

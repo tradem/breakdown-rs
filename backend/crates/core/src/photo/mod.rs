@@ -17,5 +17,5 @@ pub use commands::{
 };
 pub use error::PhotoError;
 pub use events::PhotoEvent;
-pub use ports::{PhotoCommands, PhotoRepository, PhotoStorage};
+pub use ports::{PhotoCommands, PhotoReferenceCountQuery, PhotoRepository, PhotoStorage};
 pub use views::{PhotoBytes, PhotoGcConfig, PhotoMetadata, PhotoVariantView, PhotoView};
