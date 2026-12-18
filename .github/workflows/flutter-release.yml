@@ -100,7 +100,7 @@ jobs:
   # MUST equal the pubspec build-name, and the pubspec versionCode MUST be
   # strictly monotonically increasing across all previous `v*` release
   # tags. Logic in `task flutter:version-gate`
-  # (locally runnable/testable); pure bash on the tag's git history.
+  # (locally runnable/testable); devtool checks the tag's git history.
   version-gate:
     name: Version gate (tag <-> pubspec, monotonic versionCode)
     runs-on: ubuntu-latest
@@ -115,18 +115,8 @@ jobs:
           persist-credentials: false
 
       - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Check tag <-> pubspec and versionCode monotonicity
         id: gate
         env:
@@ -173,18 +163,8 @@ jobs:
           cache: true
 
       - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Guard prod OIDC build configuration
         # The prod entrypoint fails closed at startup without OIDC_ISS /
         # OIDC_CLIENT_ID / OIDC_REDIRECT_URI (lib/app.dart bootstrap

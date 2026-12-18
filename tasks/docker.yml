@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-# Local Docker image tasks (issue #1010 spike). Docker remains the build tool;
+# Local Docker image tasks (ADR-043, issue #1116). Docker remains the build tool;
 # the task fixes context, Dockerfile, tag and the no-push contract.
 
 version: '3'

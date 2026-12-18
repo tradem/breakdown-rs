@@ -72,45 +72,20 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
 
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Verify Docker is available
-        run: |
-          docker info
-          # This step must fail loudly if Docker is missing. Do not silently
-          # pass; missing Docker masks test failures. The Tier-4 tests also
-          # pull `tqwewe/sierradb:0.3.1`, so Docker Hub connectivity is required.
+        run: task -x dev:docker-info
+        working-directory: .
 
       # Pre-pull Docker images with retries to avoid flaky failures from
       # transient network issues during test execution.
       - name: Pre-pull Docker images (with retries)
-        run: |
-          pull_with_retry() {
-            local image=$1
-            local max_attempts=3
-            local attempt=1
-            
-            while [ $attempt -le $max_attempts ]; do
-              echo "Pulling $image (attempt $attempt/$max_attempts)..."
-              if docker pull "$image"; then
-                echo "Successfully pulled $image"
-                return 0
-              fi
-              echo "Pull failed, retrying in 5s..."
-              sleep 5
-              attempt=$((attempt + 1))
-            done
-            
-            echo "ERROR: Failed to pull $image after $max_attempts attempts" >&2
-            return 1
-          }
-          
-          pull_with_retry "$SIERRADB_IMAGE"
-          pull_with_retry "$POSTGRES_IMAGE"
-          pull_with_retry "$VAULT_IMAGE"
-          # Garage is started by the photo and AI payload round-trip tests
-          # (photo_storage_tests, ai_payload_storage_round_trip, …) via
-          # `spawn_garage`; pre-pull it with the same retry policy so a
-          # transient pull failure cannot flake a test run.
-          pull_with_retry "$GARAGE_IMAGE"
+        env:
+          DOCKER_PULL_IMAGES: ${{ env.SIERRADB_IMAGE }} ${{ env.POSTGRES_IMAGE }} ${{ env.VAULT_IMAGE }} ${{ env.GARAGE_IMAGE }}
+        run: task -x dev:pull-images
+        working-directory: .
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
@@ -118,23 +93,14 @@ jobs:
           workspaces: "backend"
 
       - name: Check production crates do not depend on integration-tests
-        run: |
-          for pkg in breakdown_core infra api; do
-            # Capture first, then grep a herestring: `cmd | grep -q` under
-            # `set -o pipefail` can fail on SIGPIPE even when grep matched
-            # (shellcheck SC2337), which would hide the real result.
-            deps="$(cargo tree -p "$pkg" -e normal --depth 1 --prefix none)"
-            if grep -q '^integration-tests ' <<< "$deps"; then
-              echo "ERROR: package '$pkg' depends on integration-tests" >&2
-              exit 1
-            fi
-          done
-          echo "OK: no production crate depends on integration-tests"
+        run: task -x rust:check-production-deps
+        working-directory: .
 
       - name: Vault Testcontainers fixture
         env:
           RUST_LOG: info
-        run: cargo test -p integration-tests --test vault_fixture_test -- --nocapture
+        run: task -x rust:integration-vault-fixture
+        working-directory: .
 
       # Issue #1045 (4a): the composition root as a live seam. Until 4a this case
       # needed the developer's `docker compose` stack and `.env.local`, so it was
@@ -153,14 +119,8 @@ jobs:
         env:
           BREAKDOWN_FULL_STACK_TESTS: "1"
           RUST_LOG: info
-        run: |
-          # `--features test-support` enables the `infra::tasks::lock_hooks`
-          # pause points the advisory-lock cancellation case needs: two
-          # statement-wide windows cannot be hit by timing against a local
-          # database (issue #1045 review, PR #1060).
-          cargo test -p api --features test-support --test handlers \
-            -- composition:: \
-            --nocapture
+        run: task -x rust:api-composition
+        working-directory: .
 
       # Issue #912: the one case that composes BOTH apply-identity HTTP surfaces
       # (`GET /jobs/{id}` and the `apply-events` stream) through the real
@@ -177,13 +137,8 @@ jobs:
         env:
           AI_IMPORT_PG_TESTS: "1"
           RUST_LOG: info
-        run: |
-          # Note: --test <name> goes BEFORE the first -- (Cargo option);
-          # --nocapture goes AFTER -- (test runner option). The positional
-          # filter keeps the run to the one container case.
-          cargo test -p api --test handlers_ai \
-            -- handler_ai_import_pg_composition \
-            --nocapture
+        run: task -x rust:api-ai-pg-composition
+        working-directory: .
 
       # Issue #1045 (4b): the Gherkin acceptance suite —
       # `upload -> review -> apply -> read back` through the public HTTP API, with
@@ -211,7 +166,8 @@ jobs:
         # No `-- --nocapture`: a `harness = false` target receives extra args
         # itself, and cucumber's CLI parser rejects libtest flags. The runner
         # prints its report unconditionally.
-        run: cargo test -p api --test ai_import_round_trip
+        run: task -x rust:api-gherkin-round-trip
+        working-directory: .
 
       - name: AI GDrive fixture smoke test
         # CWE-522 / CWE-200: the step injects live GDrive credentials into code
@@ -229,12 +185,8 @@ jobs:
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           GDRIVE_ROOT: ${{ secrets.GDRIVE_ROOT }}
-        run: |
-          # Diagnostic: GitHub masks the values but not the shell string
-          # lengths. Expected: client_id=72 secret=35 refresh=103 root=17
-          # (refresh=1//… is the working token; root=breakdown-rs-test).
-          echo "GDRIVE lengths: client_id=${#GDRIVE_CLIENT_ID} secret=${#GDRIVE_CLIENT_SECRET} refresh=${#GDRIVE_REFRESH_TOKEN} root=${#GDRIVE_ROOT}"
-          cargo test -p integration-tests --test ai_gdrive_fixture_test -- --nocapture
+        run: task -x dev:ai-gdrive-fixture-smoke
+        working-directory: .
 
       - name: Install poppler-utils (Golden Corpus sweep needs pdftotext/pdftocairo)
         if: >-
@@ -270,20 +222,8 @@ jobs:
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           GDRIVE_ROOT: ${{ secrets.GDRIVE_ROOT }}
           AI_EVAL_CORPUS_DIR: ${{ runner.temp }}/ai-eval-corpus
-        run: |
-          # Both commands run in one step so the sweep cannot be skipped while
-          # the materialise half "succeeds". The credential gate is the same
-          # unit: the materialiser returns early without the client id (the
-          # corpus lives in a private Drive folder), and the sweep then fails its
-          # own is_dir assertion — a missing secret must skip, not fail. The gate
-          # reads the env var rather than an expression (no secret may appear in
-          # `run:`, comments included) and both harnesses document this skip.
-          if [ -z "${GDRIVE_CLIENT_ID}" ]; then
-            echo "skipped: GDRIVE_CLIENT_ID is not configured (private Golden Corpus)"
-            exit 0
-          fi
-          cargo test -p integration-tests --test ai_gdrive_corpus_materialize -- --nocapture
-          cargo test -p infra --test ai_document_eval_corpus -- --nocapture
+        run: task -x dev:ai-golden-corpus
+        working-directory: .
 
       # Step-level guard: a wedged container would otherwise burn the whole
       # 30-minute job budget (2026-09-30: audit_cross_cutting_tests stalled
@@ -294,77 +234,15 @@ jobs:
         timeout-minutes: 8
         env:
           RUST_LOG: info
-        run: |
-          # Note: --test <name> flags go BEFORE the first -- (Cargo option);
-          # --nocapture goes AFTER -- (test runner option).
-          # Light AI import/payload tests (issue #226) run here; the heavy AI
-          # files run in the dedicated `ai-import-integration-tests` job.
-          cargo test -p integration-tests \
-            --test ai_concurrency_shutdown \
-            --test ai_import_job_identity \
-            --test ai_import_mapping_reservation \
-            --test ai_import_queue_telemetry \
-            --test ai_payload_restart_recovery \
-            --test photo_gc_sweep \
-            --test photo_storage_tests \
-            --test projector_cross_projector_fks \
-            --test projector_scene_test \
-            --test repository_scene_test \
-            --test role_separation_tests \
-            --test scene_shoot_repository_tests \
-            --test smoke_costume_round_trip \
-            --test smoke_postgres_harness \
-            --test supervisor_budget_test \
-            -- \
-            --nocapture
+        run: task -x rust:integration-postgres
+        working-directory: .
 
       - name: SierraDB round-trip integration tests (sequential)
         timeout-minutes: 18
         env:
           RUST_LOG: info,sierradb=debug,kameo_es=debug
-        run: |
-          # SierraDB containers require ~400 MB each (Postgres + SierraDB pair).
-          # ubuntu-latest has ~7 GB RAM — running too many in parallel OOMs.
-          # We run them sequentially (one test file at a time) to avoid
-          # resource exhaustion. See ADR-014 / ADR-016 and AGENTS.md §
-          # "Integration tests" for the background.
-          #
-          # Note: --test <name> flags go BEFORE the first -- (Cargo option);
-          # --test-threads=1 goes AFTER -- (test runner option).
-          # `ai_import_applied_episodes_cancelled` (issue #864) drives the real
-          # ApplyWorker against SierraDB + projectors, so it belongs here.
-          # The two `ai_script_apply_*` files are the same class (real
-          # `ApplyWorker` → `SceneCommandsImpl` → projector → read adapter) and
-          # were missing here since they landed — an unlisted `--test` file never
-          # runs in CI at all (see the note in the AI-import job below):
-          # `ai_script_apply_scene_scores` holds the tier-4 half of #1097 (two
-          # rows of one heading both reach `projection_scene`) and the
-          # Decision-Model score round trip (#834),
-          # `ai_script_apply_shooting_days` the day-creation/re-apply convergence
-          # round trip. Together ~35 s against the step's 18-minute budget.
-          cargo test -p integration-tests \
-            --test sierradb_round_trip \
-            --test ai_import_applied_episodes_cancelled \
-            --test ai_script_apply_scene_scores \
-            --test ai_script_apply_shooting_days \
-            --test dev_reset_replay \
-            --test audit_projector_tests \
-            --test audit_cross_cutting_tests \
-            --test continuity_photo_round_trip \
-            --test photo_round_trip \
-            --test photo_nm_deletion \
-            --test membership_round_trip \
-            --test scene_shoot_idempotency_tests \
-            --test scene_shoot_round_trip \
-            --test shooting_day_round_trip \
-            --test costume_category_round_trip \
-            --test ai_payload_storage_round_trip \
-            --test projector_tests \
-            --test query_repository_tests \
-            --test command_adapter_tests \
-            -- \
-            --test-threads=1 \
-            --nocapture
+        run: task -x rust:integration-sierradb
+        working-directory: .
 
       # GDrive archival provider contract test.
       # Only runs when the GDRIVE_CLIENT_ID secret is configured AND the PR is
@@ -383,7 +261,8 @@ jobs:
           REPORT_BACKUP_GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           REPORT_BACKUP_GDRIVE_ROOT: ${{ secrets.GDRIVE_ROOT }}
           REPORT_BACKUP_PREFIX: ci/
-        run: cargo test -p infra -- reporting::storage_contract_test::gdrive_contract -- --nocapture
+        run: task -x rust:gdrive-contract
+        working-directory: .
 
       - name: GDrive archival provider contract test (skipped)
         if: >-
@@ -394,7 +273,8 @@ jobs:
                      github.event.pull_request.author_association)))
         env:
           REPORT_BACKUP_GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
-        run: echo SKIP - GDrive contract test - set GDRIVE_CLIENT_ID secret to enable
+        run: task -x dev:gdrive-contract-skipped
+        working-directory: .
 
   # Heavy AI import/payload integration tests (issue #226). The main job's
   # Postgres-only step stays lean; these binaries spawn up to 13 Postgres
@@ -424,41 +304,20 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
 
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Verify Docker is available
-        run: |
-          docker info
-          # This step must fail loudly if Docker is missing. Do not silently
-          # pass; missing Docker masks test failures.
+        run: task -x dev:docker-info
+        working-directory: .
 
       # Pre-pull Docker images with retries to avoid flaky failures from
       # transient network issues during test execution.
       - name: Pre-pull Docker images (with retries)
-        run: |
-          pull_with_retry() {
-            local image=$1
-            local max_attempts=3
-            local attempt=1
-
-            while [ $attempt -le $max_attempts ]; do
-              echo "Pulling $image (attempt $attempt/$max_attempts)..."
-              if docker pull "$image"; then
-                echo "Successfully pulled $image"
-                return 0
-              fi
-              echo "Pull failed, retrying in 5s..."
-              sleep 5
-              attempt=$((attempt + 1))
-            done
-
-            echo "ERROR: Failed to pull $image after $max_attempts attempts" >&2
-            return 1
-          }
-
-          pull_with_retry "$POSTGRES_IMAGE"
-          # Garage is started by ai_payload_gc_cleanup_state via `spawn_garage`;
-          # pre-pull it with the same retry policy so a transient pull failure
-          # cannot flake a test run.
-          pull_with_retry "$GARAGE_IMAGE"
+        env:
+          DOCKER_PULL_IMAGES: ${{ env.POSTGRES_IMAGE }} ${{ env.GARAGE_IMAGE }}
+        run: task -x dev:pull-images
+        working-directory: .
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
@@ -468,25 +327,5 @@ jobs:
       - name: AI import Postgres-only integration tests (parallel)
         env:
           RUST_LOG: info
-        run: |
-          # Heavy AI import/payload files (issue #226): each spawns up to 13
-          # Postgres containers (ai_payload_gc_cleanup_state also spawns
-          # Garage). They run with parallel test threads — Postgres-only, so
-          # no `--test-threads=1` and no SierraDB memory concern.
-          #
-          # Note: --test <name> flags go BEFORE the first -- (Cargo option);
-          # --nocapture goes AFTER -- (test runner option).
-          #
-          # `ai_import_provider_breaker` is listed explicitly because a test file
-          # that no `--test` list names never runs in CI at all — the exclusive
-          # list is the only thing that decides. It holds the durable-breaker
-          # contract (claim filter, holds, trial token, probe leases) and was
-          # green only in local runs until it was added here.
-          cargo test -p integration-tests \
-            --test ai_concurrency_permit_cancellation \
-            --test ai_import_permit_reconciliation \
-            --test ai_import_provider_breaker \
-            --test ai_import_queue_lease \
-            --test ai_payload_gc_cleanup_state \
-            -- \
-            --nocapture
+        run: task -x rust:integration-ai-import
+        working-directory: .

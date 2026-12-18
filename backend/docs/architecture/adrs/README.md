@@ -5,6 +5,7 @@
 <!-- Co-authored-by: deepseek-v4-flash (neuralwatt) -->
 <!-- Co-authored-by: gemini-4-argon (google) -->
 <!-- Co-authored-by: gemini-4-carbon (google) -->
+<!-- Co-authored-by: gemini-4-neon (google) -->
 
 # Architecture Decision Records (ADRs)
 
@@ -45,8 +46,8 @@ and their consequences.
 | [012](ADR-012-error-handling-thiserror-anyhow.md) | Error Handling with thiserror and anyhow in Axum | Accepted | 2026-06-17 | Tobias Rademacher (@tradem) |
 | [013](ADR-013-hybrid-llm-script-parsing-architecture.md) | Hybrid Architecture for LLM-based Script Parsing | Accepted | 2026-06-17 | Tobias Rademacher (@tradem) |
 | [014](ADR-014-testcontainers-integration-testing.md) | Testcontainers-based integration testing | Accepted | 2026-06-21 | Tobias Rademacher (@tradem) |
-| [015](ADR-015-sierradb-event-store-postgres-projections.md) | SierraDB event store + PostgreSQL projections (CQRS split) | Accepted | 2026-06-23 | Tobias Rademacher (@tradem) |
-| [016](ADR-016-sierradb-runtime-and-round-trip.md) | SierraDB runtime & round-trip (image path, dev/prod runtime, Tier-4 tests) | Accepted | 2026-06-26 | Tobias Rademacher (@tradem) |
+| [015](ADR-015-sierradb-event-store-postgres-projections.md) | SierraDB event store + PostgreSQL projections (CQRS split) | Superseded by ADR-044 | 2026-06-23 | Tobias Rademacher (@tradem) |
+| [016](ADR-016-sierradb-runtime-and-round-trip.md) | SierraDB runtime & round-trip (image path, dev/prod runtime, Tier-4 tests) | Superseded by ADR-044 | 2026-06-26 | Tobias Rademacher (@tradem) |
 | [017](ADR-017-architecture-testing-strategy.md) | Architecture Testing Strategy | Accepted | 2026-06-30 | Tobias Rademacher (@tradem) |
 | [018](ADR-018-oidc-jwt-validation-and-dev-auth-toggle.md) | OIDC JWT Validation & Dev-Auth Toggle | Accepted | 2026-07-20 | Tobias Rademacher (@tradem) |
 | [019](ADR-019-costume-photo-storage.md) | Costume Photo Storage — Aggregate, Garage, Proxy Serving, Derived Auth | Accepted | 2026-07-21 | Tobias Rademacher (@tradem) |
@@ -74,6 +75,7 @@ and their consequences.
 | [041](ADR-041-pluggable-document-structure-and-zone-aware-vlm-import.md) | Pluggable Document Structure Extraction, Zone-Aware Script Segmentation, and Multimodal Schedule Parsing | Proposed | 2026-11-22 | Tobias Rademacher (@tradem); gemini-4-carbon (google) |
 | [042](ADR-042-projection-foreign-keys-follow-projector-ownership.md) | A Projection Foreign Key May Only Assert a Relation One Projector Owns | Accepted | 2026-12-10 | Tobias Rademacher (@tradem); deepseek-v4.1-flash (opencode-go) |
 | [043](ADR-043-task-for-build-and-developer-task-orchestration.md) | Task as the Command Entrypoint, Native Tools as the Build System, a Tested CLI for Procedural Logic | Proposed | 2026-12-16 | Tobias Rademacher (@tradem); deepseek-v4.1-flash (opencode-go) |
+| [044](ADR-044-postgresql-event-store-and-query-ports.md) | Replace SierraDB and `kameo_es` with a PostgreSQL Event Store and Strict Query Ports | Accepted | 2026-12-17 | Tobias Rademacher (@tradem); gemini-4-neon (google) |
 
 ## Creating a New ADR
 

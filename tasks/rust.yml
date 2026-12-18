@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-# Rust task library (issue #1010 spike). Cargo stays authoritative for crates,
+# Rust task library (ADR-043, issue #1116). Cargo stays authoritative for crates,
 # features, patches, proc macros, build scripts and dependency resolution; the
 # task only fixes the working directory, command construction and environment.
 
@@ -31,3 +31,248 @@ tasks:
       CARGO_TERM_COLOR: '{{.CARGO_TERM_COLOR | default "always"}}'
     cmds:
       - cargo test -p {{.CRATE}}{{if .ARGS}} {{.ARGS}}{{end}}
+
+  build:
+    desc: "Build the Rust workspace (all targets/features)"
+    dir: '{{.ROOT_DIR}}/backend'
+    deps: [require-cargo]
+    cmds:
+      - "cargo build --workspace --all-targets --all-features --exclude breakdown-fuzz-targets"
+  test-workspace:
+    desc: "Run the Rust workspace tests (excluding integration/fuzz)"
+    dir: '{{.ROOT_DIR}}/backend'
+    deps: [require-cargo]
+    cmds:
+      - "cargo test --workspace --features infra/test-support --exclude integration-tests --exclude breakdown-fuzz-targets"
+  openapi-drift:
+    desc: "Check the OpenAPI contract drift test"
+    dir: '{{.ROOT_DIR}}/backend'
+    deps: [require-cargo]
+    cmds:
+      - "cargo test -p api --test contract openapi_drift"
+  test-kameo-es:
+    desc: "Run the vendored kameo_es patch tests"
+    dir: '{{.ROOT_DIR}}/backend'
+    deps: [require-cargo]
+    cmds:
+      - "cargo test --manifest-path .patches/kameo_es/Cargo.toml"
+  clippy:
+    desc: "Run Clippy with warnings denied"
+    dir: '{{.ROOT_DIR}}/backend'
+    deps: [require-cargo]
+    cmds:
+      - "cargo clippy --workspace --all-targets --all-features --exclude breakdown-fuzz-targets -- -D warnings"
+  fmt-check:
+    desc: "Check Rust formatting"
+    dir: '{{.ROOT_DIR}}/backend'
+    deps: [require-cargo]
+    cmds:
+      - "cargo fmt --all -- --check"
+  check:
+    desc: "Type-check the Rust workspace"
+    dir: '{{.ROOT_DIR}}/backend'
+    deps: [require-cargo]
+    cmds:
+      - "cargo check --workspace --all-targets --all-features --exclude breakdown-fuzz-targets"
+  msrv:
+    desc: "Check MSRV with cargo-hack"
+    dir: '{{.ROOT_DIR}}/backend'
+    deps: [require-cargo]
+    cmds:
+      - "cargo hack check --workspace --all-targets --rust-version --exclude breakdown-fuzz-targets"
+  architecture-tests:
+    desc: "Run the rust_arkitect architecture tests"
+    dir: '{{.ROOT_DIR}}/backend'
+    deps: [require-cargo]
+    cmds:
+      - "cargo test -p architecture_tests"
+  no-string-interpolation-sql:
+    desc: "Forbid dynamic SQL string construction in repository adapters"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci no-string-interpolation-sql"
+  cqrs-boundary:
+    desc: "Forbid read-model find_by_id in write-side code (ast-grep)"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ast-grep-cqrs"
+  test-shim-leak:
+    desc: "Forbid test-only helpers in production API code (ast-grep)"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ast-grep-test-shim-leak"
+  error-hygiene:
+    desc: "Forbid discarded results, ungated test helpers, UUIDv4 and bare panic allows (ast-grep)"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ast-grep-error-hygiene"
+  arc-discipline:
+    desc: "Forbid Arc/Rc in domain core and non-DI Arc containers (ast-grep)"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ast-grep-arc-discipline"
+  ast-grep-rules-test:
+    desc: "Run the ast-grep rule test-suite"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ast-grep-rules-test"
+  reqwest-security:
+    desc: "Forbid reqwest TLS bypasses and hardcoded auth credentials (ast-grep)"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ast-grep-reqwest-security"
+  check-production-deps:
+    desc: "Check production crates do not depend on integration-tests"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci check-production-deps"
+  integration-vault-fixture:
+    desc: "Run the Vault Testcontainers fixture test"
+    dir: '{{.ROOT_DIR}}/backend'
+    deps: [require-cargo]
+    cmds:
+      - "cargo test -p integration-tests --test vault_fixture_test -- --nocapture"
+  api-composition:
+    desc: "Run the API composition-root full-stack tests"
+    dir: '{{.ROOT_DIR}}/backend'
+    deps: [require-cargo]
+    cmds:
+      - "cargo test -p api --features test-support --test handlers -- composition:: --nocapture"
+  api-ai-pg-composition:
+    desc: "Run the API apply-identity composition PostgreSQL test"
+    dir: '{{.ROOT_DIR}}/backend'
+    deps: [require-cargo]
+    cmds:
+      - "cargo test -p api --test handlers_ai -- handler_ai_import_pg_composition --nocapture"
+  api-gherkin-round-trip:
+    desc: "Run the API Gherkin round-trip test"
+    dir: '{{.ROOT_DIR}}/backend'
+    deps: [require-cargo]
+    cmds:
+      - "cargo test -p api --test ai_import_round_trip"
+  integration-postgres:
+    desc: "Run the Postgres-only integration test group (parallel)"
+    dir: '{{.ROOT_DIR}}/backend'
+    deps: [require-cargo]
+    cmds:
+      - "cargo test -p integration-tests --test ai_concurrency_shutdown --test ai_import_job_identity --test ai_import_mapping_reservation --test ai_import_queue_telemetry --test ai_payload_restart_recovery --test photo_gc_sweep --test photo_storage_tests --test projector_cross_projector_fks --test projector_scene_test --test repository_scene_test --test role_separation_tests --test scene_shoot_repository_tests --test smoke_costume_round_trip --test smoke_postgres_harness --test supervisor_budget_test -- --nocapture"
+  integration-sierradb:
+    desc: "Run the SierraDB round-trip integration test group (sequential)"
+    dir: '{{.ROOT_DIR}}/backend'
+    deps: [require-cargo]
+    cmds:
+      - "cargo test -p integration-tests --test sierradb_round_trip --test ai_import_applied_episodes_cancelled --test ai_script_apply_scene_scores --test ai_script_apply_shooting_days --test dev_reset_replay --test audit_projector_tests --test audit_cross_cutting_tests --test continuity_photo_round_trip --test photo_round_trip --test photo_nm_deletion --test membership_round_trip --test scene_shoot_idempotency_tests --test scene_shoot_round_trip --test shooting_day_round_trip --test costume_category_round_trip --test ai_payload_storage_round_trip --test projector_tests --test query_repository_tests --test command_adapter_tests -- --test-threads=1 --nocapture"
+  gdrive-contract:
+    desc: "Run the GDrive archival provider contract test"
+    dir: '{{.ROOT_DIR}}/backend'
+    deps: [require-cargo]
+    cmds:
+      - "cargo test -p infra -- reporting::storage_contract_test::gdrive_contract -- --nocapture"
+  integration-ai-import:
+    desc: "Run the AI-import Postgres-only integration test group"
+    dir: '{{.ROOT_DIR}}/backend'
+    deps: [require-cargo]
+    cmds:
+      - "cargo test -p integration-tests --test ai_concurrency_permit_cancellation --test ai_import_permit_reconciliation --test ai_import_provider_breaker --test ai_import_queue_lease --test ai_payload_gc_cleanup_state -- --nocapture"
+  mutants-core-in-diff:
+    desc: "Run cargo-mutants on changed core code"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci mutants-core-in-diff"
+  mutants-security-in-diff:
+    desc: "Run cargo-mutants on changed security-critical paths"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci mutants-security-in-diff"
+  mutants-report-core:
+    desc: "Publish the core PR mutation summary"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci mutants-report-core"
+  mutants-report-security:
+    desc: "Enforce no surviving security mutants"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci mutants-report-security"
+  mutants-nightly-shard:
+    desc: "Run one nightly cargo-mutants shard"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci mutants-nightly-shard"
+  mutants-validate-shards:
+    desc: "Validate the shipped mutation shard artifacts"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci mutants-validate-shards"
+  mutants-combine-shards:
+    desc: "Combine missed mutants across mutation shards"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci mutants-combine-shards"
+  mutants-open-issue:
+    desc: "Open the nightly surviving-mutants issue"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci mutants-open-issue"
+  semver-checks:
+    desc: "Run cargo-semver-checks per changed crate"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci semver-checks"
+  fuzz-run:
+    desc: "Run one nightly cargo-fuzz target"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci fuzz-run"
+  fuzz-open-issue:
+    desc: "Open the nightly fuzz crash issue"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci fuzz-open-issue"
+
+  problem-code-registry:
+    desc: "Shared ProblemCode registry guardrail (scan crates/ + self-test)"
+    dir: '{{.ROOT_DIR}}/backend'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool check-problem-code-registry crates/"
+      - "python3 -m devtool check-problem-code-registry --self-test"

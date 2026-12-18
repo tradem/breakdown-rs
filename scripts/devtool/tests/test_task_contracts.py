@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0
 # Copyright (C) 2024-2026 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
-"""Contract tests for the Task candidate (issue #1010, phase 3).
+"""Contract tests for the Task command surface (ADR-043, issue #1116).
 
-Drives the real `Taskfile.yml` + `tasks/*.yml` from an isolated temporary
-repository with fake cargo/flutter/docker/reset-dev-data executables.
+Moved from the issue #1010 spike during the Phase 4 cleanup. Drives the real
+``Taskfile.yml`` + ``tasks/*.yml`` from an isolated temporary repository with
+the deterministic fake cargo/flutter/docker/reset-dev-data fixtures.
 """
 
 from __future__ import annotations
@@ -13,24 +14,36 @@ import os
 import shutil
 import unittest
 
-from harness import FIXTURE_BIN, REPO_ROOT, IsolatedRepo, make_cert, populate_minimal_sources
+from harness import (  # noqa: E402
+    REPO_ROOT,
+    IsolatedRepo,
+    make_cert,
+    populate_task_fixture,
+)
 
 
 def task_bin() -> str:
     return os.environ.get("TASK_BIN") or shutil.which("task") or "task"
 
 
+def task_available() -> bool:
+    candidate = os.environ.get("TASK_BIN") or "task"
+    return shutil.which(candidate) is not None
+
+
 class TaskContractTest(unittest.TestCase):
     def setUp(self) -> None:
+        if not task_available():
+            self.skipTest("task binary not on PATH; set TASK_BIN to run contract tests")
         self.repo = IsolatedRepo()
         self.addCleanup(self.repo.close)
-        populate_minimal_sources(self.repo)
+        populate_task_fixture(self.repo)
         shutil.copy2(REPO_ROOT / "Taskfile.yml", self.repo.root / "Taskfile.yml")
         shutil.copytree(REPO_ROOT / "tasks", self.repo.root / "tasks")
 
     # -- helpers -----------------------------------------------------------
     def task(self, *args: str, **env: str):
-        return self.repo.run([task_bin(), *args], extra_env=env)
+        return self.repo.run([task_bin(), *args], extra_env=env, cwd=self.repo.root)
 
     def ff(self, *parts: str):
         return self.repo.root / "frontend-flutter" / "/".join(parts)
@@ -91,13 +104,13 @@ class TaskContractTest(unittest.TestCase):
     def test_rust_tool_failure_default_exit_code_is_tasks_own_code(self) -> None:
         # Finding: without `--exit-code` Task maps every command failure to its
         # own exit code 201; the child's code is NOT propagated by default.
-        result = self.task("rust:test", SPIKE_FAKE_CARGO_EXIT="7")
+        result = self.task("rust:test", FAKE_CARGO_EXIT="7")
         self.assertEqual(result.returncode, 201)
         self.assertIn("fake-cargo stdout", result.stdout)
         self.assertIn("fake-cargo stderr", result.stderr)
 
     def test_rust_tool_failure_exit_code_passthrough_flag(self) -> None:
-        result = self.task("-x", "rust:test", SPIKE_FAKE_CARGO_EXIT="7")
+        result = self.task("-x", "rust:test", FAKE_CARGO_EXIT="7")
         self.assertEqual(result.returncode, 7)
         self.assertIn("fake-cargo stderr", result.stderr)
 
@@ -119,7 +132,7 @@ class TaskContractTest(unittest.TestCase):
 
     def test_flutter_test_tool_failure_propagates_with_exit_code_flag(self) -> None:
         result = self.task(
-            "-x", "flutter:test", SPIKE_FAKE_FLUTTER_EXIT="3"
+            "-x", "flutter:test", FAKE_FLUTTER_EXIT="3"
         )
         self.assertEqual(result.returncode, 3)
         self.assertIn("fake-flutter stdout", result.stdout)
@@ -196,7 +209,7 @@ class TaskContractTest(unittest.TestCase):
 
     def test_flutter_apk_fails_when_build_produces_no_apk(self) -> None:
         result = self.task(
-            "flutter:apk", **self._apk_env(SPIKE_FAKE_FLUTTER_NO_APK="1")
+            "flutter:apk", **self._apk_env(FAKE_FLUTTER_NO_APK="1")
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("build produced no app-dev-release.apk", result.stderr + result.stdout)
@@ -289,7 +302,7 @@ class TaskContractTest(unittest.TestCase):
         self.assertEqual(call["cwd"], str(self.repo.root))
 
     def test_docker_tool_failure_propagates_with_exit_code_flag(self) -> None:
-        result = self.task("-x", "docker:api", SPIKE_FAKE_DOCKER_EXIT="5")
+        result = self.task("-x", "docker:api", FAKE_DOCKER_EXIT="5")
         self.assertEqual(result.returncode, 5)
 
     # -- dev reset (non-destructive only) ---------------------------------
@@ -297,7 +310,7 @@ class TaskContractTest(unittest.TestCase):
         return {
             "DATABASE_URL": "postgres://postgres@127.0.0.1:5432/breakdown",
             "SIERRADB_URL": "sierradb://127.0.0.1:9090",
-            "RESET_DEV_DATA_BIN": str(FIXTURE_BIN / "reset-dev-data"),
+            "RESET_DEV_DATA_BIN": str(self.repo.bin_dir / "reset-dev-data"),
         }
 
     def test_dev_reset_forwards_cli_args_to_plan(self) -> None:

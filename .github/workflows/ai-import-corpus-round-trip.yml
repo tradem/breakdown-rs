@@ -110,32 +110,18 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
 
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Verify Docker is available
-        run: docker info
+        run: task -x dev:docker-info
+        working-directory: .
 
       - name: Pre-pull Docker images (with retries)
-        run: |
-          pull_with_retry() {
-            local image=$1
-            local max_attempts=3
-            local attempt=1
-            while [ $attempt -le $max_attempts ]; do
-              if docker pull "$image"; then
-                echo "Pulled $image"
-                return 0
-              fi
-              sleep 5
-              attempt=$((attempt + 1))
-            done
-            echo "ERROR: failed to pull $image" >&2
-            return 1
-          }
-          # The composed backend needs all four: the event store, the read model,
-          # the payload store (ADR-019) and the Vault that holds the credential.
-          pull_with_retry "$SIERRADB_IMAGE"
-          pull_with_retry "$POSTGRES_IMAGE"
-          pull_with_retry "$VAULT_IMAGE"
-          pull_with_retry "$GARAGE_IMAGE"
+        env:
+          DOCKER_PULL_IMAGES: ${{ env.SIERRADB_IMAGE }} ${{ env.POSTGRES_IMAGE }} ${{ env.VAULT_IMAGE }} ${{ env.GARAGE_IMAGE }}
+        run: task -x dev:pull-images
+        working-directory: .
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
@@ -225,57 +211,5 @@ jobs:
           # 4xx/5xx from the provider) without the per-job noise; `RUST_LOG=info`
           # also shows the migration line when a run looks like a schema problem.
           RUST_LOG: warn
-        run: |
-          set -euo pipefail
-          # Both gates read the environment, never an expression: no secret may
-          # appear in `run:` (comments included). A missing credential SKIPS with a
-          # named reason — the runner prints which input it lacks and exits 0, so a
-          # red line here always means the corpus failed to round-trip.
-          if [ -z "${GDRIVE_CLIENT_ID}" ]; then
-            echo "skipped: GDRIVE_CLIENT_ID is not configured (the corpus is confidential IP)"
-            exit 0
-          fi
-          if [ -z "${AI_LLM_API_KEY}" ]; then
-            echo "skipped: AI_LLM_API_KEY is not configured (the round trip needs the real provider)"
-            exit 0
-          fi
-          # Which model a night measured is the run's attribution key (issue #1090
-          # AC3): it is printed here, carried by every stored `end-parameter row` and
-          # repeated in the run summary below, so a green night stays attributable
-          # years later instead of leaving that to whoever remembers the variable.
-          # The band it is held to: backend/docs/ai/model-parity-band.md.
-          echo "corpus round trip: provider=${AI_LLM_PROVIDER:-<unset>} model=${AI_LLM_MODEL:-<unset>} decision=${AI_LLM_DECISION_MODEL:-<unset>} limit=${AI_EVAL_CORPUS_LIMIT:-<whole manifest>}"
-          # Materialise the confidential PDFs first: the runner asserts that every
-          # document the manifest lists is present, so a partial download fails
-          # there with the missing file names.
-          cargo test -p integration-tests --test ai_gdrive_corpus_materialize -- --nocapture
-          # No `-- --nocapture` for the runner: a `harness = false` target receives
-          # the extra args ITSELF and cucumber's CLI parser rejects libtest flags
-          # (`error: unexpected argument '--nocapture' found`, first real run of this
-          # workflow). The runner prints its report unconditionally — the same rule
-          # `integration-tests.yml` documents for the fixture runner.
-          #
-          # Teed, because issue #1089 AC6 needs the run's own `end-parameter row`
-          # lines afterwards: a band that is rediscovered from a log per discussion
-          # is not tracked over time. The exit code is captured instead of raised so
-          # a RED sweep still stores its rows — those are the interesting ones.
-          CORPUS_LOG="${RUNNER_TEMP}/corpus-live.log"
-          status=0
-          cargo test -p api --test ai_import_corpus_live 2>&1 | tee "${CORPUS_LOG}" || status=$?
-          # Store WHICH model was measured plus its read-model counters, verbatim.
-          # The cells come from `DocReport::end_parameter_row`; nothing here renames
-          # or reorders them, so the summary cannot disagree with the log.
-          {
-            echo "## Golden Corpus gate — read-model row"
-            echo
-            # No backticks in this script: a literal backtick is command
-            # substitution in double quotes (shellcheck SC2006) and looks like a
-            # failed expansion in single quotes (SC2016).
-            printf 'Extraction pair %s/%s, decision model %s, run %s.\n' \
-              "${AI_LLM_PROVIDER:-<unset>}" "${AI_LLM_MODEL:-<unset>}" \
-              "${AI_LLM_DECISION_MODEL:-<unset>}" "${GITHUB_RUN_ID}"
-            echo 'Band and column meanings: backend/docs/ai/model-parity-band.md'
-            echo
-            grep -F 'end-parameter row' "${CORPUS_LOG}" || echo "no end-parameter row was printed"
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit "${status}"
+        run: task -x dev:ai-corpus-round-trip
+        working-directory: .
