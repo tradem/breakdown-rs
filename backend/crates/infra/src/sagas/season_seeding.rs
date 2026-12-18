@@ -4,6 +4,7 @@
 // Co-authored-by: hy3 (opencode-go)
 // Co-authored-by: glm-5.2 (neuralwatt)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Season-seeding saga — the canonical "event-reactor-issues-commands" pattern.
 //!
@@ -17,6 +18,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::event_store::kameo_bridge::{KameoCommandBridge, KameoEntityBridge, KameoEventBridge};
 use crate::event_store::map_executed;
 use crate::projectors::supervisor;
 use crate::queries::CostumeCategoryRepositoryImpl;
@@ -151,14 +153,18 @@ where
             name: name.clone(),
             order_key: LexicalSortKey::from_static(order_key),
         };
-        let result = CostumeCategoryAggregate::execute(cmd_service, id, cmd)
-            .expected_version(ExpectedVersion::Empty)
-            .metadata(EventMetadata {
-                actor: None,
-                provenance: Provenance::Saga("SeasonSeedingSaga".to_string()),
-                project_id: Some(project_id),
-            })
-            .await;
+        let result = KameoEntityBridge::<CostumeCategoryAggregate>::execute(
+            cmd_service,
+            id,
+            KameoCommandBridge(cmd),
+        )
+        .expected_version(ExpectedVersion::Empty)
+        .metadata(EventMetadata {
+            actor: None,
+            provenance: Provenance::Saga("SeasonSeedingSaga".to_string()),
+            project_id: Some(project_id),
+        })
+        .await;
         map_executed(id, result).map_err(|e| anyhow::anyhow!("{e}"))?;
     }
     Ok(())
@@ -168,21 +174,23 @@ impl EventHandler<()> for SeasonSeedingSaga {
     type Error = anyhow::Error;
 }
 
-impl EntityEventHandler<SeasonAggregate, ()> for SeasonSeedingSaga {
+impl EntityEventHandler<KameoEntityBridge<SeasonAggregate>, ()> for SeasonSeedingSaga {
     async fn handle(
         &mut self,
         _ctx: &mut (),
         _id: Uuid,
-        event: Event<SeasonEvent, EventMetadata>,
+        event: Event<KameoEventBridge<SeasonEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
-        if let SeasonEvent::SeasonCreated { id, project_id, .. } = event.data {
+        if let SeasonEvent::SeasonCreated { id, project_id, .. } = event.data.0 {
             self.seed_for_season(SeasonId(id), project_id).await?;
         }
         Ok(())
     }
 }
 
-impl EventProcessor<(SeasonAggregate,), SeasonSeedingSaga> for SeasonSeedingSaga {
+impl EventProcessor<(KameoEntityBridge<SeasonAggregate>,), SeasonSeedingSaga>
+    for SeasonSeedingSaga
+{
     type Context = ();
     type Error = anyhow::Error;
 
@@ -196,22 +204,27 @@ impl EventProcessor<(SeasonAggregate,), SeasonSeedingSaga> for SeasonSeedingSaga
         &mut self,
         event: Event,
     ) -> Result<(), EventHandlerError<Self::Error, <Self as EventHandler<()>>::Error>> {
-        if event.stream_id.category() != SeasonAggregate::category() {
+        if event.stream_id.category() != KameoEntityBridge::<SeasonAggregate>::category() {
             return Ok(());
         }
         let id = event
-            .entity_id::<SeasonAggregate>()
+            .entity_id::<KameoEntityBridge<SeasonAggregate>>()
             .map_err(|_| EventHandlerError::ParseID(event.stream_id.cardinal_id().to_string()))?;
         let event = event
-            .as_entity::<SeasonAggregate>()
+            .as_entity::<KameoEntityBridge<SeasonAggregate>>()
             .map_err(|(event, err)| EventHandlerError::DeserializeEvent {
-                entity: SeasonAggregate::category(),
+                entity: KameoEntityBridge::<SeasonAggregate>::category(),
                 event: event.name,
                 err,
             })?;
-        EntityEventHandler::<SeasonAggregate, ()>::handle(self, &mut (), id, event)
-            .await
-            .map_err(EventHandlerError::Handler)
+        EntityEventHandler::<KameoEntityBridge<SeasonAggregate>, ()>::handle(
+            self,
+            &mut (),
+            id,
+            event,
+        )
+        .await
+        .map_err(EventHandlerError::Handler)
     }
 }
 
@@ -230,8 +243,11 @@ pub async fn spawn_season_seeding_saga(
         let client = Arc::clone(&redis_client_inner);
         async move {
             let mut manager = client.subscription_manager().await?;
-            let mut stream =
-                <(SeasonAggregate,)>::event_handler_stream(&mut manager, &mut saga).await?;
+            let mut stream = <(KameoEntityBridge<SeasonAggregate>,)>::event_handler_stream(
+                &mut manager,
+                &mut saga,
+            )
+            .await?;
             stream
                 .run(&mut saga)
                 .await

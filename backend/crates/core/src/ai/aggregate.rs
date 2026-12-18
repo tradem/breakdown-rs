@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use kameo_es::{Apply, Command, Context, Entity, Metadata};
+use crate::es::{Aggregate, HandleCommand};
 
 #[cfg(test)]
 #[path = "aggregate_tests.rs"]
@@ -99,18 +99,15 @@ impl Default for AiConfig {
     }
 }
 
-impl Entity for AiConfig {
-    type ID = Uuid;
+impl Aggregate for AiConfig {
+    type Id = Uuid;
     type Event = AiConfigEvent;
-    type Metadata = EventMetadata;
 
     fn category() -> &'static str {
         "ai_config"
     }
-}
 
-impl Apply for AiConfig {
-    fn apply(&mut self, event: Self::Event, _metadata: Metadata<EventMetadata>) {
+    fn apply(&mut self, event: &Self::Event, _meta: &EventMetadata) {
         match event {
             AiConfigEvent::Created {
                 id,
@@ -132,25 +129,25 @@ impl Apply for AiConfig {
                 zdr_attested,
                 version,
             } => {
-                self.id = id;
-                self.user_id = user_id;
-                self.provider = Some(provider);
-                self.assistant_model = assistant_model;
-                self.image_model = image_model;
-                self.prompts = prompts;
-                self.vault_key_id = vault_key_id;
-                self.cost_display_preference = cost_display_preference;
-                self.decision_provider = decision_provider;
-                self.decision_model = decision_model;
-                self.decision_vault_key_id = decision_vault_key_id;
-                self.vision_provider = vision_provider;
-                self.vision_model = vision_model;
-                self.vision_vault_key_id = vision_vault_key_id;
-                self.vision_zdr_attested = vision_zdr_attested;
-                self.reasoning_effort = reasoning_effort;
-                self.zdr_attested = zdr_attested;
+                self.id = *id;
+                self.user_id.clone_from(user_id);
+                self.provider = Some(*provider);
+                self.assistant_model.clone_from(assistant_model);
+                self.image_model.clone_from(image_model);
+                self.prompts.clone_from(prompts);
+                self.vault_key_id.clone_from(vault_key_id);
+                self.cost_display_preference = *cost_display_preference;
+                self.decision_provider = *decision_provider;
+                self.decision_model.clone_from(decision_model);
+                self.decision_vault_key_id.clone_from(decision_vault_key_id);
+                self.vision_provider = *vision_provider;
+                self.vision_model.clone_from(vision_model);
+                self.vision_vault_key_id.clone_from(vision_vault_key_id);
+                self.vision_zdr_attested = *vision_zdr_attested;
+                self.reasoning_effort = *reasoning_effort;
+                self.zdr_attested = *zdr_attested;
                 self.revoked = false;
-                self.version = version;
+                self.version = *version;
             }
             AiConfigEvent::Updated {
                 provider,
@@ -171,56 +168,52 @@ impl Apply for AiConfig {
                 version,
                 ..
             } => {
-                self.provider = Some(provider);
-                self.assistant_model = assistant_model;
-                self.image_model = image_model;
-                self.prompts = prompts;
-                self.vault_key_id = vault_key_id;
+                self.provider = Some(*provider);
+                self.assistant_model.clone_from(assistant_model);
+                self.image_model.clone_from(image_model);
+                self.prompts.clone_from(prompts);
+                self.vault_key_id.clone_from(vault_key_id);
                 if let Some(preference) = cost_display_preference {
-                    self.cost_display_preference = preference;
+                    self.cost_display_preference = *preference;
                 }
                 // Resolved final value (design D1): the update handler emits
                 // the whole resolved slot, so the projector and replay simply
                 // assign it. Pre-#722 events replay to `None` via
                 // `#[serde(default)]` — the same "no decision model" state.
-                self.decision_provider = decision_provider;
-                self.decision_model = decision_model;
-                self.decision_vault_key_id = decision_vault_key_id;
+                self.decision_provider = *decision_provider;
+                self.decision_model.clone_from(decision_model);
+                self.decision_vault_key_id.clone_from(decision_vault_key_id);
                 // Vision slot (issue #1013): the update emits the whole
                 // resolved slot, so replay and the projector simply assign it.
                 // Pre-#1013 events deserialize to `None`/`false` via
                 // `#[serde(default)]` — "use the assistant pair", exactly how
                 // those configurations behaved.
-                self.vision_provider = vision_provider;
-                self.vision_model = vision_model;
-                self.vision_vault_key_id = vision_vault_key_id;
-                self.vision_zdr_attested = vision_zdr_attested;
-                self.reasoning_effort = reasoning_effort;
+                self.vision_provider = *vision_provider;
+                self.vision_model.clone_from(vision_model);
+                self.vision_vault_key_id.clone_from(vision_vault_key_id);
+                self.vision_zdr_attested = *vision_zdr_attested;
+                self.reasoning_effort = *reasoning_effort;
                 // A patch that does not mention the attestation keeps it: an
                 // older client editing the prompts must not silently reopen or
                 // close the vision egress gate (issue #968).
                 if let Some(attested) = zdr_attested {
-                    self.zdr_attested = attested;
+                    self.zdr_attested = *attested;
                 }
                 self.revoked = false;
-                self.version = version;
+                self.version = *version;
             }
             AiConfigEvent::Revoked { version, .. } => {
                 self.revoked = true;
-                self.version = version;
+                self.version = *version;
             }
         }
     }
 }
 
-impl Command<CreateAiConfig> for AiConfig {
+impl HandleCommand<CreateAiConfig> for AiConfig {
     type Error = AiConfigError;
 
-    fn handle(
-        &self,
-        cmd: CreateAiConfig,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: CreateAiConfig, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         validate_fields(
             cmd.assistant_model.as_str(),
             cmd.vault_key_id.as_str(),
@@ -278,14 +271,10 @@ impl Command<CreateAiConfig> for AiConfig {
     }
 }
 
-impl Command<UpdateAiConfig> for AiConfig {
+impl HandleCommand<UpdateAiConfig> for AiConfig {
     type Error = AiConfigError;
 
-    fn handle(
-        &self,
-        cmd: UpdateAiConfig,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: UpdateAiConfig, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         let current_provider = self.provider.ok_or(AiConfigError::NotFound)?;
         if self.revoked {
             return Err(AiConfigError::AlreadyRevoked);
@@ -456,14 +445,10 @@ impl Command<UpdateAiConfig> for AiConfig {
     }
 }
 
-impl Command<RevokeAiConfig> for AiConfig {
+impl HandleCommand<RevokeAiConfig> for AiConfig {
     type Error = AiConfigError;
 
-    fn handle(
-        &self,
-        cmd: RevokeAiConfig,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: RevokeAiConfig, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.provider.is_none() {
             return Err(AiConfigError::NotFound);
         }

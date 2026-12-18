@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: gpt-5.6-luna (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 use serde::Deserialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -34,19 +35,19 @@ pub struct RevokeCredential {
     pub version: AggregateVersion,
 }
 
-impl kameo_es::CommandName for CreateCredentialBinding {
+impl crate::es::CommandName for CreateCredentialBinding {
     fn command_name() -> &'static str {
         "CreateCredentialBinding"
     }
 }
 
-impl kameo_es::CommandName for RotateCredentialBinding {
+impl crate::es::CommandName for RotateCredentialBinding {
     fn command_name() -> &'static str {
         "RotateCredentialBinding"
     }
 }
 
-impl kameo_es::CommandName for RevokeCredential {
+impl crate::es::CommandName for RevokeCredential {
     fn command_name() -> &'static str {
         "RevokeCredential"
     }

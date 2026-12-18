@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::event_store::kameo_bridge::{KameoCommandBridge, KameoEntityBridge, KameoEventBridge};
 use anyhow::Result;
 use breakdown_core::photo::aggregate::PhotoAggregate;
 use breakdown_core::photo::commands::DeletePhoto;
@@ -66,14 +67,14 @@ impl EventHandler<()> for ContinuityDeletionSaga {
     type Error = anyhow::Error;
 }
 
-impl EntityEventHandler<SceneShootAggregate, ()> for ContinuityDeletionSaga {
+impl EntityEventHandler<KameoEntityBridge<SceneShootAggregate>, ()> for ContinuityDeletionSaga {
     async fn handle(
         &mut self,
         _ctx: &mut (),
         _id: SceneShootId,
-        event: Event<SceneShootEvent, EventMetadata>,
+        event: Event<KameoEventBridge<SceneShootEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
-        match event.data {
+        match event.data.0 {
             SceneShootEvent::ContinuityPhotoLinked { photo_id, .. } => {
                 *self.refcounts.entry(photo_id.0).or_insert(0) += 1;
             }
@@ -121,14 +122,14 @@ impl EntityEventHandler<SceneShootAggregate, ()> for ContinuityDeletionSaga {
                             "photo {photo_id} has version 0 — cannot determine stream version"
                         )
                     })?;
-                    let result = PhotoAggregate::execute(
+                    let result = KameoEntityBridge::<PhotoAggregate>::execute(
                         &self.cmd_service,
                         photo_id,
-                        DeletePhoto {
+                        KameoCommandBridge(DeletePhoto {
                             id: photo_id,
                             project_id,
                             version: photo_view.version,
-                        },
+                        }),
                     )
                     .expected_version(ExpectedVersion::Exact(stream_version))
                     .metadata(EventMetadata {
@@ -146,7 +147,9 @@ impl EntityEventHandler<SceneShootAggregate, ()> for ContinuityDeletionSaga {
     }
 }
 
-impl EventProcessor<(SceneShootAggregate,), ContinuityDeletionSaga> for ContinuityDeletionSaga {
+impl EventProcessor<(KameoEntityBridge<SceneShootAggregate>,), ContinuityDeletionSaga>
+    for ContinuityDeletionSaga
+{
     type Context = ();
     type Error = anyhow::Error;
 
@@ -158,22 +161,27 @@ impl EventProcessor<(SceneShootAggregate,), ContinuityDeletionSaga> for Continui
         &mut self,
         event: Event,
     ) -> Result<(), EventHandlerError<Self::Error, <Self as EventHandler<()>>::Error>> {
-        if event.stream_id.category() != SceneShootAggregate::category() {
+        if event.stream_id.category() != KameoEntityBridge::<SceneShootAggregate>::category() {
             return Ok(());
         }
         let id = event
-            .entity_id::<SceneShootAggregate>()
+            .entity_id::<KameoEntityBridge<SceneShootAggregate>>()
             .map_err(|_| EventHandlerError::ParseID(event.stream_id.cardinal_id().to_string()))?;
         let event = event
-            .as_entity::<SceneShootAggregate>()
+            .as_entity::<KameoEntityBridge<SceneShootAggregate>>()
             .map_err(|(event, err)| EventHandlerError::DeserializeEvent {
-                entity: SceneShootAggregate::category(),
+                entity: KameoEntityBridge::<SceneShootAggregate>::category(),
                 event: event.name,
                 err,
             })?;
-        EntityEventHandler::<SceneShootAggregate, ()>::handle(self, &mut (), id, event)
-            .await
-            .map_err(EventHandlerError::Handler)
+        EntityEventHandler::<KameoEntityBridge<SceneShootAggregate>, ()>::handle(
+            self,
+            &mut (),
+            id,
+            event,
+        )
+        .await
+        .map_err(EventHandlerError::Handler)
     }
 }
 
@@ -189,8 +197,11 @@ pub async fn spawn_continuity_deletion_saga(
         let client = Arc::clone(&redis_client);
         async move {
             let mut manager = client.subscription_manager().await?;
-            let mut stream =
-                <(SceneShootAggregate,)>::event_handler_stream(&mut manager, &mut saga).await?;
+            let mut stream = <(KameoEntityBridge<SceneShootAggregate>,)>::event_handler_stream(
+                &mut manager,
+                &mut saga,
+            )
+            .await?;
             stream
                 .run(&mut saga)
                 .await

@@ -12,6 +12,7 @@
 //! `NULL` here. All statements are version-guarded and idempotent so
 //! at-least-once redelivery cannot duplicate rows.
 
+use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
 use breakdown_core::piece::aggregate::PieceAggregate;
 use breakdown_core::piece::events::PieceEvent;
 use breakdown_core::shared::EventMetadata;
@@ -30,16 +31,18 @@ impl EventHandler<Transaction<'_, Postgres>> for PieceProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<PieceAggregate, Transaction<'a, Postgres>> for PieceProjector {
+impl<'a> EntityEventHandler<KameoEntityBridge<PieceAggregate>, Transaction<'a, Postgres>>
+    for PieceProjector
+{
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: Uuid,
-        event: Event<PieceEvent, EventMetadata>,
+        event: Event<KameoEventBridge<PieceEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
         let updated_at = event.timestamp;
 
-        match event.data {
+        match event.data.0 {
             // Issue #770 (dev data reset): the delete removes the projection
             // row. Child tables hang off it with `ON DELETE CASCADE`, so a
             // single statement cleans the aggregate's own read-model surface;

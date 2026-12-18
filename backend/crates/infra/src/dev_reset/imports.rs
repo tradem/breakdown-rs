@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: glm-5.3 (neuralwatt)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Level `imports` — undo the AI imports, keep the rest of the business data.
 //!
@@ -201,7 +202,9 @@ macro_rules! delete_one {
     ($aggregate:ty, $service:expr, $id:expr, $command:expr, $project_id:expr) => {{
         use kameo_es::command_service::ExecuteExt;
 
-        <$aggregate>::execute($service, $id, $command)
+        use crate::event_store::kameo_bridge::{KameoCommandBridge, KameoEntityBridge};
+
+        KameoEntityBridge::<$aggregate>::execute($service, $id, KameoCommandBridge($command))
             .expected_version(ExpectedVersion::Any)
             .metadata(EventMetadata {
                 actor: None,

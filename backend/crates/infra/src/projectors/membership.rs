@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: deepseek-v4-flash (opencode-go)
 // Co-authored-by: hy4-preview (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Membership projection handler: `MembershipEvent` -> `projection_membership`.
 //!
@@ -13,6 +14,7 @@
 //! `MembershipView` is unaffected — it is still serde-JSON. See
 //! `Role::as_str` / `MembershipStateKind::as_str`.
 
+use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
 use breakdown_core::membership::MembershipMetadata;
 use breakdown_core::membership::aggregate::BlockMembership;
 use breakdown_core::membership::events::MembershipEvent;
@@ -35,16 +37,18 @@ impl EventHandler<Transaction<'_, Postgres>> for MembershipProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<BlockMembership, Transaction<'a, Postgres>> for MembershipProjector {
+impl<'a> EntityEventHandler<KameoEntityBridge<BlockMembership>, Transaction<'a, Postgres>>
+    for MembershipProjector
+{
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: uuid::Uuid,
-        event: Event<MembershipEvent, MembershipMetadata>,
+        event: Event<KameoEventBridge<MembershipEvent>, MembershipMetadata>,
     ) -> Result<(), Self::Error> {
         let updated_at = event.timestamp;
 
-        match event.data {
+        match event.data.0 {
             MembershipEvent::MemberInvited {
                 block_id,
                 user_id,

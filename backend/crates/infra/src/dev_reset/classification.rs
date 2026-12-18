@@ -233,7 +233,7 @@ impl AggregateCategory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kameo_es::Entity;
+    use breakdown_core::es::Aggregate;
 
     use breakdown_core::ai::aggregate::AiConfig;
     use breakdown_core::block::aggregate::BlockAggregate;
@@ -255,21 +255,21 @@ mod tests {
     #[test]
     fn registry_strings_match_the_aggregates() {
         let declared = [
-            <AiConfig as Entity>::category(),
-            <SettingsAggregate as Entity>::category(),
-            <BlockMembership as Entity>::category(),
-            <breakdown_core::project_membership::ProjectMembership as Entity>::category(),
-            <SeasonAggregate as Entity>::category(),
-            <BlockAggregate as Entity>::category(),
-            <EpisodeAggregate as Entity>::category(),
-            <SceneAggregate as Entity>::category(),
-            <SceneShootAggregate as Entity>::category(),
-            <ShootingDayAggregate as Entity>::category(),
-            <CharacterAggregate as Entity>::category(),
-            <PieceAggregate as Entity>::category(),
-            <OutfitAggregate as Entity>::category(),
-            <CostumeCategoryAggregate as Entity>::category(),
-            <PhotoAggregate as Entity>::category(),
+            <AiConfig as Aggregate>::category(),
+            <SettingsAggregate as Aggregate>::category(),
+            <BlockMembership as Aggregate>::category(),
+            <breakdown_core::project_membership::ProjectMembership as Aggregate>::category(),
+            <SeasonAggregate as Aggregate>::category(),
+            <BlockAggregate as Aggregate>::category(),
+            <EpisodeAggregate as Aggregate>::category(),
+            <SceneAggregate as Aggregate>::category(),
+            <SceneShootAggregate as Aggregate>::category(),
+            <ShootingDayAggregate as Aggregate>::category(),
+            <CharacterAggregate as Aggregate>::category(),
+            <PieceAggregate as Aggregate>::category(),
+            <OutfitAggregate as Aggregate>::category(),
+            <CostumeCategoryAggregate as Aggregate>::category(),
+            <PhotoAggregate as Aggregate>::category(),
             crate::reservations::event::RESERVATION_CATEGORY,
         ];
         let registered: Vec<&str> = AggregateCategory::ALL.iter().map(|c| c.as_str()).collect();

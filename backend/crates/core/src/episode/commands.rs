@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Episode domain commands.
 
@@ -34,13 +35,13 @@ pub struct RenameEpisode {
     pub version: AggregateVersion,
 }
 
-impl kameo_es::CommandName for CreateEpisode {
+impl crate::es::CommandName for CreateEpisode {
     fn command_name() -> &'static str {
         "CreateEpisode"
     }
 }
 
-impl kameo_es::CommandName for RenameEpisode {
+impl crate::es::CommandName for RenameEpisode {
     fn command_name() -> &'static str {
         "RenameEpisode"
     }
@@ -66,7 +67,7 @@ pub struct DeleteEpisode {
     pub id: Uuid,
 }
 
-impl kameo_es::CommandName for DeleteEpisode {
+impl crate::es::CommandName for DeleteEpisode {
     fn command_name() -> &'static str {
         "DeleteEpisode"
     }

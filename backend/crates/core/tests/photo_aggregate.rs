@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: mimo-v2.5 (opencode-go)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 #![allow(
     clippy::unwrap_used,
@@ -12,10 +13,10 @@
     clippy::dbg_macro,
     reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
+use breakdown_core::es::{Aggregate, HandleCommand};
 use breakdown_core::photo::*;
+use breakdown_core::shared::EventMetadata;
 use breakdown_core::shared::{AggregateVersion, PhotoId, PhotoVariant, ProjectId, VariantStatus};
-use kameo_es::{Apply, Command};
-use test_support::make_ctx;
 
 fn project_id() -> ProjectId {
     ProjectId::new()
@@ -32,7 +33,7 @@ fn make_uploaded_photo() -> PhotoAggregate {
                 size_bytes: 1024 * 1024,
                 binding: PhotoBinding::default(),
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     let mut applied = PhotoAggregate::default();
@@ -51,7 +52,7 @@ fn test_upload_emits_photo_uploaded_with_pending_variants() {
             size_bytes: 5000,
             binding: PhotoBinding::default(),
         },
-        make_ctx(),
+        0,
     );
     assert!(result.is_ok());
     match result.unwrap().into_iter().next().unwrap() {
@@ -89,7 +90,7 @@ fn test_normalize_original_success() {
                 rotated: true,
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -119,7 +120,7 @@ fn test_generate_variant_success() {
                 size_bytes: 50000,
                 version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -150,7 +151,7 @@ fn test_generate_variant_tolerates_stale_version_after_advance() {
                 rotated: false,
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -166,7 +167,7 @@ fn test_generate_variant_tolerates_stale_version_after_advance() {
                 size_bytes: 100,
                 version: AggregateVersion::INITIAL,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -195,7 +196,7 @@ fn test_generate_variant_idempotent_when_already_ready() {
                 size_bytes: 50000,
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -217,7 +218,7 @@ fn test_generate_variant_idempotent_when_already_ready() {
                 size_bytes: 50000,
                 version: version_before,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert!(
@@ -240,7 +241,7 @@ fn test_normalize_original_idempotent_when_already_ready() {
                 rotated: true,
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -256,7 +257,7 @@ fn test_normalize_original_idempotent_when_already_ready() {
                 rotated: true,
                 version: AggregateVersion::INITIAL,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert!(
@@ -277,7 +278,7 @@ fn test_mark_variant_failed() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -300,7 +301,7 @@ fn test_delete_photo_success() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     assert!(result.is_ok());
     let events = result.unwrap();
@@ -317,18 +318,17 @@ fn test_delete_photo_wrong_version() {
             project_id: Some(project_id()),
             version: AggregateVersion(99),
         },
-        make_ctx(),
+        0,
     );
     assert!(result.is_err());
 }
 
 #[test]
 fn test_apply_updates_state() {
-    use kameo_es::Metadata;
     let mut agg = PhotoAggregate::default();
     let id = PhotoId::new();
     agg.apply(
-        PhotoEvent::PhotoUploaded {
+        &PhotoEvent::PhotoUploaded {
             id,
             content_type: "image/png".into(),
             size_bytes: 2048,
@@ -336,7 +336,7 @@ fn test_apply_updates_state() {
             binding: PhotoBinding::default(),
             version: AggregateVersion::INITIAL,
         },
-        Metadata::default(),
+        &EventMetadata::default(),
     );
     assert_eq!(agg.id, id);
     assert_eq!(agg.content_type, "image/png");

@@ -28,15 +28,17 @@
 mod fixtures;
 
 use anyhow::Result;
+use breakdown_core::es::{Aggregate, DomainEvent};
 use breakdown_core::scene::aggregate::SceneAggregate;
 use breakdown_core::scene::events::{SceneDetails, SceneEvent, SceneSource};
 use breakdown_core::scene::ports::SceneRepository;
-use breakdown_core::shared::{AggregateVersion, EpisodeId};
+use breakdown_core::shared::{AggregateVersion, EpisodeId, EventMetadata};
+use infra::event_store::kameo_bridge::KameoEventBridge;
 use infra::projectors::SceneProjector;
 use infra::queries::SceneRepositoryImpl;
 use jiff::Timestamp;
 use kameo_es::event_handler::EntityEventHandler;
-use kameo_es::{Apply, Entity, Event, EventType, Metadata, StreamId};
+use kameo_es::{Event, Metadata, StreamId};
 use uuid::Uuid;
 
 async fn project(
@@ -54,7 +56,7 @@ async fn project(
         stream_version: 1,
         stream_id: StreamId::new_from_parts(SceneAggregate::category(), scene_id),
         name: event.event_type().to_string(),
-        data: event,
+        data: KameoEventBridge(event),
         metadata: Metadata::default(),
         timestamp: now,
     };
@@ -376,7 +378,7 @@ async fn aggregate_state_and_read_model_agree_for_the_same_beat_stream() -> Resu
     let mut expected_state = SceneAggregate::default();
     for event in events {
         project(&pool, scene_id, event.clone(), now).await?;
-        Apply::apply(&mut expected_state, event, Metadata::default());
+        expected_state.apply(&event, &EventMetadata::default());
     }
 
     let repo = SceneRepositoryImpl::new(pool.clone());

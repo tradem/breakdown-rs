@@ -3,9 +3,11 @@
 // Co-authored-by: glm-5.3-flash-flex (neuralwatt)
 // Co-authored-by: qwen3.6-35b (neuralwatt)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Character projection handler: `CharacterEvent` -> `projection_character`.
 
+use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
 use breakdown_core::character::aggregate::CharacterAggregate;
 use breakdown_core::character::events::CharacterEvent;
 use breakdown_core::shared::EventMetadata;
@@ -24,16 +26,18 @@ impl EventHandler<Transaction<'_, Postgres>> for CharacterProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<CharacterAggregate, Transaction<'a, Postgres>> for CharacterProjector {
+impl<'a> EntityEventHandler<KameoEntityBridge<CharacterAggregate>, Transaction<'a, Postgres>>
+    for CharacterProjector
+{
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: Uuid,
-        event: Event<CharacterEvent, EventMetadata>,
+        event: Event<KameoEventBridge<CharacterEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
         let updated_at = event.timestamp;
 
-        match event.data {
+        match event.data.0 {
             // Issue #770 (dev data reset): the delete removes the projection
             // row. Child tables hang off it with `ON DELETE CASCADE`, so a
             // single statement cleans the aggregate's own read-model surface;

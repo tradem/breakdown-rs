@@ -5,8 +5,8 @@
 // Co-authored-by: deepseek-v4-flash (neuralwatt)
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
+use crate::es::{Aggregate, HandleCommand};
 use jiff::Timestamp;
-use kameo_es::{Apply, Command, Context, Entity, Metadata};
 
 use super::commands::{
     DeletePhoto, GenerateVariant, MarkVariantFailed, NormalizeOriginal, UploadPhoto,
@@ -60,18 +60,15 @@ impl PhotoAggregate {
     }
 }
 
-impl Entity for PhotoAggregate {
-    type ID = PhotoId;
+impl Aggregate for PhotoAggregate {
+    type Id = PhotoId;
     type Event = PhotoEvent;
-    type Metadata = EventMetadata;
 
     fn category() -> &'static str {
         "photo"
     }
-}
 
-impl Apply for PhotoAggregate {
-    fn apply(&mut self, event: Self::Event, _metadata: Metadata<EventMetadata>) {
+    fn apply(&mut self, event: &Self::Event, _meta: &EventMetadata) {
         match event {
             PhotoEvent::PhotoUploaded {
                 id,
@@ -81,19 +78,19 @@ impl Apply for PhotoAggregate {
                 binding,
                 version,
             } => {
-                self.id = id;
-                self.content_type = content_type;
-                self.size_bytes = size_bytes;
+                self.id = *id;
+                self.content_type.clone_from(content_type);
+                self.size_bytes = *size_bytes;
                 self.variants = variant_statuses
-                    .into_iter()
-                    .map(|(kind, status)| PhotoVariantRecord {
+                    .iter()
+                    .map(|&(kind, status)| PhotoVariantRecord {
                         kind,
                         status,
                         size_bytes: 0,
                     })
                     .collect();
-                self.binding = binding;
-                self.version = version;
+                self.binding.clone_from(binding);
+                self.version = *version;
             }
             PhotoEvent::OriginalNormalized {
                 new_size, version, ..
@@ -104,12 +101,12 @@ impl Apply for PhotoAggregate {
                     .iter_mut()
                     .find(|v| v.kind == PhotoVariant::Original)
                 {
-                    original.size_bytes = new_size;
+                    original.size_bytes = *new_size;
                     original.status = VariantStatus::Ready;
                 }
-                self.size_bytes = new_size;
+                self.size_bytes = *new_size;
                 self.exif_stripped_at = Some(Timestamp::now());
-                self.version = version;
+                self.version = *version;
             }
             PhotoEvent::VariantGenerated {
                 variant,
@@ -117,36 +114,32 @@ impl Apply for PhotoAggregate {
                 version,
                 ..
             } => {
-                if let Some(rec) = self.variants.iter_mut().find(|v| v.kind == variant) {
+                if let Some(rec) = self.variants.iter_mut().find(|v| v.kind == *variant) {
                     rec.status = VariantStatus::Ready;
-                    rec.size_bytes = size_bytes;
+                    rec.size_bytes = *size_bytes;
                 }
-                self.version = version;
+                self.version = *version;
             }
             PhotoEvent::VariantFailed {
                 variant, version, ..
             } => {
-                if let Some(rec) = self.variants.iter_mut().find(|v| v.kind == variant) {
+                if let Some(rec) = self.variants.iter_mut().find(|v| v.kind == *variant) {
                     rec.status = VariantStatus::Failed;
                 }
-                self.version = version;
+                self.version = *version;
             }
             PhotoEvent::PhotoDeleted { version, .. } => {
                 self.deleted_at = Some(Timestamp::now());
-                self.version = version;
+                self.version = *version;
             }
         }
     }
 }
 
-impl Command<UploadPhoto> for PhotoAggregate {
+impl HandleCommand<UploadPhoto> for PhotoAggregate {
     type Error = PhotoError;
 
-    fn handle(
-        &self,
-        cmd: UploadPhoto,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: UploadPhoto, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         // If this is a new aggregate (initial state), any upload is valid.
         // If the aggregate already exists, it must be the initial replay.
         Ok(vec![PhotoEvent::PhotoUploaded {
@@ -164,13 +157,13 @@ impl Command<UploadPhoto> for PhotoAggregate {
     }
 }
 
-impl Command<NormalizeOriginal> for PhotoAggregate {
+impl HandleCommand<NormalizeOriginal> for PhotoAggregate {
     type Error = PhotoError;
 
     fn handle(
         &self,
         cmd: NormalizeOriginal,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         self.check_not_deleted()?;
         // Idempotency for saga redelivery (issue #515): the thumbnail saga
@@ -195,14 +188,10 @@ impl Command<NormalizeOriginal> for PhotoAggregate {
     }
 }
 
-impl Command<GenerateVariant> for PhotoAggregate {
+impl HandleCommand<GenerateVariant> for PhotoAggregate {
     type Error = PhotoError;
 
-    fn handle(
-        &self,
-        cmd: GenerateVariant,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: GenerateVariant, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         self.check_not_deleted()?;
         // Idempotency for saga redelivery (issue #515): the thumbnail saga may
         // replay `PhotoUploaded` after the variant was already generated (the
@@ -227,13 +216,13 @@ impl Command<GenerateVariant> for PhotoAggregate {
     }
 }
 
-impl Command<MarkVariantFailed> for PhotoAggregate {
+impl HandleCommand<MarkVariantFailed> for PhotoAggregate {
     type Error = PhotoError;
 
     fn handle(
         &self,
         cmd: MarkVariantFailed,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         self.check_not_deleted()?;
         self.check_version(cmd.version)?;
@@ -246,14 +235,10 @@ impl Command<MarkVariantFailed> for PhotoAggregate {
     }
 }
 
-impl Command<DeletePhoto> for PhotoAggregate {
+impl HandleCommand<DeletePhoto> for PhotoAggregate {
     type Error = PhotoError;
 
-    fn handle(
-        &self,
-        cmd: DeletePhoto,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: DeletePhoto, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         self.check_not_deleted()?;
         self.check_version(cmd.version)?;
         Ok(vec![PhotoEvent::PhotoDeleted {
@@ -268,34 +253,7 @@ mod tests {
     // Test code lifts the workspace clippy panics/unwrap lints via
     // `#![cfg_attr(test, allow(...))]` in `crates/core/src/lib.rs`.
 
-    use std::borrow::Cow;
-    use std::collections::{HashMap, HashSet};
-    use std::sync::LazyLock;
-    use std::time::Instant;
-
-    use kameo_es::{Command, Context, Metadata, StreamId};
-
     use super::*;
-    use crate::shared::EventMetadata;
-
-    type CausationTracking = HashMap<StreamId, (u64, HashSet<Cow<'static, str>>)>;
-
-    /// Build a minimal `Context` for command-handle tests. Leaks a `Box`ed
-    /// `Metadata` and uses a `LazyLock`'ed empty causation map so every field
-    /// outlives `'static` (test-only).
-    fn test_ctx() -> Context<'static, PhotoAggregate> {
-        static TRACKING: LazyLock<CausationTracking> = LazyLock::new(HashMap::new);
-        let metadata: &'static Metadata<EventMetadata> = Box::leak(Box::new(Metadata {
-            data: None,
-            ..Default::default()
-        }));
-        Context {
-            metadata,
-            causation_tracking: &TRACKING,
-            time: Timestamp::now(),
-            executed_at: Instant::now(),
-        }
-    }
 
     fn sample_photo() -> PhotoAggregate {
         PhotoAggregate {
@@ -343,7 +301,7 @@ mod tests {
         };
 
         let err = photo
-            .handle(cmd, test_ctx())
+            .handle(cmd, 0)
             .expect_err("DeletePhoto on a deleted aggregate must fail with AlreadyDeleted");
         assert_eq!(err, PhotoError::AlreadyDeleted);
     }
@@ -364,7 +322,7 @@ mod tests {
         };
 
         let events = photo
-            .handle(cmd, test_ctx())
+            .handle(cmd, 0)
             .expect("Regenerating a Ready variant must not fail");
         assert!(
             events.is_empty(),
@@ -388,7 +346,7 @@ mod tests {
         };
 
         let events = photo
-            .handle(cmd, test_ctx())
+            .handle(cmd, 0)
             .expect("Re-normalizing a Ready original must not fail");
         assert!(
             events.is_empty(),
@@ -411,7 +369,7 @@ mod tests {
         };
 
         let events = photo
-            .handle(cmd, test_ctx())
+            .handle(cmd, 0)
             .expect("Generating a Pending variant must succeed");
         assert_eq!(events.len(), 1);
         assert!(matches!(

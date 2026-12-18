@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: glm-5.3-flash (neuralwatt)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! AI provenance regression tests (issue #517, EU AI Act Art. 50 transparency):
 //!
@@ -21,14 +22,13 @@
 )]
 // test code
 
+use breakdown_core::es::HandleCommand;
 use breakdown_core::scene::aggregate::SceneAggregate;
 use breakdown_core::scene::commands::CreateScene;
 use breakdown_core::scene::events::{SceneDetails, SceneEvent, SceneSource};
 use breakdown_core::shared::EpisodeId;
 use breakdown_core::shooting_day::events::ShootingDaySource;
-use kameo_es::Command;
 use serde_json::json;
-use test_support::make_ctx;
 use uuid::Uuid;
 
 #[test]
@@ -90,7 +90,7 @@ fn ai_created_scene_keeps_ai_extracted_provenance() {
                     confidence: None,
                 },
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert_eq!(events.len(), 1);

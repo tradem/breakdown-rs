@@ -131,37 +131,37 @@ pub struct RemoveOutfitBeat {
     pub version: AggregateVersion,
 }
 
-impl kameo_es::CommandName for CreateScene {
+impl crate::es::CommandName for CreateScene {
     fn command_name() -> &'static str {
         "CreateScene"
     }
 }
-impl kameo_es::CommandName for UpdateSceneDetails {
+impl crate::es::CommandName for UpdateSceneDetails {
     fn command_name() -> &'static str {
         "UpdateSceneDetails"
     }
 }
-impl kameo_es::CommandName for AssignCharacter {
+impl crate::es::CommandName for AssignCharacter {
     fn command_name() -> &'static str {
         "AssignCharacter"
     }
 }
-impl kameo_es::CommandName for RemoveCharacter {
+impl crate::es::CommandName for RemoveCharacter {
     fn command_name() -> &'static str {
         "RemoveCharacter"
     }
 }
-impl kameo_es::CommandName for AddOutfitBeat {
+impl crate::es::CommandName for AddOutfitBeat {
     fn command_name() -> &'static str {
         "AddOutfitBeat"
     }
 }
-impl kameo_es::CommandName for UpdateOutfitBeat {
+impl crate::es::CommandName for UpdateOutfitBeat {
     fn command_name() -> &'static str {
         "UpdateOutfitBeat"
     }
 }
-impl kameo_es::CommandName for RemoveOutfitBeat {
+impl crate::es::CommandName for RemoveOutfitBeat {
     fn command_name() -> &'static str {
         "RemoveOutfitBeat"
     }
@@ -195,12 +195,12 @@ pub struct UnscheduleSceneFromShootingDay {
     pub version: AggregateVersion,
 }
 
-impl kameo_es::CommandName for ScheduleSceneOnShootingDay {
+impl crate::es::CommandName for ScheduleSceneOnShootingDay {
     fn command_name() -> &'static str {
         "ScheduleSceneOnShootingDay"
     }
 }
-impl kameo_es::CommandName for UnscheduleSceneFromShootingDay {
+impl crate::es::CommandName for UnscheduleSceneFromShootingDay {
     fn command_name() -> &'static str {
         "UnscheduleSceneFromShootingDay"
     }
@@ -222,7 +222,7 @@ pub struct DeleteScene {
     pub id: Uuid,
 }
 
-impl kameo_es::CommandName for DeleteScene {
+impl crate::es::CommandName for DeleteScene {
     fn command_name() -> &'static str {
         "DeleteScene"
     }

@@ -68,6 +68,7 @@ use breakdown_core::shared::{
 };
 use breakdown_core::shooting_day::events::{ShootingDayEvent, ShootingDaySource};
 use infra::db_time::sql_ts;
+use infra::event_store::kameo_bridge::KameoEventBridge;
 use infra::projectors::{
     BlockProjector, CharacterProjector, CostumeCategoryProjector, EpisodeProjector,
     PROJECTOR_VERSION, PieceProjector, SceneProjector, SceneShootProjector, SeasonProjector,
@@ -612,7 +613,7 @@ fn pre_migration_dates_round_trip_byte_identically() {
 // binary still consumes the captured fixtures and stamps projector_version
 // ─────────────────────────────────────────────────────────────────────────
 
-fn event_of<E, M>(fixture: &EventFixture) -> Event<E, M>
+fn event_of<E, M>(fixture: &EventFixture) -> Event<KameoEventBridge<E>, M>
 where
     E: serde::de::DeserializeOwned,
     M: serde::de::DeserializeOwned,
@@ -629,7 +630,7 @@ where
         stream_version: fixture.stream_version,
         stream_id: kameo_es::StreamId::new(format!("fixture-{}", fixture.aggregate_id)),
         name: "captured-fixture".to_string(),
-        data,
+        data: KameoEventBridge(data),
         metadata: kameo_es::Metadata {
             causation_command: None,
             causation_event: None,
@@ -824,6 +825,10 @@ async fn replay_captured_chain_through_projectors_round_trips() -> Result<()> {
             "is_schedule_set": false,
             "summary": "Eröffnungsszene",
             "script_day": "1. Spieltag",
+            // Migrations 20261107000001: the score provenance columns exist
+            // on every row; a legacy fixture carries no score -> null.
+            "scene_score": null,
+            "synopsis_score": null,
             // #517: legacy SceneCreated fixtures carry no `source`; serde
             // replay defaults it to `Manual` — the projection mirrors that.
             "source": "Manual",

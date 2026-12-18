@@ -146,19 +146,19 @@ pub struct RevokeAiConfig {
     pub version: AggregateVersion,
 }
 
-impl kameo_es::CommandName for CreateAiConfig {
+impl crate::es::CommandName for CreateAiConfig {
     fn command_name() -> &'static str {
         "CreateAiConfig"
     }
 }
 
-impl kameo_es::CommandName for UpdateAiConfig {
+impl crate::es::CommandName for UpdateAiConfig {
     fn command_name() -> &'static str {
         "UpdateAiConfig"
     }
 }
 
-impl kameo_es::CommandName for RevokeAiConfig {
+impl crate::es::CommandName for RevokeAiConfig {
     fn command_name() -> &'static str {
         "RevokeAiConfig"
     }

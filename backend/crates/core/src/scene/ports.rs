@@ -6,7 +6,7 @@
 //!
 //! `SceneCommands` is the **write** seam (command-in) and `SceneRepository` is the
 //! **read** seam (flat views-out). No event-store abstraction leaks into `core`;
-//! persistence is owned by the `kameo_es` adapter in `infra`.
+//! persistence is owned by the command adapter in `infra`.
 
 use uuid::Uuid;
 

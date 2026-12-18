@@ -11,6 +11,7 @@
 //! The category classifies fundus **pieces** (n:1, optional), so rename
 //! propagation targets `projection_piece.category_name` (one row per piece).
 
+use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
 use breakdown_core::costume_category::aggregate::CostumeCategoryAggregate;
 use breakdown_core::costume_category::events::CostumeCategoryEvent;
 use breakdown_core::shared::EventMetadata;
@@ -29,18 +30,18 @@ impl EventHandler<Transaction<'_, Postgres>> for CostumeCategoryProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<CostumeCategoryAggregate, Transaction<'a, Postgres>>
+impl<'a> EntityEventHandler<KameoEntityBridge<CostumeCategoryAggregate>, Transaction<'a, Postgres>>
     for CostumeCategoryProjector
 {
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: Uuid,
-        event: Event<CostumeCategoryEvent, EventMetadata>,
+        event: Event<KameoEventBridge<CostumeCategoryEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
         let updated_at = event.timestamp;
 
-        match event.data {
+        match event.data.0 {
             CostumeCategoryEvent::CostumeCategoryCreated {
                 id,
                 season_id,

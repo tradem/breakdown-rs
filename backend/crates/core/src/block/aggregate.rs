@@ -2,11 +2,12 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: deepseek-v4-flash (neuralwatt)
 // Co-authored-by: mimo-v2.5 (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-//! Block aggregate using `kameo_es` event-sourced actor pattern.
+//! Block aggregate — framework-free event-sourced aggregate (`crate::es`).
 
+use crate::es::{Aggregate, HandleCommand};
 use jiff::civil::Date;
-use kameo_es::{Apply, Command, Context, Entity, Metadata};
 use uuid::Uuid;
 
 use super::commands::{CreateBlock, UpdateBlockTimeSpan};
@@ -30,20 +31,15 @@ pub struct BlockAggregate {
     pub version: AggregateVersion,
 }
 
-impl Entity for BlockAggregate {
-    type ID = Uuid;
+impl Aggregate for BlockAggregate {
+    type Id = Uuid;
     type Event = BlockEvent;
-    type Metadata = EventMetadata;
 
     fn category() -> &'static str {
         "block"
     }
-}
 
-// ADR-002 (Event Sourcing / CQRS): Apply replays past events to rebuild
-// aggregate state. Every command handler emits events that are applied here.
-impl Apply for BlockAggregate {
-    fn apply(&mut self, event: Self::Event, _metadata: Metadata<EventMetadata>) {
+    fn apply(&mut self, event: &Self::Event, _meta: &EventMetadata) {
         match event {
             BlockEvent::BlockCreated {
                 id,
@@ -54,13 +50,13 @@ impl Apply for BlockAggregate {
                 end_date,
                 version,
             } => {
-                self.id = id;
-                self.season_id = season_id;
-                self.project_id = project_id;
-                self.number = number;
-                self.start_date = start_date;
-                self.end_date = end_date;
-                self.version = version;
+                self.id = *id;
+                self.season_id = *season_id;
+                self.project_id = *project_id;
+                self.number = *number;
+                self.start_date = *start_date;
+                self.end_date = *end_date;
+                self.version = *version;
             }
             BlockEvent::BlockTimeSpanUpdated {
                 start_date,
@@ -68,23 +64,19 @@ impl Apply for BlockAggregate {
                 version,
                 ..
             } => {
-                self.start_date = start_date;
-                self.end_date = end_date;
-                self.version = version;
+                self.start_date = *start_date;
+                self.end_date = *end_date;
+                self.version = *version;
             }
         }
     }
 }
 
 // ADR-002 (Event Sourcing / CQRS): Commands validate invariants and emit
-// events. The aggregate state is never mutated directly — only via Apply.
-impl Command<CreateBlock> for BlockAggregate {
+// events. The aggregate state is never mutated directly — only via `apply`.
+impl HandleCommand<CreateBlock> for BlockAggregate {
     type Error = BlockError;
-    fn handle(
-        &self,
-        cmd: CreateBlock,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: CreateBlock, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![BlockEvent::BlockCreated {
             id: cmd.id,
             season_id: cmd.season_id,
@@ -97,12 +89,12 @@ impl Command<CreateBlock> for BlockAggregate {
     }
 }
 
-impl Command<UpdateBlockTimeSpan> for BlockAggregate {
+impl HandleCommand<UpdateBlockTimeSpan> for BlockAggregate {
     type Error = BlockError;
     fn handle(
         &self,
         cmd: UpdateBlockTimeSpan,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if cmd.version != self.version {
             return Err(BlockError::VersionMismatch {

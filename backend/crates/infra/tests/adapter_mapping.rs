@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: mimo-v2.5 (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 #![allow(
     clippy::unwrap_used,
@@ -15,6 +16,7 @@ use breakdown_core::scene::aggregate::SceneAggregate;
 use breakdown_core::scene::error::SceneError;
 use breakdown_core::scene::events::{SceneDetails, SceneEvent, SceneSource};
 use breakdown_core::shared::{AggregateVersion, EpisodeId};
+use infra::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
 use infra::event_store::{
     map_executed, map_executed_result, map_version_only, version_from_expected,
 };
@@ -24,16 +26,16 @@ use kameo_es::error::ExecuteError;
 use uuid::Uuid;
 
 /// Build a single appended event carrying the given SierraDB (0-based) stream version.
-fn appended_event(stream_version: u64) -> AppendedEvent<SceneEvent> {
+fn appended_event(stream_version: u64) -> AppendedEvent<KameoEventBridge<SceneEvent>> {
     AppendedEvent {
-        event: SceneEvent::SceneCreated {
+        event: KameoEventBridge(SceneEvent::SceneCreated {
             id: Uuid::nil(),
             episode_id: EpisodeId::new(),
             details: SceneDetails::default(),
             assigned_characters: Vec::new(),
             version: AggregateVersion(1),
             source: SceneSource::Manual,
-        },
+        }),
         event_id: Uuid::nil(),
         partition_id: 0,
         partition_sequence: 0,
@@ -44,7 +46,8 @@ fn appended_event(stream_version: u64) -> AppendedEvent<SceneEvent> {
 
 /// The result type the helpers operate on, pinned to a concrete entity/error so the
 /// otherwise-unconstrained generic parameters resolve.
-type ExecResult = Result<ExecuteResult<SceneAggregate>, ExecuteError<SceneError>>;
+type ExecResult =
+    Result<ExecuteResult<KameoEntityBridge<SceneAggregate>>, ExecuteError<SceneError>>;
 
 #[test]
 fn map_executed_result_uses_last_event_stream_version() {

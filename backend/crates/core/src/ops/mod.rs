@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: omen-alpha (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Ops surface — projector health (issue #409).
 //!
-//! The dead-letter path in the kameo_es `PostgresProcessor` (issue #37)
+//! The dead-letter path in the event-store `PostgresProcessor` (issue #37)
 //! records every permanently unprocessable event in `projection_dead_letter`
 //! and advances the projector checkpoint past it. This module is the
 //! **port** for reading the resulting health signal; the concrete sqlx

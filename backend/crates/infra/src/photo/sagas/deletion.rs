@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::event_store::kameo_bridge::{KameoCommandBridge, KameoEntityBridge, KameoEventBridge};
 use anyhow::Result;
 use breakdown_core::outfit::aggregate::OutfitAggregate;
 use breakdown_core::outfit::events::OutfitEvent;
@@ -104,14 +105,14 @@ impl PhotoDeletionSaga {
         let stream_version = crate::event_store::domain_to_stream(version).ok_or_else(|| {
             anyhow::anyhow!("photo {photo_id} has version 0 — cannot determine stream version")
         })?;
-        let result = PhotoAggregate::execute(
+        let result = KameoEntityBridge::<PhotoAggregate>::execute(
             &self.cmd_service,
             photo_id,
-            DeletePhoto {
+            KameoCommandBridge(DeletePhoto {
                 id: photo_id,
                 project_id,
                 version,
-            },
+            }),
         )
         .expected_version(ExpectedVersion::Exact(stream_version))
         .metadata(EventMetadata {
@@ -129,15 +130,15 @@ impl EventHandler<()> for PhotoDeletionSaga {
     type Error = anyhow::Error;
 }
 
-impl EntityEventHandler<PieceAggregate, ()> for PhotoDeletionSaga {
+impl EntityEventHandler<KameoEntityBridge<PieceAggregate>, ()> for PhotoDeletionSaga {
     async fn handle(
         &mut self,
         _ctx: &mut (),
         _id: Uuid,
-        event: Event<PieceEvent, EventMetadata>,
+        event: Event<KameoEventBridge<PieceEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
         let project_id = event.metadata.data.as_ref().and_then(|m| m.project_id);
-        match event.data {
+        match event.data.0 {
             PieceEvent::PiecePhotoLinked { photo_id, .. } => self.on_link(photo_id),
             PieceEvent::PiecePhotoUnlinked { photo_id, .. } => {
                 self.on_unlink(photo_id, project_id).await?;
@@ -148,15 +149,15 @@ impl EntityEventHandler<PieceAggregate, ()> for PhotoDeletionSaga {
     }
 }
 
-impl EntityEventHandler<OutfitAggregate, ()> for PhotoDeletionSaga {
+impl EntityEventHandler<KameoEntityBridge<OutfitAggregate>, ()> for PhotoDeletionSaga {
     async fn handle(
         &mut self,
         _ctx: &mut (),
         _id: Uuid,
-        event: Event<OutfitEvent, EventMetadata>,
+        event: Event<KameoEventBridge<OutfitEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
         let project_id = event.metadata.data.as_ref().and_then(|m| m.project_id);
-        match event.data {
+        match event.data.0 {
             OutfitEvent::OutfitPhotoLinked { photo_id, .. } => self.on_link(photo_id),
             OutfitEvent::OutfitPhotoUnlinked { photo_id, .. } => {
                 self.on_unlink(photo_id, project_id).await?;
@@ -167,7 +168,15 @@ impl EntityEventHandler<OutfitAggregate, ()> for PhotoDeletionSaga {
     }
 }
 
-impl EventProcessor<(PieceAggregate, OutfitAggregate), PhotoDeletionSaga> for PhotoDeletionSaga {
+impl
+    EventProcessor<
+        (
+            KameoEntityBridge<PieceAggregate>,
+            KameoEntityBridge<OutfitAggregate>,
+        ),
+        PhotoDeletionSaga,
+    > for PhotoDeletionSaga
+{
     type Context = ();
     type Error = anyhow::Error;
 
@@ -179,35 +188,49 @@ impl EventProcessor<(PieceAggregate, OutfitAggregate), PhotoDeletionSaga> for Ph
         &mut self,
         event: Event,
     ) -> Result<(), EventHandlerError<Self::Error, <Self as EventHandler<()>>::Error>> {
-        if event.stream_id.category() == PieceAggregate::category() {
-            let id = event.entity_id::<PieceAggregate>().map_err(|_| {
-                EventHandlerError::ParseID(event.stream_id.cardinal_id().to_string())
-            })?;
+        if event.stream_id.category() == KameoEntityBridge::<PieceAggregate>::category() {
+            let id = event
+                .entity_id::<KameoEntityBridge<PieceAggregate>>()
+                .map_err(|_| {
+                    EventHandlerError::ParseID(event.stream_id.cardinal_id().to_string())
+                })?;
             let event = event
-                .as_entity::<PieceAggregate>()
+                .as_entity::<KameoEntityBridge<PieceAggregate>>()
                 .map_err(|(event, err)| EventHandlerError::DeserializeEvent {
-                    entity: PieceAggregate::category(),
+                    entity: KameoEntityBridge::<PieceAggregate>::category(),
                     event: event.name,
                     err,
                 })?;
-            return EntityEventHandler::<PieceAggregate, ()>::handle(self, &mut (), id, event)
-                .await
-                .map_err(EventHandlerError::Handler);
+            return EntityEventHandler::<KameoEntityBridge<PieceAggregate>, ()>::handle(
+                self,
+                &mut (),
+                id,
+                event,
+            )
+            .await
+            .map_err(EventHandlerError::Handler);
         }
-        if event.stream_id.category() == OutfitAggregate::category() {
-            let id = event.entity_id::<OutfitAggregate>().map_err(|_| {
-                EventHandlerError::ParseID(event.stream_id.cardinal_id().to_string())
-            })?;
+        if event.stream_id.category() == KameoEntityBridge::<OutfitAggregate>::category() {
+            let id = event
+                .entity_id::<KameoEntityBridge<OutfitAggregate>>()
+                .map_err(|_| {
+                    EventHandlerError::ParseID(event.stream_id.cardinal_id().to_string())
+                })?;
             let event = event
-                .as_entity::<OutfitAggregate>()
+                .as_entity::<KameoEntityBridge<OutfitAggregate>>()
                 .map_err(|(event, err)| EventHandlerError::DeserializeEvent {
-                    entity: OutfitAggregate::category(),
+                    entity: KameoEntityBridge::<OutfitAggregate>::category(),
                     event: event.name,
                     err,
                 })?;
-            return EntityEventHandler::<OutfitAggregate, ()>::handle(self, &mut (), id, event)
-                .await
-                .map_err(EventHandlerError::Handler);
+            return EntityEventHandler::<KameoEntityBridge<OutfitAggregate>, ()>::handle(
+                self,
+                &mut (),
+                id,
+                event,
+            )
+            .await
+            .map_err(EventHandlerError::Handler);
         }
         Ok(())
     }
@@ -227,9 +250,11 @@ pub async fn spawn_photo_deletion_saga(
         let client = Arc::clone(&redis_client);
         async move {
             let mut manager = client.subscription_manager().await?;
-            let mut stream =
-                <(PieceAggregate, OutfitAggregate)>::event_handler_stream(&mut manager, &mut saga)
-                    .await?;
+            let mut stream = <(
+                KameoEntityBridge<PieceAggregate>,
+                KameoEntityBridge<OutfitAggregate>,
+            )>::event_handler_stream(&mut manager, &mut saga)
+            .await?;
             stream
                 .run(&mut saga)
                 .await

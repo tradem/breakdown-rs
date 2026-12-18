@@ -26,6 +26,7 @@
 //! fails compilation.  See the `audit_category_coverage_is_exhaustive` test
 //! for documentation of this guard.
 
+use breakdown_core::es::DomainEvent;
 use breakdown_core::shared::{EventMetadata, PhotoId, SceneShootId, ShootingDayId};
 use breakdown_core::{
     block::{aggregate::BlockAggregate, events::BlockEvent},
@@ -42,8 +43,10 @@ use breakdown_core::{
     settings::{aggregate::SettingsAggregate, events::SettingsEvent},
     shooting_day::{aggregate::ShootingDayAggregate, events::ShootingDayEvent},
 };
+use kameo_es::Event;
 use kameo_es::event_handler::{EntityEventHandler, EventHandler};
-use kameo_es::{Event, EventType};
+
+use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
 use sqlx::{self as sqlx, Postgres, Transaction};
 
 use crate::db_time::sql_ts;
@@ -194,8 +197,8 @@ async fn write_audit_row(
 /// Returns `(actor, provenance, project_id)`.  If no `EventMetadata` is
 /// present the defaults are `actor = None`, `provenance = "Human"`,
 /// `project_id = None`.
-fn extract_metadata(
-    event: &Event<impl kameo_es::EventType, EventMetadata>,
+fn extract_metadata<E>(
+    event: &Event<E, EventMetadata>,
 ) -> (Option<String>, String, Option<String>) {
     event.metadata.data.as_ref().map_or_else(
         || (None, "Human".to_string(), None),
@@ -222,19 +225,21 @@ impl EventHandler<Transaction<'_, Postgres>> for SeasonAuditProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<SeasonAggregate, Transaction<'a, Postgres>> for SeasonAuditProjector {
+impl<'a> EntityEventHandler<KameoEntityBridge<SeasonAggregate>, Transaction<'a, Postgres>>
+    for SeasonAuditProjector
+{
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: uuid::Uuid,
-        event: Event<SeasonEvent, EventMetadata>,
+        event: Event<KameoEventBridge<SeasonEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
-        let entity_id = match &event.data {
+        let entity_id = match &event.data.0 {
             SeasonEvent::SeasonCreated { id, .. }
             | SeasonEvent::SeasonRenamed { id, .. }
             | SeasonEvent::SeasonArchived { id, .. } => id.to_string(),
         };
-        let event_type = event.data.event_type().to_string();
+        let event_type = event.data.0.event_type().to_string();
         let (actor, provenance, project_id) = extract_metadata(&event);
 
         write_audit_row(
@@ -245,7 +250,7 @@ impl<'a> EntityEventHandler<SeasonAggregate, Transaction<'a, Postgres>> for Seas
             actor,
             &provenance,
             project_id,
-            &event.data,
+            &event.data.0,
             event.timestamp,
             event.id,
         )
@@ -265,19 +270,21 @@ impl EventHandler<Transaction<'_, Postgres>> for BlockAuditProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<BlockAggregate, Transaction<'a, Postgres>> for BlockAuditProjector {
+impl<'a> EntityEventHandler<KameoEntityBridge<BlockAggregate>, Transaction<'a, Postgres>>
+    for BlockAuditProjector
+{
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: uuid::Uuid,
-        event: Event<BlockEvent, EventMetadata>,
+        event: Event<KameoEventBridge<BlockEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
-        let entity_id = match &event.data {
+        let entity_id = match &event.data.0 {
             BlockEvent::BlockCreated { id, .. } | BlockEvent::BlockTimeSpanUpdated { id, .. } => {
                 id.to_string()
             }
         };
-        let event_type = event.data.event_type().to_string();
+        let event_type = event.data.0.event_type().to_string();
         let (actor, provenance, project_id) = extract_metadata(&event);
 
         write_audit_row(
@@ -288,7 +295,7 @@ impl<'a> EntityEventHandler<BlockAggregate, Transaction<'a, Postgres>> for Block
             actor,
             &provenance,
             project_id,
-            &event.data,
+            &event.data.0,
             event.timestamp,
             event.id,
         )
@@ -308,19 +315,21 @@ impl EventHandler<Transaction<'_, Postgres>> for EpisodeAuditProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<EpisodeAggregate, Transaction<'a, Postgres>> for EpisodeAuditProjector {
+impl<'a> EntityEventHandler<KameoEntityBridge<EpisodeAggregate>, Transaction<'a, Postgres>>
+    for EpisodeAuditProjector
+{
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: uuid::Uuid,
-        event: Event<EpisodeEvent, EventMetadata>,
+        event: Event<KameoEventBridge<EpisodeEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
-        let entity_id = match &event.data {
+        let entity_id = match &event.data.0 {
             EpisodeEvent::EpisodeCreated { id, .. }
             | EpisodeEvent::EpisodeRenamed { id, .. }
             | EpisodeEvent::EpisodeDeleted { id, .. } => id.to_string(),
         };
-        let event_type = event.data.event_type().to_string();
+        let event_type = event.data.0.event_type().to_string();
         let (actor, provenance, project_id) = extract_metadata(&event);
 
         write_audit_row(
@@ -331,7 +340,7 @@ impl<'a> EntityEventHandler<EpisodeAggregate, Transaction<'a, Postgres>> for Epi
             actor,
             &provenance,
             project_id,
-            &event.data,
+            &event.data.0,
             event.timestamp,
             event.id,
         )
@@ -351,14 +360,16 @@ impl EventHandler<Transaction<'_, Postgres>> for SceneAuditProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<SceneAggregate, Transaction<'a, Postgres>> for SceneAuditProjector {
+impl<'a> EntityEventHandler<KameoEntityBridge<SceneAggregate>, Transaction<'a, Postgres>>
+    for SceneAuditProjector
+{
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: uuid::Uuid,
-        event: Event<SceneEvent, EventMetadata>,
+        event: Event<KameoEventBridge<SceneEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
-        let entity_id = match &event.data {
+        let entity_id = match &event.data.0 {
             SceneEvent::SceneCreated { id, .. }
             | SceneEvent::SceneDetailsUpdated { id, .. }
             | SceneEvent::CharacterAssigned { id, .. }
@@ -371,7 +382,7 @@ impl<'a> EntityEventHandler<SceneAggregate, Transaction<'a, Postgres>> for Scene
             | SceneEvent::OutfitBeatsCleared { id, .. }
             | SceneEvent::SceneDeleted { id, .. } => id.to_string(),
         };
-        let event_type = event.data.event_type().to_string();
+        let event_type = event.data.0.event_type().to_string();
         let (actor, provenance, project_id) = extract_metadata(&event);
 
         write_audit_row(
@@ -382,7 +393,7 @@ impl<'a> EntityEventHandler<SceneAggregate, Transaction<'a, Postgres>> for Scene
             actor,
             &provenance,
             project_id,
-            &event.data,
+            &event.data.0,
             event.timestamp,
             event.id,
         )
@@ -402,16 +413,16 @@ impl EventHandler<Transaction<'_, Postgres>> for SceneShootAuditProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<SceneShootAggregate, Transaction<'a, Postgres>>
+impl<'a> EntityEventHandler<KameoEntityBridge<SceneShootAggregate>, Transaction<'a, Postgres>>
     for SceneShootAuditProjector
 {
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: SceneShootId,
-        event: Event<SceneShootEvent, EventMetadata>,
+        event: Event<KameoEventBridge<SceneShootEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
-        let entity_id = match &event.data {
+        let entity_id = match &event.data.0 {
             SceneShootEvent::SceneShootPlanned { id, .. }
             | SceneShootEvent::SceneShootReplanned { id, .. }
             | SceneShootEvent::SceneShootStarted { id, .. }
@@ -425,7 +436,7 @@ impl<'a> EntityEventHandler<SceneShootAggregate, Transaction<'a, Postgres>>
             | SceneShootEvent::ContinuityPhotoUnlinked { id, .. }
             | SceneShootEvent::SceneShootDeleted { id, .. } => id.0.to_string(),
         };
-        let event_type = event.data.event_type().to_string();
+        let event_type = event.data.0.event_type().to_string();
         let (actor, provenance, project_id) = extract_metadata(&event);
 
         write_audit_row(
@@ -436,7 +447,7 @@ impl<'a> EntityEventHandler<SceneShootAggregate, Transaction<'a, Postgres>>
             actor,
             &provenance,
             project_id,
-            &event.data,
+            &event.data.0,
             event.timestamp,
             event.id,
         )
@@ -456,16 +467,16 @@ impl EventHandler<Transaction<'_, Postgres>> for ShootingDayAuditProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<ShootingDayAggregate, Transaction<'a, Postgres>>
+impl<'a> EntityEventHandler<KameoEntityBridge<ShootingDayAggregate>, Transaction<'a, Postgres>>
     for ShootingDayAuditProjector
 {
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: ShootingDayId,
-        event: Event<ShootingDayEvent, EventMetadata>,
+        event: Event<KameoEventBridge<ShootingDayEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
-        let entity_id = match &event.data {
+        let entity_id = match &event.data.0 {
             ShootingDayEvent::ShootingDayCreated { id, .. }
             | ShootingDayEvent::ShootingDayRenamed { id, .. }
             | ShootingDayEvent::ShootingDayRescheduled { id, .. }
@@ -474,7 +485,7 @@ impl<'a> EntityEventHandler<ShootingDayAggregate, Transaction<'a, Postgres>>
             | ShootingDayEvent::ShootingDayWrapped { id, .. }
             | ShootingDayEvent::ShootingDayDeleted { id, .. } => id.0.to_string(),
         };
-        let event_type = event.data.event_type().to_string();
+        let event_type = event.data.0.event_type().to_string();
         let (actor, provenance, project_id) = extract_metadata(&event);
 
         write_audit_row(
@@ -485,7 +496,7 @@ impl<'a> EntityEventHandler<ShootingDayAggregate, Transaction<'a, Postgres>>
             actor,
             &provenance,
             project_id,
-            &event.data,
+            &event.data.0,
             event.timestamp,
             event.id,
         )
@@ -505,23 +516,23 @@ impl EventHandler<Transaction<'_, Postgres>> for CharacterAuditProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<CharacterAggregate, Transaction<'a, Postgres>>
+impl<'a> EntityEventHandler<KameoEntityBridge<CharacterAggregate>, Transaction<'a, Postgres>>
     for CharacterAuditProjector
 {
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: uuid::Uuid,
-        event: Event<CharacterEvent, EventMetadata>,
+        event: Event<KameoEventBridge<CharacterEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
-        let entity_id = match &event.data {
+        let entity_id = match &event.data.0 {
             CharacterEvent::CharacterCreated { id, .. }
             | CharacterEvent::MeasurementsUpdated { id, .. }
             | CharacterEvent::ContactInfoUpdated { id, .. }
             | CharacterEvent::CategoryChanged { id, .. }
             | CharacterEvent::CharacterDeleted { id, .. } => id.to_string(),
         };
-        let event_type = event.data.event_type().to_string();
+        let event_type = event.data.0.event_type().to_string();
         let (actor, provenance, project_id) = extract_metadata(&event);
 
         write_audit_row(
@@ -532,7 +543,7 @@ impl<'a> EntityEventHandler<CharacterAggregate, Transaction<'a, Postgres>>
             actor,
             &provenance,
             project_id,
-            &event.data,
+            &event.data.0,
             event.timestamp,
             event.id,
         )
@@ -553,14 +564,16 @@ impl EventHandler<Transaction<'_, Postgres>> for PieceAuditProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<PieceAggregate, Transaction<'a, Postgres>> for PieceAuditProjector {
+impl<'a> EntityEventHandler<KameoEntityBridge<PieceAggregate>, Transaction<'a, Postgres>>
+    for PieceAuditProjector
+{
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: uuid::Uuid,
-        event: Event<PieceEvent, EventMetadata>,
+        event: Event<KameoEventBridge<PieceEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
-        let entity_id = match &event.data {
+        let entity_id = match &event.data.0 {
             PieceEvent::PieceCreated { id, .. }
             | PieceEvent::PieceRenamed { id, .. }
             | PieceEvent::PieceNotesUpdated { id, .. }
@@ -574,7 +587,7 @@ impl<'a> EntityEventHandler<PieceAggregate, Transaction<'a, Postgres>> for Piece
             | PieceEvent::PieceCategorySet { id, .. }
             | PieceEvent::PieceDeleted { id, .. } => id.to_string(),
         };
-        let event_type = event.data.event_type().to_string();
+        let event_type = event.data.0.event_type().to_string();
         let (actor, provenance, project_id) = extract_metadata(&event);
 
         write_audit_row(
@@ -585,7 +598,7 @@ impl<'a> EntityEventHandler<PieceAggregate, Transaction<'a, Postgres>> for Piece
             actor,
             &provenance,
             project_id,
-            &event.data,
+            &event.data.0,
             event.timestamp,
             event.id,
         )
@@ -606,14 +619,16 @@ impl EventHandler<Transaction<'_, Postgres>> for OutfitAuditProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<OutfitAggregate, Transaction<'a, Postgres>> for OutfitAuditProjector {
+impl<'a> EntityEventHandler<KameoEntityBridge<OutfitAggregate>, Transaction<'a, Postgres>>
+    for OutfitAuditProjector
+{
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: uuid::Uuid,
-        event: Event<OutfitEvent, EventMetadata>,
+        event: Event<KameoEventBridge<OutfitEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
-        let entity_id = match &event.data {
+        let entity_id = match &event.data.0 {
             OutfitEvent::OutfitCreated { id, .. }
             | OutfitEvent::OutfitVariantCreated { id, .. }
             | OutfitEvent::OutfitRenamed { id, .. }
@@ -624,7 +639,7 @@ impl<'a> EntityEventHandler<OutfitAggregate, Transaction<'a, Postgres>> for Outf
             | OutfitEvent::OutfitPhotoUnlinked { id, .. }
             | OutfitEvent::OutfitDeleted { id, .. } => id.to_string(),
         };
-        let event_type = event.data.event_type().to_string();
+        let event_type = event.data.0.event_type().to_string();
         let (actor, provenance, project_id) = extract_metadata(&event);
 
         write_audit_row(
@@ -635,7 +650,7 @@ impl<'a> EntityEventHandler<OutfitAggregate, Transaction<'a, Postgres>> for Outf
             actor,
             &provenance,
             project_id,
-            &event.data,
+            &event.data.0,
             event.timestamp,
             event.id,
         )
@@ -656,22 +671,22 @@ impl EventHandler<Transaction<'_, Postgres>> for CostumeCategoryAuditProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<CostumeCategoryAggregate, Transaction<'a, Postgres>>
+impl<'a> EntityEventHandler<KameoEntityBridge<CostumeCategoryAggregate>, Transaction<'a, Postgres>>
     for CostumeCategoryAuditProjector
 {
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: uuid::Uuid,
-        event: Event<CostumeCategoryEvent, EventMetadata>,
+        event: Event<KameoEventBridge<CostumeCategoryEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
-        let entity_id = match &event.data {
+        let entity_id = match &event.data.0 {
             CostumeCategoryEvent::CostumeCategoryCreated { id, .. }
             | CostumeCategoryEvent::CostumeCategoryRenamed { id, .. }
             | CostumeCategoryEvent::CostumeCategoryReordered { id, .. }
             | CostumeCategoryEvent::CostumeCategoryArchived { id, .. } => id.to_string(),
         };
-        let event_type = event.data.event_type().to_string();
+        let event_type = event.data.0.event_type().to_string();
         let (actor, provenance, project_id) = extract_metadata(&event);
 
         write_audit_row(
@@ -682,7 +697,7 @@ impl<'a> EntityEventHandler<CostumeCategoryAggregate, Transaction<'a, Postgres>>
             actor,
             &provenance,
             project_id,
-            &event.data,
+            &event.data.0,
             event.timestamp,
             event.id,
         )
@@ -702,21 +717,23 @@ impl EventHandler<Transaction<'_, Postgres>> for PhotoAuditProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<PhotoAggregate, Transaction<'a, Postgres>> for PhotoAuditProjector {
+impl<'a> EntityEventHandler<KameoEntityBridge<PhotoAggregate>, Transaction<'a, Postgres>>
+    for PhotoAuditProjector
+{
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: PhotoId,
-        event: Event<PhotoEvent, EventMetadata>,
+        event: Event<KameoEventBridge<PhotoEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
-        let entity_id = match &event.data {
+        let entity_id = match &event.data.0 {
             PhotoEvent::PhotoUploaded { id, .. }
             | PhotoEvent::OriginalNormalized { id, .. }
             | PhotoEvent::VariantGenerated { id, .. }
             | PhotoEvent::VariantFailed { id, .. }
             | PhotoEvent::PhotoDeleted { id, .. } => id.0.to_string(),
         };
-        let event_type = event.data.event_type().to_string();
+        let event_type = event.data.0.event_type().to_string();
         let (actor, provenance, project_id) = extract_metadata(&event);
 
         write_audit_row(
@@ -727,7 +744,7 @@ impl<'a> EntityEventHandler<PhotoAggregate, Transaction<'a, Postgres>> for Photo
             actor,
             &provenance,
             project_id,
-            &event.data,
+            &event.data.0,
             event.timestamp,
             event.id,
         )
@@ -760,24 +777,24 @@ impl EventHandler<Transaction<'_, Postgres>> for MembershipAuditProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<BlockMembership, Transaction<'a, Postgres>>
+impl<'a> EntityEventHandler<KameoEntityBridge<BlockMembership>, Transaction<'a, Postgres>>
     for MembershipAuditProjector
 {
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: uuid::Uuid,
-        event: Event<MembershipEvent, EventMetadata>,
+        event: Event<KameoEventBridge<MembershipEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
         // Membership events use `block_id` instead of a generic `id`.
-        let block_id = match &event.data {
+        let block_id = match &event.data.0 {
             MembershipEvent::MemberInvited { block_id, .. }
             | MembershipEvent::InvitationAccepted { block_id, .. }
             | MembershipEvent::RoleGranted { block_id, .. }
             | MembershipEvent::MemberRemoved { block_id, .. }
             | MembershipEvent::OwnerBootstrapped { block_id, .. } => block_id.0.to_string(),
         };
-        let event_type = event.data.event_type().to_string();
+        let event_type = event.data.0.event_type().to_string();
         let (actor, provenance, project_id) = extract_metadata(&event);
 
         write_audit_row(
@@ -788,7 +805,7 @@ impl<'a> EntityEventHandler<BlockMembership, Transaction<'a, Postgres>>
             actor,
             &provenance,
             project_id,
-            &event.data,
+            &event.data.0,
             event.timestamp,
             event.id,
         )
@@ -807,21 +824,21 @@ impl EventHandler<Transaction<'_, Postgres>> for SettingsAuditProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<SettingsAggregate, Transaction<'a, Postgres>>
+impl<'a> EntityEventHandler<KameoEntityBridge<SettingsAggregate>, Transaction<'a, Postgres>>
     for SettingsAuditProjector
 {
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: uuid::Uuid,
-        event: Event<SettingsEvent, EventMetadata>,
+        event: Event<KameoEventBridge<SettingsEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
-        let entity_id = match &event.data {
+        let entity_id = match &event.data.0 {
             SettingsEvent::CredentialBound { id, .. }
             | SettingsEvent::CredentialRotated { id, .. }
             | SettingsEvent::CredentialRevoked { id, .. } => id.to_string(),
         };
-        let event_type = event.data.event_type().to_string();
+        let event_type = event.data.0.event_type().to_string();
         let (actor, provenance, project_id) = extract_metadata(&event);
         write_audit_row(
             ctx,
@@ -831,7 +848,7 @@ impl<'a> EntityEventHandler<SettingsAggregate, Transaction<'a, Postgres>>
             actor,
             &provenance,
             project_id,
-            &event.data,
+            &event.data.0,
             event.timestamp,
             event.id,
         )
@@ -926,7 +943,9 @@ mod mutation_tests {
     use breakdown_core::shared::{AggregateVersion, EventMetadata, ProjectId, Provenance, UserId};
     use kameo_es::{Event, Metadata, StreamId};
 
-    fn make_event(meta: Option<EventMetadata>) -> Event<SeasonEvent, EventMetadata> {
+    fn make_event(
+        meta: Option<EventMetadata>,
+    ) -> Event<KameoEventBridge<SeasonEvent>, EventMetadata> {
         Event {
             id: uuid::Uuid::now_v7(),
             partition_key: uuid::Uuid::now_v7(),
@@ -936,13 +955,13 @@ mod mutation_tests {
             stream_version: 0,
             stream_id: StreamId::new(format!("season-{}", uuid::Uuid::now_v7())),
             name: "SeasonCreated".to_string(),
-            data: SeasonEvent::SeasonCreated {
+            data: KameoEventBridge(SeasonEvent::SeasonCreated {
                 id: uuid::Uuid::now_v7(),
                 project_id: ProjectId(uuid::Uuid::now_v7()),
                 number: 1,
                 title: None,
                 version: AggregateVersion(0),
-            },
+            }),
             metadata: Metadata {
                 causation_command: None,
                 causation_event: None,

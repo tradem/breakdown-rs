@@ -3,7 +3,9 @@
 // Co-authored-by: glm-5.3-flash-flex (neuralwatt)
 // Co-authored-by: gpt-5.6-luna (opencode-go)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
+use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
 use breakdown_core::ai::aggregate::AiConfig;
 use breakdown_core::ai::events::AiConfigEvent;
 use breakdown_core::shared::EventMetadata;
@@ -21,15 +23,17 @@ impl EventHandler<Transaction<'_, Postgres>> for AiConfigProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<AiConfig, Transaction<'a, Postgres>> for AiConfigProjector {
+impl<'a> EntityEventHandler<KameoEntityBridge<AiConfig>, Transaction<'a, Postgres>>
+    for AiConfigProjector
+{
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: Uuid,
-        event: Event<AiConfigEvent, EventMetadata>,
+        event: Event<KameoEventBridge<AiConfigEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
         let updated_at = event.timestamp;
-        match event.data {
+        match event.data.0 {
             AiConfigEvent::Created {
                 id,
                 user_id,

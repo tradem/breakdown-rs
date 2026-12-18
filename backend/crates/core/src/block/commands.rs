@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Block domain commands.
 
@@ -42,13 +43,13 @@ pub struct UpdateBlockTimeSpan {
     pub version: AggregateVersion,
 }
 
-impl kameo_es::CommandName for CreateBlock {
+impl crate::es::CommandName for CreateBlock {
     fn command_name() -> &'static str {
         "CreateBlock"
     }
 }
 
-impl kameo_es::CommandName for UpdateBlockTimeSpan {
+impl crate::es::CommandName for UpdateBlockTimeSpan {
     fn command_name() -> &'static str {
         "UpdateBlockTimeSpan"
     }

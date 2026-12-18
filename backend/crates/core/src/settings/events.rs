@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: gpt-5.6-luna (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -32,7 +33,7 @@ pub enum SettingsEvent {
     },
 }
 
-impl kameo_es::EventType for SettingsEvent {
+impl crate::es::DomainEvent for SettingsEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::CredentialBound { .. } => "CredentialBound",

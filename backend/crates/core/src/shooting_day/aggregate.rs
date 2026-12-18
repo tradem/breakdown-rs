@@ -2,11 +2,12 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: omen-alpha (opencode-go)
 // Co-authored-by: mimo-v2.5 (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! The `ShootingDay` event-sourced aggregate.
 
+use crate::es::{Aggregate, HandleCommand};
 use jiff::{Timestamp, civil::Date};
-use kameo_es::{Apply, Command, Context, Entity, Metadata};
 
 use super::commands::{
     ArchiveShootingDay, CreateShootingDay, DeleteShootingDay, EnsureShootingDayOpen,
@@ -57,25 +58,22 @@ impl Default for ShootingDayAggregate {
     }
 }
 
-impl Entity for ShootingDayAggregate {
-    type ID = ShootingDayId;
+impl Aggregate for ShootingDayAggregate {
+    type Id = ShootingDayId;
     type Event = ShootingDayEvent;
-    type Metadata = EventMetadata;
 
     fn category() -> &'static str {
         "shooting_day"
     }
-}
 
-impl Apply for ShootingDayAggregate {
-    fn apply(&mut self, event: Self::Event, _metadata: Metadata<EventMetadata>) {
+    fn apply(&mut self, event: &Self::Event, _meta: &EventMetadata) {
         match event {
             // Issue #770 (dev data reset): the delete carries no further state
             // change — the projector removes the projection row and the stream
             // keeps its history for the audit trail.
             ShootingDayEvent::ShootingDayDeleted { version, .. } => {
                 self.deleted = true;
-                self.version = version;
+                self.version = *version;
             }
             ShootingDayEvent::ShootingDayCreated {
                 id,
@@ -86,51 +84,51 @@ impl Apply for ShootingDayAggregate {
                 source,
                 version,
             } => {
-                self.id = id;
-                self.episode_id = episode_id;
-                self.label = label;
-                self.order_key = order_key;
-                self.date = date;
-                self.source = source;
+                self.id = *id;
+                self.episode_id = *episode_id;
+                self.label.clone_from(label);
+                self.order_key.clone_from(order_key);
+                self.date = *date;
+                self.source.clone_from(source);
                 self.archived = false;
-                self.version = version;
+                self.version = *version;
             }
             ShootingDayEvent::ShootingDayRenamed { label, version, .. } => {
-                self.label = label;
-                self.version = version;
+                self.label.clone_from(label);
+                self.version = *version;
             }
             ShootingDayEvent::ShootingDayRescheduled { date, version, .. } => {
-                self.date = date;
-                self.version = version;
+                self.date = *date;
+                self.version = *version;
             }
             ShootingDayEvent::ShootingDayReordered {
                 order_key, version, ..
             } => {
-                self.order_key = order_key;
-                self.version = version;
+                self.order_key.clone_from(order_key);
+                self.version = *version;
             }
             ShootingDayEvent::ShootingDayArchived { version, .. } => {
                 self.archived = true;
-                self.version = version;
+                self.version = *version;
             }
             ShootingDayEvent::ShootingDayWrapped {
                 wrapped_at,
                 version,
                 ..
             } => {
-                self.wrapped_at = Some(wrapped_at);
-                self.version = version;
+                self.wrapped_at = Some(*wrapped_at);
+                self.version = *version;
             }
         }
     }
 }
 
-impl Command<CreateShootingDay> for ShootingDayAggregate {
+impl HandleCommand<CreateShootingDay> for ShootingDayAggregate {
     type Error = ShootingDayError;
     fn handle(
         &self,
         cmd: CreateShootingDay,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(ShootingDayError::Deleted { id: self.id });
@@ -147,12 +145,12 @@ impl Command<CreateShootingDay> for ShootingDayAggregate {
     }
 }
 
-impl Command<RenameShootingDay> for ShootingDayAggregate {
+impl HandleCommand<RenameShootingDay> for ShootingDayAggregate {
     type Error = ShootingDayError;
     fn handle(
         &self,
         cmd: RenameShootingDay,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(ShootingDayError::Deleted { id: self.id });
@@ -175,12 +173,12 @@ impl Command<RenameShootingDay> for ShootingDayAggregate {
     }
 }
 
-impl Command<RescheduleShootingDay> for ShootingDayAggregate {
+impl HandleCommand<RescheduleShootingDay> for ShootingDayAggregate {
     type Error = ShootingDayError;
     fn handle(
         &self,
         cmd: RescheduleShootingDay,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(ShootingDayError::Deleted { id: self.id });
@@ -203,12 +201,12 @@ impl Command<RescheduleShootingDay> for ShootingDayAggregate {
     }
 }
 
-impl Command<ReorderShootingDay> for ShootingDayAggregate {
+impl HandleCommand<ReorderShootingDay> for ShootingDayAggregate {
     type Error = ShootingDayError;
     fn handle(
         &self,
         cmd: ReorderShootingDay,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(ShootingDayError::Deleted { id: self.id });
@@ -231,12 +229,12 @@ impl Command<ReorderShootingDay> for ShootingDayAggregate {
     }
 }
 
-impl Command<ArchiveShootingDay> for ShootingDayAggregate {
+impl HandleCommand<ArchiveShootingDay> for ShootingDayAggregate {
     type Error = ShootingDayError;
     fn handle(
         &self,
         cmd: ArchiveShootingDay,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(ShootingDayError::Deleted { id: self.id });
@@ -260,14 +258,10 @@ impl Command<ArchiveShootingDay> for ShootingDayAggregate {
     }
 }
 
-impl Command<WrapShootingDay> for ShootingDayAggregate {
+impl HandleCommand<WrapShootingDay> for ShootingDayAggregate {
     type Error = ShootingDayError;
 
-    fn handle(
-        &self,
-        cmd: WrapShootingDay,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: WrapShootingDay, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(ShootingDayError::Deleted { id: self.id });
         }
@@ -292,7 +286,7 @@ impl Command<WrapShootingDay> for ShootingDayAggregate {
     }
 }
 
-impl Command<EnsureShootingDayOpen> for ShootingDayAggregate {
+impl HandleCommand<EnsureShootingDayOpen> for ShootingDayAggregate {
     type Error = ShootingDayError;
 
     /// Write-side wrap-finality probe (PR #389 review): succeeds without
@@ -301,7 +295,7 @@ impl Command<EnsureShootingDayOpen> for ShootingDayAggregate {
     fn handle(
         &self,
         cmd: EnsureShootingDayOpen,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(ShootingDayError::Deleted { id: self.id });
@@ -315,12 +309,12 @@ impl Command<EnsureShootingDayOpen> for ShootingDayAggregate {
 
 // Issue #770 (dev data reset): the delete path for a ShootingDay. See
 // `DeleteShootingDay` for why it has no HTTP route and no port method.
-impl Command<DeleteShootingDay> for ShootingDayAggregate {
+impl HandleCommand<DeleteShootingDay> for ShootingDayAggregate {
     type Error = ShootingDayError;
     fn handle(
         &self,
         cmd: DeleteShootingDay,
-        _ctx: Context<'_, Self>,
+        _version: u64,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         // Idempotent: deleting an already-deleted aggregate is a no-op.
         if self.deleted {

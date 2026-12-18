@@ -107,42 +107,42 @@ pub struct UnlinkOutfitPhoto {
     pub version: AggregateVersion,
 }
 
-impl kameo_es::CommandName for CreateOutfit {
+impl crate::es::CommandName for CreateOutfit {
     fn command_name() -> &'static str {
         "CreateOutfit"
     }
 }
-impl kameo_es::CommandName for CreateOutfitVariant {
+impl crate::es::CommandName for CreateOutfitVariant {
     fn command_name() -> &'static str {
         "CreateOutfitVariant"
     }
 }
-impl kameo_es::CommandName for RenameOutfit {
+impl crate::es::CommandName for RenameOutfit {
     fn command_name() -> &'static str {
         "RenameOutfit"
     }
 }
-impl kameo_es::CommandName for UpdateOutfitNotes {
+impl crate::es::CommandName for UpdateOutfitNotes {
     fn command_name() -> &'static str {
         "UpdateOutfitNotes"
     }
 }
-impl kameo_es::CommandName for AddPieceToOutfit {
+impl crate::es::CommandName for AddPieceToOutfit {
     fn command_name() -> &'static str {
         "AddPieceToOutfit"
     }
 }
-impl kameo_es::CommandName for RemovePieceFromOutfit {
+impl crate::es::CommandName for RemovePieceFromOutfit {
     fn command_name() -> &'static str {
         "RemovePieceFromOutfit"
     }
 }
-impl kameo_es::CommandName for LinkOutfitPhoto {
+impl crate::es::CommandName for LinkOutfitPhoto {
     fn command_name() -> &'static str {
         "LinkOutfitPhoto"
     }
 }
-impl kameo_es::CommandName for UnlinkOutfitPhoto {
+impl crate::es::CommandName for UnlinkOutfitPhoto {
     fn command_name() -> &'static str {
         "UnlinkOutfitPhoto"
     }
@@ -164,7 +164,7 @@ pub struct DeleteOutfit {
     pub id: Uuid,
 }
 
-impl kameo_es::CommandName for DeleteOutfit {
+impl crate::es::CommandName for DeleteOutfit {
     fn command_name() -> &'static str {
         "DeleteOutfit"
     }

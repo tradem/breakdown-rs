@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: mimo-v2.5 (opencode-go)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 #![allow(
     clippy::unwrap_used,
@@ -13,9 +14,8 @@
     reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 use breakdown_core::costume_category::*;
+use breakdown_core::es::HandleCommand;
 use breakdown_core::shared::{AggregateVersion, LexicalSortKey, ProjectId, SeasonId};
-use kameo_es::Command;
-use test_support::make_ctx;
 use uuid::Uuid;
 
 fn project_id() -> ProjectId {
@@ -34,7 +34,7 @@ fn create_category() -> CostumeCategoryAggregate {
                 name: "Oberteil".to_string(),
                 order_key: LexicalSortKey::from_static("a"),
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     let mut applied = CostumeCategoryAggregate::default();
@@ -55,7 +55,7 @@ fn test_create_category_success() {
                 name: "Schuhe".to_string(),
                 order_key: LexicalSortKey::from_static("b"),
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert_eq!(result.len(), 1);
@@ -87,7 +87,7 @@ fn test_create_category_rejects_empty_name() {
             name: "   ".to_string(),
             order_key: LexicalSortKey::from_static("a"),
         },
-        make_ctx(),
+        0,
     );
     assert!(matches!(
         result,
@@ -106,7 +106,7 @@ fn test_rename_preserves_order() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -125,7 +125,7 @@ fn test_reorder_midpoint_is_single_event() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     assert_eq!(events.len(), 1);
@@ -159,7 +159,7 @@ fn test_archive_is_terminal_and_rejects_mutations() {
                 project_id: Some(project_id()),
                 version: agg.version,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     test_support::replay_events(&mut agg, events);
@@ -172,7 +172,7 @@ fn test_archive_is_terminal_and_rejects_mutations() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     assert!(matches!(
         again,
@@ -187,7 +187,7 @@ fn test_archive_is_terminal_and_rejects_mutations() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     assert!(matches!(
         rename,
@@ -202,7 +202,7 @@ fn test_archive_is_terminal_and_rejects_mutations() {
             project_id: Some(project_id()),
             version: agg.version,
         },
-        make_ctx(),
+        0,
     );
     assert!(matches!(
         reorder,
@@ -220,7 +220,7 @@ fn test_version_mismatch_rejection() {
             project_id: Some(project_id()),
             version: AggregateVersion(99),
         },
-        make_ctx(),
+        0,
     );
     assert!(matches!(
         result,

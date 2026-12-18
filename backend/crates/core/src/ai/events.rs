@@ -127,7 +127,7 @@ pub enum AiConfigEvent {
     },
 }
 
-impl kameo_es::EventType for AiConfigEvent {
+impl crate::es::DomainEvent for AiConfigEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::Created { .. } => "AiConfigCreated",

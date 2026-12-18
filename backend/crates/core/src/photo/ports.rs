@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 use async_trait::async_trait;
 
@@ -41,7 +42,7 @@ pub trait PhotoStorage: Send + Sync {
     async fn list(&self) -> Result<Vec<PhotoId>, DomainError>;
 }
 
-/// Write port for the `Photo` aggregate, dispatching commands via kameo_es.
+/// Write port for the `Photo` aggregate, dispatching commands through the event store.
 #[async_trait]
 pub trait PhotoCommands: Send + Sync {
     async fn upload(

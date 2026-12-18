@@ -139,57 +139,57 @@ pub struct UnlinkPiecePhoto {
     pub version: AggregateVersion,
 }
 
-impl kameo_es::CommandName for CreatePiece {
+impl crate::es::CommandName for CreatePiece {
     fn command_name() -> &'static str {
         "CreatePiece"
     }
 }
-impl kameo_es::CommandName for RenamePiece {
+impl crate::es::CommandName for RenamePiece {
     fn command_name() -> &'static str {
         "RenamePiece"
     }
 }
-impl kameo_es::CommandName for UpdatePieceNotes {
+impl crate::es::CommandName for UpdatePieceNotes {
     fn command_name() -> &'static str {
         "UpdatePieceNotes"
     }
 }
-impl kameo_es::CommandName for AddPieceToSeason {
+impl crate::es::CommandName for AddPieceToSeason {
     fn command_name() -> &'static str {
         "AddPieceToSeason"
     }
 }
-impl kameo_es::CommandName for RemovePieceFromSeason {
+impl crate::es::CommandName for RemovePieceFromSeason {
     fn command_name() -> &'static str {
         "RemovePieceFromSeason"
     }
 }
-impl kameo_es::CommandName for AddPieceDetail {
+impl crate::es::CommandName for AddPieceDetail {
     fn command_name() -> &'static str {
         "AddPieceDetail"
     }
 }
-impl kameo_es::CommandName for UpdatePieceDetail {
+impl crate::es::CommandName for UpdatePieceDetail {
     fn command_name() -> &'static str {
         "UpdatePieceDetail"
     }
 }
-impl kameo_es::CommandName for RemovePieceDetail {
+impl crate::es::CommandName for RemovePieceDetail {
     fn command_name() -> &'static str {
         "RemovePieceDetail"
     }
 }
-impl kameo_es::CommandName for SetPieceCategory {
+impl crate::es::CommandName for SetPieceCategory {
     fn command_name() -> &'static str {
         "SetPieceCategory"
     }
 }
-impl kameo_es::CommandName for LinkPiecePhoto {
+impl crate::es::CommandName for LinkPiecePhoto {
     fn command_name() -> &'static str {
         "LinkPiecePhoto"
     }
 }
-impl kameo_es::CommandName for UnlinkPiecePhoto {
+impl crate::es::CommandName for UnlinkPiecePhoto {
     fn command_name() -> &'static str {
         "UnlinkPiecePhoto"
     }
@@ -211,7 +211,7 @@ pub struct DeletePiece {
     pub id: Uuid,
 }
 
-impl kameo_es::CommandName for DeletePiece {
+impl crate::es::CommandName for DeletePiece {
     fn command_name() -> &'static str {
         "DeletePiece"
     }

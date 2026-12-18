@@ -31,6 +31,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use breakdown_core::es::Aggregate;
 use breakdown_core::photo::aggregate::PhotoAggregate;
 use breakdown_core::photo::binding::PhotoBinding;
 use breakdown_core::photo::commands::UploadPhoto;
@@ -41,11 +42,12 @@ use breakdown_core::shared::{
     AggregateVersion, EventMetadata, PhotoId, PhotoVariant, ProjectId, Provenance, VariantStatus,
 };
 use fixtures::{build_storage, spawn_garage, spawn_postgres, spawn_sierradb};
+use infra::event_store::kameo_bridge::KameoEventBridge;
 use infra::photo::repository::PhotoRepositoryImpl;
 use infra::photo::sagas::PhotoThumbnailSaga;
 use kameo_es::command_service::CommandService;
 use kameo_es::event_handler::EntityEventHandler;
-use kameo_es::{Entity, Event, Metadata, StreamId};
+use kameo_es::{Event, Metadata, StreamId};
 use sierradb_client::AsyncCommands;
 use uuid::Uuid;
 
@@ -163,7 +165,7 @@ fn uploaded_event(
     size_bytes: u64,
     binding: PhotoBinding,
     project_id: Option<ProjectId>,
-) -> Event<PhotoEvent, EventMetadata> {
+) -> Event<KameoEventBridge<PhotoEvent>, EventMetadata> {
     Event {
         id: Uuid::now_v7(),
         partition_key: Uuid::now_v7(),
@@ -173,7 +175,7 @@ fn uploaded_event(
         stream_version: 0,
         stream_id: StreamId::new_from_parts(PhotoAggregate::category(), photo_id.to_string()),
         name: "PhotoUploaded".to_string(),
-        data: PhotoEvent::PhotoUploaded {
+        data: KameoEventBridge(PhotoEvent::PhotoUploaded {
             id: photo_id,
             content_type: content_type.to_string(),
             size_bytes,
@@ -184,7 +186,7 @@ fn uploaded_event(
             ],
             binding,
             version: AggregateVersion::INITIAL,
-        },
+        }),
         metadata: Metadata {
             causation_command: None,
             causation_event: None,

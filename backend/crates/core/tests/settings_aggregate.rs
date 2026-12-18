@@ -3,6 +3,7 @@
 // Co-authored-by: gpt-5.6-luna (opencode-go)
 // Co-authored-by: glm-5.2 (neuralwatt)
 // Co-authored-by: mimo-v2.5 (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 #![allow(
     clippy::unwrap_used,
@@ -11,14 +12,14 @@
     reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 
+use breakdown_core::es::{Aggregate, HandleCommand};
 use breakdown_core::settings::{
     CreateCredentialBinding, CredentialBindingState, GDriveCredentialBundle, RevokeCredential,
     RotateCredentialBinding, SettingsAggregate, SettingsError, SettingsEvent,
 };
 use breakdown_core::shared::AggregateVersion;
-use kameo_es::{Apply, Command, Metadata};
+use breakdown_core::shared::EventMetadata;
 use serde_json::to_string;
-use test_support::make_ctx;
 use uuid::Uuid;
 
 fn binding() -> CreateCredentialBinding {
@@ -33,9 +34,7 @@ fn binding() -> CreateCredentialBinding {
 #[test]
 fn events_are_reference_only() {
     let command = binding();
-    let events = SettingsAggregate::default()
-        .handle(command, make_ctx())
-        .unwrap();
+    let events = SettingsAggregate::default().handle(command, 0).unwrap();
     let encoded = to_string(&events).unwrap();
     assert!(encoded.contains("vault_key_id"));
     assert!(!encoded.contains("secret"));
@@ -47,8 +46,11 @@ fn binding_apply_and_revoke_are_reference_only() {
     let command = binding();
     let id = command.id;
     let mut aggregate = SettingsAggregate::default();
-    let events = aggregate.handle(command, make_ctx()).unwrap();
-    aggregate.apply(events.into_iter().next().unwrap(), Metadata::default());
+    let events = aggregate.handle(command, 0).unwrap();
+    aggregate.apply(
+        &events.into_iter().next().unwrap(),
+        &EventMetadata::default(),
+    );
     assert_eq!(aggregate.id, id);
     assert_eq!(
         aggregate.binding_state,
@@ -62,10 +64,13 @@ fn binding_apply_and_revoke_are_reference_only() {
                 id,
                 version: AggregateVersion::INITIAL,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
-    aggregate.apply(revoke.into_iter().next().unwrap(), Metadata::default());
+    aggregate.apply(
+        &revoke.into_iter().next().unwrap(),
+        &EventMetadata::default(),
+    );
     assert_eq!(
         aggregate.binding_state,
         Some(CredentialBindingState::Revoked)
@@ -81,11 +86,7 @@ fn invalid_binding_is_rejected() {
         vault_key_id: "key".into(),
         vault_version: 1,
     };
-    assert!(
-        SettingsAggregate::default()
-            .handle(command, make_ctx())
-            .is_err()
-    );
+    assert!(SettingsAggregate::default().handle(command, 0).is_err());
 }
 
 #[test]
@@ -146,8 +147,11 @@ fn rotate_event_replaces_reference_and_keeps_secret_free_payload() {
     let command = binding();
     let id = command.id;
     let mut aggregate = SettingsAggregate::default();
-    let events = aggregate.handle(command, make_ctx()).unwrap();
-    aggregate.apply(events.into_iter().next().unwrap(), Metadata::default());
+    let events = aggregate.handle(command, 0).unwrap();
+    aggregate.apply(
+        &events.into_iter().next().unwrap(),
+        &EventMetadata::default(),
+    );
     let rotated = aggregate
         .handle(
             RotateCredentialBinding {
@@ -157,7 +161,7 @@ fn rotate_event_replaces_reference_and_keeps_secret_free_payload() {
                 vault_version: 2,
                 version: AggregateVersion::INITIAL,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
     let encoded = serde_json::to_value(&rotated[0]).unwrap();
@@ -173,7 +177,10 @@ fn rotate_event_replaces_reference_and_keeps_secret_free_payload() {
         vec!["id", "provider", "vault_key_id", "vault_version", "version"]
     );
     assert_eq!(payload["vault_key_id"], "settings-new-key");
-    aggregate.apply(rotated.into_iter().next().unwrap(), Metadata::default());
+    aggregate.apply(
+        &rotated.into_iter().next().unwrap(),
+        &EventMetadata::default(),
+    );
     assert_eq!(aggregate.vault_key_id, "settings-new-key");
     assert_eq!(aggregate.version, AggregateVersion(2));
 }
@@ -188,40 +195,49 @@ fn rotate_rejects_missing_revoked_and_invalid_bindings() {
         version: AggregateVersion::INITIAL,
     };
     assert!(matches!(
-        SettingsAggregate::default().handle(command.clone(), make_ctx()),
+        SettingsAggregate::default().handle(command.clone(), 0),
         Err(SettingsError::NotFound)
     ));
 
     let initial = binding();
     let id = initial.id;
     let mut revoked = SettingsAggregate::default();
-    let created = revoked.handle(initial, make_ctx()).unwrap();
-    revoked.apply(created.into_iter().next().unwrap(), Metadata::default());
+    let created = revoked.handle(initial, 0).unwrap();
+    revoked.apply(
+        &created.into_iter().next().unwrap(),
+        &EventMetadata::default(),
+    );
     let event = revoked
         .handle(
             RevokeCredential {
                 id,
                 version: AggregateVersion::INITIAL,
             },
-            make_ctx(),
+            0,
         )
         .unwrap();
-    revoked.apply(event.into_iter().next().unwrap(), Metadata::default());
+    revoked.apply(
+        &event.into_iter().next().unwrap(),
+        &EventMetadata::default(),
+    );
     assert!(matches!(
-        revoked.handle(command.clone(), make_ctx()),
+        revoked.handle(command.clone(), 0),
         Err(SettingsError::AlreadyRevoked)
     ));
 
     let mut active = SettingsAggregate::default();
-    let created = active.handle(binding(), make_ctx()).unwrap();
-    active.apply(created.into_iter().next().unwrap(), Metadata::default());
+    let created = active.handle(binding(), 0).unwrap();
+    active.apply(
+        &created.into_iter().next().unwrap(),
+        &EventMetadata::default(),
+    );
     assert!(matches!(
         active.handle(
             RotateCredentialBinding {
                 provider: "other".into(),
                 ..command.clone()
             },
-            make_ctx(),
+            0,
         ),
         Err(SettingsError::ProviderMismatch)
     ));
@@ -231,7 +247,7 @@ fn rotate_rejects_missing_revoked_and_invalid_bindings() {
                 provider: String::new(),
                 ..command.clone()
             },
-            make_ctx(),
+            0,
         ),
         Err(SettingsError::EmptyProvider)
     ));
@@ -241,7 +257,7 @@ fn rotate_rejects_missing_revoked_and_invalid_bindings() {
                 vault_key_id: String::new(),
                 ..command.clone()
             },
-            make_ctx(),
+            0,
         ),
         Err(SettingsError::EmptyVaultKey)
     ));
@@ -251,7 +267,7 @@ fn rotate_rejects_missing_revoked_and_invalid_bindings() {
                 version: AggregateVersion(99),
                 ..command
             },
-            make_ctx(),
+            0,
         ),
         Err(SettingsError::VersionMismatch { .. })
     ));
@@ -266,7 +282,10 @@ fn event_type_names_are_stable() {
         vault_version: 1,
         version: AggregateVersion::INITIAL,
     };
-    assert_eq!(kameo_es::EventType::event_type(&event), "CredentialBound");
+    assert_eq!(
+        breakdown_core::es::DomainEvent::event_type(&event),
+        "CredentialBound"
+    );
 }
 
 // ---------------------------------------------------------------------------

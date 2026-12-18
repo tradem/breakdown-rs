@@ -2,9 +2,11 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: qwen3.6-35b (neuralwatt)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! ShootingDay projection handler: `ShootingDayEvent` -> `projection_shooting_day`.
 
+use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
 use breakdown_core::shared::{EventMetadata, ShootingDayId};
 use breakdown_core::shooting_day::aggregate::ShootingDayAggregate;
 use breakdown_core::shooting_day::events::ShootingDayEvent;
@@ -22,18 +24,18 @@ impl EventHandler<Transaction<'_, Postgres>> for ShootingDayProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<ShootingDayAggregate, Transaction<'a, Postgres>>
+impl<'a> EntityEventHandler<KameoEntityBridge<ShootingDayAggregate>, Transaction<'a, Postgres>>
     for ShootingDayProjector
 {
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: ShootingDayId,
-        event: Event<ShootingDayEvent, EventMetadata>,
+        event: Event<KameoEventBridge<ShootingDayEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
         let updated_at = event.timestamp;
 
-        match event.data {
+        match event.data.0 {
             // Issue #770 (dev data reset): the delete removes the projection
             // row. `projection_scene_shooting_day` and `projection_scene_shoot`
             // name this day WITHOUT a foreign key (ADR-042 / issue #1074): the

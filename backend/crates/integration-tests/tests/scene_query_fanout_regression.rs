@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: qwen3.8-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Regression tests for issue #550 — `array_agg` fan-out over joined
 //! one-to-many pivots.
@@ -29,18 +30,20 @@
 mod fixtures;
 
 use anyhow::Result;
+use breakdown_core::es::{Aggregate, DomainEvent};
 use breakdown_core::scene::aggregate::SceneAggregate;
 use breakdown_core::scene::events::{SceneDetails, SceneEvent, SceneSource};
 use breakdown_core::scene::ports::SceneRepository;
-use breakdown_core::shared::{AggregateVersion, EpisodeId, ShootingDayId};
+use breakdown_core::shared::{AggregateVersion, EpisodeId, EventMetadata, ShootingDayId};
 use breakdown_core::shooting_day::ports::ShootingDayRepository;
 use infra::db_time::sql_date;
 use infra::db_time::sql_ts;
+use infra::event_store::kameo_bridge::KameoEventBridge;
 use infra::projectors::SceneProjector;
 use infra::queries::{SceneRepositoryImpl, ShootingDayRepositoryImpl};
 use jiff::Timestamp;
 use kameo_es::event_handler::EntityEventHandler;
-use kameo_es::{Apply, Entity, Event, EventType, Metadata, StreamId};
+use kameo_es::{Event, Metadata, StreamId};
 use uuid::Uuid;
 
 /// Seed a `projection_shooting_day` parent row. The read queries JOIN it, so the
@@ -318,7 +321,7 @@ async fn aggregate_state_matches_query_result_for_same_event_stream() -> Result<
             stream_version: 1,
             stream_id: StreamId::new_from_parts(SceneAggregate::category(), scene_id),
             name: event.event_type().to_string(),
-            data: event.clone(),
+            data: KameoEventBridge(event.clone()),
             metadata: Metadata::default(),
             timestamp: now,
         };
@@ -329,7 +332,7 @@ async fn aggregate_state_matches_query_result_for_same_event_stream() -> Result<
         tx.commit().await?;
 
         // Write side: fold the same event into the aggregate state.
-        Apply::apply(&mut expected_state, event, Metadata::default());
+        expected_state.apply(&event, &EventMetadata::default());
     }
 
     let repo = SceneRepositoryImpl::new(pool.clone());

@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: omen-alpha (opencode-go)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Commands for the `ShootingDay` aggregate.
 
@@ -85,27 +86,27 @@ pub struct ArchiveShootingDay {
     pub version: AggregateVersion,
 }
 
-impl kameo_es::CommandName for CreateShootingDay {
+impl crate::es::CommandName for CreateShootingDay {
     fn command_name() -> &'static str {
         "CreateShootingDay"
     }
 }
-impl kameo_es::CommandName for RenameShootingDay {
+impl crate::es::CommandName for RenameShootingDay {
     fn command_name() -> &'static str {
         "RenameShootingDay"
     }
 }
-impl kameo_es::CommandName for RescheduleShootingDay {
+impl crate::es::CommandName for RescheduleShootingDay {
     fn command_name() -> &'static str {
         "RescheduleShootingDay"
     }
 }
-impl kameo_es::CommandName for ReorderShootingDay {
+impl crate::es::CommandName for ReorderShootingDay {
     fn command_name() -> &'static str {
         "ReorderShootingDay"
     }
 }
-impl kameo_es::CommandName for ArchiveShootingDay {
+impl crate::es::CommandName for ArchiveShootingDay {
     fn command_name() -> &'static str {
         "ArchiveShootingDay"
     }
@@ -127,7 +128,7 @@ pub struct WrapShootingDay {
     pub version: AggregateVersion,
 }
 
-impl kameo_es::CommandName for WrapShootingDay {
+impl crate::es::CommandName for WrapShootingDay {
     fn command_name() -> &'static str {
         "WrapShootingDay"
     }
@@ -148,7 +149,7 @@ pub struct EnsureShootingDayOpen {
     pub id: ShootingDayId,
 }
 
-impl kameo_es::CommandName for EnsureShootingDayOpen {
+impl crate::es::CommandName for EnsureShootingDayOpen {
     fn command_name() -> &'static str {
         "EnsureShootingDayOpen"
     }
@@ -170,7 +171,7 @@ pub struct DeleteShootingDay {
     pub id: ShootingDayId,
 }
 
-impl kameo_es::CommandName for DeleteShootingDay {
+impl crate::es::CommandName for DeleteShootingDay {
     fn command_name() -> &'static str {
         "DeleteShootingDay"
     }

@@ -2,10 +2,11 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: deepseek-v4-flash (neuralwatt)
 // Co-authored-by: mimo-v2.5 (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-//! Episode aggregate using `kameo_es` event-sourced actor pattern.
+//! Episode aggregate — framework-free event-sourced aggregate (`crate::es`).
 
-use kameo_es::{Apply, Command, Context, Entity, Metadata};
+use crate::es::{Aggregate, HandleCommand};
 use uuid::Uuid;
 
 use crate::shared::{AggregateVersion, BlockId, EventMetadata, ProjectId};
@@ -34,27 +35,22 @@ pub struct EpisodeAggregate {
     pub version: AggregateVersion,
 }
 
-impl Entity for EpisodeAggregate {
-    type ID = Uuid;
+impl Aggregate for EpisodeAggregate {
+    type Id = Uuid;
     type Event = EpisodeEvent;
-    type Metadata = EventMetadata;
 
     fn category() -> &'static str {
         "episode"
     }
-}
 
-// ADR-002 (Event Sourcing / CQRS): Apply replays past events to rebuild
-// aggregate state. Every command handler emits events that are applied here.
-impl Apply for EpisodeAggregate {
-    fn apply(&mut self, event: Self::Event, _metadata: Metadata<EventMetadata>) {
+    fn apply(&mut self, event: &Self::Event, _meta: &EventMetadata) {
         match event {
             // Issue #770 (dev data reset): the delete carries no further state
             // change — the projector removes the projection row and the stream
             // keeps its history for the audit trail.
             EpisodeEvent::EpisodeDeleted { version, .. } => {
                 self.deleted = true;
-                self.version = version;
+                self.version = *version;
             }
             EpisodeEvent::EpisodeCreated {
                 id,
@@ -64,30 +60,26 @@ impl Apply for EpisodeAggregate {
                 name,
                 version,
             } => {
-                self.id = id;
-                self.block_id = block_id;
-                self.project_id = project_id;
-                self.number = number;
-                self.name = name;
-                self.version = version;
+                self.id = *id;
+                self.block_id = *block_id;
+                self.project_id = *project_id;
+                self.number = *number;
+                self.name.clone_from(name);
+                self.version = *version;
             }
             EpisodeEvent::EpisodeRenamed { name, version, .. } => {
-                self.name = name;
-                self.version = version;
+                self.name.clone_from(name);
+                self.version = *version;
             }
         }
     }
 }
 
 // ADR-002 (Event Sourcing / CQRS): Commands validate invariants and emit
-// events. The aggregate state is never mutated directly — only via Apply.
-impl Command<CreateEpisode> for EpisodeAggregate {
+// events. The aggregate state is never mutated directly — only via `apply`.
+impl HandleCommand<CreateEpisode> for EpisodeAggregate {
     type Error = EpisodeError;
-    fn handle(
-        &self,
-        cmd: CreateEpisode,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: CreateEpisode, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(EpisodeError::Deleted { id: self.id });
         }
@@ -102,13 +94,9 @@ impl Command<CreateEpisode> for EpisodeAggregate {
     }
 }
 
-impl Command<RenameEpisode> for EpisodeAggregate {
+impl HandleCommand<RenameEpisode> for EpisodeAggregate {
     type Error = EpisodeError;
-    fn handle(
-        &self,
-        cmd: RenameEpisode,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: RenameEpisode, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if self.deleted {
             return Err(EpisodeError::Deleted { id: self.id });
         }
@@ -134,13 +122,9 @@ impl Command<RenameEpisode> for EpisodeAggregate {
 
 // Issue #770 (dev data reset): the delete path for a Episode. See
 // `DeleteEpisode` for why it has no HTTP route and no port method.
-impl Command<DeleteEpisode> for EpisodeAggregate {
+impl HandleCommand<DeleteEpisode> for EpisodeAggregate {
     type Error = EpisodeError;
-    fn handle(
-        &self,
-        cmd: DeleteEpisode,
-        _ctx: Context<'_, Self>,
-    ) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: DeleteEpisode, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         // Idempotent: deleting an already-deleted aggregate is a no-op.
         if self.deleted {
             return Ok(vec![]);

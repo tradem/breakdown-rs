@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Membership domain events.
 
+use crate::es::DomainEvent;
 use crate::shared::{BlockId, UserId};
-use kameo_es::EventType;
 use serde::{Deserialize, Serialize};
 
 use crate::membership::Role;
@@ -47,7 +48,7 @@ pub enum MembershipEvent {
     },
 }
 
-impl EventType for MembershipEvent {
+impl DomainEvent for MembershipEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::MemberInvited { .. } => "MemberInvited",

@@ -4,9 +4,11 @@
 // Co-authored-by: moonshotai/kimi-k3 (openrouter)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
 // Co-authored-by: omen-alpha (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! SceneShoot projection handler: `SceneShootEvent` -> `projection_scene_shoot`.
 
+use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
 use breakdown_core::scene_shoot::aggregate::SceneShootAggregate;
 use breakdown_core::scene_shoot::events::SceneShootEvent;
 use breakdown_core::shared::{EventMetadata, SceneShootId};
@@ -25,18 +27,18 @@ impl EventHandler<Transaction<'_, Postgres>> for SceneShootProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<SceneShootAggregate, Transaction<'a, Postgres>>
+impl<'a> EntityEventHandler<KameoEntityBridge<SceneShootAggregate>, Transaction<'a, Postgres>>
     for SceneShootProjector
 {
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: SceneShootId,
-        event: Event<SceneShootEvent, EventMetadata>,
+        event: Event<KameoEventBridge<SceneShootEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
         let updated_at = event.timestamp;
 
-        match event.data {
+        match event.data.0 {
             // Issue #770 (dev data reset): the delete removes the projection
             // row. `projection_scene_shoot` has no foreign key to the scene or
             // the shooting day it names (ADR-042 / issue #1074), and its own

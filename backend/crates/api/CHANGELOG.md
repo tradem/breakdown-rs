@@ -18,6 +18,12 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.78.5] - Unreleased
+### Changed (issues #1141, #1142, ADR-044)
+
+- Dependency pins: `core` 0.96.0 → 0.97.0, `infra` 0.103.0 → 0.104.0. No API
+  behavior or wire-contract change; the OpenAPI artefact is unchanged.
+
 ## [0.78.4] - Unreleased
 ### Changed (issue #1140, ADR-044)
 

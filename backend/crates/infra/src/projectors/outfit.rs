@@ -12,6 +12,7 @@
 //! the projector never has to derive ordering from projection state. All
 //! statements are version-guarded and idempotent.
 
+use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
 use breakdown_core::outfit::aggregate::OutfitAggregate;
 use breakdown_core::outfit::events::OutfitEvent;
 use breakdown_core::shared::EventMetadata;
@@ -30,16 +31,18 @@ impl EventHandler<Transaction<'_, Postgres>> for OutfitProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<OutfitAggregate, Transaction<'a, Postgres>> for OutfitProjector {
+impl<'a> EntityEventHandler<KameoEntityBridge<OutfitAggregate>, Transaction<'a, Postgres>>
+    for OutfitProjector
+{
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: Uuid,
-        event: Event<OutfitEvent, EventMetadata>,
+        event: Event<KameoEventBridge<OutfitEvent>, EventMetadata>,
     ) -> Result<(), Self::Error> {
         let updated_at = event.timestamp;
 
-        match event.data {
+        match event.data.0 {
             // Issue #770 (dev data reset): the delete removes the projection
             // row. Child tables hang off it with `ON DELETE CASCADE`, so a
             // single statement cleans the aggregate's own read-model surface;
