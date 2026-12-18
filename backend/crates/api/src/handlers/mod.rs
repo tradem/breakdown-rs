@@ -155,7 +155,8 @@ use uuid::Uuid;
 // The `AiDocumentStore` / `AiPreviewStore` traits are imported for method
 // resolution on the generic `P::AiDocumentStore` / `P::AiPreviewStore`
 // associated types (issue #176).
-use infra::ai::{AiDocumentStore, AiPreviewStore, AppliedEpisodeIdentity};
+use breakdown_core::ai::{AiDocumentStore, AiPreviewStore};
+use infra::ai::AppliedEpisodeIdentity;
 
 use crate::auth::{ActiveBlock, CurrentUser};
 

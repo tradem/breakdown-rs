@@ -20,6 +20,7 @@ pub use storage::{
     TEMPLATE_VERSION,
 };
 
+use crate::shared::ShootingDayId;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use thiserror::Error;
@@ -260,6 +261,18 @@ pub trait ReportRenderer: Send + Sync + std::fmt::Debug {
     /// Returns `ReportBytes` on success or a typed `ReportRenderError` on failure.
     /// Never panics for invalid data or compiler failure.
     async fn render(&self, req: ReportRenderRequest) -> Result<ReportBytes, ReportRenderError>;
+}
+
+/// Data-loading callback used by the report-backup worker (keeps sqlx out of
+/// the render path).
+///
+/// Returns a JSON value suitable for `ReportRenderRequest.data`.
+pub trait ReportDataLoader: Send + Sync {
+    fn load(
+        &self,
+        kind: ReportKind,
+        shooting_day_id: ShootingDayId,
+    ) -> impl std::future::Future<Output = Result<serde_json::Value, String>> + Send;
 }
 
 // ---------------------------------------------------------------------------

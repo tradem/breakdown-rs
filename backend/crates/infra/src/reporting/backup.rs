@@ -22,6 +22,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use breakdown_core::reporting as core_reporting;
 use breakdown_core::reporting::{
     ContentDigest, RenderPresentationContext, ReportArchiveStorage, ReportArtifactKey,
     ReportJobStatus, ReportKind, ReportRenderError, ReportRenderRequest, ReportRenderer,
@@ -87,16 +88,8 @@ fn env_bool(key: &str, default: bool) -> bool {
         .unwrap_or(default)
 }
 
-/// Data-loading callback used by the worker (keeps sqlx out of the render path).
-///
-/// Returns a JSON value suitable for `ReportRenderRequest.data`.
-pub trait ReportDataLoader: Send + Sync {
-    fn load(
-        &self,
-        kind: ReportKind,
-        shooting_day_id: ShootingDayId,
-    ) -> impl std::future::Future<Output = Result<serde_json::Value, String>> + Send;
-}
+#[deprecated(note = "import from breakdown_core")]
+pub use breakdown_core::reporting::ReportDataLoader;
 
 /// Default loader backed by the concrete sqlx report repository.
 ///
@@ -112,7 +105,7 @@ impl SceneShootReportDataLoader {
     }
 }
 
-impl ReportDataLoader for SceneShootReportDataLoader {
+impl core_reporting::ReportDataLoader for SceneShootReportDataLoader {
     async fn load(
         &self,
         kind: ReportKind,
@@ -161,7 +154,7 @@ impl ReportDataLoader for SceneShootReportDataLoader {
 /// A no-op loader that returns empty JSON (tests).
 pub struct EmptyReportDataLoader;
 
-impl ReportDataLoader for EmptyReportDataLoader {
+impl core_reporting::ReportDataLoader for EmptyReportDataLoader {
     async fn load(
         &self,
         _kind: ReportKind,
@@ -172,7 +165,7 @@ impl ReportDataLoader for EmptyReportDataLoader {
 }
 
 /// Backup worker holding staging + external storage and the shared renderer.
-pub struct ReportBackupWorker<L: ReportDataLoader> {
+pub struct ReportBackupWorker<L: core_reporting::ReportDataLoader> {
     queue: PgReportArchivalQueue,
     staging: Arc<dyn ReportArchiveStorage>,
     external: Arc<dyn ReportArchiveStorage>,
@@ -181,7 +174,7 @@ pub struct ReportBackupWorker<L: ReportDataLoader> {
     config: BackupWorkerConfig,
 }
 
-impl<L: ReportDataLoader + 'static> ReportBackupWorker<L> {
+impl<L: core_reporting::ReportDataLoader + 'static> ReportBackupWorker<L> {
     pub fn new(
         queue: PgReportArchivalQueue,
         staging: Arc<dyn ReportArchiveStorage>,
@@ -474,7 +467,7 @@ pub fn spawn_backup_worker<L>(
     worker: Arc<ReportBackupWorker<L>>,
 ) -> (crate::tasks::AbortOnDrop, crate::tasks::AbortOnDrop)
 where
-    L: ReportDataLoader + 'static,
+    L: core_reporting::ReportDataLoader + 'static,
 {
     let poll = Arc::clone(&worker);
     let poll_loop = tokio::spawn(async move {

@@ -55,6 +55,7 @@ use breakdown_core::ai::{
     LlmProvider, MergedPreview, OutfitDecision, ScriptContext, ShootingSchedule, SourceFormat,
     TelemetryApplyState, Uncertainty, UncertaintyAcknowledgement, UncertaintyKind,
 };
+use breakdown_core::ai::{AiDocumentStore, AiPreviewStore};
 use breakdown_core::ai::{AiImportTarget, AiImportTargetRequest};
 use breakdown_core::block::BlockView;
 use breakdown_core::episode::views::EpisodeView;
@@ -63,7 +64,6 @@ use breakdown_core::scene::views::SceneView;
 use breakdown_core::season::views::SeasonView;
 use breakdown_core::shared::{AggregateVersion, BlockId, EpisodeId, ProjectId, SeasonId, UserId};
 use common::{FakePorts, run_dispatched_apply};
-use infra::ai::{AiDocumentStore, AiPreviewStore};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tower::ServiceExt;

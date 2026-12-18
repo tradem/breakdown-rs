@@ -34,6 +34,14 @@ generated notes are never used.
 
 ### Changed
 
+- **Domain ports moved to `core` and multi-query read models snapshot
+  consistently (issue #1139, ADR-044).** `AiPreviewStore`, `AiDocumentStore`,
+  `AiDocumentSource`, `AiUsageSpool` and `ReportDataLoader` now live in
+  `breakdown_core::ai` / `breakdown_core::reporting` with deprecated `infra`
+  re-exports; the report and piece/outfit/scene read repositories execute their
+  statements inside one `REPEATABLE READ READ ONLY` transaction, closing the
+  Read Skew window. Versions: `core` 0.94.0 → 0.95.0 (MINOR), `infra` 0.101.0
+  → 0.102.0 (MINOR), `api` 0.78.2 → 0.78.3 (PATCH).
 - **Projection reads are confined to `infra::queries` (issue #1138, ADR-044).**
   The AI-import applied-episode summary, report-archival candidates, photo
   reference counts, reservation-reaper candidates and the database health probe

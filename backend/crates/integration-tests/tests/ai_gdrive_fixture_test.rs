@@ -13,8 +13,9 @@ mod fixtures;
 use std::env;
 
 use anyhow::{Result, anyhow};
+use breakdown_core::ai::AiDocumentSource;
 use breakdown_core::settings::ports::{CredentialVault, GDriveCredentialBundle};
-use infra::ai::{AiDocumentSource, GDriveDocumentSource};
+use infra::ai::GDriveDocumentSource;
 use uuid::Uuid;
 
 #[tokio::test]

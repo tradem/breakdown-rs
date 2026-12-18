@@ -55,10 +55,10 @@ use uuid::Uuid;
 use super::backup::{self, BackupManifest, MANIFEST_FORMAT_VERSION};
 use super::{Context, ResetOptions, ResetPlan, ResetReport};
 use crate::ai::payload_storage::OpenDalAiPayloadStorage;
-use crate::ai::preview_store::{AiDocumentStore, AiPreviewStore};
 use crate::db_time::sql_ts;
 use crate::reservations::event::{episode_number_key, scene_shoot_pair_key};
 use crate::reservations::store::{LifecycleVariant, ReservationStore};
+use breakdown_core::ai::{AiDocumentStore, AiPreviewStore};
 /// Deletion order — **children before parents**.
 ///
 /// The projection schema cascades child rows from the parent (a `scene` delete

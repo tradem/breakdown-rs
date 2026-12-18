@@ -2644,3 +2644,114 @@ pub trait AppliedEpisodeSummaryQuery: Send + Sync {
         job_ids: &[AiImportJobId],
     ) -> Result<HashMap<AiImportJobId, Vec<AppliedEpisode>>, DomainError>;
 }
+
+/// Storage port for AI import preview payloads.
+///
+/// The port lives in `core` so callers and workers depend on the domain
+/// boundary; the S3/OpenDAL and in-memory adapters live in `infra`.
+#[async_trait]
+pub trait AiPreviewStore: Send + Sync {
+    async fn put(&self, job_id: AiImportJobId, payload: Vec<u8>) -> Result<String, DomainError>;
+    async fn get(&self, handle: &str) -> Result<Option<Vec<u8>>, DomainError>;
+    /// Remove a stored payload. Used to clean up orphaned blobs when a
+    /// duplicate upload is deduplicated after storage. Missing handles are a
+    /// no-op (the caller treats removal as best-effort).
+    async fn delete(&self, handle: &str) -> Result<(), DomainError>;
+
+    /// The durable spool for billed calls whose ledger write failed
+    /// (issue #1093).
+    ///
+    /// It lives next to the payloads because it must NOT share a failure mode
+    /// with the ledger: the ledger is `ai_import.ai_import_job.billed_calls`,
+    /// i.e. the same PostgreSQL database as the job row, so a long enough
+    /// outage loses a paid call's accounting exactly when it happens. The
+    /// object store is a different service and is mandatory for the AI import
+    /// anyway (`main.rs` refuses to boot with `AI_IMPORT_ENABLED` and no
+    /// payload storage), which is also why the spool is reached through THIS
+    /// port instead of a field of its own on every worker.
+    fn usage_spool(&self) -> &dyn AiUsageSpool {
+        &NULL_USAGE_SPOOL
+    }
+}
+
+/// One paid request (or one attempt's group of them) parked outside
+/// PostgreSQL because its ledger write failed (issue #1093).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpooledUsage {
+    /// The idempotency key the failed append used. The SAME key is used by
+    /// every retry AND by the drain, so replaying it can never count the calls
+    /// twice — the ledger records the key that appended each entry.
+    pub key: Uuid,
+    /// The calls the provider already billed, attributed to the pair that
+    /// billed them (a re-drive may run under a different provider/model).
+    pub calls: Vec<BilledCall>,
+}
+
+/// Durable, non-PostgreSQL parking space for a billed-call ledger write that
+/// failed (issue #1093).
+///
+/// Semantics every implementation must keep:
+///
+/// * [`spool`](Self::spool) is **idempotent per key**: re-spooling an entry
+///   that is already parked (the drain retrying an append it could not commit)
+///   replaces it instead of adding a second copy;
+/// * [`spooled`](Self::spooled) returns every parked entry of ONE job — the
+///   drain appends them in key order, which is billing order because the keys
+///   are UUIDv7;
+/// * [`release`](Self::release) removes one entry after its append committed,
+///   and a missing entry is a no-op. A release that fails therefore costs
+///   nothing: the entry is re-appended under its own key and the ledger's
+///   per-entry key guard drops it.
+#[async_trait]
+pub trait AiUsageSpool: Send + Sync {
+    async fn spool(&self, job_id: AiImportJobId, usage: SpooledUsage) -> Result<(), DomainError>;
+    async fn spooled(&self, job_id: AiImportJobId) -> Result<Vec<SpooledUsage>, DomainError>;
+    async fn release(&self, job_id: AiImportJobId, key: Uuid) -> Result<(), DomainError>;
+}
+
+/// The spool of a store that has none. Refuses the WRITE loudly (a silent
+/// accept would be the loss issue #1093 is about) and answers the reads and
+/// releases with "nothing parked", so a drain in a build without a spool is a
+/// no-op rather than a failure.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NullUsageSpool;
+
+const NULL_USAGE_SPOOL: NullUsageSpool = NullUsageSpool;
+
+#[async_trait]
+impl AiUsageSpool for NullUsageSpool {
+    async fn spool(&self, job_id: AiImportJobId, _usage: SpooledUsage) -> Result<(), DomainError> {
+        Err(DomainError::service_unavailable(format!(
+            "the AI usage spool is not configured; the billed calls of job {} could not be parked \
+             outside the primary database (issue #1093)",
+            job_id.as_uuid()
+        )))
+    }
+
+    async fn spooled(&self, _job_id: AiImportJobId) -> Result<Vec<SpooledUsage>, DomainError> {
+        Ok(Vec::new())
+    }
+
+    async fn release(&self, _job_id: AiImportJobId, _key: Uuid) -> Result<(), DomainError> {
+        Ok(())
+    }
+}
+
+/// Store source documents (PDFs, CSVs) durably. Source documents are
+/// distinct from preview payloads and must not overwrite them.
+#[async_trait]
+pub trait AiDocumentStore: Send + Sync {
+    async fn put_source(
+        &self,
+        job_id: AiImportJobId,
+        payload: Vec<u8>,
+    ) -> Result<String, DomainError>;
+    async fn get_source(&self, handle: &str) -> Result<Option<Vec<u8>>, DomainError>;
+    async fn delete_source(&self, handle: &str) -> Result<(), DomainError>;
+}
+
+/// Load a stored source document by handle.
+#[async_trait]
+pub trait AiDocumentSource: Send + Sync {
+    async fn load(&self, handle: &str) -> Result<Vec<u8>, DomainError>;
+}

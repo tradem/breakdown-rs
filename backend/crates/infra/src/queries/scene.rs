@@ -15,6 +15,8 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::db_time::PgRowTimeExt;
+
+use super::snapshot::begin_read_snapshot;
 /// PostgreSQL read adapter for scene projections.
 #[derive(Clone, Debug)]
 pub struct SceneRepositoryImpl {
@@ -48,6 +50,7 @@ impl SceneRepositoryImpl {
 /// join, and no `GROUP BY`.
 impl SceneRepository for SceneRepositoryImpl {
     async fn find_by_id(&self, id: Uuid) -> Result<SceneView, DomainError> {
+        let mut tx = begin_read_snapshot(&self.pool).await?;
         let row = sqlx::query(
             r#"
             SELECT
@@ -96,7 +99,7 @@ impl SceneRepository for SceneRepositoryImpl {
             "#,
         )
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?
         .ok_or(DomainError::NotFound {
@@ -105,7 +108,9 @@ impl SceneRepository for SceneRepositoryImpl {
             id,
         })?;
 
-        map_scene_row(&row)
+        let view = map_scene_row(&row)?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(view)
     }
 
     async fn list_by_episode(

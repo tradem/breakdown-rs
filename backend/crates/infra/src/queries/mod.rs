@@ -24,6 +24,7 @@ mod scene_shoot;
 mod season;
 mod settings;
 mod shooting_day;
+pub(crate) mod snapshot;
 
 pub use ai_config::{AiConfigRepositoryImpl, AiWorkerConfig, AiWorkerVisionConfig};
 pub use audit::AuditRepositoryImpl;

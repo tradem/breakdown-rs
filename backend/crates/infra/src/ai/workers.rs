@@ -76,8 +76,8 @@ use super::heartbeat::LeaseHeartbeat;
 use super::mapping_metrics::scope_mapping_writes;
 use super::pdf_inspector::PdfInspectorExtractor;
 use super::pg_concurrency::{PgAiConcurrencyLimiter, PgAiConcurrencyPermit};
-use super::preview_store::{AiDocumentSource, AiPreviewStore, AiUsageSpool, SpooledUsage};
 use super::provider_registry::default_reasoning_effort;
+use breakdown_core::ai::{AiDocumentSource, AiPreviewStore, AiUsageSpool, SpooledUsage};
 
 /// The `reasoning_effort` ONE request carries (2026-11-20 output-budget
 /// investigation).

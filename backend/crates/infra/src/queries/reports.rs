@@ -18,6 +18,8 @@ use uuid::Uuid;
 use crate::db_time::PgRowTimeExt;
 use crate::db_time::{SqlTimestamp, ts};
 
+use super::snapshot::begin_read_snapshot;
+
 /// PostgreSQL read adapter for shoot-day reports.
 #[derive(Clone, Debug)]
 pub struct SceneShootReportRepositoryImpl {
@@ -35,6 +37,7 @@ impl SceneShootReportRepository for SceneShootReportRepositoryImpl {
         &self,
         shooting_day_id: ShootingDayId,
     ) -> Result<Vec<DispoRow>, DomainError> {
+        let mut tx = begin_read_snapshot(&self.pool).await?;
         let rows = sqlx::query(
             r#"
             SELECT ss.planned_order, ss.scene_id,
@@ -46,11 +49,12 @@ impl SceneShootReportRepository for SceneShootReportRepositoryImpl {
             "#,
         )
         .bind(shooting_day_id.0)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter()
+        let result = rows
+            .into_iter()
             .map(|row| {
                 let order_str: String = row.try_get("planned_order").map_err(map_err)?;
                 Ok(DispoRow {
@@ -67,13 +71,16 @@ impl SceneShootReportRepository for SceneShootReportRepositoryImpl {
                     summary: row.try_get("summary").map_err(map_err)?,
                 })
             })
-            .collect()
+            .collect();
+        tx.commit().await.map_err(map_err)?;
+        result
     }
 
     async fn shoot_day_report(
         &self,
         shooting_day_id: ShootingDayId,
     ) -> Result<Vec<ShootDayRow>, DomainError> {
+        let mut tx = begin_read_snapshot(&self.pool).await?;
         let rows = sqlx::query(
             r#"
             SELECT ss.actual_order, ss.scene_id, ss.status, ss.start_dt, ss.end_dt,
@@ -86,19 +93,23 @@ impl SceneShootReportRepository for SceneShootReportRepositoryImpl {
             "#,
         )
         .bind(shooting_day_id.0)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
-        rows.into_iter()
+        let result = rows
+            .into_iter()
             .map(|row| map_shoot_day_row(&row))
-            .collect()
+            .collect();
+        tx.commit().await.map_err(map_err)?;
+        result
     }
 
     async fn soll_ist_report(
         &self,
         shooting_day_id: ShootingDayId,
     ) -> Result<SollIstReport, DomainError> {
+        let mut tx = begin_read_snapshot(&self.pool).await?;
         // Check wrapped_at for finality. The scalar query decodes through the
         // `jiff-sqlx` wrapper and converts once (ADR-040) — a `NULL` wrapped_at
         // means "not wrapped", so `flatten` still collapses the double option.
@@ -110,7 +121,7 @@ impl SceneShootReportRepository for SceneShootReportRepositoryImpl {
             "#,
         )
         .bind(shooting_day_id.0)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?
         .flatten()
@@ -131,7 +142,7 @@ impl SceneShootReportRepository for SceneShootReportRepositoryImpl {
             "#,
         )
         .bind(shooting_day_id.0)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| DomainError::conflict(e.to_string()))?;
 
@@ -160,7 +171,7 @@ impl SceneShootReportRepository for SceneShootReportRepositoryImpl {
             )
             .bind(&scene_ids)
             .bind(shooting_day_id.0)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *tx)
             .await
             .map_err(|e| DomainError::conflict(e.to_string()))?
         };
@@ -213,6 +224,7 @@ impl SceneShootReportRepository for SceneShootReportRepositoryImpl {
             })
             .collect::<Result<Vec<_>, DomainError>>()?;
 
+        tx.commit().await.map_err(map_err)?;
         Ok(SollIstReport {
             rows: diff_rows,
             is_final,
@@ -223,6 +235,7 @@ impl SceneShootReportRepository for SceneShootReportRepositoryImpl {
         &self,
         season_id: SeasonId,
     ) -> Result<AggregateSollIstReport, DomainError> {
+        let mut tx = begin_read_snapshot(&self.pool).await?;
         // Day summary: non-archived days of the season, wrapped-vs-total.
         // `count(*)` always returns exactly one row (zero scopes yield 0/0,
         // never vacuous finality — issue #571 decision 3).
@@ -237,7 +250,7 @@ impl SceneShootReportRepository for SceneShootReportRepositoryImpl {
             "#,
         )
         .bind(season_id.0)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(map_err)?;
         let total = summary.try_get::<i64, _>("total").map_err(map_err)?;
@@ -260,17 +273,20 @@ impl SceneShootReportRepository for SceneShootReportRepositoryImpl {
             "#,
         )
         .bind(season_id.0)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(map_err)?;
 
-        build_aggregate_report(rows, total, wrapped)
+        let report = build_aggregate_report(rows, total, wrapped)?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(report)
     }
 
     async fn episode_soll_ist_report(
         &self,
         episode_id: EpisodeId,
     ) -> Result<AggregateSollIstReport, DomainError> {
+        let mut tx = begin_read_snapshot(&self.pool).await?;
         // Day summary: non-archived days of the episode (see season method).
         let summary = sqlx::query(
             r#"
@@ -281,7 +297,7 @@ impl SceneShootReportRepository for SceneShootReportRepositoryImpl {
             "#,
         )
         .bind(episode_id.0)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(map_err)?;
         let total = summary.try_get::<i64, _>("total").map_err(map_err)?;
@@ -302,11 +318,13 @@ impl SceneShootReportRepository for SceneShootReportRepositoryImpl {
             "#,
         )
         .bind(episode_id.0)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(map_err)?;
 
-        build_aggregate_report(rows, total, wrapped)
+        let report = build_aggregate_report(rows, total, wrapped)?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(report)
     }
 }
 

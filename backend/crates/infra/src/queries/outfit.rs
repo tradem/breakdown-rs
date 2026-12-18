@@ -16,12 +16,14 @@ use breakdown_core::outfit::ports::OutfitRepository;
 use breakdown_core::outfit::views::{OutfitPieceView, OutfitView};
 use breakdown_core::photo::views::PhotoVariantView;
 use breakdown_core::shared::AggregateVersion;
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use std::collections::HashMap;
 use uuid::Uuid;
 
 use super::piece::{parse_status, parse_variant};
 use crate::db_time::PgRowTimeExt;
+
+use super::snapshot::begin_read_snapshot;
 /// PostgreSQL read adapter for outfit projections.
 #[derive(Clone, Debug)]
 pub struct OutfitRepositoryImpl {
@@ -33,7 +35,11 @@ impl OutfitRepositoryImpl {
         Self { pool }
     }
 
-    async fn enrich(&self, view: OutfitView) -> Result<OutfitView, DomainError> {
+    async fn enrich(
+        &self,
+        conn: &mut PgConnection,
+        view: OutfitView,
+    ) -> Result<OutfitView, DomainError> {
         let piece_rows = sqlx::query(
             r#"
             SELECT op.piece_id, op.position, p.name, p.category_id,
@@ -46,7 +52,7 @@ impl OutfitRepositoryImpl {
             "#,
         )
         .bind(view.id)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(|e| DomainError::internal(e.to_string()))?;
 
@@ -60,7 +66,7 @@ impl OutfitRepositoryImpl {
             "#,
         )
         .bind(view.id)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(|e| DomainError::internal(e.to_string()))?;
 
@@ -82,7 +88,7 @@ impl OutfitRepositoryImpl {
             .iter()
             .map(|row| row.try_get("photo_id").map_err(map_err))
             .collect::<Result<Vec<_>, DomainError>>()?;
-        let variants = self.variants_by_photo(&photo_ids).await?;
+        let variants = self.variants_by_photo(&mut *conn, &photo_ids).await?;
         let photos = photo_rows
             .into_iter()
             .map(|row| {
@@ -118,6 +124,7 @@ impl OutfitRepositoryImpl {
 
     async fn variants_by_photo(
         &self,
+        conn: &mut PgConnection,
         photo_ids: &[Uuid],
     ) -> Result<HashMap<Uuid, Vec<PhotoVariantView>>, DomainError> {
         let mut variants_by_photo: HashMap<Uuid, Vec<PhotoVariantView>> = HashMap::new();
@@ -133,7 +140,7 @@ impl OutfitRepositoryImpl {
             "#,
         )
         .bind(photo_ids)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(|e| DomainError::internal(e.to_string()))?;
 
@@ -157,6 +164,7 @@ impl OutfitRepositoryImpl {
 
 impl OutfitRepository for OutfitRepositoryImpl {
     async fn find_by_id(&self, id: Uuid) -> Result<OutfitView, DomainError> {
+        let mut tx = begin_read_snapshot(&self.pool).await?;
         let row = sqlx::query(
             r#"
             SELECT o.id, o.character_id, o.name, o.variant_of, o.notes, o.version,
@@ -167,7 +175,7 @@ impl OutfitRepository for OutfitRepositoryImpl {
             "#,
         )
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| DomainError::internal(e.to_string()))?
         .ok_or(DomainError::NotFound {
@@ -176,10 +184,13 @@ impl OutfitRepository for OutfitRepositoryImpl {
             id,
         })?;
 
-        self.enrich(map_outfit_row(&row)?).await
+        let view = self.enrich(&mut tx, map_outfit_row(&row)?).await?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(view)
     }
 
     async fn list_by_character(&self, character_id: Uuid) -> Result<Vec<OutfitView>, DomainError> {
+        let mut tx = begin_read_snapshot(&self.pool).await?;
         let rows = sqlx::query(
             r#"
             SELECT o.id, o.character_id, o.name, o.variant_of, o.notes, o.version,
@@ -191,14 +202,15 @@ impl OutfitRepository for OutfitRepositoryImpl {
             "#,
         )
         .bind(character_id)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| DomainError::internal(e.to_string()))?;
 
         let mut views = Vec::with_capacity(rows.len());
         for row in rows {
-            views.push(self.enrich(map_outfit_row(&row)?).await?);
+            views.push(self.enrich(&mut tx, map_outfit_row(&row)?).await?);
         }
+        tx.commit().await.map_err(map_err)?;
         Ok(views)
     }
 }

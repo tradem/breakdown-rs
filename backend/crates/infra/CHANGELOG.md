@@ -17,6 +17,19 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.102.0] - Unreleased
+### Changed (issue #1139, ADR-044)
+
+- **Multi-query read models run in a `REPEATABLE READ READ ONLY` snapshot.**
+  `SceneShootReportRepositoryImpl` (Dispo, Shoot Day, Soll-Ist, Season/Episode
+  Soll-Ist), `PieceRepositoryImpl::find_by_id`/`list_by_season`,
+  `OutfitRepositoryImpl::find_by_id`/`list_by_character` and
+  `SceneRepositoryImpl::find_by_id` now execute all their `SELECT`s through
+  `queries::snapshot::begin_read_snapshot`, so each read observes one consistent
+  snapshot (no Read Skew). The AI payload and report-loader traits moved to
+  `breakdown_core`; `infra` implements them and keeps `#[deprecated]`
+  re-exports at the old paths.
+
 ## [0.101.0] - Unreleased
 ### Changed (issue #1138, ADR-044)
 

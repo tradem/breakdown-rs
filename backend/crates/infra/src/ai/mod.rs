@@ -58,6 +58,10 @@ mod user_agent;
 pub mod worker_loop;
 pub mod workers;
 
+#[deprecated(note = "import from breakdown_core")]
+pub use breakdown_core::ai::{
+    AiDocumentSource, AiDocumentStore, AiPreviewStore, AiUsageSpool, NullUsageSpool, SpooledUsage,
+};
 pub use catalog::OpenAiCompatibleModelCatalog;
 pub use client::{OpenAiCompatibleChatClient, classify_http_status, classify_transport_error};
 pub use concurrency::{AiConcurrencyLimiter, AiConcurrencyPermit};
@@ -89,10 +93,7 @@ pub use pg_concurrency::{
     DEFAULT_PERMIT_LEASE, PermitReclaimer, PgAiConcurrencyLimiter, PgAiConcurrencyPermit,
     RECLAIM_ATTEMPTS, RECLAIM_LOCK_TIMEOUT, permit_renewal_interval, reclaim_retry_budget,
 };
-pub use preview_store::{
-    AiDocumentSource, AiDocumentStore, AiPreviewStore, AiUsageSpool, MemoryAiPreviewStore,
-    SpooledUsage, UnconfiguredAiPayloadStore,
-};
+pub use preview_store::{MemoryAiPreviewStore, UnconfiguredAiPayloadStore};
 pub use pricing::PgAiModelPricingRepository;
 pub use pricing_refresh::{AiPricingRefreshWorker, PricingRefreshConfig};
 pub use prompts::{AiPromptDefaults, default_prompts};

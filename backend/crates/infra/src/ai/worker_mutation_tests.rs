@@ -21,10 +21,10 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 
 use crate::ai::pdf_inspector::PdfInspectorExtractor;
-use crate::ai::preview_store::{AiDocumentSource, AiPreviewStore};
 use crate::ai::workers::{
     ScheduleImportWorker, ScriptImportWorker, claim_lost_error, ensure_claim_holds,
 };
+use breakdown_core::ai::{AiDocumentSource, AiPreviewStore};
 
 // ===========================================================================
 // Mock queue for unit tests

@@ -42,9 +42,9 @@ use super::events::{self, KeepListExport};
 use super::plan::ResetPhase;
 use super::{Context, ResetOptions, ResetPlan, ResetReport};
 use crate::ai::payload_storage::OpenDalAiPayloadStorage;
-use crate::ai::preview_store::{AiDocumentStore, AiPreviewStore};
 use crate::photo::storage::OpenDalPhotoStorage;
 use crate::vault::VaultClient;
+use breakdown_core::ai::{AiDocumentStore, AiPreviewStore};
 /// File name of the keep-list export inside the backup directory.
 pub const KEEP_LIST_FILE: &str = "keep-list.json";
 
