@@ -164,3 +164,26 @@ When `/v{n+1}` ships:
 3. Backfill; only then make the column `NOT NULL` (ADR-020 D4).
 4. Ship `/v{n+1}` + the deprecation headers; keep the prior image deployable
    until the sunset date (ADR-021 cross-link).
+
+### Projection read-time joins (ADR-044, issue #1138)
+
+The piece projector no longer writes the denormalised
+`projection_piece.category_name` column; `PieceRepositoryImpl` resolves the
+name by joining `projection_costume_category` at read time. The column is kept
+(read-model additivity, ADR-021 D6). An earlier `api` image still reads the
+stored column, so restore it before that image serves traffic:
+
+```sql
+UPDATE projection_piece p
+SET category_name = c.name
+FROM projection_costume_category c
+WHERE p.category_id = c.id
+  AND p.category_name IS DISTINCT FROM c.name;
+```
+
+- **Forward rollout:** the new image needs no backfill; its readers use the
+  join.
+- **Rollback to a pre-#1138 image:** run the backfill after the new projector
+  stops and before the old image serves traffic.
+- **Concurrent old and new readers:** run the backfill after the new projector
+  catches up and before old readers serve newly written pieces.

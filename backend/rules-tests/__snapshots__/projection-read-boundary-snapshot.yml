@@ -37,6 +37,12 @@ snapshots:
       style: primary
       start: 84
       end: 137
+  "// A schema-qualified SELECT with no unqualified JOIN.\nfn read_schema_qualified() -> &'static str {\n    \"SELECT id FROM ai_import.projection_ai_import_mapping WHERE id = $1\"\n}\n":
+    labels:
+    - source: "\"SELECT id FROM ai_import.projection_ai_import_mapping WHERE id = $1\""
+      style: primary
+      start: 104
+      end: 173
   "// UPDATE ... FROM also reads the projection table.\nfn update_from() -> &'static str {\n    \"UPDATE projection_piece p SET name = '$1' FROM projection_costume_category c WHERE c.id = p.category_id\"\n}\n":
     labels:
     - source: "\"UPDATE projection_piece p SET name = '$1' FROM projection_costume_category c WHERE c.id = p.category_id\""

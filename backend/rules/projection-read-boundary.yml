@@ -35,6 +35,6 @@ language: Rust
 rule:
   any:
     - kind: string_literal
-      regex: '(?is)(?:\bSELECT\b[^;]*\bFROM\s+projection_|\bJOIN\s+projection_|\bUPDATE\b[^;]*\bFROM\s+projection_)'
+      regex: '(?is)(?:\bSELECT\b[^;]*\bFROM\s+(?:[A-Za-z_][A-Za-z0-9_]*\.)?projection_|\bJOIN\s+(?:[A-Za-z_][A-Za-z0-9_]*\.)?projection_|\bUPDATE\b[^;]*\bFROM\s+(?:[A-Za-z_][A-Za-z0-9_]*\.)?projection_)'
     - kind: raw_string_literal
-      regex: '(?is)(?:\bSELECT\b[^;]*\bFROM\s+projection_|\bJOIN\s+projection_|\bUPDATE\b[^;]*\bFROM\s+projection_)'
+      regex: '(?is)(?:\bSELECT\b[^;]*\bFROM\s+(?:[A-Za-z_][A-Za-z0-9_]*\.)?projection_|\bJOIN\s+(?:[A-Za-z_][A-Za-z0-9_]*\.)?projection_|\bUPDATE\b[^;]*\bFROM\s+(?:[A-Za-z_][A-Za-z0-9_]*\.)?projection_)'

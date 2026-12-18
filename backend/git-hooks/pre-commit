@@ -113,7 +113,7 @@ if [ -n "$STAGED_RS_FILES" ]; then
         # `.unwrap_or(false)` — route through the shared `membership_gate`
         # helper).
         PROD_FILES=$(echo "$STAGED_RS_FILES" | grep '^crates/.*/src/' \
-            | grep -vE '_tests\.rs$|_test\.rs$|test_helpers\.rs$|/tests/|/test_helpers/' || true)
+            | grep -vE '_tests\.rs$|_test\.rs$|test_helpers\.rs$|(^|/)tests\.rs$|/tests/|/test_helpers/' || true)
         if [ -n "$PROD_FILES" ]; then
             echo "$PROD_FILES" | xargs -r ast-grep scan -r rules/discard-result.yml
             echo "$PROD_FILES" | xargs -r ast-grep scan -r rules/test-helper-gate.yml
