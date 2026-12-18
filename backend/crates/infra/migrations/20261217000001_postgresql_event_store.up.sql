@@ -35,6 +35,27 @@ CREATE INDEX idx_es_events_category_pos
 CREATE INDEX idx_es_events_stream_ver
     ON event_store.es_events (stream_id, stream_version);
 
+-- Guard the BYTEA payload against non-JSON bytes: payloads are UTF-8 JSON
+-- objects produced by `serde_json`, kept as bytes so the serialized wire form
+-- stays byte-identical (ADR-044 §1). A CHECK constraint keeps `breakdown_app`
+-- (and any direct SQL write) from storing arbitrary binary garbage or a JSON
+-- scalar/array in the event log.
+CREATE FUNCTION event_store.payload_is_json_object(data BYTEA)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+BEGIN
+    RETURN jsonb_typeof(convert_from(data, 'UTF8')::jsonb) = 'object';
+EXCEPTION WHEN others THEN
+    RETURN FALSE;
+END;
+$$;
+
+ALTER TABLE event_store.es_events
+    ADD CONSTRAINT es_events_payload_is_json_object
+    CHECK (event_store.payload_is_json_object(payload));
+
 CREATE TABLE event_store.es_checkpoints (
     projector_name       TEXT PRIMARY KEY,
     last_global_position BIGINT NOT NULL DEFAULT 0,

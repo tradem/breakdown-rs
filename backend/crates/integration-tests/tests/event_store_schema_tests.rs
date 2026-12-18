@@ -11,6 +11,7 @@
 //!     returns only wrapped, unarchived shooting days;
 //!   * a duplicate `(stream_id, stream_version)` raises SQLSTATE `23505`;
 //!   * a duplicate `event_id` raises SQLSTATE `23505`;
+//!   * a non-JSON or non-object `payload` is rejected with SQLSTATE `23514`;
 //!   * `breakdown_app` cannot `UPDATE` or `DELETE` rows in
 //!     `event_store.es_events` (append-only event log).
 //!
@@ -141,6 +142,23 @@ async fn insert_event(
     stream_id: &str,
     stream_version: i64,
 ) -> Result<(), sqlx::Error> {
+    insert_event_with_payload(
+        pool,
+        event_id,
+        stream_id,
+        stream_version,
+        br#"{"test":true}"#,
+    )
+    .await
+}
+
+async fn insert_event_with_payload(
+    pool: &sqlx::PgPool,
+    event_id: Uuid,
+    stream_id: &str,
+    stream_version: i64,
+    payload: &[u8],
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"
         INSERT INTO event_store.es_events
@@ -151,7 +169,7 @@ async fn insert_event(
     .bind(event_id)
     .bind(stream_id)
     .bind(stream_version)
-    .bind(Vec::<u8>::new())
+    .bind(payload)
     .bind(serde_json::json!({"test": true}))
     .execute(pool)
     .await
@@ -262,6 +280,54 @@ async fn duplicate_event_id_raises_unique_violation() -> Result<()> {
         bail!("duplicate event_id must be rejected");
     };
     assert_eq!(sqlstate(&err).as_deref(), Some("23505"));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn non_json_or_non_object_payload_is_rejected() -> Result<()> {
+    let (migrator, _app, _container) = spawn_role_separated_postgres().await?;
+
+    insert_stream(&migrator, "stream-payload-check").await?;
+
+    // Invalid UTF-8 / not JSON at all.
+    let garbage = insert_event_with_payload(
+        &migrator,
+        Uuid::now_v7(),
+        "stream-payload-check",
+        1,
+        &[0x00, 0xff],
+    )
+    .await;
+    let Err(garbage_err) = garbage else {
+        bail!("non-JSON payload bytes must be rejected");
+    };
+    assert_eq!(sqlstate(&garbage_err).as_deref(), Some("23514"));
+
+    // Valid JSON, but not an object (domain events serialize as JSON objects).
+    let array = insert_event_with_payload(
+        &migrator,
+        Uuid::now_v7(),
+        "stream-payload-check",
+        2,
+        b"[1,2,3]",
+    )
+    .await;
+    let Err(array_err) = array else {
+        bail!("JSON array payload must be rejected");
+    };
+    assert_eq!(sqlstate(&array_err).as_deref(), Some("23514"));
+
+    // A valid JSON object is accepted.
+    insert_event_with_payload(
+        &migrator,
+        Uuid::now_v7(),
+        "stream-payload-check",
+        3,
+        br#"{"ok":true}"#,
+    )
+    .await
+    .context("a JSON object payload must be accepted")?;
 
     Ok(())
 }

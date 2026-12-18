@@ -38,8 +38,10 @@ generated notes are never used.
   Migration `20261217000001` creates the `event_store` schema (`es_streams`,
   `es_events` with `UNIQUE (stream_id, stream_version)` and `UNIQUE event_id`,
   `es_checkpoints`, `es_uniqueness_claims`) and the `read_models` schema with
-  its first derived view `v_unarchived_wrapped_shooting_days`; no existing
-  `projection_*` table or `sierradb_event_checkpoints` changes. The bootstrap
+  its first derived view `v_unarchived_wrapped_shooting_days`; a `CHECK`
+  constraint `es_events_payload_is_json_object` keeps the `BYTEA` payload a
+  valid UTF-8 JSON object; no existing `projection_*` table or
+  `sierradb_event_checkpoints` changes. The bootstrap
   grants `breakdown_app` least-privilege access to both schemas and the
   composition root revokes `UPDATE`/`DELETE` on `event_store.es_events` so the
   event log is append-only, same pattern as `projection_audit`. Versions:
