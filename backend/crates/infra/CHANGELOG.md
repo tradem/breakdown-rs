@@ -17,6 +17,19 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.103.0] - Unreleased
+### Added (issue #1140, ADR-044)
+
+- **`event_store::kameo_bridge`: compatibility bridge from `core::es` to
+  `kameo_es`.** `KameoEntityBridge<A>` implements `kameo_es::Entity`,
+  `kameo_es::Apply` and `kameo_es::Command` by delegating to
+  `Aggregate`/`HandleCommand`; `KameoEventBridge`/`KameoCommandBridge` satisfy
+  the framework trait bounds without an orphan-rule or core-dependency leak
+  (the event wrapper is serde-transparent so payloads stay byte-identical).
+  The bridge tracks the canonical domain version (number of events applied
+  through `Apply`) for both core hooks and forwards trusted `EventMetadata`
+  from the `kameo_es` command context. Existing aggregates are not migrated yet.
+
 ## [0.102.0] - Unreleased
 ### Changed (issue #1139, ADR-044)
 

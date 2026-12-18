@@ -18,6 +18,20 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.96.0] - Unreleased
+### Added (issue #1140, ADR-044)
+
+- **Framework-free Event Sourcing ports in `core::es`.** `DomainEvent`,
+  `CommandName`, `Aggregate`, `HandleCommand`, `ExpectedVersion`,
+  `StoredEvent`, `AppendResult`, the `EventStore` port and the
+  `GivenAggregate` test harness now live in a framework-free module with no
+  `kameo`/`kameo_es`/`sqlx`/`Arc` imports. `HandleCommand` also offers
+  metadata-aware `handle_with_metadata`/`is_idempotent_with_metadata` hooks
+  (defaulting to the metadata-free methods) so the authenticated actor reaches
+  migrated handlers, and `GivenAggregate::when_command_with_metadata` supplies
+  that metadata in tests. Existing aggregates are unchanged (migration follows
+  in the Wave 2 batch issues).
+
 ## [0.95.0] - Unreleased
 ### Added (issue #1139, ADR-044)
 

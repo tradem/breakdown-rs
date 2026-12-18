@@ -8,6 +8,7 @@
 //! EventStore-Adapter (kameo_es SierraDB)
 
 mod command_adapters;
+pub mod kameo_bridge;
 mod wrap_finality;
 
 pub use command_adapters::{
