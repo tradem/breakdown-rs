@@ -39,12 +39,14 @@ generated notes are never used.
   `es_events` with `UNIQUE (stream_id, stream_version)` and `UNIQUE event_id`,
   `es_checkpoints`, `es_uniqueness_claims`) and the `read_models` schema with
   its first derived view `v_unarchived_wrapped_shooting_days`; a `CHECK`
-  constraint `es_events_payload_is_json_object` keeps the `BYTEA` payload a
-  valid UTF-8 JSON object; no existing `projection_*` table or
-  `sierradb_event_checkpoints` changes. The bootstrap
-  grants `breakdown_app` least-privilege access to both schemas and the
-  composition root revokes `UPDATE`/`DELETE` on `event_store.es_events` so the
-  event log is append-only, same pattern as `projection_audit`. Versions:
+  constraint `es_events_payload_is_json_object` validates UTF-8 JSON objects
+  with SQL/JSON `IS JSON OBJECT` (accepting valid `\u0000` escapes that JSONB
+  rejects); no existing `projection_*` table or
+  `sierradb_event_checkpoints` changes. Bootstrap defaults grant only
+  `SELECT, INSERT` in `event_store` (mutable tables get explicit grants), the
+  migration revokes `UPDATE`/`DELETE` on `event_store.es_events` inside its own
+  transaction, and the composition root reconciles/fails closed on that revoke
+  instead of continuing after hardening fails. Versions:
   `core` 0.97.0 (none), `infra` 0.104.0 (none), `api` 0.78.5 (none) — no crate
   API change.
 - **`crates/core` is fully decoupled from the Event Sourcing framework

@@ -11,9 +11,15 @@
 //!     returns only wrapped, unarchived shooting days;
 //!   * a duplicate `(stream_id, stream_version)` raises SQLSTATE `23505`;
 //!   * a duplicate `event_id` raises SQLSTATE `23505`;
-//!   * a non-JSON or non-object `payload` is rejected with SQLSTATE `23514`;
+//!   * a non-JSON or non-object `payload` is rejected with SQLSTATE `23514`,
+//!     while valid JSON objects (including `\\u0000` escapes) are accepted;
 //!   * `breakdown_app` cannot `UPDATE` or `DELETE` rows in
-//!     `event_store.es_events` (append-only event log).
+//!     `event_store.es_events` (append-only event log enforced by the migration);
+//!   * `breakdown_app` can use the mutable event-store tables and the derived
+//!     view, and the down migration preserves a non-empty `read_models` schema
+//!     while dropping an empty one;
+//!   * re-running the production bootstrap preserves both append-only
+//!     restrictions and reconciles the explicit event-store grants.
 //!
 //! Each test starts a fresh Postgres container.
 
@@ -74,11 +80,14 @@ async fn setup_roles(pool: &sqlx::PgPool) -> Result<()> {
 }
 
 /// Start a role-separated Postgres container, run migrations as the migrator,
-/// apply the post-migration append-only REVOKEs (mirroring `composition.rs`),
-/// and return pools for migrator and app roles.
+/// apply the post-migration audit REVOKE (mirroring `composition.rs`), and
+/// return pools for migrator and app roles. The event-store append-only
+/// REVOKE is deliberately NOT applied here: the migration itself must enforce it
+/// so the table is never usable with UPDATE/DELETE after commit.
 async fn spawn_role_separated_postgres() -> Result<(
     sqlx::PgPool,                                  // migrator_pool (breakdown_migrator)
     sqlx::PgPool,                                  // app_pool (breakdown_app)
+    sqlx::PgPool,                                  // super_pool (postgres)
     testcontainers::ContainerAsync<PostgresImage>, // container guard
 )> {
     let image = fixtures::build_postgres_container_request();
@@ -106,15 +115,12 @@ async fn spawn_role_separated_postgres() -> Result<(
         .await
         .context("run migrations as breakdown_migrator")?;
 
-    // Mirror composition.rs post-migration hardening.
+    // Mirror composition.rs post-migration audit hardening. The event-store
+    // hardening is asserted as a migration-time invariant by the tests below.
     sqlx::query("REVOKE UPDATE, DELETE ON projection_audit FROM breakdown_app")
         .execute(&migrator_pool)
         .await
         .context("revoke UPDATE/DELETE on audit table")?;
-    sqlx::query("REVOKE UPDATE, DELETE ON event_store.es_events FROM breakdown_app")
-        .execute(&migrator_pool)
-        .await
-        .context("revoke UPDATE/DELETE on event_store.es_events")?;
 
     let app_url = format!("postgres://breakdown_app:breakdown_app@{host}:{port}/postgres");
     let app_pool = sqlx::postgres::PgPoolOptions::new()
@@ -122,7 +128,7 @@ async fn spawn_role_separated_postgres() -> Result<(
         .connect(&app_url)
         .await?;
 
-    Ok((migrator_pool, app_pool, container))
+    Ok((migrator_pool, app_pool, super_pool, container))
 }
 
 async fn insert_stream(pool: &sqlx::PgPool, stream_id: &str) -> Result<()> {
@@ -217,7 +223,7 @@ async fn seed_shooting_days(pool: &sqlx::PgPool) -> Result<(Uuid, Uuid, Uuid)> {
 
 #[tokio::test]
 async fn migrations_create_event_store_tables_and_read_models_view() -> Result<()> {
-    let (migrator, app, _container) = spawn_role_separated_postgres().await?;
+    let (migrator, app, _super, _container) = spawn_role_separated_postgres().await?;
 
     for table in [
         "event_store.es_streams",
@@ -249,7 +255,7 @@ async fn migrations_create_event_store_tables_and_read_models_view() -> Result<(
 
 #[tokio::test]
 async fn duplicate_stream_version_raises_unique_violation() -> Result<()> {
-    let (migrator, _app, _container) = spawn_role_separated_postgres().await?;
+    let (migrator, _app, _super, _container) = spawn_role_separated_postgres().await?;
 
     insert_stream(&migrator, "stream-dup-version").await?;
     insert_event(&migrator, Uuid::now_v7(), "stream-dup-version", 1).await?;
@@ -266,7 +272,7 @@ async fn duplicate_stream_version_raises_unique_violation() -> Result<()> {
 
 #[tokio::test]
 async fn duplicate_event_id_raises_unique_violation() -> Result<()> {
-    let (migrator, _app, _container) = spawn_role_separated_postgres().await?;
+    let (migrator, _app, _super, _container) = spawn_role_separated_postgres().await?;
 
     let event_id = Uuid::now_v7();
     insert_stream(&migrator, "stream-event-id-a").await?;
@@ -286,7 +292,7 @@ async fn duplicate_event_id_raises_unique_violation() -> Result<()> {
 
 #[tokio::test]
 async fn non_json_or_non_object_payload_is_rejected() -> Result<()> {
-    let (migrator, _app, _container) = spawn_role_separated_postgres().await?;
+    let (migrator, _app, _super, _container) = spawn_role_separated_postgres().await?;
 
     insert_stream(&migrator, "stream-payload-check").await?;
 
@@ -329,12 +335,171 @@ async fn non_json_or_non_object_payload_is_rejected() -> Result<()> {
     .await
     .context("a JSON object payload must be accepted")?;
 
+    // Valid JSON object containing a NUL escape: PostgreSQL's JSONB type rejects
+    // it, but the BYTEA payload must still accept syntactically valid JSON.
+    insert_event_with_payload(
+        &migrator,
+        Uuid::now_v7(),
+        "stream-payload-check",
+        4,
+        br#"{"value":"\u0000"}"#,
+    )
+    .await
+    .context("a JSON object with a NUL escape must be accepted")?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_role_can_use_mutable_event_store_tables() -> Result<()> {
+    let (_migrator, app, _super, _container) = spawn_role_separated_postgres().await?;
+
+    insert_stream(&app, "stream-mutable-grants").await?;
+    sqlx::query("UPDATE event_store.es_streams SET current_version = 1 WHERE stream_id = $1")
+        .bind("stream-mutable-grants")
+        .execute(&app)
+        .await
+        .context("breakdown_app must be able to update es_streams")?;
+
+    sqlx::query(
+        "INSERT INTO event_store.es_checkpoints (projector_name, last_global_position) \
+         VALUES ('test-projector', 0)",
+    )
+    .execute(&app)
+    .await
+    .context("breakdown_app must be able to insert es_checkpoints")?;
+    sqlx::query(
+        "UPDATE event_store.es_checkpoints SET last_global_position = 1 \
+         WHERE projector_name = 'test-projector'",
+    )
+    .execute(&app)
+    .await
+    .context("breakdown_app must be able to update es_checkpoints")?;
+
+    let claim_key = "claim-mutable-grants";
+    sqlx::query(
+        "INSERT INTO event_store.es_uniqueness_claims \
+             (claim_key, claim_kind, aggregate_id) \
+         VALUES ($1, 'test', $2)",
+    )
+    .bind(claim_key)
+    .bind(Uuid::now_v7())
+    .execute(&app)
+    .await
+    .context("breakdown_app must be able to insert es_uniqueness_claims")?;
+    sqlx::query("DELETE FROM event_store.es_uniqueness_claims WHERE claim_key = $1")
+        .bind(claim_key)
+        .execute(&app)
+        .await
+        .context("breakdown_app must be able to delete es_uniqueness_claims")?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn down_migration_keeps_non_empty_read_models_schema() -> Result<()> {
+    let (migrator, _app, _super, _container) = spawn_role_separated_postgres().await?;
+
+    sqlx::query("CREATE VIEW read_models.v_other_view AS SELECT 1 AS id")
+        .execute(&migrator)
+        .await
+        .context("create unrelated read_models object")?;
+
+    sqlx::raw_sql(include_str!(
+        "../../infra/migrations/20261217000001_postgresql_event_store.down.sql"
+    ))
+    .execute(&migrator)
+    .await
+    .context("run down migration")?;
+
+    let other_view_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('read_models.v_other_view') IS NOT NULL")
+            .fetch_one(&migrator)
+            .await?;
+    assert!(
+        other_view_exists,
+        "down migration must preserve a non-empty read_models schema"
+    );
+
+    let event_store_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('event_store.es_events') IS NOT NULL")
+            .fetch_one(&migrator)
+            .await?;
+    assert!(!event_store_exists, "down migration must drop event_store");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn down_migration_drops_empty_read_models_schema() -> Result<()> {
+    let (migrator, _app, _super, _container) = spawn_role_separated_postgres().await?;
+
+    sqlx::raw_sql(include_str!(
+        "../../infra/migrations/20261217000001_postgresql_event_store.down.sql"
+    ))
+    .execute(&migrator)
+    .await
+    .context("run down migration")?;
+
+    let read_models_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'read_models')",
+    )
+    .fetch_one(&migrator)
+    .await?;
+    assert!(
+        !read_models_exists,
+        "down migration must drop an empty read_models schema"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn bootstrap_rerun_preserves_restrictions_and_reconciles_grants() -> Result<()> {
+    let (_migrator, _app, super_pool, _container) = spawn_role_separated_postgres().await?;
+
+    // Re-running the production bootstrap on an already-migrated database must
+    // restore the public-schema grants without re-opening the audit table, and
+    // reconcile the explicit event-store grants/restrictions.
+    sqlx::raw_sql(include_str!(
+        "../../infra/bootstrap/02_grant_app_permissions.sql"
+    ))
+    .execute(&super_pool)
+    .await
+    .context("re-run bootstrap grant script")?;
+
+    for (table, privilege, expected) in [
+        ("projection_audit", "UPDATE", false),
+        ("projection_audit", "DELETE", false),
+        ("event_store.es_events", "UPDATE", false),
+        ("event_store.es_events", "DELETE", false),
+        ("event_store.es_streams", "UPDATE", true),
+        ("event_store.es_checkpoints", "UPDATE", true),
+        ("event_store.es_uniqueness_claims", "DELETE", true),
+        (
+            "read_models.v_unarchived_wrapped_shooting_days",
+            "SELECT",
+            true,
+        ),
+    ] {
+        let allowed: bool =
+            sqlx::query_scalar("SELECT has_table_privilege('breakdown_app', $1, $2)")
+                .bind(table)
+                .bind(privilege)
+                .fetch_one(&super_pool)
+                .await?;
+        assert_eq!(
+            allowed, expected,
+            "breakdown_app {privilege} on {table} after bootstrap rerun"
+        );
+    }
+
     Ok(())
 }
 
 #[tokio::test]
 async fn app_role_cannot_update_or_delete_event_rows() -> Result<()> {
-    let (_migrator, app, _container) = spawn_role_separated_postgres().await?;
+    let (_migrator, app, _super, _container) = spawn_role_separated_postgres().await?;
 
     let event_id = Uuid::now_v7();
     insert_stream(&app, "stream-append-only").await?;

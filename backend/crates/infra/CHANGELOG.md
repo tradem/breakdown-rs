@@ -24,11 +24,13 @@ commits (ADR-020 D5).
   PostgreSQL event store (`event_store.es_streams`, `es_events`,
   `es_checkpoints`, `es_uniqueness_claims`) and the `read_models` schema with
   `read_models.v_unarchived_wrapped_shooting_days`.** A `CHECK` constraint
-  (`event_store.payload_is_json_object(payload)`) rejects non-JSON or non-object
-  bytes in the `BYTEA` event payload. Existing projections and
-  `sierradb_event_checkpoints` are untouched; the bootstrap grants the app role
-  least-privilege access and the composition root revokes `UPDATE`/`DELETE` on
-  `event_store.es_events`.
+  (`event_store.payload_is_json_object(payload)`) uses SQL/JSON `IS JSON OBJECT`
+  to reject non-JSON or non-object bytes while accepting valid JSON objects
+  (including `\u0000` escapes JSONB cannot represent). Bootstrap defaults grant
+  only `SELECT, INSERT` in `event_store`; mutable tables get explicit grants,
+  and the migration revokes `UPDATE`/`DELETE` on `event_store.es_events` in its
+  own transaction. Existing projections and `sierradb_event_checkpoints` are
+  untouched.
 ### Changed (issues #1141, #1142, ADR-044)
 
 - **All command adapters, projectors, sagas and dev-reset dispatchers drive the
