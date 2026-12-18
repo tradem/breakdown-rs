@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+"""Deterministic fake ``flutter`` for Task contract tests (ADR-043, issue #1116)."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def main() -> int:
+    log_path = os.environ.get("DEVTOOL_FAKE_LOG")
+    if not log_path:
+        print("DEVTOOL_FAKE_LOG must point at the fake-tool log file", file=sys.stderr)
+        return 2
+    entry = {
+        "tool": "flutter",
+        "cwd": os.getcwd(),
+        "args": sys.argv[1:],
+        "env": {"PUB_CACHE": os.environ.get("PUB_CACHE", "")},
+    }
+    with Path(log_path).open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry) + "\n")
+    print("fake-flutter stdout")
+    print("fake-flutter stderr", file=sys.stderr)
+    status = int(os.environ.get("FAKE_FLUTTER_EXIT", "0"))
+    if (
+        status == 0
+        and len(sys.argv) >= 3
+        and sys.argv[1] == "build"
+        and sys.argv[2] == "apk"
+        and os.environ.get("FAKE_FLUTTER_NO_APK", "0") != "1"
+    ):
+        out = Path("build/app/outputs/flutter-apk")
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "app-dev-release.apk").write_text("fake-apk-bytes\n", encoding="utf-8")
+    return status
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -19,6 +19,9 @@ on:
       - "backend/crates/**"
       - "backend/Cargo.toml"
       - "backend/Cargo.lock"
+      - "scripts/devtool/**"
+      - "scripts/ci/**"
+      - "tasks/rust.yml"
   workflow_dispatch:
 
 permissions:
@@ -49,43 +52,14 @@ jobs:
         with:
           tool: cargo-semver-checks
 
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       # GitHub expression values are injected via env only (AGENTS.md § CI
       # hardening) — never interpolated into the shell command.
       - name: Run semver checks per changed crate
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-
-          if [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
-            RANGE_BASE="$BASE_SHA"
-            RANGE_HEAD="$HEAD_SHA"
-          else
-            # Manual (workflow_dispatch) run: compare against the previous commit.
-            RANGE_BASE="HEAD~1"
-            RANGE_HEAD="HEAD"
-          fi
-
-          # Crates touched by the PR, derived from changed paths (dir → crate).
-          CHANGED=$(git diff --name-only "$RANGE_BASE" "$RANGE_HEAD" -- crates \
-            | sed -nE 's#^crates/([^/]+)/.*#\1#p' | sort -u)
-
-          if [ -z "$CHANGED" ]; then
-            echo "::notice::No crate sources changed; nothing to check"
-            exit 0
-          fi
-
-          for dir in $CHANGED; do
-            manifest="crates/$dir/Cargo.toml"
-            if [ ! -f "$manifest" ]; then
-              continue
-            fi
-            baseline="$(git describe --tags --match "$dir-v*" --abbrev=0 HEAD 2>/dev/null || true)"
-            if [ -z "$baseline" ]; then
-              echo "::notice::No baseline tag '$dir-v*' exists yet (ADR-020 D5) — skipping $dir"
-              continue
-            fi
-            echo "== $dir: semver vs baseline $baseline =="
-            cargo semver-checks --baseline-rev "$baseline" --manifest-path "$manifest"
-          done
+        run: task -x rust:semver-checks
+        working-directory: .

@@ -74,12 +74,20 @@ on:
       - "backend/openapi.yaml"
       - ".github/workflows/flutter-ci.yml"
       - ".gitleaks.toml"
+      - "scripts/devtool/**"
+      - "scripts/ci/**"
+      - "tasks/flutter.yml"
+      - "tasks/dev.yml"
   pull_request:
     paths:
       - "frontend-flutter/**"
       - "backend/openapi.yaml"
       - ".github/workflows/flutter-ci.yml"
       - ".gitleaks.toml"
+      - "scripts/devtool/**"
+      - "scripts/ci/**"
+      - "tasks/flutter.yml"
+      - "tasks/dev.yml"
   # Reusable-workflow entry point (change add-android-release-workflow,
   # task 3.3): the release workflow calls this workflow as its quality
   # gate, so gate definitions live in exactly one place. Callers pass the
@@ -130,15 +138,13 @@ jobs:
       # `breakdown_lints_runner` does not exist — which fails
       # `flutter analyze` on a clean checkout (issue #766). Resolve them first;
       # the runner steps further down then reuse the cached resolution.
+
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Resolve nested Dart tool packages
-        run: |
-          set -euo pipefail
-          if [ ! -f pubspec.yaml ]; then
-            echo "::notice::frontend-flutter has no pubspec.yaml yet (scaffold-flutter-project follow-up not landed); nested tool packages are skipped."
-            exit 0
-          fi
-          (cd packages/breakdown_lints && dart pub get)
-          (cd tool/breakdown_lints_runner && dart pub get)
+        run: task -x flutter:resolve-tools
+        working-directory: .
 
       # AOT smoke gate — the gate that would have caught the v0.4.0 release
       # failure. `dart compile aot-snapshot` uses the SAME `gen_snapshot` a
@@ -148,19 +154,6 @@ jobs:
       # pipeline. Exit codes: 0 compiled / 3 the known AOT crash / 1 cannot
       # judge (SDK predates the regression, or a different compile failure).
       # The probe is self-contained, so it needs neither `pub get` nor the app.
-      - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
       - name: AOT smoke gate — compile the release-regression probe
         run: task -x flutter:check-flutter-aot-regression
         working-directory: .
@@ -175,35 +168,16 @@ jobs:
       # package:flutter_lints/flutter.yaml), so packages must be resolved
       # first — run `flutter pub get` before formatting.
       - name: dart format (set-exit-if-changed)
-        run: |
-          set -euo pipefail
-          if [ ! -f pubspec.yaml ]; then
-            echo "::notice::frontend-flutter has no pubspec.yaml yet (scaffold-flutter-project follow-up not landed); dart format is advisory-only and skipped."
-            exit 0
-          fi
-          flutter pub get
-          SRC="$(find lib test integration_test -name '*.dart' 2>/dev/null || true)"
-          if [ -z "${SRC}" ]; then
-            echo "::notice::No hand-written Dart sources to format yet."
-            exit 0
-          fi
-          # shellcheck disable=SC2086 # word-splitting is intentional here
-          dart format --set-exit-if-changed ${SRC}
+        run: task -x flutter:format-check
+        working-directory: .
 
       # `flutter analyze` — enforces the standard analyzer/lint rules.
       # The `breakdown_lints` custom rules are NOT enforced here because the
       # `analysis_server_plugin` package only loads in IDE/LSP mode. They are
       # enforced via the custom lint runner step below (issue #299).
       - name: flutter analyze
-        run: |
-          set -euo pipefail
-          if [ ! -f pubspec.yaml ]; then
-            echo "::notice::frontend-flutter has no pubspec.yaml yet (scaffold-flutter-project follow-up not landed); flutter analyze is skipped."
-            exit 0
-          fi
-          flutter pub get
-          # `--no-fatal-infos` keeps info-level diagnostics non-fatal.
-          flutter analyze --no-fatal-infos
+        run: task -x flutter:analyze-ci
+        working-directory: .
 
       # Custom lint runner — enforces the five `breakdown_lints` rules
       # (no_throw_in_data_domain, discard_result, no_insecure_tls,
@@ -212,28 +186,14 @@ jobs:
       # package only loads in IDE/LSP mode and the batch CLI does not load
       # plugins (issue #299).
       - name: breakdown_lints (custom runner)
-        run: |
-          set -euo pipefail
-          if [ ! -f pubspec.yaml ]; then
-            echo "::notice::frontend-flutter has no pubspec.yaml yet (scaffold-flutter-project follow-up not landed); breakdown_lints is skipped."
-            exit 0
-          fi
-          cd tool/breakdown_lints_runner
-          dart pub get
-          dart run bin/run_lints.dart ../..
+        run: task -x flutter:lints
+        working-directory: .
 
       # The runner is its own package (`tool/breakdown_lints_runner`), so
       # `flutter test` above never runs its rule unit tests.
       - name: breakdown_lints runner tests
-        run: |
-          set -euo pipefail
-          if [ ! -f pubspec.yaml ]; then
-            echo "::notice::frontend-flutter has no pubspec.yaml yet (scaffold-flutter-project follow-up not landed); breakdown_lints runner tests are skipped."
-            exit 0
-          fi
-          cd tool/breakdown_lints_runner
-          dart pub get
-          dart test
+        run: task -x flutter:lints-test
+        working-directory: .
 
   gitleaks:
     name: Gitleaks (secrets)
@@ -264,6 +224,10 @@ jobs:
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
           sudo mv /tmp/gitleaks /usr/local/bin/gitleaks
           gitleaks version
+
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Detect secrets with Gitleaks (full PR range)
         # gitleaks-action's ScanPullRequest mode only reads the first page
         # (~30 commits) of a PR's commit list (GitHub's default page size),
@@ -281,23 +245,8 @@ jobs:
         # `frontend-flutter/.gitleaks.toml` step below (issue #278), which
         # drops the Markdown allowlist and restricts the scan to the
         # frontend-flutter tree.
-        run: |
-          set -euo pipefail
-          REPORT="${{ github.workspace }}/gitleaks-report.sarif"
-          ARGS=(
-            git
-            .
-            --config=.gitleaks.toml
-            --report-format=sarif
-            --report-path="${REPORT}"
-            --exit-code=1
-            --log-level=info
-          )
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git fetch origin --no-tags main:main
-            ARGS+=(--log-opts=main..HEAD)
-          fi
-          gitleaks "${ARGS[@]}"
+        run: task -x dev:gitleaks
+        working-directory: .
       - name: Upload Gitleaks SARIF to code scanning
         # Surface findings inline on the PR (Security tab). Restricted to
         # same-repo PRs and pushes to main where code-scanning upload is
@@ -322,25 +271,12 @@ jobs:
         # (which rely on the global allowlist) are not reintroduced as false
         # positives. Backend secret coverage remains via the
         # architecture-checks gitleaks job (PR) and the nightly audit job.
-        run: |
-          set -euo pipefail
-          REPORT="${{ github.workspace }}/gitleaks-frontend-flutter.sarif"
-          ARGS=(
-            git
-            .
-            --config=frontend-flutter/.gitleaks.toml
-            --report-format=sarif
-            --report-path="${REPORT}"
-            --exit-code=1
-            --log-level=info
-          )
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git fetch origin --no-tags main:main
-            ARGS+=(--log-opts="main..HEAD -- frontend-flutter")
-          else
-            ARGS+=(--log-opts="-- frontend-flutter")
-          fi
-          gitleaks "${ARGS[@]}"
+        env:
+          GITLEAKS_CONFIG: frontend-flutter/.gitleaks.toml
+          GITLEAKS_REPORT_PATH: ${{ github.workspace }}/gitleaks-frontend-flutter.sarif
+          GITLEAKS_SCOPE: frontend-flutter
+        run: task -x dev:gitleaks
+        working-directory: .
       - name: Upload frontend-flutter Gitleaks SARIF to code scanning
         # Surface findings inline on the PR (Security tab). Restricted to
         # same-repo PRs and pushes to main where code-scanning upload is
@@ -373,49 +309,20 @@ jobs:
           flutter-version: 3.50.1 # pinned — same SDK as flutter-release.yml
           cache: true
 
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Generate and validate localization catalog
-        run: |
-          set -euo pipefail
-          flutter pub get
-          flutter gen-l10n
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
-
-          def keys(path):
-              data = json.loads(Path(path).read_text(encoding='utf-8'))
-              return {key for key in data if not key.startswith('@')}
-
-          de = keys('lib/l10n/app_de.arb')
-          en = keys('lib/l10n/app_en.arb')
-          if de != en:
-              only_de = sorted(de - en)
-              only_en = sorted(en - de)
-              raise SystemExit(
-                  'ARB key-set parity failed: '
-                  f'German-only={only_de}, English-only={only_en}'
-              )
-
-          report_path = Path('l10n-untranslated.json')
-          report = json.loads(report_path.read_text(encoding='utf-8'))
-          if report:
-              raise SystemExit(
-                  'Untranslated localization entries found: '
-                  f'{sorted(report)}'
-              )
-          PY
-          git diff --exit-code -- lib/l10n/generated
-          echo 'Localization catalog is complete and generated output is current.'
+        run: task -x flutter:l10n-check
+        working-directory: .
 
       - name: Reject user-facing inline copy under lib/features
-        run: |
-          set -euo pipefail
-          ./tool/check_inline_copy.sh
+        run: task -x flutter:inline-copy-check
+        working-directory: .
 
       - name: Verify the glossary ARB inventory
-        run: |
-          set -euo pipefail
-          ./tool/check_glossary_catalog.py
+        run: task -x flutter:glossary-check
+        working-directory: .
 
   # OpenAPI-client drift check (issue #301 follow-up / wire-openapi-dart-client
   # task 4). Regenerates vendor/breakdown_api/ from backend/openapi.yaml into a
@@ -452,59 +359,15 @@ jobs:
           npm install -g @openapitools/openapi-generator-cli
 
       - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Regenerate client into throwaway
         run: task -x flutter:regen-client
         working-directory: .
 
       - name: Diff regenerated tree against committed
-        run: |
-          set -euo pipefail
-          # Move the freshly regenerated tree aside, restore the committed
-          # tree, then diff. Any difference means the committed client is out
-          # of sync with backend/openapi.yaml (or was hand-edited).
-          #
-          # Two exclusions, both for files that are NOT the OpenAPI contract
-          # surface:
-          #   .dart_tool   — build artifact, gitignored; the build_runner
-          #                  output created during regen must not look like
-          #                  drift.
-          #   pubspec.lock — dependency-resolution artifact, not generated
-          #                  code. `devtool regen-client` starts with `rm -rf
-          #                  vendor/breakdown_api`, so the lock is resolved
-          #                  FRESH on every regen and picks up whatever
-          #                  transitive versions pub.dev published since the
-          #                  last commit. Comparing it made this gate fail on
-          #                  every upstream publish (e.g. coverage 1.15.1 ->
-          #                  1.16.0, which also pulled in cli_util + ffi)
-          #                  while the generated lib/ was byte-identical — a
-          #                  false positive for "is the client in sync with
-          #                  backend/openapi.yaml?". The lock stays committed
-          #                  as provenance; it is simply not part of the
-          #                  contract comparison.
-          mv vendor/breakdown_api /tmp/regenerated-client
-          git checkout -- vendor/breakdown_api
-          if diff -rq --exclude=.dart_tool --exclude=pubspec.lock \
-               /tmp/regenerated-client vendor/breakdown_api; then
-            echo "::notice::OpenAPI client is in sync with backend/openapi.yaml."
-            exit 0
-          fi
-          echo "::error::OpenAPI client drift detected. vendor/breakdown_api/ is out of sync with backend/openapi.yaml. Regenerate with 'task flutter:regen-client' and commit the diff. (Hand-edits to vendor/breakdown_api/ are forbidden — see frontend-flutter/AGENTS.md §3.)"
-          # Show a concise diff for the PR annotation.
-          diff -ruN --exclude=.dart_tool --exclude=pubspec.lock \
-            vendor/breakdown_api /tmp/regenerated-client || true
-          exit 1
+        run: task -x flutter:openapi-client-drift
+        working-directory: .
 
   # Version drift — the client-side analog of ADR-006's `openapi_drift`
   # discipline (ADR-033 D5): `frontend-flutter/pubspec.yaml` is the single
@@ -513,7 +376,7 @@ jobs:
   # optional pre-release suffix matches the release channel), and on a
   # `v*` release tag the tag MUST equal the pubspec build-name (the
   # `flutter-v*` prefix is superseded before any release tag has been
-  # cut). Pure bash (no Flutter SDK needed). When called as a reusable
+  # cut). devtool/Python stdlib only (no Flutter SDK needed). When called as a reusable
   # workflow (release pipeline), the release tag arrives via
   # `inputs.release_ref`.
   version-drift:
@@ -525,6 +388,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Check pubspec version format and tag agreement
         env:
           REF_NAME: ${{ inputs.release_ref || github.ref_name }}
@@ -532,27 +398,8 @@ jobs:
           # from the tag-triggered release run); anything else validates
           # the pubspec format only.
           IS_TAG: ${{ github.ref_type == 'tag' || inputs.release_ref != '' }}
-        run: |
-          set -euo pipefail
-          version="$(sed -n 's/^version: *//p' frontend-flutter/pubspec.yaml | head -n 1 | tr -d '[:space:]')"
-          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta)\.[0-9]+)?\+[0-9]+$ ]]; then
-            echo "::error::frontend-flutter/pubspec.yaml version must be 'X.Y.Z[-alpha.N|-beta.N]+N' (ADR-033 D1, unified release format), got '$version'."
-            exit 1
-          fi
-          build_name="${version%%+*}"
-          # Tag agreement applies to `v*` release tags (the release-workflow
-          # format). A workflow_call from the release pipeline ALWAYS carries
-          # a release tag (inputs.release_ref); a direct push of `v*` tags
-          # agrees via github.ref_name. Non-tag runs (PR/push to main)
-          # validate the format only.
-          if [ "$IS_TAG" = "true" ] && [[ "$REF_NAME" == v* ]]; then
-            tag_version="${REF_NAME#v}"
-            if [ "$tag_version" != "$build_name" ]; then
-              echo "::error::Release tag '$REF_NAME' disagrees with pubspec build-name '$build_name' (ADR-033 D3/D5, unified tag/pubspec format)."
-              exit 1
-            fi
-          fi
-          echo "::notice::Version OK: pubspec '$version'."
+        run: task -x flutter:version-drift
+        working-directory: .
 
       # The release body is a REVIEWED source, never generated notes (ADR-020
       # D9 / issue #953): `devtool publish-release` prefers
@@ -564,19 +411,6 @@ jobs:
       # gate's verdict contract holds, so that contract is guarded here too.
       # Both guards run in one suite — daemon-free: python3 + fake `gh`/`dart`
       # on PATH, no Flutter toolchain, no network, no token.
-      - name: Install Task (pinned, checksummed)
-        env:
-          TASK_VERSION: "3.55.0"
-          TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
       - name: Guard release-body resolution and the AOT gate's verdict contract
         run: task -x flutter:release-guards-test
         working-directory: .
@@ -639,43 +473,16 @@ jobs:
           dart pub global activate coverde 0.4.0
           echo "$HOME/.pub-cache/bin" >> "$GITHUB_PATH"
 
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Run full suite with branch coverage
-        run: |
-          set -euo pipefail
-          flutter pub get
-          # `--branch-coverage` so coverage/lcov.info carries BRDA branch
-          # records before the gate runs (proposal D3). Without it the branch
-          # target from D1 cannot be met.
-          flutter test --coverage --branch-coverage
+        run: task -x flutter:coverage-test
+        working-directory: .
 
       - name: Enforce coverage threshold
-        run: |
-          set -euo pipefail
-          # Drop codegen-owned + test files from the GATED trace (proposal D2).
-          #   * Generated: *.g.dart (Drift/Riverpod/freezed), plus the
-          #     generated OpenAPI client in vendor/breakdown_api/**.
-          #   * Test files: test/** and integration_test/** are NOT shipped;
-          #     they are still exercised and their coverage is collected by
-          #     `flutter test --coverage`, but excluded here so the *required*
-          #     gate does not demand coverage on the test suite itself.
-          # Deleted files vanish from lcov automatically; non-executable files
-          # report 100% and do not drag the gate.
-          awk '
-            /^SF:/ {
-              path = substr($0, 4)
-              skip = (path ~ /\.(g|freezed)\.dart$/ \
-                   || path ~ /(^|\/)vendor\/breakdown_api\// \
-                   || path ~ /(^|\/)(test|integration_test)\//)
-            }
-            /^end_of_record$/ { if (!skip) print; skip=0; next }
-            { if (!skip) print }
-          ' coverage/lcov.info > coverage/lcov.filtered.info
-          mv coverage/lcov.filtered.info coverage/lcov.info
-          # Pooled 80% line+branch (proposal D1/D3). Design intent is
-          # line >= 80% / branch >= 70% on changed lib/**/*.dart; coverde
-          # enforces the single pooled minimum because it has no per-axis or
-          # changed-only flags.
-          coverde check 80 --file-coverage-log-level overview
+        run: task -x flutter:coverage-gate
+        working-directory: .
 
       - name: Upload coverage trace on failure
         # Lets a reviewer inspect which files fell below the gate.
@@ -714,8 +521,12 @@ jobs:
           flutter-version: 3.50.1 # pinned — same SDK as flutter-release.yml
           cache: true
 
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Resolve packages
-        run: flutter pub get
+        run: task -x flutter:pub-get
+        working-directory: .
 
       - name: Apply flutter_gherkin VM-service patch (issue #440)
         # flutter_gherkin 2.0.0 only matches the legacy "Observatory debugger"
@@ -725,17 +536,20 @@ jobs:
         # download (the exact clean-runner scenario from issue #440) and makes
         # the discipline check below (which asserts the patch is present)
         # deterministic regardless of pub-cache state. Idempotent.
-        run: bash tool/patch_gherkin.sh
+        run: task -x flutter:patch-gherkin
+        working-directory: .
 
       - name: Analyze gherkin harness
         # Cheap, non-flaky gate: the on-device flutter_gherkin runner, its
         # configuration and every step definition must compile. The actual
         # on-device execution (which drives a real app on a device) is run via
         # tool/run_gherkin.sh.
-        run: dart analyze integration_test/gherkin
+        run: task -x flutter:analyze-gherkin
+        working-directory: .
 
       - name: Enforce Gherkin discipline
-        run: bash tool/check_gherkin.sh
+        run: task -x flutter:check-gherkin
+        working-directory: .
 
 # ---------------------------------------------------------------------------
 # DEFERRED jobs — NOT wired yet; land with their follow-up changes.

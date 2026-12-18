@@ -44,7 +44,9 @@ on:
       - "backend/rules-tests/**"
       - "backend/scripts/**"
       - "scripts/devtool/**"
+      - "scripts/ci/**"
       - "tasks/dev.yml"
+      - "tasks/rust.yml"
       - "backend/sgconfig.yml"
       - "backend/git-hooks/pre-commit"
       - ".gitleaks.toml"
@@ -83,23 +85,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Forbid dynamic SQL string construction in repository adapters
-        run: |
-          set -e
-          # grep for format!/string-concat inside sqlx::query/query_as/query_scalar calls
-          #   Pattern A: sqlx::query(format!(...)) or sqlx::query(&format!(...))
-          #   Pattern B: sqlx::query("..." + ...) — inline string concatenation
-          PATTERNS='sqlx::(query|query_as|query_scalar)\s*\(\s*format!|sqlx::(query|query_as|query_scalar)\s*\(&?format|sqlx::(query|query_as|query_scalar)\s*\([^)]*\+'
-          DIR=crates/infra/src/queries
-          if grep -rnE "$PATTERNS" "$DIR"; then
-            echo "" >&2
-            echo "ERROR: dynamic SQL string construction detected in $DIR" >&2
-            echo "All sqlx::query(...) / query_as(...) / query_scalar(...) calls must use a static" >&2
-            echo "&str literal with \$1-style placeholders. Use .bind() for all dynamic values." >&2
-            echo "See backend/AGENTS.md § Security for the complete rule." >&2
-            exit 1
-          fi
-          echo "OK: no string-interpolated SQL found in $DIR"
+        run: task -x rust:no-string-interpolation-sql
+        working-directory: .
 
   cqrs-boundary:
     name: CQRS boundary (no read-model queries in write-side)
@@ -124,26 +115,12 @@ jobs:
           sudo mv /tmp/ast-grep-install/ast-grep /usr/local/bin/
           ast-grep --version
 
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Forbid read-model find_by_id in write-side code (ast-grep)
-        run: |
-          set -e
-          # Write-side code (command adapters, sagas, aggregates) must never
-          # resolve audit/derived context (e.g. project_id for EventMetadata)
-          # from read-model projections — CQRS-boundary rule (AGENTS.md §1).
-          # The API layer (handlers) is the only legitimate consumer.
-          #
-          # AST-based rule: backend/rules/cqrs-boundary.yml. A non-audit
-          # read-model lookup (e.g. the ExpectedVersion concurrency guard in
-          # the photo deletion sagas) is permitted only with an explicit
-          # `// ast-grep-ignore: cqrs-boundary` suppression on the call line
-          # and a justification comment above it.
-          # Scan scope = the write-side directories only.
-          ast-grep scan -r rules/cqrs-boundary.yml \
-            crates/infra/src/event_store \
-            crates/infra/src/sagas \
-            crates/infra/src/photo/sagas \
-            crates/infra/src/ai
-          echo "OK: no CQRS-boundary violations found"
+        run: task -x rust:cqrs-boundary
+        working-directory: .
 
   test-shim-leak:
     name: Test-shim leak (no test helpers in production)
@@ -168,21 +145,12 @@ jobs:
           sudo mv /tmp/ast-grep-install/ast-grep /usr/local/bin/
           ast-grep --version
 
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Forbid test-only helpers in production api code (ast-grep)
-        run: |
-          set -e
-          # Production files under crates/api/src — test modules excluded
-          # (*_tests.rs, *_test.rs, test_helpers.rs, any tests/ dir).
-          mapfile -t FILES < <(find crates/api/src -name '*.rs' \
-            ! -name '*_tests.rs' ! -name '*_test.rs' ! -name 'test_helpers.rs' \
-            ! -path '*/tests/*' ! -path '*/test_helpers/*')
-          # AST-based rule: backend/rules/test-shim-leak.yml — denies test-only
-          # helpers (test_profile / aggressive_*) and any spawn_*_with_config
-          # call that does not pass ProjectorFlushConfig::default().
-          if [ "${#FILES[@]}" -gt 0 ]; then
-            ast-grep scan -r rules/test-shim-leak.yml "${FILES[@]}"
-          fi
-          echo "OK: no test-only helpers reachable from production api code"
+        run: task -x rust:test-shim-leak
+        working-directory: .
 
   error-hygiene:
     name: Error hygiene (no discarded results, test helpers cfg-gated)
@@ -207,141 +175,20 @@ jobs:
           sudo mv /tmp/ast-grep-install/ast-grep /usr/local/bin/
           ast-grep --version
 
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Forbid discarded results, ungated test helpers, UUIDv4, and bare panic/unsafe allows (ast-grep)
-        run: |
-          set -e
-          # Production source files under crates/*/src — test modules excluded
-          # (*_tests.rs, *_test.rs, test_helpers.rs, any tests/ dir). Bins are
-          # included (they are production code).
-          mapfile -t FILES < <(find crates -path '*/src/*' -name '*.rs' \
-            ! -name '*_tests.rs' ! -name '*_test.rs' ! -name 'test_helpers.rs' \
-            ! -path '*/tests/*' ! -path '*/test_helpers/*')
-          # AST-based rules (all share the error-hygiene scan scope):
-          #   backend/rules/discard-result.yml — `let _ = <call>` silently
-          #     swallows errors (issue #165: delete failures were hidden).
-          #   backend/rules/test-helper-gate.yml — *_for_test helpers must be
-          #     gated behind #[cfg(feature = "test-support")].
-          #   backend/rules/uuid-v7-only.yml — Uuid::new_v4 is forbidden;
-          #     every entity/event ID must be a UUIDv7 (now_v7) for index
-          #     locality (AGENTS.md §3 — "No UUIDv4").
-          #   backend/rules/allow-panic-lint-justification.yml — a panic-family
-          #     `#[allow(...)]` (unwrap_used / expect_used / panic /
-          #     unsafe_code / todo / …) must carry a trailing `//` justification
-          #     comment (AGENTS.md §3 escape-hatch requirement).
-          #   backend/rules/openapi-value-type-nullable.yml — a
-          #     `schema(value_type = …)` override without `Option` on an
-          #     `Option<…>` field drops Option's nullability from the rendered
-          #     schema; the generated Dart client then throws on every response
-          #     carrying the unset value (issue #423: characters screen broken
-          #     for all freshly created characters).
-          #   backend/rules/membership-gate.yml — a membership predicate's
-          #     error swallowed with `.unwrap_or(false)` (fail-closed, but the
-          #     outage masquerades as a 403); must route through the shared
-          #     `membership_gate` helper (issue #537).
-          # Intentional cases require an explicit
-          # `// ast-grep-ignore: <rule-id>` + justification.
-          if [ "${#FILES[@]}" -gt 0 ]; then
-            ast-grep scan -r rules/discard-result.yml "${FILES[@]}"
-            ast-grep scan -r rules/test-helper-gate.yml "${FILES[@]}"
-            ast-grep scan -r rules/uuid-v7-only.yml "${FILES[@]}"
-            ast-grep scan -r rules/allow-panic-lint-justification.yml "${FILES[@]}"
-            ast-grep scan -r rules/openapi-value-type-nullable.yml "${FILES[@]}"
-            ast-grep scan -r rules/membership-gate.yml "${FILES[@]}"
-          fi
-          # UUIDv7-only rule also applies to test files (AGENTS.md §3 —
-          # "Strictly use UUIDv7 ... No UUIDv4" applies everywhere).
-          mapfile -t TEST_FILES < <(find crates -path '*/tests/*' -name '*.rs' \
-            -o -name '*_tests.rs' -o -name '*_test.rs')
-          if [ "${#TEST_FILES[@]}" -gt 0 ]; then
-            ast-grep scan -r rules/uuid-v7-only.yml "${TEST_FILES[@]}"
-          fi
-          # UUIDv7-only rule also applies to test_helpers.rs files
-          # (same scope rationale as test files).
-          mapfile -t HELPER_FILES < <(find crates -type f \( \
-            -name 'test_helpers.rs' -o -path '*/test_helpers/*.rs' \) -print)
-          if [ "${#HELPER_FILES[@]}" -gt 0 ]; then
-            ast-grep scan -r rules/uuid-v7-only.yml "${HELPER_FILES[@]}"
-          fi
-          # S2 person identifiers (`sub`, `email`) are structurally banned
-          # from problem-builder code (ADR-031 D4, issue #230 Tranche 2).
-          # Scoped to the problem module — the only place problems are built.
-          # Fail closed: the module must exist and the scan must run, so a
-          # future relocation of the problem builder cannot silently skip
-          # the S2 enforcement.
-          test -d crates/api/src/problems
-          ast-grep scan -r rules/s2-extension-ban.yml crates/api/src/problems
-          # Stale `SeriesId` after the `ProjectId` rename (issue #591,
-          # ADR-035 D1/S1; extended by issue #599, layer 3) — the tenant
-          # container is a `Project` and no compatibility alias exists. Scoped
-          # to EVERY Rust file (production AND test/fuzz targets): the rename
-          # is final, and a test fixture naming the old container is how it
-          # would creep back in. Since #599 the rule also bans lowercase
-          # `series_id` **identifiers** (projection columns, query params and
-          # JSON keys are `project_id` now). String literals stay legal — the
-          # pinned event serde keys (`#[serde(rename = "series_id")]`) must not
-          # move (ADR-002; `projection_audit.event_key` idempotency).
-          test -f rules/no-stale-series-id.yml
-          mapfile -t ALL_RS_FILES < <(find crates -name '*.rs' \
-            ! -path '*/.ast-bro/*' -print)
-          if [ "${#ALL_RS_FILES[@]}" -gt 0 ]; then
-            ast-grep scan -r rules/no-stale-series-id.yml "${ALL_RS_FILES[@]}"
-          fi
-          echo "OK: no discarded results / ungated test helpers / UUIDv4 / bare panic allows / no S2 extensions / dishonest value_type overrides / swallowed membership-predicate errors / stale SeriesId references found"
+        run: task -x rust:error-hygiene
+        working-directory: .
 
       - name: Forbid Arc/Rc in the domain core and non-DI Arc containers (ast-grep)
-        run: |
-          set -e
-          # `Arc<T>` discipline (AGENTS.md §1, issue #1001). Clippy's `rc_buffer`
-          # only sees the crates it compiles and misses `Arc<HashMap<…>>`,
-          # `Arc<Option<…>>`, `Arc<Mutex<…>>`, `Arc<RwLock<…>>` and `Arc<Atomic*>`
-          # entirely; these two rules are the cheap syntax-level gate on top.
-          #
-          # Scan scope = production source files, with the same test exclusions as
-          # the step above PLUS a bare `tests.rs` module file (a `#[cfg(test)] mod
-          # tests;` declared in the parent module is test code, and its gate lives
-          # in that parent file, so a per-file AST scan cannot see it). Inline
-          # test code inside a production file is excluded structurally by the
-          # rules themselves, and only where the gate *requires* `test`: a
-          # `#[cfg(test)]` or `#[cfg(all(…, test, …))]` attribute — on a `mod`,
-          # `fn`, `impl` or directly on a `struct`/`enum`/`static`/`const`/`use`/
-          # `type`, at most three attributes above the item — excludes the item,
-          # while `#[cfg(any(test, feature = "x"))]`, `#[cfg(feature =
-          # "test-support")]`, a `test` nested inside a group
-          # (`all(any(feature = "x", test))`) and `#[cfg_attr(…)]` stay in scope
-          # because they also compile in a non-test build (a feature *name*
-          # containing "test" is not a predicate either).
-          mapfile -t CORE_PROD < <(find crates/core/src -name '*.rs' \
-            ! -name '*_tests.rs' ! -name '*_test.rs' ! -name 'test_helpers.rs' ! -name 'tests.rs' \
-            ! -path '*/tests/*' ! -path '*/test_helpers/*')
-          # AST-based rules:
-          #   backend/rules/no-arc-in-core.yml — the domain core must use unique
-          #     ownership, borrowing or `Box<[T]>`; `Arc`/`Rc` are Poor Man's DI
-          #     tools for infra/api (crates/core/clippy.toml bans them too).
-          #   backend/rules/arc-non-di-container.yml — in infra/api, `Arc<T>` wraps
-          #     a DI handle (`Arc<dyn Port>`, `Arc<Service>`) or nothing: an
-          #     `Arc<Vec<T>>`/`Arc<String>`/`Arc<HashMap<…>>`/`Arc<Option<…>>`/
-          #     `Arc<Mutex<…>>`/`Arc<RwLock<…>>`/`Arc<Atomic*>` needs a
-          #     justification comment plus `// ast-grep-ignore: arc-non-di-container`.
-          if [ "${#CORE_PROD[@]}" -gt 0 ]; then
-            ast-grep scan -r rules/no-arc-in-core.yml "${CORE_PROD[@]}"
-          fi
-          mapfile -t ADAPTER_PROD < <(find crates/infra/src crates/api/src -name '*.rs' \
-            ! -name '*_tests.rs' ! -name '*_test.rs' ! -name 'test_helpers.rs' ! -name 'tests.rs' \
-            ! -path '*/tests/*' ! -path '*/test_helpers/*')
-          if [ "${#ADAPTER_PROD[@]}" -gt 0 ]; then
-            ast-grep scan -r rules/arc-non-di-container.yml "${ADAPTER_PROD[@]}"
-          fi
-          echo "OK: no Arc/Rc in the domain core and no unjustified Arc containers in infra/api"
+        run: task -x rust:arc-discipline
+        working-directory: .
 
       - name: Run the ast-grep rule test-suite (ast-grep test)
-        run: |
-          set -e
-          # Every rule in backend/rules/ that ships a test file in
-          # backend/rules-tests/ (`valid` must not match, `invalid` must match,
-          # plus the checked-in snapshot baselines). This keeps a rule from being
-          # silently weakened or over-matched by a later edit — the snapshot diff
-          # is how an over-match becomes visible in review (issue #1001).
-          ast-grep test -c sgconfig.yml -t rules-tests
+        run: task -x rust:ast-grep-rules-test
+        working-directory: .
 
   problem-code-registry:
     name: Problem-code registry (every code registered via the macro)
@@ -349,9 +196,6 @@ jobs:
     defaults:
       run:
         working-directory: backend
-    env:
-      TASK_VERSION: "3.55.0"
-      TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
 
     steps:
       - name: Checkout repository
@@ -361,16 +205,8 @@ jobs:
           persist-credentials: false
 
       - name: Install Task (pinned, checksummed)
-        run: |
-          set -euo pipefail
-          curl -fsSL \
-            "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/task_linux_amd64.tar.gz" \
-            -o /tmp/task.tar.gz
-          printf '%s  %s\n' "${TASK_SHA256}" /tmp/task.tar.gz | sha256sum -c -
-          tar -xzf /tmp/task.tar.gz -C /tmp task
-          sudo install -m 0755 /tmp/task /usr/local/bin/task
-          task --version
-
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Install ast-grep 0.51.3 (SHA-pinned)
         run: |
           set -e
@@ -381,22 +217,8 @@ jobs:
           ast-grep --version
 
       - name: Forbid standalone ProblemCode declarations outside the registry macro
-        run: |
-          set -e
-          # Shared, syntax-aware checker (issue #232): every `pub const
-          # <NAME>: ProblemCode` must be declared through the problem_codes!
-          # macro in crates/core/src/error_registry.rs. A standalone
-          # declaration compiles but is never registered (problem_code()
-          # returns None, the bundle-coverage lint never fires, the uniqueness
-          # test never sees it). The rule (rules/problem-code-registry.yml)
-          # matches canonical/spaced/multiline declarations and does not bind
-          # to the macro's `pub const $name` template; the script fails closed
-          # on scanner errors. The in-tree compile-time count assertion
-          # (PROBLEM_CODE_COUNT) is an independent build-time guard.
-          task -x dev:check-problem-code-registry -- crates/
-          # The checker itself is guarded by its rule test-suite (fixtures for
-          # canonical/spaced/multiline/template/malformed inputs).
-          task -x dev:check-problem-code-registry -- --self-test
+        run: task -x rust:problem-code-registry
+        working-directory: .
 
   rust-security-ast-grep:
     name: Rust security rules (no TLS bypass, no hardcoded auth)
@@ -421,31 +243,12 @@ jobs:
           sudo mv /tmp/ast-grep-install/ast-grep /usr/local/bin/
           ast-grep --version
 
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Forbid reqwest TLS bypasses and hardcoded auth credentials (ast-grep)
-        run: |
-          set -e
-          # Production source files under crates/*/src — test modules excluded
-          # (*_tests.rs, *_test.rs, test_helpers.rs, any tests/ dir). Bins are
-          # included (they are production code). Same scope as error-hygiene.
-          mapfile -t FILES < <(find crates -path '*/src/*' -name '*.rs' \
-            ! -name '*_tests.rs' ! -name '*_test.rs' ! -name 'test_helpers.rs' \
-            ! -path '*/tests/*' ! -path '*/test_helpers/*')
-          # AST-based security rules, vendored from coderabbitai/
-          # ast-grep-essentials and re-id'd (issue #262):
-          #   backend/rules/reqwest-no-dangerous-tls.yml — a reqwest builder
-          #     must never disable certificate/hostname verification
-          #     (CWE-295); ADR-024 mandates rustls + pinned root CAs.
-          #   backend/rules/reqwest-no-hardcoded-auth.yml — .basic_auth /
-          #     .bearer_auth must never receive an inline string literal
-          #     (CWE-798); complements the gitleaks text scan with structural
-          #     AST-level detection.
-          # Intentional cases require an explicit
-          # `// ast-grep-ignore: <rule-id>` + justification.
-          if [ "${#FILES[@]}" -gt 0 ]; then
-            ast-grep scan -r rules/reqwest-no-dangerous-tls.yml "${FILES[@]}"
-            ast-grep scan -r rules/reqwest-no-hardcoded-auth.yml "${FILES[@]}"
-          fi
-          echo "OK: no reqwest TLS bypasses / hardcoded auth credentials found"
+        run: task -x rust:reqwest-security
+        working-directory: .
 
   gitleaks:
     name: Gitleaks (secrets)
@@ -478,6 +281,9 @@ jobs:
           sudo mv /tmp/gitleaks /usr/local/bin/gitleaks
           gitleaks version
 
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Detect secrets with Gitleaks (full PR range)
         # gitleaks-action's ScanPullRequest mode only reads the first page
         # (~30 commits) of a PR's commit list (GitHub's default page size),
@@ -486,23 +292,8 @@ jobs:
         # commit range so the FULL PR is scanned regardless of size. On a PR
         # we scan `main..HEAD` (the PR's commits); on push / schedule /
         # workflow_dispatch we scan the entire git history.
-        run: |
-          set -euo pipefail
-          REPORT="${{ github.workspace }}/gitleaks-report.sarif"
-          ARGS=(
-            git
-            .
-            --config=.gitleaks.toml
-            --report-format=sarif
-            --report-path="${REPORT}"
-            --exit-code=1
-            --log-level=info
-          )
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git fetch origin --no-tags main:main
-            ARGS+=(--log-opts=main..HEAD)
-          fi
-          gitleaks "${ARGS[@]}"
+        run: task -x dev:gitleaks
+        working-directory: .
 
       - name: Upload Gitleaks SARIF to code scanning
         # Surface findings inline on the PR (Security tab). Restricted to
@@ -537,5 +328,9 @@ jobs:
         with:
           workspaces: "backend"
 
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Run architecture tests
-        run: cargo test -p architecture_tests
+        run: task -x rust:architecture-tests
+        working-directory: .
