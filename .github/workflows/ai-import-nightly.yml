@@ -57,29 +57,18 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
 
+      - name: Install Task (pinned, checksummed)
+        run: bash scripts/ci/install-task.sh
+        working-directory: .
       - name: Verify Docker is available
-        run: docker info
+        run: task -x dev:docker-info
+        working-directory: .
 
       - name: Pre-pull Docker images (with retries)
-        run: |
-          pull_with_retry() {
-            local image=$1
-            local max_attempts=3
-            local attempt=1
-            while [ $attempt -le $max_attempts ]; do
-              if docker pull "$image"; then
-                echo "Pulled $image"
-                return 0
-              fi
-              sleep 5
-              attempt=$((attempt + 1))
-            done
-            echo "ERROR: failed to pull $image" >&2
-            return 1
-          }
-          pull_with_retry "$SIERRADB_IMAGE"
-          pull_with_retry "$POSTGRES_IMAGE"
-          pull_with_retry "$VAULT_IMAGE"
+        env:
+          DOCKER_PULL_IMAGES: ${{ env.SIERRADB_IMAGE }} ${{ env.POSTGRES_IMAGE }} ${{ env.VAULT_IMAGE }}
+        run: task -x dev:pull-images
+        working-directory: .
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
@@ -95,9 +84,8 @@ jobs:
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           GDRIVE_ROOT: ${{ secrets.GDRIVE_ROOT }}
-        run: |
-          echo "GDRIVE lengths: client_id=${#GDRIVE_CLIENT_ID} secret=${#GDRIVE_CLIENT_SECRET} refresh=${#GDRIVE_REFRESH_TOKEN} root=${#GDRIVE_ROOT}"
-          cargo test -p integration-tests --test ai_gdrive_fixture_test -- --nocapture
+        run: task -x dev:ai-gdrive-fixture-smoke
+        working-directory: .
 
       # Two levels, both live (see the test module docs): a small canary with the
       # PRODUCTION prompt, and the real fixture scripts (292/293/294/Drehbuch_1/
@@ -122,19 +110,8 @@ jobs:
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           GDRIVE_ROOT: ${{ secrets.GDRIVE_ROOT }}
-        run: |
-          if [ -z "$AI_LLM_API_KEY" ]; then
-            echo "AI_LLM_API_KEY not configured — live LLM smoke will skip (asserts nothing)."
-          else
-            echo "AI_LLM_PROVIDER=${AI_LLM_PROVIDER:-eurouter} AI_LLM_MODEL=${AI_LLM_MODEL:-mistral-large-4}"
-            if [ -z "$GDRIVE_CLIENT_ID" ]; then
-              echo "GDRIVE_CLIENT_ID not configured — the real-document half will skip (asserts nothing)."
-            else
-              echo "Required fixtures: 292.pdf 293.pdf 294.pdf Drehbuch_1.pdf Drehbuch_2.pdf"
-              echo "Required schedule fixture (vision smoke): Drehplan_1.pdf"
-            fi
-          fi
-          cargo test -p integration-tests --test ai_llm_smoke_test -- --nocapture
+        run: task -x dev:ai-live-llm-smoke
+        working-directory: .
 
       # 2026-11-20 output-budget investigation: does pinning the provider-side
       # `reasoning_effort` remove the pathology the run of that date proved — a
@@ -171,18 +148,8 @@ jobs:
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           GDRIVE_ROOT: ${{ secrets.GDRIVE_ROOT }}
-        run: |
-          if [ -z "$AI_LLM_PROBE_API_KEY" ]; then
-            echo "AI_LLM_PROBE_API_KEY not configured — reasoning-effort probe will skip (asserts nothing)."
-          else
-            echo "probe provider=${AI_LLM_PROBE_PROVIDER:-neuralwatt}"
-            echo "probe models=${AI_LLM_PROBE_MODELS:-glm-5.3-flash,deepseek-v4.1-flash} efforts=${AI_LLM_PROBE_EFFORTS:-default,low}"
-            echo "probe document=${AI_LLM_PROBE_DOCUMENT:-292.pdf} model=${AI_LLM_PROBE_DOC_MODEL:-<first>} variants=${AI_LLM_PROBE_DOC_VARIANTS:-low} chunks=${AI_LLM_PROBE_DOC_CHUNKS:-all}"
-          fi
-          # `--test-threads=1`: two probes against one provider in parallel would
-          # distort exactly what they measure (wall clock and rate-limit
-          # behaviour).
-          cargo test -p integration-tests --test ai_llm_smoke_test reasoning_effort -- --nocapture --test-threads=1
+        run: task -x dev:ai-reasoning-effort-probe
+        working-directory: .
 
       # Issue #974: the ADR-041 `D2` page-image path had ZERO live coverage — the
       # pre-egress gate, the strict JSON schema, the inner format fallback and the
@@ -220,14 +187,8 @@ jobs:
           # `openrouter-eu` aliases. Comparing the raw value to `'eurouter'`
           # alone left the fallback empty in all three of those cases.
           AI_VISION_KEY_EUROUTER: ${{ secrets.AI_VISION_KEY_EUROUTER || ((vars.AI_LLM_PROVIDER == '' || vars.AI_LLM_PROVIDER == 'eurouter' || vars.AI_LLM_PROVIDER == 'openrouter_eu' || vars.AI_LLM_PROVIDER == 'openrouter-eu') && secrets.AI_LLM_API_KEY) || '' }}
-        run: |
-          echo "vision required=${AI_VISION_REQUIRED_PROVIDERS:-ovhcloud} advisory=${AI_VISION_ADVISORY_PROVIDERS:-scaleway}"
-          # Lengths only, never a prefix or a suffix (the GDRIVE echo precedent).
-          echo "vision key lengths: ovhcloud=${#AI_VISION_KEY_OVHCLOUD} scaleway=${#AI_VISION_KEY_SCALEWAY} eurouter=${#AI_VISION_KEY_EUROUTER}"
-          # `--exact`: the filter is a substring match, so an unprefixed
-          # `vision_smoke_catalog_preflight` would also select a future test
-          # whose name merely starts with it.
-          cargo test -p integration-tests --test ai_llm_smoke_test vision_smoke_catalog_preflight -- --exact --nocapture
+        run: task -x dev:ai-vision-catalogue-preflight
+        working-directory: .
 
       # The paid half: ONE page of `Drehplan_1.pdf` through the production
       # `DocumentStructureExtractor` → `LlmVisionRequest` → `chat_vision_constrained`
@@ -259,19 +220,8 @@ jobs:
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           GDRIVE_ROOT: ${{ secrets.GDRIVE_ROOT }}
-        run: |
-          echo "vision required=${AI_VISION_REQUIRED_PROVIDERS:-ovhcloud} advisory=${AI_VISION_ADVISORY_PROVIDERS:-scaleway} page=${AI_VISION_SMOKE_PAGE:-2}"
-          echo "vision key lengths: ovhcloud=${#AI_VISION_KEY_OVHCLOUD} scaleway=${#AI_VISION_KEY_SCALEWAY} eurouter=${#AI_VISION_KEY_EUROUTER}"
-          if [ -z "$AI_VISION_KEY_OVHCLOUD$AI_VISION_KEY_SCALEWAY" ]; then
-            echo "no AI_VISION_KEY_* credential configured — the live vision smoke will skip (asserts nothing)."
-          fi
-          if [ -z "$GDRIVE_CLIENT_ID" ]; then
-            echo "GDRIVE_CLIENT_ID not configured — the live vision smoke will skip (asserts nothing)."
-          fi
-          # `--exact` the PAID test only: the bare `vision_smoke` substring also
-          # matches `vision_smoke_catalog_preflight`, which would re-run the free
-          # catalogue/key reads here and report their failures under this step.
-          cargo test -p integration-tests --test ai_llm_smoke_test vision_smoke_reads_a_schedule_page -- --exact --nocapture --test-threads=1
+        run: task -x dev:ai-live-vision-smoke
+        working-directory: .
 
       # Issue #808: one question of each kind against the curated System One
       # endpoint — `200` and a parsed answer per kind, or the provider's own
@@ -290,12 +240,5 @@ jobs:
           DECISION_LIVE_KEY: ${{ secrets.DECISION_LIVE_KEY || secrets.AI_LLM_API_KEY }}
           DECISION_LIVE_PROVIDER: ${{ vars.DECISION_LIVE_PROVIDER }}
           DECISION_LIVE_MODEL: ${{ vars.DECISION_LIVE_MODEL }}
-        run: |
-          if [ -z "$DECISION_LIVE_KEY" ]; then
-            echo "DECISION_LIVE_KEY not configured — the live System One smoke will skip."
-          else
-            echo "DECISION_LIVE_PROVIDER=${DECISION_LIVE_PROVIDER:-eurouter} DECISION_LIVE_MODEL=${DECISION_LIVE_MODEL:-clef-flash}"
-          fi
-          cargo test -p infra --lib \
-            ai::decision_client::decision_client_tests::live_systemone \
-            -- --ignored --nocapture
+        run: task -x dev:ai-live-decision-smoke
+        working-directory: .

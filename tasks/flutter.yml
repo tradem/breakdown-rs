@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-# Flutter/Dart task library (issue #1010 spike, wired to devtool by #1116).
+# Flutter/Dart task library (ADR-043, issue #1116).
 # Flutter, Dart and Gradle stay authoritative; these tasks formalize working
 # directory, command construction and the explicit variable contract.
 #
@@ -153,3 +153,104 @@ tasks:
     dir: '{{.ROOT_DIR}}/scripts'
     cmds:
       - python3 -m devtool flutter apk {{.CLI_ARGS}}
+
+  pub-get:
+    desc: "Resolve Flutter/Dart packages"
+    dir: '{{.ROOT_DIR}}/frontend-flutter'
+    cmds:
+      - "flutter pub get"
+  resolve-tools:
+    desc: "Resolve nested Dart tool packages"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci flutter-resolve-tools"
+  format-check:
+    desc: "Run dart format with --set-exit-if-changed"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci flutter-format"
+  analyze-ci:
+    desc: "Run flutter analyze for CI (info diagnostics non-fatal)"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci flutter-analyze"
+  lints:
+    desc: "Run the custom breakdown_lints runner"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci flutter-lints"
+  lints-test:
+    desc: "Run the breakdown_lints runner tests"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci flutter-lints-test"
+  l10n-check:
+    desc: "Generate and validate the localization catalog"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci flutter-l10n-check"
+  inline-copy-check:
+    desc: "Reject user-facing inline copy under lib/features"
+    dir: '{{.ROOT_DIR}}/frontend-flutter'
+    cmds:
+      - "./tool/check_inline_copy.sh"
+  glossary-check:
+    desc: "Verify the glossary ARB inventory"
+    dir: '{{.ROOT_DIR}}/frontend-flutter'
+    cmds:
+      - "./tool/check_glossary_catalog.py"
+  openapi-client-drift:
+    desc: "Diff the regenerated OpenAPI client against committed"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci flutter-openapi-client-drift"
+  version-drift:
+    desc: "Check pubspec version format and tag agreement"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci flutter-version-drift"
+  coverage-test:
+    desc: "Run the Flutter suite with branch coverage"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci flutter-coverage-test"
+  coverage-gate:
+    desc: "Enforce the pooled Flutter coverage threshold"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci flutter-coverage-gate"
+  patch-gherkin:
+    desc: "Apply the flutter_gherkin VM-service patch"
+    dir: '{{.ROOT_DIR}}/frontend-flutter'
+    cmds:
+      - "bash tool/patch_gherkin.sh"
+  analyze-gherkin:
+    desc: "Analyze the Gherkin integration harness"
+    dir: '{{.ROOT_DIR}}/frontend-flutter'
+    cmds:
+      - "dart analyze integration_test/gherkin"
+  check-gherkin:
+    desc: "Enforce Gherkin discipline"
+    dir: '{{.ROOT_DIR}}/frontend-flutter'
+    cmds:
+      - "bash tool/check_gherkin.sh"

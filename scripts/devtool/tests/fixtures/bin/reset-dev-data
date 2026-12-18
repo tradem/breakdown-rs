@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+"""Deterministic fake ``reset-dev-data`` for Task contract tests."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def main() -> int:
+    log_path = os.environ.get("DEVTOOL_FAKE_LOG")
+    if not log_path:
+        print("DEVTOOL_FAKE_LOG must point at the fake-tool log file", file=sys.stderr)
+        return 2
+    args = sys.argv[1:]
+    entry = {"tool": "reset-dev-data", "cwd": os.getcwd(), "args": args, "env": {}}
+    with Path(log_path).open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry) + "\n")
+    print("fake reset-dev-data " + " ".join(args))
+    return int(os.environ.get("FAKE_RESET_EXIT", "0"))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -2,14 +2,14 @@
 # Copyright (C) 2024-2026 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-# Developer-system commands (issue #1010 spike, wired to devtool by #1116).
+# Developer-system commands (ADR-043, issue #1116).
 # Task forwards arguments; all procedural and stateful behaviour lives in the
 # tested `devtool` CLI (scripts/devtool/).
 #
 # Safe examples:
 #   task dev:reset -- plan --level business
 #   task dev:reset -- --help
-# Never run a destructive reset during the spike.
+# Never run a destructive reset unless you intend to discard local dev data.
 
 version: '3'
 
@@ -277,3 +277,211 @@ tasks:
     dir: '{{.ROOT_DIR}}/scripts'
     cmds:
       - python3 -m unittest discover -s devtool/tests -p 'test_*.py' -v
+
+  docker-info:
+    desc: "Verify Docker is available"
+    dir: '{{.ROOT_DIR}}'
+    cmds:
+      - "docker info"
+  pull-images:
+    desc: "Pre-pull Docker images with retries (DOCKER_PULL_IMAGES)"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci pull-images"
+  free-runner-disk-space:
+    desc: "Free CI runner toolchain disk space"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci free-runner-disk-space"
+  gitleaks:
+    desc: "Detect secrets with Gitleaks (full PR range or scoped)"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci gitleaks"
+  tokens-drift:
+    desc: "Diff regenerated design tokens against committed"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci tokens-drift"
+  validate-compose:
+    desc: "Validate prod and dev Docker Compose configurations"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci validate-compose"
+  validate-caddyfile:
+    desc: "Validate prod and dev Caddyfile syntax"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci validate-caddyfile"
+  docs-version:
+    desc: "Compute the docs version into GITHUB_OUTPUT"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci docs-version"
+  docs-date:
+    desc: "Compute the docs build date into GITHUB_OUTPUT"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci docs-date"
+  docs-render-diagrams:
+    desc: "Render PlantUML diagrams to SVG"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci docs-render-diagrams"
+  docs-build:
+    desc: "Build the arc42 docs PDF + HTML"
+    dir: '{{.ROOT_DIR}}/backend/docs/architecture/arc42-typst'
+    cmds:
+      - "./build.sh"
+      - "ls -la dist/"
+  docs-stage-pages:
+    desc: "Stage built HTML for GitHub Pages"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci docs-stage-pages"
+  docs-publish-release:
+    desc: "Publish versioned docs to the GitHub Release"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci docs-publish-release"
+  ai-corpus-round-trip:
+    desc: "Run the Golden Corpus round trip (nightly, paid)"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ai-corpus-round-trip"
+  ai-model-probe-chunk:
+    desc: "Run the identical-chunk model probe"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ai-model-probe-chunk"
+  ai-model-probe-matrix:
+    desc: "Run the whole-document model matrix probe"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ai-model-probe-matrix"
+  ai-model-matrix-summary:
+    desc: "Publish the model matrix run summary"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ai-model-matrix-summary"
+  ai-gdrive-fixture-smoke:
+    desc: "Run the AI GDrive fixture smoke test"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ai-gdrive-fixture-smoke"
+  ai-live-llm-smoke:
+    desc: "Run the live LLM ingestion smoke test"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ai-live-llm-smoke"
+  ai-reasoning-effort-probe:
+    desc: "Run the nightly reasoning-effort probe"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ai-reasoning-effort-probe"
+  ai-vision-catalogue-preflight:
+    desc: "Run the nightly vision catalogue preflight"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ai-vision-catalogue-preflight"
+  ai-live-vision-smoke:
+    desc: "Run the nightly live vision smoke test"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ai-live-vision-smoke"
+  ai-live-decision-smoke:
+    desc: "Run the nightly live Decision Model smoke"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ai-live-decision-smoke"
+  ai-golden-corpus:
+    desc: "Run the Golden Corpus materialise + zone-aware sweep"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ai-golden-corpus"
+  gdrive-contract-skipped:
+    desc: "Print the skipped GDrive contract notice"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci gdrive-contract-skipped"
+  gdrive-token-probe:
+    desc: "Probe the GDrive refresh token against Google"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci gdrive-token-probe"
+  gdrive-close-reminder:
+    desc: "Close the open GDrive rotation reminder"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci gdrive-close-reminder"
+  gdrive-open-reminder:
+    desc: "Open the GDrive rotation reminder issue"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci gdrive-open-reminder"
+  gdrive-probe-failure:
+    desc: "Fail on non-rotation GDrive probe failures"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci gdrive-probe-failure"
+  release-image-tags:
+    desc: "Compute API image tags into GITHUB_OUTPUT"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci release-image-tags"
