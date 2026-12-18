@@ -39,12 +39,12 @@ use api::routes::apply_api_middleware;
 use api::state::AppState;
 use api::versioning::DeprecationRegistry;
 
+use breakdown_core::ai::AiPreviewStore as _;
 use breakdown_core::ai::{
     AiImportJob, AiImportJobId, AiImportQueue, DocumentKind, JobStatus, ScriptContext,
     SourceFormat, category_conflict_uncertainties, ensure_script_applyable, episode_group_refs,
 };
 use breakdown_core::character::CharacterCategory;
-use infra::ai::AiPreviewStore as _;
 
 // `Ports` is imported for method resolution on `AppState::ports`.
 use api::state::Ports as _;

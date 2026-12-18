@@ -11,8 +11,8 @@ use std::time::Duration;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
-use super::preview_store::{AiDocumentStore, AiPreviewStore};
 use crate::db_time::sql_ts;
+use breakdown_core::ai::{AiDocumentStore, AiPreviewStore};
 #[cfg(test)]
 #[path = "payload_cleanup_tests.rs"]
 mod payload_cleanup_tests;

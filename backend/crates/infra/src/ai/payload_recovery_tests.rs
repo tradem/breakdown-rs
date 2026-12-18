@@ -43,11 +43,9 @@ use jiff::Timestamp;
 use std::sync::{Arc, Mutex};
 
 use super::pdf_inspector::PdfInspectorExtractor;
-use super::preview_store::{
-    AiDocumentSource, AiDocumentStore, AiPreviewStore, MemoryAiPreviewStore,
-    UnconfiguredAiPayloadStore,
-};
+use super::preview_store::{MemoryAiPreviewStore, UnconfiguredAiPayloadStore};
 use super::workers::{ScheduleImportWorker, ScriptImportWorker};
+use breakdown_core::ai::{AiDocumentSource, AiDocumentStore, AiPreviewStore};
 
 /// Terminal transition observed on the queue.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -16,7 +16,7 @@ use breakdown_core::error::DomainError;
 use breakdown_core::shared::EpisodeId;
 use serde_json::{from_slice, to_vec};
 
-use super::preview_store::AiPreviewStore;
+use breakdown_core::ai::AiPreviewStore;
 
 /// Queue-backed deterministic schedule merge worker.
 ///

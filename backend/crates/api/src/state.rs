@@ -21,8 +21,9 @@ use std::sync::Arc;
 
 use crate::auth::authorization::MembershipAuthorizationPolicy;
 use breakdown_core::ai::{
-    AiConfigCommands, AiConfigRepository, AiImportMappingRepository, AiImportQueue,
-    AiModelPricingRepository, ProviderAccountProbe, ProviderHealth,
+    AiConfigCommands, AiConfigRepository, AiDocumentSource, AiDocumentStore,
+    AiImportMappingRepository, AiImportQueue, AiModelPricingRepository, AiPreviewStore,
+    ProviderAccountProbe, ProviderHealth,
 };
 use breakdown_core::audit::AuditRepository;
 use breakdown_core::block::{BlockCommands, BlockRepository};
@@ -46,10 +47,7 @@ use breakdown_core::settings::{CredentialVault, SettingsCommands, SettingsReposi
 use breakdown_core::shooting_day::{ShootingDayCommands, ShootingDayRepository};
 use infra::ai::provider_health::PgProviderHealth;
 use infra::ai::provider_probe::CachedAccountProbe;
-use infra::ai::{
-    AiDocumentSource, AiDocumentStore, AiPreviewStore, PgAiImportMappingRepository,
-    PgAiImportQueue, PgAiModelPricingRepository,
-};
+use infra::ai::{PgAiImportMappingRepository, PgAiImportQueue, PgAiModelPricingRepository};
 use infra::event_store::{
     AiConfigCommandsImpl, BlockCommandsImpl, CharacterCommandsImpl, CostumeCategoryCommandsImpl,
     EpisodeCommandsImpl, MembershipCommandsImpl, PhotoCommandsImpl, SceneCommandsImpl,

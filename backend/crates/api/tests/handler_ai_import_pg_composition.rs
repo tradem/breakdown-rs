@@ -65,12 +65,12 @@ use api::auth::CurrentUser;
 use api::handlers::{get_ai_import_job, stream_ai_import_apply_events};
 use api::problems::Path;
 use api::state::{AppState, Ports};
+use breakdown_core::ai::AiPreviewStore as _;
 use breakdown_core::ai::{
     AiImportEnqueueRequest, AiImportJobId, AiImportQueue, ApplyRunId, ApplyRunRequest,
     DocumentKind, DraftScene, ScriptApplyRunRequest, ScriptContext, SourceFormat,
 };
 use breakdown_core::shared::UserId;
-use infra::ai::AiPreviewStore as _;
 use infra::ai::PgAiImportQueue;
 use sqlx::PgPool;
 use testcontainers::runners::AsyncRunner;

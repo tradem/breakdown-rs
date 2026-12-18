@@ -37,7 +37,7 @@ use tokio::sync::Mutex;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
-use super::preview_store::{
+use breakdown_core::ai::{
     AiDocumentSource, AiDocumentStore, AiPreviewStore, AiUsageSpool, SpooledUsage,
 };
 

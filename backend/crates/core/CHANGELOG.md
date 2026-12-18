@@ -18,6 +18,16 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.95.0] - Unreleased
+### Added (issue #1139, ADR-044)
+
+- **Domain ports for AI payload storage and report data loading moved into
+  `core`.** `ai::ports` defines `AiPreviewStore`, `AiDocumentStore`,
+  `AiDocumentSource`, `AiUsageSpool`, `SpooledUsage` and `NullUsageSpool`;
+  `reporting` defines `ReportDataLoader`. Their signatures use only core types,
+  and `infra` implements them while keeping `#[deprecated]` re-exports at the
+  old paths.
+
 ## [0.94.0] - Unreleased
 ### Added (issue #1138, ADR-044)
 

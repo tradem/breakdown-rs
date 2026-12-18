@@ -49,8 +49,6 @@ use crate::vault::settings_id_from_binding_key;
 use super::client::OpenAiCompatibleChatClient;
 use super::document_extractor::ConfiguredDocumentExtractor;
 use super::ollama::OllamaChatClient;
-use super::preview_store::AiDocumentSource;
-use super::preview_store::AiPreviewStore;
 use super::queue::PgAiImportQueue;
 use super::runtime::AiWorkerRuntime;
 use super::workers::{
@@ -61,6 +59,7 @@ use crate::ai::{DecisionPass, HttpDecisionClient};
 use crate::queries::CharacterRepositoryImpl;
 use crate::queries::ai_config::{AiConfigRepositoryImpl, AiWorkerConfig, AiWorkerDecisionConfig};
 use breakdown_core::ai::LlmClient;
+use breakdown_core::ai::{AiDocumentSource, AiPreviewStore};
 
 /// Bounded single-page read of the target season's existing cast (issue #961).
 /// A season this large is already beyond a realistic script; the bound keeps a

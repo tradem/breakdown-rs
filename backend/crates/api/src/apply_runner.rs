@@ -58,7 +58,7 @@ use tracing::{info, warn};
 
 // Imported for method resolution on `P::AiImportQueue` / `P::AiPreviewStore`.
 use breakdown_core::ai::AiImportQueue as _;
-use infra::ai::AiPreviewStore as _;
+use breakdown_core::ai::AiPreviewStore as _;
 
 use crate::state::{AppState, Ports};
 

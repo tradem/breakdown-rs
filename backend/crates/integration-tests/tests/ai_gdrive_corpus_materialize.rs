@@ -45,9 +45,10 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
+use breakdown_core::ai::AiDocumentSource;
 use breakdown_core::ai::sanitize_source_file_name;
 use breakdown_core::settings::ports::{CredentialVault, GDriveCredentialBundle};
-use infra::ai::{AiDocumentSource, GDriveDocument, GDriveDocumentSource};
+use infra::ai::{GDriveDocument, GDriveDocumentSource};
 use uuid::Uuid;
 
 /// The directory the corpus is materialised into: `AI_EVAL_CORPUS_DIR`.

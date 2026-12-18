@@ -81,16 +81,17 @@ pub use extraction_band::{
 pub use ports::LlmProvider;
 pub use ports::{
     AccountBudget, AccountProbeRequest, AccountProbeSnapshot, AccountProbeStatus, AiConfigCommands,
-    AiConfigRepository, AiImportChunkStore, AiImportEnqueueRequest, AiImportEnqueueResult,
-    AiImportMapping, AiImportMappingRepository, AiImportQueue, AiModelPricingRepository,
+    AiConfigRepository, AiDocumentSource, AiDocumentStore, AiImportChunkStore,
+    AiImportEnqueueRequest, AiImportEnqueueResult, AiImportMapping, AiImportMappingRepository,
+    AiImportQueue, AiModelPricingRepository, AiPreviewStore, AiUsageSpool,
     AppliedEpisodeSummaryQuery, BilledCall, CURATED_PROVIDERS, ChunkSetState, CuratedLlmProvider,
     DocumentStructureExtractor, ExtractionFingerprint, HoldEvidence, LlmCallOutcome, LlmCallUsage,
     LlmChatRequest, LlmClient, LlmModelCatalog, LlmVisionPageInput, LlmVisionRequest, ModelInfo,
-    ModelPricingRow, OpenBreaker, PRIMARY_ORDINAL, ProbeCapability, ProbeLease, ProbeOutcome,
-    ProviderAccountProbe, ProviderBreakerSnapshot, ProviderHealth, StoredChunk,
-    TargetAttachOutcome, UsageAccumulator, VisionEgressPolicy, mapping_kind, probe_capability,
-    resume_cursor, vision_egress_compliant, vision_egress_policy, vision_egress_policy_for_config,
-    vision_zdr_requires_attestation,
+    ModelPricingRow, NullUsageSpool, OpenBreaker, PRIMARY_ORDINAL, ProbeCapability, ProbeLease,
+    ProbeOutcome, ProviderAccountProbe, ProviderBreakerSnapshot, ProviderHealth, SpooledUsage,
+    StoredChunk, TargetAttachOutcome, UsageAccumulator, VisionEgressPolicy, mapping_kind,
+    probe_capability, resume_cursor, vision_egress_compliant, vision_egress_policy,
+    vision_egress_policy_for_config, vision_zdr_requires_attestation,
 };
 pub use preview::{
     AiImportPreviewResponse, AiPreviewPayload, ApplyGateError, ApplyMapping, ApplyMappingDecision,

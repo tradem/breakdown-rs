@@ -12,7 +12,7 @@ use futures::TryStreamExt;
 use opendal::Operator;
 use uuid::Uuid;
 
-use super::preview_store::AiDocumentSource;
+use breakdown_core::ai::AiDocumentSource;
 
 /// Metadata for one externally stored fixture document. It contains no bytes
 /// and is therefore safe to use for selection/logging.

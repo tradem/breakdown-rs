@@ -16,11 +16,13 @@ use breakdown_core::piece::views::{PieceDetailView, PiecePhotoView, PieceView};
 use breakdown_core::shared::{
     AggregateVersion, CostumeCategoryId, PhotoVariant, SeasonId, VariantStatus,
 };
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::db_time::PgRowTimeExt;
+
+use super::snapshot::begin_read_snapshot;
 
 /// PostgreSQL read adapter for piece projections.
 #[derive(Clone, Debug)]
@@ -34,6 +36,7 @@ impl PieceRepositoryImpl {
     }
 
     async fn piece_find_by_id_with_children(&self, id: Uuid) -> Result<PieceView, DomainError> {
+        let mut tx = begin_read_snapshot(&self.pool).await?;
         let row = sqlx::query(
             r#"
             SELECT p.id, p.name, p.category_id, c.name AS category_name, p.notes,
@@ -44,7 +47,7 @@ impl PieceRepositoryImpl {
             "#,
         )
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| DomainError::internal(e.to_string()))?
         .ok_or(DomainError::NotFound {
@@ -53,10 +56,16 @@ impl PieceRepositoryImpl {
             id,
         })?;
 
-        self.enrich(map_piece_row(&row)?).await
+        let view = self.enrich(&mut tx, map_piece_row(&row)?).await?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(view)
     }
 
-    async fn enrich(&self, view: PieceView) -> Result<PieceView, DomainError> {
+    async fn enrich(
+        &self,
+        conn: &mut PgConnection,
+        view: PieceView,
+    ) -> Result<PieceView, DomainError> {
         let details = sqlx::query(
             r#"
             SELECT detail_id, subject, text
@@ -66,7 +75,7 @@ impl PieceRepositoryImpl {
             "#,
         )
         .bind(view.id)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(|e| DomainError::internal(e.to_string()))?;
 
@@ -88,7 +97,7 @@ impl PieceRepositoryImpl {
             "#,
         )
         .bind(view.id)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(|e| DomainError::internal(e.to_string()))?;
 
@@ -103,7 +112,7 @@ impl PieceRepositoryImpl {
             })
             .collect::<Result<Vec<_>, DomainError>>()?;
 
-        let photos = self.enrich_photos(photo_rows).await?;
+        let photos = self.enrich_photos(&mut *conn, photo_rows).await?;
 
         let season_ids = sqlx::query_scalar(
             r#"
@@ -114,7 +123,7 @@ impl PieceRepositoryImpl {
             "#,
         )
         .bind(view.id)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(|e| DomainError::internal(e.to_string()))?;
 
@@ -138,6 +147,7 @@ impl PieceRepositoryImpl {
     /// size_bytes). Shared by the single-piece and the batched path.
     async fn enrich_photos(
         &self,
+        conn: &mut PgConnection,
         photo_rows: Vec<sqlx::postgres::PgRow>,
     ) -> Result<Vec<PiecePhotoView>, DomainError> {
         let photo_ids: Vec<Uuid> = photo_rows
@@ -156,7 +166,7 @@ impl PieceRepositoryImpl {
                 "#,
             )
             .bind(&photo_ids)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *conn)
             .await
             .map_err(|e| DomainError::internal(e.to_string()))?;
 
@@ -194,7 +204,11 @@ impl PieceRepositoryImpl {
     /// Batched counterpart of [`Self::enrich`] for a whole page of pieces:
     /// details, photos and the photo variants of the entire page in a fixed
     /// number of round trips.
-    async fn enrich_many(&self, views: Vec<PieceView>) -> Result<Vec<PieceView>, DomainError> {
+    async fn enrich_many(
+        &self,
+        conn: &mut PgConnection,
+        views: Vec<PieceView>,
+    ) -> Result<Vec<PieceView>, DomainError> {
         if views.is_empty() {
             return Ok(views);
         }
@@ -209,7 +223,7 @@ impl PieceRepositoryImpl {
             "#,
         )
         .bind(&piece_ids)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(|e| DomainError::internal(e.to_string()))?;
 
@@ -242,7 +256,7 @@ impl PieceRepositoryImpl {
             "#,
         )
         .bind(&piece_ids)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(|e| DomainError::internal(e.to_string()))?;
 
@@ -250,7 +264,7 @@ impl PieceRepositoryImpl {
             .iter()
             .map(|row| row.try_get::<Uuid, _>("piece_id").map_err(map_err))
             .collect::<Result<Vec<_>, DomainError>>()?;
-        let photos = self.enrich_photos(photo_rows).await?;
+        let photos = self.enrich_photos(&mut *conn, photo_rows).await?;
         let mut photos_by_piece: HashMap<Uuid, Vec<PiecePhotoView>> = HashMap::new();
         for (piece_id, photo) in row_piece_ids.into_iter().zip(photos) {
             photos_by_piece.entry(piece_id).or_default().push(photo);
@@ -265,7 +279,7 @@ impl PieceRepositoryImpl {
             "#,
         )
         .bind(&piece_ids)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(|e| DomainError::internal(e.to_string()))?;
 
@@ -311,6 +325,7 @@ impl PieceRepository for PieceRepositoryImpl {
         limit: i64,
         offset: i64,
     ) -> Result<Vec<PieceView>, DomainError> {
+        let mut tx = begin_read_snapshot(&self.pool).await?;
         let rows = sqlx::query(
             r#"
             SELECT p.id, p.name, p.category_id, c.name AS category_name, p.notes,
@@ -326,7 +341,7 @@ impl PieceRepository for PieceRepositoryImpl {
         .bind(season_id.0)
         .bind(limit)
         .bind(offset)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| DomainError::internal(e.to_string()))?;
 
@@ -337,7 +352,9 @@ impl PieceRepository for PieceRepositoryImpl {
             .into_iter()
             .map(|row| map_piece_row(&row))
             .collect::<Result<Vec<_>, DomainError>>()?;
-        self.enrich_many(views).await
+        let result = self.enrich_many(&mut tx, views).await?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(result)
     }
 
     async fn piece_with_details_photos(&self, id: Uuid) -> Result<PieceView, DomainError> {

@@ -46,6 +46,7 @@
 mod fixtures;
 
 use anyhow::Result;
+use breakdown_core::ai::{AiDocumentStore, AiPreviewStore};
 use breakdown_core::ai::{
     AiImportEnqueueRequest, AiImportEnqueueResult, AiImportJobId, AiImportQueue, DocumentKind,
     SourceFormat,
@@ -53,7 +54,7 @@ use breakdown_core::ai::{
 use breakdown_core::error::DomainError;
 use fixtures::{GarageCredentials, spawn_garage, spawn_postgres};
 use infra::ai::payload_cleanup::{AiPayloadGcConfig, run_gc_sweep};
-use infra::ai::{AiDocumentStore, AiPreviewStore, OpenDalAiPayloadStorage, PgAiImportQueue};
+use infra::ai::{OpenDalAiPayloadStorage, PgAiImportQueue};
 use sqlx::{PgPool, Row};
 
 // ---------------------------------------------------------------------------

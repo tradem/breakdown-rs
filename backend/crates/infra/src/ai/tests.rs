@@ -40,11 +40,12 @@ use uuid::Uuid;
 use super::mapping::CachedMappings;
 use super::pdf_inspector::PdfInspectorExtractor;
 use super::{
-    AiImportFeature, AiPreviewStore, ApplyScriptRequest, ApplyWorker, DayCreation,
-    MemoryAiPreviewStore, ScheduleApplyRequest, ScheduleApplyWorker, ScheduleImportWorker,
-    ScriptImportWorker, classify_http_status, merge_loaded_schedule, validate_chunk_count,
+    AiImportFeature, ApplyScriptRequest, ApplyWorker, DayCreation, MemoryAiPreviewStore,
+    ScheduleApplyRequest, ScheduleApplyWorker, ScheduleImportWorker, ScriptImportWorker,
+    classify_http_status, merge_loaded_schedule, validate_chunk_count,
 };
 use crate::photo::sagas::retry_transient_value_with_delay;
+use breakdown_core::ai::AiPreviewStore;
 use breakdown_core::ai::DocumentStructureExtractor as _;
 use std::collections::BTreeMap;
 

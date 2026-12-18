@@ -73,7 +73,7 @@ use breakdown_core::shared::{BlockId, SeasonId};
 // The payload-store traits live in `infra` and are imported for method
 // resolution on the generic `P::AiDocumentStore` / `P::AiPreviewStore` ports
 // (same seam `handlers` uses).
-use infra::ai::{AiDocumentStore as _, AiPreviewStore as _};
+use breakdown_core::ai::{AiDocumentStore as _, AiPreviewStore as _};
 
 use crate::auth::CurrentUser;
 // `problems::Query` rather than the raw axum extractor: a rejected query string
