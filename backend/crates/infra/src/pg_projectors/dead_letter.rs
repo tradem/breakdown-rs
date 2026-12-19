@@ -16,6 +16,14 @@
 //! The `#404` authoritative uniqueness skip is deliberately **not** classified
 //! here: [`crate::projectors::invariant_skip`] owns that classification and the
 //! runner checks it first, skipping the event without a dead-letter row.
+//!
+//! **Namespace contract:** `projection_dead_letter` is shared with the legacy
+//! SierraDB-era projectors. The PostgreSQL runner uses fixed `partition_id = 0`
+//! and `sequence = global_position`, so a
+//! [`crate::pg_projectors::PgEventHandler`] `projector_name` must not reuse a
+//! legacy SierraDB projector name while historical rows remain (or those rows
+//! must be cleared first): the upsert would merge the new poison event into the
+//! historical row and retain its old `stream_id`/`event_name`.
 
 use sqlx::{Postgres, Transaction};
 
@@ -26,6 +34,9 @@ use sqlx::{Postgres, Transaction};
 /// and uses `global_position` as the row's `sequence` — the row identity
 /// `(projection_id, partition_id, sequence)` stays unique per poison event and
 /// remains readable through [`crate::projectors::ProjectorHealthRepository`].
+/// Because legacy SierraDB rows share this table, the PostgreSQL
+/// `projection_id` namespace must stay distinct from legacy projector names
+/// until those rows are removed (module docs).
 #[derive(Debug, Clone, Copy)]
 pub struct DeadLetterRecord<'a> {
     /// Projector identity written to `projection_dead_letter.projection_id`.

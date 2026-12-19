@@ -83,6 +83,13 @@ pub const MAX_EVENT_ATTEMPTS: usize = 5;
 pub trait PgEventHandler: Send + Sync {
     /// Stable projector identity written to `event_store.es_checkpoints`
     /// (`projector_name`) and `projection_dead_letter` (`projection_id`).
+    ///
+    /// Must be a PostgreSQL-specific namespace distinct from every legacy
+    /// SierraDB projector name: `projection_dead_letter` is shared between
+    /// both backends and the runner uses fixed `partition_id = 0` with
+    /// `sequence = global_position`, so reusing a legacy name with retained
+    /// rows would upsert into a historical row and keep its old
+    /// `stream_id`/`event_name`.
     fn projector_name(&self) -> &'static str;
 
     /// Aggregate categories this projector consumes (`event_store.es_events.category`).
@@ -109,6 +116,21 @@ pub struct ProcessOutcome {
     pub dead_lettered: usize,
     /// `last_global_position` after the batch (`checkpoint` when empty).
     pub last_global_position: i64,
+}
+
+/// Deferred `#37` dead-letter log fields; emitted only after the batch commits
+/// so an operator never sees a dead-letter error whose row was rolled back by a
+/// later transient failure in the same batch.
+#[derive(Debug)]
+struct DeadLetterDiagnostic {
+    kind: &'static str,
+    global_position: i64,
+    stream_id: String,
+    event_name: String,
+    attempts: usize,
+    sqlstate: Option<String>,
+    constraint_name: Option<String>,
+    error: String,
 }
 
 /// Supervised PostgreSQL projector runner.
@@ -229,6 +251,7 @@ impl PgProjectorRunner {
             ..ProcessOutcome::default()
         };
         let mut advanced_to = checkpoint;
+        let mut pending_dead_letters: Vec<DeadLetterDiagnostic> = Vec::new();
 
         for row in rows {
             let global_position: i64 = row.try_get("global_position")?;
@@ -236,7 +259,12 @@ impl PgProjectorRunner {
                 Ok(event) => {
                     sqlx::query("SAVEPOINT sp_event").execute(&mut *tx).await?;
                     if let Err(error) = self
-                        .apply_event_with_savepoint(&mut tx, &event, &mut outcome)
+                        .apply_event_with_savepoint(
+                            &mut tx,
+                            &event,
+                            &mut outcome,
+                            &mut pending_dead_letters,
+                        )
                         .await
                     {
                         // Transient handler failure (or a savepoint/dead-letter
@@ -271,17 +299,17 @@ impl PgProjectorRunner {
                         attempts: 1,
                     };
                     dead_letter::record_dead_letter(&mut tx, &record, &decode_error).await?;
-                    let (sqlstate, constraint) = dead_letter::error_details(&decode_error);
-                    error!(
-                        projector,
+                    let (sqlstate, constraint_name) = dead_letter::error_details(&decode_error);
+                    pending_dead_letters.push(DeadLetterDiagnostic {
+                        kind: "undecodable event",
                         global_position,
-                        stream_id = %stream_id,
-                        event_name = %event_name,
-                        sqlstate = sqlstate.as_deref().unwrap_or("-"),
-                        constraint = constraint.as_deref().unwrap_or("-"),
-                        error = %decode_error,
-                        "projector #37 dead-lettered undecodable event"
-                    );
+                        stream_id,
+                        event_name,
+                        attempts: 1,
+                        sqlstate,
+                        constraint_name,
+                        error: decode_error.to_string(),
+                    });
                     outcome.dead_lettered += 1;
                 }
             }
@@ -302,17 +330,33 @@ impl PgProjectorRunner {
             .await?;
         }
         tx.commit().await?;
+        for diagnostic in &pending_dead_letters {
+            error!(
+                projector,
+                global_position = diagnostic.global_position,
+                stream_id = %diagnostic.stream_id,
+                event_name = %diagnostic.event_name,
+                attempts = diagnostic.attempts,
+                sqlstate = diagnostic.sqlstate.as_deref().unwrap_or("-"),
+                constraint = diagnostic.constraint_name.as_deref().unwrap_or("-"),
+                error = %diagnostic.error,
+                kind = diagnostic.kind,
+                "projector #37 dead-lettered event"
+            );
+        }
         outcome.last_global_position = advanced_to;
         Ok(outcome)
     }
 
     /// Run one event through the handler inside `tx` behind the current
-    /// `SAVEPOINT sp_event` (created by the caller) and update `outcome`.
+    /// `SAVEPOINT sp_event` (created by the caller), update `outcome`, and
+    /// collect any `#37` dead-letter diagnostics for post-commit logging.
     async fn apply_event_with_savepoint(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         event: &StoredEvent,
         outcome: &mut ProcessOutcome,
+        pending_dead_letters: &mut Vec<DeadLetterDiagnostic>,
     ) -> Result<(), sqlx::Error> {
         let projector = self.handler.projector_name();
         let mut attempts = 0usize;
@@ -328,14 +372,31 @@ impl PgProjectorRunner {
                     return Ok(());
                 }
                 Err(error) => {
-                    // A failed handler statement aborts the current
-                    // transaction state; roll back to the event savepoint
-                    // before classifying or retrying.
+                    let authoritative =
+                        invariant_skip::is_authoritative_invariant_violation(&error);
+                    if !authoritative && !dead_letter::is_permanent_error(&error) {
+                        // Transient failure (connection, 40001, 40P01, pool
+                        // timeout): classify before touching the savepoint so a
+                        // dead connection returns the original handler error,
+                        // not a savepoint-cleanup error. The caller rolls the
+                        // whole batch back and returns it to the supervisor.
+                        debug!(
+                            projector,
+                            global_position = event.global_position,
+                            attempt = attempts,
+                            error = %error,
+                            "transient event handler failure; rolling back projector batch"
+                        );
+                        return Err(error);
+                    }
+
+                    // The transaction is still needed (retry, skip or
+                    // dead-letter), so undo any handler statement state first.
                     sqlx::query("ROLLBACK TO SAVEPOINT sp_event")
                         .execute(&mut **tx)
                         .await?;
 
-                    if invariant_skip::is_authoritative_invariant_violation(&error) {
+                    if authoritative {
                         sqlx::query("RELEASE SAVEPOINT sp_event")
                             .execute(&mut **tx)
                             .await?;
@@ -349,22 +410,6 @@ impl PgProjectorRunner {
                         );
                         outcome.skipped += 1;
                         return Ok(());
-                    }
-
-                    if !dead_letter::is_permanent_error(&error) {
-                        // Transient failure (connection, 40001, 40P01, pool
-                        // timeout): never retry inside the batch or retain
-                        // earlier events' locks; the caller rolls the whole
-                        // transaction back and returns the error to the
-                        // supervisor for backoff.
-                        debug!(
-                            projector,
-                            global_position = event.global_position,
-                            attempt = attempts,
-                            error = %error,
-                            "transient event handler failure; rolling back projector batch"
-                        );
-                        return Err(error);
                     }
 
                     if attempts < MAX_EVENT_ATTEMPTS {
@@ -384,18 +429,17 @@ impl PgProjectorRunner {
                     let attempts_i32 = i32::try_from(attempts).unwrap_or(i32::MAX);
                     let record = DeadLetterRecord::from_event(projector, event, attempts_i32);
                     dead_letter::record_dead_letter(tx, &record, &error).await?;
-                    let (sqlstate, constraint) = dead_letter::error_details(&error);
-                    error!(
-                        projector,
-                        global_position = event.global_position,
-                        stream_id = %event.stream_id,
-                        event_type = %event.event_type,
+                    let (sqlstate, constraint_name) = dead_letter::error_details(&error);
+                    pending_dead_letters.push(DeadLetterDiagnostic {
+                        kind: "permanently failing event",
+                        global_position: event.global_position,
+                        stream_id: event.stream_id.clone(),
+                        event_name: event.event_type.clone(),
                         attempts,
-                        sqlstate = sqlstate.as_deref().unwrap_or("-"),
-                        constraint = constraint.as_deref().unwrap_or("-"),
-                        error = %error,
-                        "projector #37 dead-lettered permanently failing event"
-                    );
+                        sqlstate,
+                        constraint_name,
+                        error: error.to_string(),
+                    });
                     outcome.dead_lettered += 1;
                     return Ok(());
                 }
@@ -510,8 +554,20 @@ impl PgProjectorRunner {
     /// Connect and subscribe a `PgListener`; on failure return `None` so the
     /// runner continues on the polling fallback (notifications only make
     /// catch-up faster, the poll loop keeps correctness).
+    ///
+    /// The listener gets its own one-connection pool built from the shared
+    /// pool's connect options: it retains its connection for the listener's
+    /// lifetime, so borrowing it from the shared batch pool would let two
+    /// runners exhaust a two-connection pool just by listening and then block
+    /// every batch transaction.
     async fn connect_listener(&self, projector: &'static str) -> Option<PgListener> {
-        match PgListener::connect_with(&self.pool).await {
+        let listener_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .max_lifetime(None)
+            .idle_timeout(None)
+            .acquire_timeout(self.pool.options().get_acquire_timeout())
+            .connect_lazy_with((*self.pool.connect_options()).clone());
+        match PgListener::connect_with(&listener_pool).await {
             Ok(mut listener) => match listener.listen(ES_EVENTS_CHANNEL).await {
                 Ok(()) => {
                     debug!(

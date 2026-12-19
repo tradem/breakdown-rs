@@ -51,7 +51,7 @@ use std::error::Error as StdError;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use testcontainers::runners::AsyncRunner;
-use testcontainers::{ContainerAsync, ImageExt};
+use testcontainers::{ContainerAsync, ImageExt, ReuseDirective};
 use testcontainers_modules::postgres::Postgres as PostgresImage;
 use tokio::sync::Notify;
 use uuid::Uuid;
@@ -66,11 +66,16 @@ const CATEGORIES: &[&str] = &["pg_runner_test"];
 /// Mirrors `pg_event_store_concurrency.rs`: the shared fixture default
 /// (`postgres:11-alpine`) cannot run the SQL/JSON `IS JSON OBJECT` predicate
 /// of migration `20261217000001`, while CI runs `postgres:16-alpine`.
+///
+/// Container reuse is disabled for this suite: every test creates fixed
+/// tables, checkpoints and dead-letter rows, so a reused container would keep
+/// stale state (and parallel tests would collide on the same fixed names).
 async fn spawn_postgres_16(
     max_connections: u32,
 ) -> Result<(PgPool, ContainerAsync<PostgresImage>)> {
     let container = fixtures::build_postgres_container_request()
         .with_tag("16-alpine")
+        .with_reuse(ReuseDirective::Never)
         .start()
         .await?;
     let host = container.get_host().await?;
@@ -196,6 +201,23 @@ async fn await_projection_rows(pool: &PgPool, expected: i64, context: &str) -> R
         }
         if tokio::time::Instant::now() >= deadline {
             bail!("{context}: expected {expected} projected rows, got {count}");
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Polls until the runner's initial empty batch has committed its checkpoint
+/// row, proving startup catch-up finished before a test appends its event.
+async fn await_initial_checkpoint(pool: &PgPool, projector: &str) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + POLL_DEADLINE;
+    loop {
+        if checkpoint_for(pool, projector).await?.is_some() {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            bail!(
+                "projector `{projector}` did not commit its initial checkpoint within {POLL_DEADLINE:?}"
+            );
         }
         tokio::time::sleep(POLL_INTERVAL).await;
     }
@@ -481,9 +503,11 @@ async fn run_wakes_on_pg_notify_and_projects_live_event() -> Result<()> {
     let (shutdown_tx, shutdown_rx) = shutdown_signal();
     let run_handle = tokio::spawn(async move { runner.run(shutdown_rx).await });
 
-    // Wait until the listener connection is actually subscribed, so the
-    // appended event is guaranteed to exercise the NOTIFY wake-up path.
+    // Wait until the listener connection is actually subscribed and the initial
+    // empty batch has committed, so the appended event cannot be consumed by
+    // startup catch-up and must wake the 60 s poll loop through NOTIFY.
     await_listener_ready(&pool, &app_name).await?;
+    await_initial_checkpoint(&pool, PROJECTOR_NAME).await?;
 
     let store = PgEventStore::new(pool.clone());
     let stream_id = format!("pg_runner_test-{}", Uuid::now_v7());
@@ -973,6 +997,36 @@ async fn run_with_single_connection_pool_uses_polling_fallback() -> Result<()> {
 
     shutdown_tx.send(true).unwrap();
     tokio::time::timeout(POLL_DEADLINE, run_handle).await???;
+    Ok(())
+}
+
+/// Two runners sharing a two-connection batch pool each get their listener from
+/// a dedicated connection instead of consuming both shared slots, so both keep
+/// processing batches and shut down cleanly.
+#[tokio::test]
+async fn two_runners_sharing_two_connection_pool_stay_projecting() -> Result<()> {
+    let (pool, _container) = spawn_postgres_16(2).await?;
+    create_test_tables(&pool).await?;
+    let runner_one = PgProjectorRunner::new(pool.clone(), Arc::new(RecordingHandler))
+        .with_batch_size(10)?
+        .with_poll_interval(TEST_POLL_INTERVAL);
+    let runner_two = PgProjectorRunner::new(pool.clone(), Arc::new(RecordingHandler))
+        .with_batch_size(10)?
+        .with_poll_interval(TEST_POLL_INTERVAL);
+    let (shutdown_one, rx_one) = shutdown_signal();
+    let (shutdown_two, rx_two) = shutdown_signal();
+    let handle_one = tokio::spawn(async move { runner_one.run(rx_one).await });
+    let handle_two = tokio::spawn(async move { runner_two.run(rx_two).await });
+
+    let store = PgEventStore::new(pool.clone());
+    let stream_id = format!("pg_runner_test-{}", Uuid::now_v7());
+    append_test_event(&store, &stream_id, "SharedPoolEvent").await?;
+    await_projection_rows(&pool, 1, "two runners on a shared two-connection pool").await?;
+
+    shutdown_one.send(true).unwrap();
+    shutdown_two.send(true).unwrap();
+    tokio::time::timeout(POLL_DEADLINE, handle_one).await???;
+    tokio::time::timeout(POLL_DEADLINE, handle_two).await???;
     Ok(())
 }
 
