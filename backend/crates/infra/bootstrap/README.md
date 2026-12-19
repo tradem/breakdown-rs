@@ -26,8 +26,14 @@ connect).
    - `DATABASE_URL` → connect as `breakdown_app`
 4. On boot, the binary runs `sqlx::migrate!()` on the migrator pool (DDL),
    then drops it and serves requests on the app pool (DML only).
-5. After migrations, the binary runs `REVOKE UPDATE, DELETE ON projection_audit
-   FROM breakdown_app` to enforce INSERT-only audit logging.
+5. The expand migration enforces the append-only event log inside its own
+   transaction (`REVOKE UPDATE, DELETE ON event_store.es_events FROM
+   breakdown_app`); after migrations, boot reconciles `projection_audit`
+   (INSERT-only) and verifies/re-applies the event-store REVOKE, failing closed
+   when hardening cannot be applied. Re-running
+   `02_grant_app_permissions.sql` reconciles existing-object grants and
+   preserves both restrictions (`event_store` defaults grant only SELECT/INSERT;
+   mutable tables receive explicit UPDATE/DELETE grants).
 
 ## Dev runtime
 
@@ -40,8 +46,14 @@ directory by `docker-compose.dev.yml`.
 | Privilege | `breakdown_migrator` | `breakdown_app` |
 |-----------|---------------------|-----------------|
 | Schema `public` | OWNER | USAGE |
+| Schema `event_store`, `read_models` | OWNER | USAGE |
 | `CREATE TABLE`, `ALTER`, indexes | ✅ | ❌ |
 | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on `projection_*` | via ownership | ✅ |
 | `INSERT` on `projection_audit` | via ownership | ✅ |
 | `UPDATE`, `DELETE` on `projection_audit` | via ownership | ❌ (revoked) |
+| `SELECT`, `INSERT` on `event_store.es_events` | via ownership | ✅ |
+| `UPDATE`, `DELETE` on `event_store.es_events` | via ownership | ❌ (revoked at migration time and at boot) |
+| `SELECT`, `INSERT`, `UPDATE` on `event_store.es_streams` / `es_checkpoints` | via ownership | ✅ |
+| `SELECT`, `INSERT`, `DELETE` on `event_store.es_uniqueness_claims` | via ownership | ✅ |
+| `SELECT` on `read_models.*` | via ownership | ✅ |
 | `DROP TABLE`, `TRUNCATE` | ✅ | ❌ |

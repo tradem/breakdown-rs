@@ -40,7 +40,7 @@ use std::sync::Arc;
 use crate::auth::{AuthState, AuthorizationState};
 use crate::routes::app_router;
 use crate::state::{AiPorts, AppState, ProductionPorts};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use breakdown_core::ai::{
     AiDocumentSource, AiDocumentStore, AiImportBounds, AiPreviewStore, DocumentStructureExtractor,
 };
@@ -537,6 +537,17 @@ async fn build_app_inner(
                 warn!("could not revoke UPDATE/DELETE on audit table (roles not separated?): {e}");
             }
         }
+
+        // ADR-044 (issue #1143): the event log is append-only. The migration
+        // itself already revokes UPDATE/DELETE inside the transaction that
+        // creates `es_events`, and the bootstrap defaults only grant SELECT and
+        // INSERT in `event_store`; this role-separated boot check reconciles
+        // the ACL and fails closed if the hardening could not be applied.
+        sqlx::query("REVOKE UPDATE, DELETE ON event_store.es_events FROM breakdown_app")
+            .execute(&migrator_pool)
+            .await
+            .context("revoke UPDATE/DELETE on event_store.es_events from breakdown_app")?;
+        info!("event store set to append-only for breakdown_app");
     }
 
     // Release the DDL pool; all subsequent queries use the app pool.
