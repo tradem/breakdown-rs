@@ -60,6 +60,7 @@ const POLL_DEADLINE: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 const PROJECTOR_NAME: &str = "pg_runner_test";
 const CATEGORIES: &[&str] = &["pg_runner_test"];
+const SECOND_CATEGORIES: &[&str] = &["pg_runner_test_second"];
 
 /// Starts a PostgreSQL 16 container and applies the real schema.
 ///
@@ -284,6 +285,44 @@ async fn await_backend_lock_wait(
 
 /// Handler that records each projected event idempotently.
 struct RecordingHandler;
+
+/// Handler with an explicit projector name and category set, recording each
+/// handled event idempotently in the shared projection table.
+struct NamedRecordingHandler {
+    projector_name: &'static str,
+    categories: &'static [&'static str],
+}
+
+#[async_trait]
+impl PgEventHandler for NamedRecordingHandler {
+    fn projector_name(&self) -> &'static str {
+        self.projector_name
+    }
+
+    fn categories(&self) -> &'static [&'static str] {
+        self.categories
+    }
+
+    async fn handle(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        event: &StoredEvent,
+    ) -> std::result::Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"
+            INSERT INTO pg_runner_projection (global_position, event_type, stream_id)
+            VALUES ($1, $2, $3)
+            ON CONFLICT (global_position) DO NOTHING
+            "#,
+        )
+        .bind(event.global_position)
+        .bind(&event.event_type)
+        .bind(&event.stream_id)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+}
 
 /// Handler that records the `global_position` of every handled event, so a
 /// test can assert the exact processing order.
@@ -1007,26 +1046,71 @@ async fn run_with_single_connection_pool_uses_polling_fallback() -> Result<()> {
 async fn two_runners_sharing_two_connection_pool_stay_projecting() -> Result<()> {
     let (pool, _container) = spawn_postgres_16(2).await?;
     create_test_tables(&pool).await?;
-    let runner_one = PgProjectorRunner::new(pool.clone(), Arc::new(RecordingHandler))
-        .with_batch_size(10)?
-        .with_poll_interval(TEST_POLL_INTERVAL);
-    let runner_two = PgProjectorRunner::new(pool.clone(), Arc::new(RecordingHandler))
-        .with_batch_size(10)?
-        .with_poll_interval(TEST_POLL_INTERVAL);
+    let runner_one = PgProjectorRunner::new(
+        pool.clone(),
+        Arc::new(NamedRecordingHandler {
+            projector_name: PROJECTOR_NAME,
+            categories: CATEGORIES,
+        }),
+    )
+    .with_batch_size(10)?
+    .with_poll_interval(TEST_POLL_INTERVAL);
+    let runner_two = PgProjectorRunner::new(
+        pool.clone(),
+        Arc::new(NamedRecordingHandler {
+            projector_name: "pg_runner_test_second",
+            categories: SECOND_CATEGORIES,
+        }),
+    )
+    .with_batch_size(10)?
+    .with_poll_interval(TEST_POLL_INTERVAL);
     let (shutdown_one, rx_one) = shutdown_signal();
     let (shutdown_two, rx_two) = shutdown_signal();
     let handle_one = tokio::spawn(async move { runner_one.run(rx_one).await });
     let handle_two = tokio::spawn(async move { runner_two.run(rx_two).await });
 
+    // Each runner owns a distinct category, so two projection rows prove that
+    // *both* runners acquired a shared-pool batch connection and projected
+    // their own event instead of one listener starving the other runner.
     let store = PgEventStore::new(pool.clone());
-    let stream_id = format!("pg_runner_test-{}", Uuid::now_v7());
-    append_test_event(&store, &stream_id, "SharedPoolEvent").await?;
-    await_projection_rows(&pool, 1, "two runners on a shared two-connection pool").await?;
+    let metadata = EventMetadata::default();
+    let events = vec![("SharedPoolEvent".to_owned(), br#"{"test":true}"#.to_vec())];
+    let stream_one = format!("pg_runner_test-{}", Uuid::now_v7());
+    let stream_two = format!("pg_runner_test_second-{}", Uuid::now_v7());
+    let position_one = store
+        .append_to_stream(
+            &stream_one,
+            "pg_runner_test",
+            ExpectedVersion::Empty,
+            &events,
+            &metadata,
+        )
+        .await?
+        .last_global_position;
+    let position_two = store
+        .append_to_stream(
+            &stream_two,
+            "pg_runner_test_second",
+            ExpectedVersion::Empty,
+            &events,
+            &metadata,
+        )
+        .await?
+        .last_global_position;
+    await_projection_rows(&pool, 2, "two runners on a shared two-connection pool").await?;
 
     shutdown_one.send(true).unwrap();
     shutdown_two.send(true).unwrap();
     tokio::time::timeout(POLL_DEADLINE, handle_one).await???;
     tokio::time::timeout(POLL_DEADLINE, handle_two).await???;
+    assert_eq!(
+        checkpoint_for(&pool, PROJECTOR_NAME).await?,
+        Some(position_one)
+    );
+    assert_eq!(
+        checkpoint_for(&pool, "pg_runner_test_second").await?,
+        Some(position_two)
+    );
     Ok(())
 }
 
