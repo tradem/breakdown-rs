@@ -51,12 +51,42 @@ use infra::reservations::event::{
     ReservationKind, block_number_key, episode_number_key, scene_shoot_pair_key, season_number_key,
 };
 use sqlx::PgPool;
+use testcontainers::runners::AsyncRunner;
+use testcontainers::{ContainerAsync, ImageExt};
+use testcontainers_modules::postgres::Postgres as PostgresImage;
 use uuid::Uuid;
 
 /// Poll bound for observing a database lock wait. Far above expected latency;
 /// the deadline only turns a broken probe into a fast failure instead of a hang.
 const POLL_DEADLINE: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Starts a PostgreSQL 16 container and migrates the real schema.
+///
+/// The shared fixture default (`postgres:11-alpine`) cannot execute the
+/// SQL/JSON `IS JSON OBJECT` predicate used by the `es_events` payload CHECK
+/// (migration `20261217000001`), while CI runs `postgres:16-alpine`. Pinning
+/// this binary to 16 keeps `cargo test -p integration-tests --test
+/// pg_event_store_concurrency` working locally without `POSTGRES_IMAGE` and
+/// keeps the shared fixture default unchanged for other harnesses.
+async fn spawn_postgres_16(
+    max_connections: u32,
+) -> Result<(PgPool, ContainerAsync<PostgresImage>)> {
+    let container = fixtures::build_postgres_container_request()
+        .with_tag("16-alpine")
+        .start()
+        .await?;
+    let host = container.get_host().await?;
+    let port = container.get_host_port_ipv4(5432).await?;
+    let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(max_connections)
+        .connect(&url)
+        .await?;
+    sqlx::query("SELECT 1").fetch_one(&pool).await?;
+    sqlx::migrate!("../infra/migrations").run(&pool).await?;
+    Ok((pool, container))
+}
 
 /// A pool onto the same database whose connections carry the given
 /// `application_name`, so `pg_stat_activity` probes only match this test's
@@ -115,15 +145,16 @@ async fn await_lock_wait(
 /// `DomainError::VersionConflict` and leave the stream at version `1`.
 #[tokio::test]
 async fn lost_update_on_stale_expected_version() -> Result<()> {
-    let (pool, _container) = fixtures::spawn_postgres().await?;
+    let (pool, _container) = spawn_postgres_16(5).await?;
     let store = PgEventStore::new(pool);
     let metadata = EventMetadata::default();
-    let stream_id = "season-lost-update";
+    // Per-run id keeps repeated runs against a reused container independent.
+    let stream_id = format!("season-lost-update-{}", Uuid::now_v7());
 
     let first = vec![("SeasonCreated".to_string(), br#"{"number":1}"#.to_vec())];
     let created = store
         .append_to_stream(
-            stream_id,
+            &stream_id,
             "season",
             ExpectedVersion::Empty,
             &first,
@@ -133,12 +164,12 @@ async fn lost_update_on_stale_expected_version() -> Result<()> {
     assert_eq!(created.new_version, 0);
 
     // Both writers observe the stream at zero-based stream version 0.
-    assert_eq!(store.stream_version(stream_id).await?, Some(0));
+    assert_eq!(store.stream_version(&stream_id).await?, Some(0));
 
     let second = vec![("SeasonRenamed".to_string(), br#"{"title":"A"}"#.to_vec())];
     let winner = store
         .append_to_stream(
-            stream_id,
+            &stream_id,
             "season",
             ExpectedVersion::Exact(0),
             &second,
@@ -149,7 +180,7 @@ async fn lost_update_on_stale_expected_version() -> Result<()> {
 
     let loser = store
         .append_to_stream(
-            stream_id,
+            &stream_id,
             "season",
             ExpectedVersion::Exact(0),
             &second,
@@ -163,8 +194,8 @@ async fn lost_update_on_stale_expected_version() -> Result<()> {
     );
 
     // The stream stays at version 1 and contains exactly the two winning rows.
-    assert_eq!(store.stream_version(stream_id).await?, Some(1));
-    let events = store.read_stream(stream_id).await?;
+    assert_eq!(store.stream_version(&stream_id).await?, Some(1));
+    let events = store.read_stream(&stream_id).await?;
     assert_eq!(
         events.iter().map(|e| e.stream_version).collect::<Vec<_>>(),
         vec![0, 1]
@@ -172,6 +203,24 @@ async fn lost_update_on_stale_expected_version() -> Result<()> {
     assert_eq!(events[0].metadata, metadata);
     assert_eq!(events[1].event_type, "SeasonRenamed");
     assert!(events[1].recorded_at >= events[0].recorded_at);
+
+    // A differently labelled append against the same stream is rejected before
+    // inserting any event, so stored rows keep the stream's owning category.
+    let mismatch = store
+        .append_to_stream(
+            &stream_id,
+            "block",
+            ExpectedVersion::Exact(1),
+            &second,
+            &metadata,
+        )
+        .await;
+    assert!(
+        matches!(&mismatch, Err(DomainError::Validation { .. })),
+        "expected Validation for a category mismatch, got: {mismatch:?}"
+    );
+    assert_eq!(store.stream_version(&stream_id).await?, Some(1));
+    assert_eq!(store.read_stream(&stream_id).await?.len(), 2);
 
     Ok(())
 }
@@ -182,7 +231,7 @@ async fn lost_update_on_stale_expected_version() -> Result<()> {
 /// the holder commits and writes zero events.
 #[tokio::test]
 async fn uniqueness_claim_conflicts_for_all_four_adr036_keys() -> Result<()> {
-    let (pool, _container) = fixtures::spawn_postgres_with_connections(10).await?;
+    let (pool, _container) = spawn_postgres_16(10).await?;
     let application_name = "bd-pg-es-uniqueness-claim";
     let executor = PgAggregateExecutor::new(scoped_pool(&pool, application_name).await?);
     let store = PgEventStore::new(pool.clone());
@@ -309,7 +358,7 @@ async fn uniqueness_claim_conflicts_for_all_four_adr036_keys() -> Result<()> {
 /// written.
 #[tokio::test]
 async fn wrap_shooting_day_blocks_scene_shoot_execution() -> Result<()> {
-    let (pool, _container) = fixtures::spawn_postgres_with_connections(10).await?;
+    let (pool, _container) = spawn_postgres_16(10).await?;
     let application_name = "bd-pg-es-day-wrap-guard";
     let executor = PgAggregateExecutor::new(scoped_pool(&pool, application_name).await?);
     let store = PgEventStore::new(pool.clone());
@@ -403,6 +452,59 @@ async fn wrap_shooting_day_blocks_scene_shoot_execution() -> Result<()> {
     assert_eq!(store.stream_version(&shoot_stream_id).await?, None);
     assert!(store.read_stream(&shoot_stream_id).await?.is_empty());
 
+    // A deleted shooting day is rejected with the legacy deleted-day error
+    // (`shooting-day.not-found`) instead of passing the guard.
+    let deleted_day_id = ShootingDayId::new();
+    let deleted_day_stream = stream_id_for("shooting_day", deleted_day_id.0);
+    let deleted_events = vec![
+        (
+            "ShootingDayCreated".to_string(),
+            br#"{"day":"seed"}"#.to_vec(),
+        ),
+        (
+            "ShootingDayDeleted".to_string(),
+            br#"{"day":"deleted"}"#.to_vec(),
+        ),
+    ];
+    store
+        .append_to_stream(
+            &deleted_day_stream,
+            "shooting_day",
+            ExpectedVersion::Empty,
+            &deleted_events,
+            &metadata,
+        )
+        .await?;
+
+    let deleted_shoot_stream_id = stream_id_for("scene_shoot", Uuid::now_v7());
+    let deleted_events = vec![(
+        "SceneShootStarted".to_string(),
+        br#"{"started":true}"#.to_vec(),
+    )];
+    let deleted_request = AppendRequest {
+        stream_id: &deleted_shoot_stream_id,
+        category: "scene_shoot",
+        expected: ExpectedVersion::Empty,
+        events: &deleted_events,
+        metadata: &metadata,
+    };
+    let deleted_result = executor
+        .append_with_day_wrap_guard(deleted_request, deleted_day_id)
+        .await;
+    let Err(DomainError::NotFound { code, resource, id }) = deleted_result else {
+        panic!("expected NotFound for a deleted shooting day, got: {deleted_result:?}");
+    };
+    assert_eq!(code.code, "shooting-day.not-found");
+    assert_eq!(resource, "shooting-day");
+    assert_eq!(id, deleted_day_id.0);
+    assert_eq!(store.stream_version(&deleted_shoot_stream_id).await?, None);
+    assert!(
+        store
+            .read_stream(&deleted_shoot_stream_id)
+            .await?
+            .is_empty()
+    );
+
     Ok(())
 }
 
@@ -411,10 +513,11 @@ async fn wrap_shooting_day_blocks_scene_shoot_execution() -> Result<()> {
 /// payload rolls back completely.
 #[tokio::test]
 async fn batch_append_commits_twenty_consecutive_versions_atomically() -> Result<()> {
-    let (pool, _container) = fixtures::spawn_postgres().await?;
+    let (pool, _container) = spawn_postgres_16(5).await?;
     let store = PgEventStore::new(pool);
     let metadata = EventMetadata::default();
-    let stream_id = "scene-batch";
+    let run_id = Uuid::now_v7();
+    let stream_id = format!("scene-batch-{run_id}");
 
     let events: Vec<(String, Vec<u8>)> = (0..20)
         .map(|index| {
@@ -427,7 +530,7 @@ async fn batch_append_commits_twenty_consecutive_versions_atomically() -> Result
 
     let appended = store
         .append_to_stream(
-            stream_id,
+            &stream_id,
             "scene",
             ExpectedVersion::Empty,
             &events,
@@ -435,9 +538,9 @@ async fn batch_append_commits_twenty_consecutive_versions_atomically() -> Result
         )
         .await?;
     assert_eq!(appended.new_version, 19);
-    assert_eq!(store.stream_version(stream_id).await?, Some(19));
+    assert_eq!(store.stream_version(&stream_id).await?, Some(19));
 
-    let stored = store.read_stream(stream_id).await?;
+    let stored = store.read_stream(&stream_id).await?;
     assert_eq!(stored.len(), 20);
     assert_eq!(
         stored.iter().map(|e| e.stream_version).collect::<Vec<_>>(),
@@ -454,14 +557,14 @@ async fn batch_append_commits_twenty_consecutive_versions_atomically() -> Result
 
     // Atomicity: the first event of this batch is valid, the second is not
     // JSON — the whole transaction rolls back (no stream row, no events).
-    let rollback_stream = "scene-batch-rollback";
+    let rollback_stream = format!("scene-batch-rollback-{run_id}");
     let invalid = vec![
         ("GoodEvent".to_string(), br#"{"ok":true}"#.to_vec()),
         ("BadEvent".to_string(), b"not-json".to_vec()),
     ];
     let failed = store
         .append_to_stream(
-            rollback_stream,
+            &rollback_stream,
             "scene",
             ExpectedVersion::Empty,
             &invalid,
@@ -469,11 +572,11 @@ async fn batch_append_commits_twenty_consecutive_versions_atomically() -> Result
         )
         .await;
     assert!(
-        failed.is_err(),
-        "a non-JSON payload must fail the batch and roll it back"
+        matches!(&failed, Err(DomainError::Validation { .. })),
+        "a non-JSON payload must fail as Validation and roll back, got: {failed:?}"
     );
-    assert_eq!(store.stream_version(rollback_stream).await?, None);
-    assert!(store.read_stream(rollback_stream).await?.is_empty());
+    assert_eq!(store.stream_version(&rollback_stream).await?, None);
+    assert!(store.read_stream(&rollback_stream).await?.is_empty());
 
     Ok(())
 }

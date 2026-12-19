@@ -20,10 +20,10 @@
 //!   transaction-local `lock_timeout` (same `lock_key` derivation as
 //!   [`crate::event_store::WrapFinalityGate`]). A `SceneShoot` execution
 //!   append also probes the authoritative `shooting_day-{id}` event stream
-//!   inside the transaction and rejects with
-//!   [`DomainError::ShootingDayWrapped`] when a `ShootingDayWrapped` event
-//!   exists; `WrapShootingDay` takes the same lock in its own append
-//!   transaction.
+//!   inside the transaction and rejects a deleted day with
+//!   [`DomainError::NotFound`] (`shooting-day.not-found`) or a wrapped day
+//!   with [`DomainError::ShootingDayWrapped`]; `WrapShootingDay` takes the
+//!   same lock in its own append transaction.
 //!
 //! These paths read the event store, never a read-model projection, so the
 //! CQRS boundary hard rule is untouched.
@@ -31,7 +31,7 @@
 use breakdown_core::error::DomainError;
 use breakdown_core::error_registry::{
     BLOCK_NUMBER_ALREADY_EXISTS, EPISODE_NUMBER_ALREADY_EXISTS, SCENE_SHOOT_PAIR_ALREADY_EXISTS,
-    SEASON_NUMBER_ALREADY_EXISTS,
+    SEASON_NUMBER_ALREADY_EXISTS, SHOOTING_DAY_NOT_FOUND,
 };
 use breakdown_core::es::AppendResult;
 use breakdown_core::shared::ShootingDayId;
@@ -48,6 +48,9 @@ const SHOOTING_DAY_CATEGORY: &str = "shooting_day";
 
 /// The event type that marks a shooting day as wrapped in its stream.
 const SHOOTING_DAY_WRAPPED_EVENT_TYPE: &str = "ShootingDayWrapped";
+
+/// The terminal event type that marks a shooting day as deleted in its stream.
+const SHOOTING_DAY_DELETED_EVENT_TYPE: &str = "ShootingDayDeleted";
 
 /// Transaction-local lock wait bound, matching
 /// [`crate::event_store::WrapFinalityGate`]. On expiry the append answers
@@ -86,7 +89,7 @@ impl UniquenessClaim {
 
 /// Starts a transaction and runs an optional guard before the append.
 enum DayGuard {
-    /// `SceneShoot` execution: lock the day and reject if already wrapped.
+    /// `SceneShoot` execution: lock the day and reject if already wrapped or deleted.
     SceneShootExecution,
     /// `WrapShootingDay`: take the same lock inside the wrap append.
     Wrap,
@@ -136,9 +139,14 @@ impl PgAggregateExecutor {
     /// guard.
     ///
     /// Takes the day's advisory lock (`lock_key(day_id)`) inside the append
-    /// transaction, then probes the `shooting_day-{day_id}` event stream for a
-    /// `ShootingDayWrapped` event. A wrapped day answers
-    /// [`DomainError::ShootingDayWrapped`] and appends nothing.
+    /// transaction, then probes the `shooting_day-{day_id}` event stream for
+    /// `ShootingDayDeleted` / `ShootingDayWrapped` events. A deleted day answers
+    /// [`DomainError::NotFound`] (`shooting-day.not-found`), a wrapped day
+    /// answers [`DomainError::ShootingDayWrapped`], and both append nothing.
+    ///
+    /// The deleted-day check runs first, matching the legacy write-side probe
+    /// (`EnsureShootingDayOpen`: `ShootingDayError::Deleted` maps to
+    /// `shooting-day.not-found`).
     pub async fn append_with_day_wrap_guard(
         &self,
         request: AppendRequest<'_>,
@@ -269,12 +277,35 @@ async fn acquire_day_lock(
 }
 
 /// Rejects the transaction when the shooting day's event stream already
-/// contains `ShootingDayWrapped`.
+/// contains `ShootingDayDeleted` or `ShootingDayWrapped`.
 async fn ensure_shooting_day_open(
     tx: &mut Transaction<'_, Postgres>,
     day_id: ShootingDayId,
 ) -> Result<(), DomainError> {
     let stream_id = stream_id_for(SHOOTING_DAY_CATEGORY, day_id.0);
+    let deleted: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (
+            SELECT 1
+            FROM event_store.es_events
+            WHERE stream_id = $1 AND event_type = $2
+        )
+        "#,
+    )
+    .bind(&stream_id)
+    .bind(SHOOTING_DAY_DELETED_EVENT_TYPE)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| sql_error("probe shooting day deleted state", &error))?;
+
+    if deleted {
+        return Err(DomainError::NotFound {
+            code: &SHOOTING_DAY_NOT_FOUND,
+            resource: "shooting-day",
+            id: day_id.0,
+        });
+    }
+
     let wrapped: bool = sqlx::query_scalar(
         r#"
         SELECT EXISTS (
@@ -284,7 +315,7 @@ async fn ensure_shooting_day_open(
         )
         "#,
     )
-    .bind(stream_id)
+    .bind(&stream_id)
     .bind(SHOOTING_DAY_WRAPPED_EVENT_TYPE)
     .fetch_one(&mut **tx)
     .await

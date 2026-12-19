@@ -50,6 +50,10 @@ const EMPTY_STREAM_VERSION: i64 = -1;
 /// `UNIQUE (stream_id, stream_version)` on `event_store.es_events`.
 const STREAM_VERSION_UNIQUE_CONSTRAINT: &str = "es_events_stream_id_stream_version_key";
 
+/// Named CHECK constraint guarding the `BYTEA` payload against non-JSON-object
+/// bytes (migration `20261217000001`).
+const PAYLOAD_JSON_OBJECT_CONSTRAINT: &str = "es_events_payload_is_json_object";
+
 /// Parameters of one transactional stream append.
 ///
 /// Mirrors the [`EventStore::append_to_stream`] arguments so the same append
@@ -321,21 +325,24 @@ async fn prepare_stream_row(
                 return Ok(EMPTY_STREAM_VERSION);
             }
 
-            let current = lock_stream_row(tx, stream_id).await?.ok_or_else(|| {
-                DomainError::internal(
-                    "pg event store: stream row disappeared after ON CONFLICT miss",
-                )
-            })?;
+            let (current, stored_category) =
+                lock_stream_row(tx, stream_id).await?.ok_or_else(|| {
+                    DomainError::internal(
+                        "pg event store: stream row disappeared after ON CONFLICT miss",
+                    )
+                })?;
+            ensure_stream_category(stream_id, category, &stored_category)?;
             Ok(current)
         }
         ExpectedVersion::Exact(stream_version) => {
-            let Some(current) = lock_stream_row(tx, stream_id).await? else {
+            let Some((current, stored_category)) = lock_stream_row(tx, stream_id).await? else {
                 return Err(DomainError::VersionConflict {
                     expected: AggregateVersion(stream_version.saturating_add(1)),
                     current: AggregateVersion(0),
                 });
             };
 
+            ensure_stream_category(stream_id, category, &stored_category)?;
             if u64::try_from(current).ok() != Some(stream_version) {
                 return Err(DomainError::VersionConflict {
                     expected: AggregateVersion(stream_version.saturating_add(1)),
@@ -347,15 +354,30 @@ async fn prepare_stream_row(
     }
 }
 
-/// Locks `stream_id`'s row (`FOR UPDATE`) and returns its `current_version`,
-/// or `None` when the stream does not exist.
+/// Rejects an append whose `category` differs from the stream row's stored
+/// category, so every event and notification on a stream carries its owner.
+fn ensure_stream_category(
+    stream_id: &str,
+    category: &str,
+    stored_category: &str,
+) -> Result<(), DomainError> {
+    if stored_category == category {
+        return Ok(());
+    }
+    Err(DomainError::validation(format!(
+        "pg event store: stream `{stream_id}` belongs to category `{stored_category}`, not `{category}`"
+    )))
+}
+
+/// Locks `stream_id`'s row (`FOR UPDATE`) and returns its `current_version`
+/// and stored `category`, or `None` when the stream does not exist.
 async fn lock_stream_row(
     tx: &mut Transaction<'_, Postgres>,
     stream_id: &str,
-) -> Result<Option<i64>, DomainError> {
-    sqlx::query_scalar(
+) -> Result<Option<(i64, String)>, DomainError> {
+    sqlx::query_as(
         r#"
-        SELECT current_version
+        SELECT current_version, category
         FROM event_store.es_streams
         WHERE stream_id = $1
         FOR UPDATE
@@ -393,22 +415,28 @@ async fn current_version_for_conflict(
 
 /// Maps a failed event insert: the authoritative
 /// `UNIQUE (stream_id, stream_version)` violation becomes a
-/// [`DomainError::VersionConflict`]; every other storage failure is a
-/// retryable `ServiceUnavailable`.
+/// [`DomainError::VersionConflict`], the `es_events_payload_is_json_object`
+/// CHECK violation becomes a [`DomainError::Validation`], and every other
+/// storage failure is a retryable `ServiceUnavailable`.
 fn map_event_insert_error(
     error: &sqlx::Error,
     expected: ExpectedVersion,
     previous_version: i64,
 ) -> DomainError {
-    let is_stream_version_conflict = error.as_database_error().is_some_and(|db| {
-        db.code().as_deref() == Some("23505")
+    if let Some(db) = error.as_database_error() {
+        if db.code().as_deref() == Some("23505")
             && db.constraint() == Some(STREAM_VERSION_UNIQUE_CONSTRAINT)
-    });
-    if is_stream_version_conflict {
-        return DomainError::VersionConflict {
-            expected: expected_domain_version(expected),
-            current: domain_version(previous_version),
-        };
+        {
+            return DomainError::VersionConflict {
+                expected: expected_domain_version(expected),
+                current: domain_version(previous_version),
+            };
+        }
+        if db.code().as_deref() == Some("23514")
+            && db.constraint() == Some(PAYLOAD_JSON_OBJECT_CONSTRAINT)
+        {
+            return DomainError::validation("pg event store: event payload must be a JSON object");
+        }
     }
     sql_error("append event", error)
 }
