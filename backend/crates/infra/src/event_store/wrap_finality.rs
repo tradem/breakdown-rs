@@ -104,7 +104,7 @@ pub struct WrapDayLockGuard {
 /// high-bit key would self-deadlock two different days created in the same
 /// millisecond. Collisions of the mixed key would only over-serialize,
 /// never under-serialize.
-fn lock_key(day_id: ShootingDayId) -> i64 {
+pub fn lock_key(day_id: ShootingDayId) -> i64 {
     let u = day_id.0.as_u128();
     ((u >> 64) ^ u) as i64
 }

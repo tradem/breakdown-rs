@@ -17,6 +17,30 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.105.0] - Unreleased
+### Added (issue #1144, ADR-044)
+
+- **`pg_event_store` implements `breakdown_core::es::EventStore` on
+  PostgreSQL (`PgEventStore`) plus the transactional write controls
+  (`PgAggregateExecutor`).** `append_to_stream` locks/creates the
+  `event_store.es_streams` row, validates `ExpectedVersion` (`Empty`,
+  `Exact`, `Any`), inserts the event batch with consecutive zero-based
+  `stream_version`s and UUIDv7 event ids, advances `current_version`, emits
+  `pg_notify('es_events', '{category}:{last_global_position}')` and commits
+  in one transaction (`DomainError::VersionConflict` on mismatch, with
+  `UNIQUE (stream_id, stream_version)` as the authoritative backstop);
+  `read_stream`/`stream_version` decode `recorded_at` through `db_time`.
+  `append_with_uniqueness_claim` inserts the ADR-036 claim row in the same
+  transaction and maps a competing holder to the invariant's registered 409
+  (`season`/`block`/`episode.number-already-exists`,
+  `scene-shoot.pair-already-exists`); `append_with_day_wrap_guard` and
+  `append_shooting_day_wrap` take the per-day `pg_advisory_xact_lock` (5 s
+  `lock_timeout`, identical `lock_key` derivation to `WrapFinalityGate`) and
+  reject `SceneShoot` execution appends on a wrapped `shooting_day` stream
+  with `DomainError::ShootingDayWrapped`. `event_store::lock_key` is now
+  public for the shared derivation. `composition.rs` still wires SierraDB
+  (Wave 4 owns the switch).
+
 ## [0.104.0] - Unreleased
 ### Added (issue #1143, ADR-044)
 

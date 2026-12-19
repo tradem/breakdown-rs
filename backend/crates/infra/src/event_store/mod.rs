@@ -19,4 +19,4 @@ pub use command_adapters::{
     map_executed_result, map_version_only, stream_to_domain, version_from_current,
     version_from_expected,
 };
-pub use wrap_finality::{WrapDayLockGuard, WrapFinalityGate};
+pub use wrap_finality::{WrapDayLockGuard, WrapFinalityGate, lock_key};

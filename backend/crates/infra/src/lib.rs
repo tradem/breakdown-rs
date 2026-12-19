@@ -48,6 +48,7 @@ pub mod db_time;
 // Issue #770: dev-only data reset (maintenance binary, never an HTTP route).
 pub mod dev_reset;
 pub mod event_store;
+pub mod pg_event_store;
 pub mod photo;
 pub mod projectors;
 pub mod queries;

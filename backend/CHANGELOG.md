@@ -32,6 +32,23 @@ generated notes are never used.
 
 ## [Unreleased]
 
+### Added
+
+- **PostgreSQL event store write engine (issue #1144, ADR-044 Wave 3.2).**
+  `infra::pg_event_store::PgEventStore` implements `breakdown_core::es::EventStore`
+  on the `event_store` schema: single-transaction append with stream row
+  lock/`ExpectedVersion` validation, zero-based `stream_version`s, UUIDv7 events,
+  `current_version` advance and `pg_notify('es_events', ...)`, plus
+  `read_stream`/`stream_version` with `jiff` decoding via `db_time`.
+  `PgAggregateExecutor` adds atomic ADR-036 uniqueness claims (registered 409
+  codes, idempotent holder retry) and the same-database wrap-finality guard
+  (`pg_advisory_xact_lock` on the shared `lock_key` derivation + authoritative
+  `ShootingDayWrapped` stream probe inside the append transaction). Deterministic
+  two-transaction integration tests cover Lost Update, all four uniqueness keys,
+  Write Skew and a 20-event atomic batch. `composition.rs` still uses SierraDB.
+  Versions: `core` 0.97.0 (none), `infra` 0.104.0 → 0.105.0 (MINOR), `api`
+  0.78.5 → 0.78.6 (PATCH).
+
 ### Changed
 
 - **PostgreSQL event-store schema expands beside SierraDB (issue #1143, ADR-044).**
