@@ -34,6 +34,18 @@ generated notes are never used.
 
 ### Added
 
+- **PostgreSQL projector runner (issue #1145, ADR-044 Wave 3.3).**
+  `infra::pg_projectors::PgProjectorRunner` reads `event_store.es_events` in
+  strict `global_position` order behind an `event_store.es_checkpoints` row
+  lock, wakes on `pg_notify('es_events')` with a polling fallback, and preserves
+  `#404` savepoint-skip and `#37` dead-letter behavior (retry budget 5,
+  `projection_dead_letter` + checkpoint advance in the same transaction) plus
+  `ProjectorHealthRepository::event_store_checkpoint_progress` for the
+  PostgreSQL cursors. `run` drains pending batches before returning on
+  `ShutdownSignal`. Existing `kameo_es::PostgresProcessor` projectors are
+  untouched (Wave 4 owns the cutover). Versions: `core` 0.97.0 (none), `infra`
+  0.105.0 → 0.106.0 (MINOR), `api` 0.78.6 → 0.78.7 (PATCH).
+
 - **PostgreSQL event store write engine (issue #1144, ADR-044 Wave 3.2).**
   `infra::pg_event_store::PgEventStore` implements `breakdown_core::es::EventStore`
   on the `event_store` schema: single-transaction append with stream row

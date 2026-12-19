@@ -73,6 +73,39 @@ impl ProjectorHealthRepository {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
+
+    /// Checkpoint progress of every PostgreSQL-native projector recorded in
+    /// `event_store.es_checkpoints` (ADR-044, issue #1145).
+    ///
+    /// The PostgreSQL projector runner tracks one `global_position` cursor per
+    /// `projector_name` instead of per-partition sequences, so each row maps to
+    /// a [`CheckpointProgress`] with `partition_id = 0` and
+    /// `sequence = last_global_position`. Inherent method on the concrete read
+    /// adapter: the legacy [`ProjectorHealthRepositoryPort::checkpoint_progress`]
+    /// keeps reading `sierradb_event_checkpoints` unchanged until the Wave 4
+    /// cutover.
+    pub async fn event_store_checkpoint_progress(
+        &self,
+    ) -> Result<Vec<CheckpointProgress>, DomainError> {
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            r#"
+            SELECT projector_name, last_global_position
+            FROM event_store.es_checkpoints
+            ORDER BY projector_name
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| DomainError::internal(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .map(|(projection_id, sequence)| CheckpointProgress {
+                projection_id,
+                partition_id: 0,
+                sequence,
+            })
+            .collect())
+    }
 }
 
 #[async_trait::async_trait]
