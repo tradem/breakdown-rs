@@ -19,6 +19,10 @@
 //!   advisory lock (`pg_advisory_xact_lock` on the same `lock_key` derivation
 //!   as [`crate::event_store::WrapFinalityGate`]) plus an authoritative
 //!   `ShootingDayWrapped` stream probe inside the append transaction.
+//! - **Causal position visibility** ([`APPEND_ORDER_LOCK_KEY`]): every append
+//!   holds one global transaction advisory lock until commit, so position
+//!   allocation and visibility order match across streams and a projector
+//!   cursor cannot advance past an uncommitted lower position (issue #1145).
 //!
 //! `composition.rs` still composes the SierraDB backend; switching it over is
 //! ADR-044 Wave 4 (issue #1146/#1147). No HTTP/S3/Vault client is called
@@ -30,7 +34,7 @@ pub mod store;
 
 pub use crate::event_store::lock_key;
 pub use executor::{PgAggregateExecutor, UniquenessClaim};
-pub use store::{AppendRequest, PgEventStore};
+pub use store::{APPEND_ORDER_LOCK_KEY, AppendRequest, PgEventStore};
 
 /// Canonical event-store stream id `{category}-{id}`.
 ///

@@ -32,8 +32,11 @@
 //! store's append transaction) wakes the runner as soon as a new event
 //! commits, and a bounded polling interval (`2 s` production default,
 //! [`TEST_POLL_INTERVAL`] for tests) covers missed notifications and listener
-//! outages. A [`ShutdownSignal`] drains the pending batches before `run`
-//! returns `Ok(())`.
+//! outages. A pool with only one connection disables the listener (it would
+//! retain the batch's only connection) and uses the polling fallback. A
+//! [`ShutdownSignal`] drains the batches pending when shutdown was observed
+//! before `run` returns `Ok(())`; events appended afterwards are left for the
+//! next wake-up.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -63,7 +66,8 @@ pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(2);
 pub const TEST_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// How many times the runner invokes the handler on one event before
-/// dead-lettering (permanent errors) or rolling back the batch (transient).
+/// dead-lettering a permanent error. Transient errors roll back the batch on
+/// the first failure without consuming this retry budget.
 pub const MAX_EVENT_ATTEMPTS: usize = 5;
 
 /// One projector event handler consuming PostgreSQL event-store rows.
@@ -74,7 +78,7 @@ pub const MAX_EVENT_ATTEMPTS: usize = 5;
 /// projected events. Return `Err(sqlx::Error::Decode(..))` for a payload
 /// deserialization failure so it is classified as permanent (`#37`); `Err`
 /// carrying SQLSTATE class `22`/`23` is permanent too. Every other `Err` is
-/// treated as transient and retried/rolled back.
+/// transient: it rolls the batch back and propagates immediately.
 #[async_trait]
 pub trait PgEventHandler: Send + Sync {
     /// Stable projector identity written to `event_store.es_checkpoints`
@@ -134,10 +138,17 @@ impl PgProjectorRunner {
     }
 
     /// Override the maximum number of events fetched per batch.
-    #[must_use]
-    pub fn with_batch_size(mut self, batch_size: i64) -> Self {
+    ///
+    /// Returns an error when `batch_size < 1`; a zero limit would make every
+    /// batch fetch zero rows and leave the backlog unprocessed forever.
+    pub fn with_batch_size(mut self, batch_size: i64) -> Result<Self, sqlx::Error> {
+        if batch_size < 1 {
+            return Err(sqlx::Error::Protocol(format!(
+                "pg projector runner batch_size must be >= 1, got {batch_size}"
+            )));
+        }
         self.batch_size = batch_size;
-        self
+        Ok(self)
     }
 
     /// Override the fallback polling interval (tests use [`TEST_POLL_INTERVAL`]).
@@ -155,6 +166,13 @@ impl PgProjectorRunner {
     /// transient handler failure rolls the batch transaction back and returns
     /// the error so a supervisor can retry after backoff.
     pub async fn process_once(&self) -> Result<ProcessOutcome, sqlx::Error> {
+        self.process_batch(None).await
+    }
+
+    /// Process at most one batch, optionally bounded at `upper_bound`
+    /// (`global_position <= upper_bound`) so a shutdown drain cannot chase
+    /// events appended after shutdown was observed.
+    async fn process_batch(&self, upper_bound: Option<i64>) -> Result<ProcessOutcome, sqlx::Error> {
         let projector = self.handler.projector_name();
         let mut tx = self.pool.begin().await?;
 
@@ -193,6 +211,7 @@ impl PgProjectorRunner {
                    event_type, payload, metadata, recorded_at
             FROM event_store.es_events
             WHERE category = ANY($1) AND global_position > $2
+              AND ($4::bigint IS NULL OR global_position <= $4)
             ORDER BY global_position ASC
             LIMIT $3
             "#,
@@ -200,6 +219,7 @@ impl PgProjectorRunner {
         .bind(&categories)
         .bind(checkpoint)
         .bind(self.batch_size)
+        .bind(upper_bound)
         .fetch_all(&mut *tx)
         .await?;
 
@@ -331,45 +351,53 @@ impl PgProjectorRunner {
                         return Ok(());
                     }
 
-                    let permanent = dead_letter::is_permanent_error(&error);
+                    if !dead_letter::is_permanent_error(&error) {
+                        // Transient failure (connection, 40001, 40P01, pool
+                        // timeout): never retry inside the batch or retain
+                        // earlier events' locks; the caller rolls the whole
+                        // transaction back and returns the error to the
+                        // supervisor for backoff.
+                        debug!(
+                            projector,
+                            global_position = event.global_position,
+                            attempt = attempts,
+                            error = %error,
+                            "transient event handler failure; rolling back projector batch"
+                        );
+                        return Err(error);
+                    }
+
                     if attempts < MAX_EVENT_ATTEMPTS {
                         debug!(
                             projector,
                             global_position = event.global_position,
                             attempt = attempts,
-                            permanent,
                             error = %error,
-                            "event handler failed; retrying"
+                            "permanent event handler failure; retrying"
                         );
                         continue;
                     }
 
-                    if permanent {
-                        sqlx::query("RELEASE SAVEPOINT sp_event")
-                            .execute(&mut **tx)
-                            .await?;
-                        let attempts_i32 = i32::try_from(attempts).unwrap_or(i32::MAX);
-                        let record = DeadLetterRecord::from_event(projector, event, attempts_i32);
-                        dead_letter::record_dead_letter(tx, &record, &error).await?;
-                        let (sqlstate, constraint) = dead_letter::error_details(&error);
-                        error!(
-                            projector,
-                            global_position = event.global_position,
-                            stream_id = %event.stream_id,
-                            event_type = %event.event_type,
-                            attempts,
-                            sqlstate = sqlstate.as_deref().unwrap_or("-"),
-                            constraint = constraint.as_deref().unwrap_or("-"),
-                            error = %error,
-                            "projector #37 dead-lettered permanently failing event"
-                        );
-                        outcome.dead_lettered += 1;
-                        return Ok(());
-                    }
-
-                    // Transient failure after the retry budget: the caller
-                    // rolls the whole batch transaction back and propagates.
-                    return Err(error);
+                    sqlx::query("RELEASE SAVEPOINT sp_event")
+                        .execute(&mut **tx)
+                        .await?;
+                    let attempts_i32 = i32::try_from(attempts).unwrap_or(i32::MAX);
+                    let record = DeadLetterRecord::from_event(projector, event, attempts_i32);
+                    dead_letter::record_dead_letter(tx, &record, &error).await?;
+                    let (sqlstate, constraint) = dead_letter::error_details(&error);
+                    error!(
+                        projector,
+                        global_position = event.global_position,
+                        stream_id = %event.stream_id,
+                        event_type = %event.event_type,
+                        attempts,
+                        sqlstate = sqlstate.as_deref().unwrap_or("-"),
+                        constraint = constraint.as_deref().unwrap_or("-"),
+                        error = %error,
+                        "projector #37 dead-lettered permanently failing event"
+                    );
+                    outcome.dead_lettered += 1;
+                    return Ok(());
                 }
             }
         }
@@ -378,23 +406,30 @@ impl PgProjectorRunner {
     /// Run the projector until `shutdown` is requested.
     ///
     /// Connects a [`PgListener`] to [`ES_EVENTS_CHANNEL`] before draining so a
-    /// notification for a commit during the initial catch-up is not missed.
-    /// Each iteration drains every pending batch (`process_once` until empty),
-    /// then waits for a notification, the fallback poll timer, or shutdown.
-    /// When shutdown is requested (including a pre-set signal), the pending
-    /// batches are drained before returning `Ok(())`.
+    /// notification for a commit during the initial catch-up is not missed. A
+    /// pool limited to one connection disables the listener (it would retain
+    /// the batch's only connection) and relies on the polling fallback. Each
+    /// iteration drains every pending batch, then waits for a notification, the
+    /// fallback poll timer, or shutdown. When shutdown is requested (including a
+    /// pre-set signal), the batches pending at that point are drained before
+    /// returning `Ok(())`; events appended later are left for the next wake-up.
     pub async fn run(&self, mut shutdown: ShutdownSignal) -> Result<(), sqlx::Error> {
         let projector = self.handler.projector_name();
         let mut listener: Option<PgListener> = None;
+        let listener_supported = self.pool.options().get_max_connections() > 1;
+        if !listener_supported {
+            debug!(
+                projector,
+                "connection pool allows only one connection; projector listener disabled, using polling fallback"
+            );
+        }
 
         loop {
-            if listener.is_none() && !stop_requested(&shutdown) {
+            if listener.is_none() && listener_supported && !stop_requested(&shutdown) {
                 listener = self.connect_listener(projector).await;
             }
 
-            self.drain_pending().await?;
-
-            if stop_requested(&shutdown) {
+            if self.drain_pending(&shutdown).await? {
                 return Ok(());
             }
 
@@ -432,14 +467,37 @@ impl PgProjectorRunner {
         }
     }
 
-    /// Drain every currently available batch, stopping when one yields no rows.
-    async fn drain_pending(&self) -> Result<(), sqlx::Error> {
+    /// Drain currently available batches, stopping when one yields no rows.
+    ///
+    /// Normal operation drains continuously until the queue is empty. Once
+    /// `shutdown` is observed, the drain captures the current maximum committed
+    /// `global_position` and only processes events up to that watermark, so a
+    /// continuous producer cannot keep `run` from returning. Returns `true` when
+    /// shutdown was observed and the bounded drain completed.
+    async fn drain_pending(&self, shutdown: &ShutdownSignal) -> Result<bool, sqlx::Error> {
+        let mut drain_bound: Option<i64> = None;
         loop {
-            let outcome = self.process_once().await?;
+            if stop_requested(shutdown) && drain_bound.is_none() {
+                drain_bound = Some(self.current_max_global_position().await?);
+            }
+            let outcome = self.process_batch(drain_bound).await?;
             if outcome.fetched == 0 {
-                return Ok(());
+                return Ok(stop_requested(shutdown));
             }
         }
+    }
+
+    /// Highest committed `global_position` visible right now (`0` when empty),
+    /// used as the bound for a shutdown drain.
+    async fn current_max_global_position(&self) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"
+            SELECT COALESCE(MAX(global_position), 0)
+            FROM event_store.es_events
+            "#,
+        )
+        .fetch_one(&self.pool)
+        .await
     }
 
     /// Connect and subscribe a `PgListener`; on failure return `None` so the

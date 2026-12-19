@@ -42,15 +42,17 @@ use breakdown_core::es::{EventStore, ExpectedVersion, StoredEvent};
 use breakdown_core::ops::ProjectorHealthRepository as _;
 use breakdown_core::shared::EventMetadata;
 use infra::ai::worker_loop::shutdown_signal;
-use infra::pg_event_store::PgEventStore;
-use infra::pg_projectors::{PgEventHandler, PgProjectorRunner, ProcessOutcome};
+use infra::pg_event_store::{APPEND_ORDER_LOCK_KEY, PgEventStore};
+use infra::pg_projectors::{PgEventHandler, PgProjectorRunner, ProcessOutcome, TEST_POLL_INTERVAL};
 use infra::projectors::ProjectorHealthRepository;
 use sqlx::error::DatabaseError;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::error::Error as StdError;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, ImageExt};
 use testcontainers_modules::postgres::Postgres as PostgresImage;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 const POLL_DEADLINE: Duration = Duration::from_secs(10);
@@ -205,6 +207,39 @@ async fn await_listener_ready(pool: &PgPool, application_name: &str) -> Result<(
         if tokio::time::Instant::now() >= deadline {
             bail!(
                 "projector listener for `{application_name}` did not run LISTEN within {POLL_DEADLINE:?}"
+            );
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Polls `pg_stat_activity` until the backend for `application_name` is
+/// blocked on a PostgreSQL lock whose statement contains `query_fragment`.
+async fn await_backend_lock_wait(
+    pool: &PgPool,
+    application_name: &str,
+    query_fragment: &str,
+) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + POLL_DEADLINE;
+    loop {
+        let count: i64 = sqlx::query_scalar(
+            r#"
+            SELECT count(*) FROM pg_stat_activity
+            WHERE wait_event_type = 'Lock'
+              AND application_name = $1
+              AND query LIKE $2
+            "#,
+        )
+        .bind(application_name)
+        .bind(format!("%{query_fragment}%"))
+        .fetch_one(pool)
+        .await?;
+        if count > 0 {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            bail!(
+                "backend `{application_name}` did not block on `{query_fragment}` within {POLL_DEADLINE:?}"
             );
         }
         tokio::time::sleep(POLL_INTERVAL).await;
@@ -386,7 +421,7 @@ async fn run_wakes_on_pg_notify_and_projects_live_event() -> Result<()> {
     let listener_pool = scoped_pool(&pool, &app_name).await?;
 
     let runner = PgProjectorRunner::new(listener_pool.clone(), Arc::new(RecordingHandler))
-        .with_batch_size(10)
+        .with_batch_size(10)?
         .with_poll_interval(Duration::from_secs(60));
     let (shutdown_tx, shutdown_rx) = shutdown_signal();
     let run_handle = tokio::spawn(async move { runner.run(shutdown_rx).await });
@@ -593,7 +628,7 @@ async fn graceful_shutdown_flushes_partial_batch_before_exit() -> Result<()> {
     let (pool, _container) = spawn_postgres_16(5).await?;
     create_test_tables(&pool).await?;
     let runner = PgProjectorRunner::new(pool.clone(), Arc::new(RecordingHandler))
-        .with_batch_size(10)
+        .with_batch_size(10)?
         .with_poll_interval(Duration::from_secs(60));
     let store = PgEventStore::new(pool.clone());
     let stream_id = format!("pg_runner_test-{}", Uuid::now_v7());
@@ -617,5 +652,356 @@ async fn graceful_shutdown_flushes_partial_batch_before_exit() -> Result<()> {
         checkpoint_for(&pool, PROJECTOR_NAME).await?,
         Some(last_position)
     );
+    Ok(())
+}
+
+/// `with_batch_size` rejects zero and negative limits instead of silently
+/// fetching zero rows and leaving the backlog unprocessed forever.
+#[tokio::test]
+async fn with_batch_size_rejects_non_positive_values() -> Result<()> {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://postgres:postgres@localhost/postgres")?;
+    let handler: Arc<dyn PgEventHandler> = Arc::new(RecordingHandler);
+    assert!(
+        PgProjectorRunner::new(pool.clone(), Arc::clone(&handler))
+            .with_batch_size(0)
+            .is_err()
+    );
+    assert!(
+        PgProjectorRunner::new(pool, handler)
+            .with_batch_size(-1)
+            .is_err()
+    );
+    Ok(())
+}
+
+/// Handler tripping a transient SQLSTATE `40P01` deadlock on `TransientEvent`
+/// and recording how many times the runner invoked it.
+struct TransientErrorHandler {
+    attempts: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl PgEventHandler for TransientErrorHandler {
+    fn projector_name(&self) -> &'static str {
+        "pg_runner_transient"
+    }
+
+    fn categories(&self) -> &'static [&'static str] {
+        CATEGORIES
+    }
+
+    async fn handle(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        event: &StoredEvent,
+    ) -> std::result::Result<(), sqlx::Error> {
+        if event.event_type == "TransientEvent" {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            return Err(transient_deadlock());
+        }
+        sqlx::query(
+            r#"
+            INSERT INTO pg_runner_projection (global_position, event_type, stream_id)
+            VALUES ($1, $2, $3)
+            ON CONFLICT (global_position) DO NOTHING
+            "#,
+        )
+        .bind(event.global_position)
+        .bind(&event.event_type)
+        .bind(&event.stream_id)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct FakeTransientFailure;
+
+impl std::fmt::Display for FakeTransientFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "deadlock detected")
+    }
+}
+
+impl StdError for FakeTransientFailure {}
+
+impl DatabaseError for FakeTransientFailure {
+    fn message(&self) -> &'static str {
+        "deadlock detected"
+    }
+    fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+        Some(std::borrow::Cow::Borrowed("40P01"))
+    }
+    fn constraint(&self) -> Option<&str> {
+        None
+    }
+    fn kind(&self) -> sqlx::error::ErrorKind {
+        sqlx::error::ErrorKind::Other
+    }
+    fn as_error(&self) -> &(dyn StdError + Send + Sync + 'static) {
+        self
+    }
+    fn as_error_mut(&mut self) -> &mut (dyn StdError + Send + Sync + 'static) {
+        self
+    }
+    fn into_error(self: Box<Self>) -> Box<dyn StdError + Send + Sync + 'static> {
+        self
+    }
+}
+
+fn transient_deadlock() -> sqlx::Error {
+    sqlx::Error::Database(Box::new(FakeTransientFailure))
+}
+
+/// A transient handler error propagates immediately (no in-batch retry) and
+/// rolls back earlier events' writes and the checkpoint update.
+#[tokio::test]
+async fn transient_error_rolls_back_batch_without_retry() -> Result<()> {
+    let (pool, _container) = spawn_postgres_16(5).await?;
+    create_test_tables(&pool).await?;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let runner = PgProjectorRunner::new(
+        pool.clone(),
+        Arc::new(TransientErrorHandler {
+            attempts: Arc::clone(&attempts),
+        }),
+    );
+    let store = PgEventStore::new(pool.clone());
+    let stream_id = format!("pg_runner_test-{}", Uuid::now_v7());
+
+    append_test_event(&store, &stream_id, "NormalEvent").await?;
+    append_test_event(&store, &stream_id, "TransientEvent").await?;
+
+    let error = runner
+        .process_once()
+        .await
+        .expect_err("transient 40P01 must propagate to the supervisor");
+    assert!(
+        matches!(error, sqlx::Error::Database(_)),
+        "expected a database error, got {error:?}"
+    );
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        1,
+        "a transient error must not consume the permanent-error retry budget"
+    );
+    assert_eq!(
+        projection_row_count(&pool).await?,
+        0,
+        "rolling back the batch must drop writes from earlier events"
+    );
+    assert_eq!(checkpoint_for(&pool, "pg_runner_transient").await?, None);
+    assert_eq!(dead_letter_count(&pool).await?, 0);
+    Ok(())
+}
+
+/// Pauses on the first event until released, so a test can append another
+/// event while the runner is mid-batch.
+struct PausingOnceHandler {
+    started: Arc<Notify>,
+    release: Arc<Notify>,
+    paused: AtomicBool,
+}
+
+#[async_trait]
+impl PgEventHandler for PausingOnceHandler {
+    fn projector_name(&self) -> &'static str {
+        PROJECTOR_NAME
+    }
+
+    fn categories(&self) -> &'static [&'static str] {
+        CATEGORIES
+    }
+
+    async fn handle(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        event: &StoredEvent,
+    ) -> std::result::Result<(), sqlx::Error> {
+        if !self.paused.swap(true, Ordering::SeqCst) {
+            self.started.notify_one();
+            self.release.notified().await;
+        }
+        sqlx::query(
+            r#"
+            INSERT INTO pg_runner_projection (global_position, event_type, stream_id)
+            VALUES ($1, $2, $3)
+            ON CONFLICT (global_position) DO NOTHING
+            "#,
+        )
+        .bind(event.global_position)
+        .bind(&event.event_type)
+        .bind(&event.stream_id)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+}
+
+/// The shutdown drain is bounded to the events pending when shutdown was
+/// observed: an event appended while the drain is mid-batch stays unprojected
+/// until the next wake-up instead of keeping `run` alive.
+#[tokio::test]
+async fn shutdown_drain_is_bounded_to_events_pending_at_shutdown() -> Result<()> {
+    let (pool, _container) = spawn_postgres_16(5).await?;
+    create_test_tables(&pool).await?;
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let handler = Arc::new(PausingOnceHandler {
+        started: Arc::clone(&started),
+        release: Arc::clone(&release),
+        paused: AtomicBool::new(false),
+    });
+    let runner = PgProjectorRunner::new(pool.clone(), handler)
+        .with_batch_size(10)?
+        .with_poll_interval(Duration::from_secs(60));
+    let store = PgEventStore::new(pool.clone());
+    let stream_id = format!("pg_runner_test-{}", Uuid::now_v7());
+    let first_position = append_test_event(&store, &stream_id, "PendingAtShutdown").await?;
+
+    let (shutdown_tx, shutdown_rx) = shutdown_signal();
+    shutdown_tx.send(true).unwrap();
+    let runner_for_task = runner.clone();
+    let run_handle = tokio::spawn(async move { runner_for_task.run(shutdown_rx).await });
+
+    tokio::time::timeout(POLL_DEADLINE, started.notified()).await?;
+
+    let late_position = append_test_event(&store, &stream_id, "LateEvent").await?;
+    assert!(late_position > first_position);
+
+    release.notify_one();
+    tokio::time::timeout(POLL_DEADLINE, run_handle).await???;
+
+    assert_eq!(projection_row_count(&pool).await?, 1);
+    let late_projected: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pg_runner_projection WHERE global_position = $1")
+            .bind(late_position)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        late_projected, 0,
+        "the bounded shutdown drain must not chase an event appended after shutdown"
+    );
+    assert_eq!(
+        checkpoint_for(&pool, PROJECTOR_NAME).await?,
+        Some(first_position)
+    );
+
+    // The next wake-up/process_once handles the late event.
+    let outcome = runner.process_once().await?;
+    assert_eq!(outcome.processed, 1);
+    assert_eq!(outcome.last_global_position, late_position);
+    assert_eq!(projection_row_count(&pool).await?, 2);
+    Ok(())
+}
+
+/// With a single-connection pool, `run` disables the listener (which would
+/// retain the only connection) and still projects events through the polling
+/// fallback instead of timing out on pool acquisition.
+#[tokio::test]
+async fn run_with_single_connection_pool_uses_polling_fallback() -> Result<()> {
+    let (pool, _container) = spawn_postgres_16(1).await?;
+    create_test_tables(&pool).await?;
+    let runner = PgProjectorRunner::new(pool.clone(), Arc::new(RecordingHandler))
+        .with_batch_size(10)?
+        .with_poll_interval(TEST_POLL_INTERVAL);
+    let (shutdown_tx, shutdown_rx) = shutdown_signal();
+    let run_handle = tokio::spawn(async move { runner.run(shutdown_rx).await });
+
+    let store = PgEventStore::new(pool.clone());
+    let stream_id = format!("pg_runner_test-{}", Uuid::now_v7());
+    append_test_event(&store, &stream_id, "SingleConnectionEvent").await?;
+
+    await_projection_rows(&pool, 1, "single-connection polling fallback").await?;
+
+    shutdown_tx.send(true).unwrap();
+    tokio::time::timeout(POLL_DEADLINE, run_handle).await???;
+    Ok(())
+}
+
+/// Concurrent appends across streams are serialized from position allocation
+/// through commit: while append A's transaction holds the event-store append
+/// order lock, append B cannot commit a higher position first, so the runner
+/// never advances its checkpoint past A's still-uncommitted lower position.
+#[tokio::test]
+async fn append_order_lock_prevents_visibility_gap_before_projector_checkpoint() -> Result<()> {
+    let (pool, _container) = spawn_postgres_16(5).await?;
+    create_test_tables(&pool).await?;
+    let app_name = format!("pg_runner_append_order_{}", Uuid::now_v7());
+    let store = PgEventStore::new(scoped_pool(&pool, &app_name).await?);
+    let runner = PgProjectorRunner::new(pool.clone(), Arc::new(RecordingHandler));
+
+    // Simulate an in-flight append A: holding the append order lock and an
+    // uncommitted row at position 1, exactly like append_in_tx between its
+    // first INSERT and its commit.
+    let stream_a = format!("pg_runner_test-{}", Uuid::now_v7());
+    let mut tx_a = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(APPEND_ORDER_LOCK_KEY)
+        .execute(&mut *tx_a)
+        .await?;
+    sqlx::query(
+        "INSERT INTO event_store.es_streams (stream_id, category, current_version) VALUES ($1, $2, 0)",
+    )
+    .bind(&stream_a)
+    .bind("pg_runner_test")
+    .execute(&mut *tx_a)
+    .await?;
+    let event_payload: &[u8] = br#"{"test":true}"#;
+    let metadata = serde_json::to_value(EventMetadata::default())?;
+    let position_a: i64 = sqlx::query_scalar(
+        r#"
+        INSERT INTO event_store.es_events
+            (event_id, stream_id, stream_version, category, event_type, payload, metadata)
+        VALUES ($1, $2, 0, $3, 'EventA', $4, $5)
+        RETURNING global_position
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(&stream_a)
+    .bind("pg_runner_test")
+    .bind(event_payload)
+    .bind(&metadata)
+    .fetch_one(&mut *tx_a)
+    .await?;
+
+    // Append B must block on the append order lock before allocating or
+    // committing position 2; otherwise the runner could see position 2 while A
+    // is still uncommitted and advance its checkpoint past position 1.
+    let stream_b = format!("pg_runner_test-{}", Uuid::now_v7());
+    let stream_b_for_task = stream_b.clone();
+    let task = tokio::spawn(async move {
+        let metadata = EventMetadata::default();
+        let events = vec![("EventB".to_owned(), br#"{"test":true}"#.to_vec())];
+        store
+            .append_to_stream(
+                &stream_b_for_task,
+                "pg_runner_test",
+                ExpectedVersion::Empty,
+                &events,
+                &metadata,
+            )
+            .await
+    });
+
+    await_backend_lock_wait(&pool, &app_name, "pg_advisory_xact_lock").await?;
+
+    tx_a.commit().await?;
+    let appended_b = task.await.expect("append task must not panic")?;
+    assert!(
+        appended_b.last_global_position > position_a,
+        "B must commit after A's lower position"
+    );
+
+    let outcome = runner.process_once().await?;
+    assert_eq!(outcome.fetched, 2);
+    assert_eq!(outcome.processed, 2);
+    assert_eq!(
+        outcome.last_global_position,
+        appended_b.last_global_position
+    );
+    assert_eq!(projection_row_count(&pool).await?, 2);
     Ok(())
 }

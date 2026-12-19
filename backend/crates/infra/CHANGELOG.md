@@ -32,12 +32,18 @@ commits (ADR-020 D5).
   failure) is retried up to 5 times, then recorded in `projection_dead_letter`
   (fixed `partition_id = 0`, `sequence = global_position`) and logged at
   `error!` with the `#37` marker while the checkpoint advances. Transient
-  errors roll the batch back and propagate to the supervisor. `run` subscribes
-  a `PgListener` to `es_events` with a polling fallback (`2 s` production
-  default, `TEST_POLL_INTERVAL` 50 ms) and drains pending batches on
-  `ShutdownSignal`. `ProjectorHealthRepository::event_store_checkpoint_progress`
-  reads the PostgreSQL cursors. Existing `kameo_es::PostgresProcessor`
-  projectors and compositions stay unchanged.
+  errors roll the batch back immediately (no in-batch retry) and propagate to
+  the supervisor. `run` subscribes a `PgListener` to `es_events` with a polling
+  fallback (`2 s` production default, `TEST_POLL_INTERVAL` 50 ms); a
+  one-connection pool disables the listener, and shutdown drains are bounded to
+  the events pending when shutdown was observed before `run` returns `Ok(())`.
+  `with_batch_size` rejects limits below 1.
+  `ProjectorHealthRepository::event_store_checkpoint_progress` reads the
+  PostgreSQL cursors. `PgEventStore` appends now hold
+  `APPEND_ORDER_LOCK_KEY` from position allocation through commit so a
+  projector checkpoint cannot skip a still-uncommitted lower
+  `global_position`. Existing `kameo_es::PostgresProcessor` projectors and
+  compositions stay unchanged.
 
 ## [0.105.0] - Unreleased
 ### Added (issue #1144, ADR-044)

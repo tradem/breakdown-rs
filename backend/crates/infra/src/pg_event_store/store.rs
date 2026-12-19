@@ -54,6 +54,19 @@ const STREAM_VERSION_UNIQUE_CONSTRAINT: &str = "es_events_stream_id_stream_versi
 /// bytes (migration `20261217000001`).
 const PAYLOAD_JSON_OBJECT_CONSTRAINT: &str = "es_events_payload_is_json_object";
 
+/// Transaction-scoped advisory lock key that serializes `es_events` position
+/// allocation and commit across all streams.
+///
+/// A `BIGSERIAL` value is allocated on `INSERT`, before the transaction
+/// commits, so concurrent appends on different streams could otherwise become
+/// visible in an order different from their `global_position` order. Holding
+/// this lock from before the first event insert until the append commits makes
+/// allocation and visibility order identical, which lets a projector advance
+/// `last_global_position` without skipping a lower position that commits later
+/// (issue #1145). The key is ASCII `ESAPPEND`; it lives in the one-bigint
+/// advisory-lock space alongside the per-day lock keys.
+pub const APPEND_ORDER_LOCK_KEY: i64 = 0x4553_4150_5045_4e44;
+
 /// Parameters of one transactional stream append.
 ///
 /// Mirrors the [`EventStore::append_to_stream`] arguments so the same append
@@ -186,6 +199,18 @@ pub(crate) async fn append_in_tx(
             "event store append requires at least one event",
         ));
     }
+
+    // Serialize position allocation through commit across streams (ADR-044
+    // global causal order): `BIGSERIAL` allocates on INSERT, before commit, so
+    // without this transaction lock a later append could become visible first
+    // and a projector cursor could skip the still-uncommitted lower position.
+    // Acquired before any stream-row lock so concurrent append paths cannot
+    // deadlock with each other.
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(APPEND_ORDER_LOCK_KEY)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| sql_error("acquire event-store append order lock", &error))?;
 
     let previous_version =
         prepare_stream_row(tx, request.stream_id, request.category, request.expected).await?;
