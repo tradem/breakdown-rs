@@ -48,6 +48,7 @@ use infra::projectors::ProjectorHealthRepository;
 use sqlx::error::DatabaseError;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::error::Error as StdError;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, ImageExt};
@@ -90,6 +91,19 @@ async fn scoped_pool(pool: &PgPool, application_name: &str) -> Result<PgPool> {
     let options = (*pool.connect_options())
         .clone()
         .application_name(application_name);
+    Ok(sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .connect_with(options)
+        .await?)
+}
+
+/// A pool whose connections default to `REPEATABLE READ`, so a batch paused by
+/// a competing row lock keeps the pre-lock snapshot after the lock is released.
+async fn scoped_repeatable_read_pool(pool: &PgPool, application_name: &str) -> Result<PgPool> {
+    let options = (*pool.connect_options())
+        .clone()
+        .application_name(application_name)
+        .options([("default_transaction_isolation", "repeatable read")]);
     Ok(sqlx::postgres::PgPoolOptions::new()
         .max_connections(5)
         .connect_with(options)
@@ -248,6 +262,47 @@ async fn await_backend_lock_wait(
 
 /// Handler that records each projected event idempotently.
 struct RecordingHandler;
+
+/// Handler that records the `global_position` of every handled event, so a
+/// test can assert the exact processing order.
+struct OrderRecordingHandler {
+    handled_positions: Arc<Mutex<Vec<i64>>>,
+}
+
+#[async_trait]
+impl PgEventHandler for OrderRecordingHandler {
+    fn projector_name(&self) -> &'static str {
+        PROJECTOR_NAME
+    }
+
+    fn categories(&self) -> &'static [&'static str] {
+        CATEGORIES
+    }
+
+    async fn handle(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        event: &StoredEvent,
+    ) -> std::result::Result<(), sqlx::Error> {
+        self.handled_positions
+            .lock()
+            .unwrap()
+            .push(event.global_position);
+        sqlx::query(
+            r#"
+            INSERT INTO pg_runner_projection (global_position, event_type, stream_id)
+            VALUES ($1, $2, $3)
+            ON CONFLICT (global_position) DO NOTHING
+            "#,
+        )
+        .bind(event.global_position)
+        .bind(&event.event_type)
+        .bind(&event.stream_id)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+}
 
 #[async_trait]
 impl PgEventHandler for RecordingHandler {
@@ -931,7 +986,13 @@ async fn append_order_lock_prevents_visibility_gap_before_projector_checkpoint()
     create_test_tables(&pool).await?;
     let app_name = format!("pg_runner_append_order_{}", Uuid::now_v7());
     let store = PgEventStore::new(scoped_pool(&pool, &app_name).await?);
-    let runner = PgProjectorRunner::new(pool.clone(), Arc::new(RecordingHandler));
+    let handled_positions = Arc::new(Mutex::new(Vec::new()));
+    let runner = PgProjectorRunner::new(
+        pool.clone(),
+        Arc::new(OrderRecordingHandler {
+            handled_positions: Arc::clone(&handled_positions),
+        }),
+    );
 
     // Simulate an in-flight append A: holding the append order lock and an
     // uncommitted row at position 1, exactly like append_in_tx between its
@@ -1003,5 +1064,64 @@ async fn append_order_lock_prevents_visibility_gap_before_projector_checkpoint()
         appended_b.last_global_position
     );
     assert_eq!(projection_row_count(&pool).await?, 2);
+    assert_eq!(
+        handled_positions.lock().unwrap().as_slice(),
+        &[position_a, appended_b.last_global_position],
+        "handler must receive the events in strict global_position order"
+    );
+    Ok(())
+}
+
+/// Shutdown first observed after an empty unbounded batch still drains the
+/// event that committed after that batch's snapshot: the drain loop must
+/// capture the watermark and run one bounded pass instead of returning with
+/// the pending event unprocessed.
+#[tokio::test]
+async fn shutdown_after_empty_unbounded_batch_still_drains_pending_event() -> Result<()> {
+    let (pool, _container) = spawn_postgres_16(10).await?;
+    create_test_tables(&pool).await?;
+    let app_name = format!("pg_runner_empty_batch_{}", Uuid::now_v7());
+    let runner_pool = scoped_repeatable_read_pool(&pool, &app_name).await?;
+    let runner = PgProjectorRunner::new(runner_pool, Arc::new(RecordingHandler))
+        .with_batch_size(10)?
+        .with_poll_interval(Duration::from_secs(60));
+
+    // Pre-create the checkpoint row and hold its row lock, so the runner's
+    // first (unbounded) batch blocks on the INSERT ... ON CONFLICT statement
+    // with its REPEATABLE READ snapshot already taken.
+    sqlx::query(
+        "INSERT INTO event_store.es_checkpoints (projector_name, last_global_position) VALUES ($1, 0)",
+    )
+    .bind(PROJECTOR_NAME)
+    .execute(&pool)
+    .await?;
+    let mut tx_a = pool.begin().await?;
+    sqlx::query(
+        "SELECT last_global_position FROM event_store.es_checkpoints WHERE projector_name = $1 FOR UPDATE",
+    )
+    .bind(PROJECTOR_NAME)
+    .execute(&mut *tx_a)
+    .await?;
+
+    let (shutdown_tx, shutdown_rx) = shutdown_signal();
+    let run_handle = tokio::spawn(async move { runner.run(shutdown_rx).await });
+    await_backend_lock_wait(&pool, &app_name, "es_checkpoints").await?;
+
+    // Commit an event and request shutdown while the unbounded batch is paused;
+    // its snapshot predates both. Releasing the row lock lets the batch finish
+    // empty with shutdown now requested.
+    let store = PgEventStore::new(pool.clone());
+    let stream_id = format!("pg_runner_test-{}", Uuid::now_v7());
+    let position = append_test_event(&store, &stream_id, "PendingDuringEmptyBatch").await?;
+    shutdown_tx.send(true).unwrap();
+    tx_a.commit().await?;
+
+    tokio::time::timeout(POLL_DEADLINE, run_handle).await???;
+    assert_eq!(
+        projection_row_count(&pool).await?,
+        1,
+        "the event committed before shutdown must be drained after the empty unbounded batch"
+    );
+    assert_eq!(checkpoint_for(&pool, PROJECTOR_NAME).await?, Some(position));
     Ok(())
 }

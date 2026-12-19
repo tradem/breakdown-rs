@@ -482,7 +482,14 @@ impl PgProjectorRunner {
             }
             let outcome = self.process_batch(drain_bound).await?;
             if outcome.fetched == 0 {
-                return Ok(stop_requested(shutdown));
+                if drain_bound.is_none() && stop_requested(shutdown) {
+                    // Shutdown was requested while this unbounded batch was in
+                    // flight (after its query snapshot): continue once to
+                    // capture the watermark and drain the events pending at
+                    // shutdown instead of returning with them unprocessed.
+                    continue;
+                }
+                return Ok(drain_bound.is_some());
             }
         }
     }
