@@ -1,0 +1,525 @@
+// SPDX-License-Identifier: AGPL-3.0
+// Copyright (C) 2024-2026 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+//! Supervised PostgreSQL projector runner (ADR-044, issue #1145).
+//!
+//! One [`PgProjectorRunner`] drives one [`PgEventHandler`] over
+//! `event_store.es_events`:
+//!
+//! 1. `process_once` opens a transaction, creates/locks the projector's
+//!    `event_store.es_checkpoints` row (`FOR UPDATE`, so two runners of the
+//!    same projector cannot interleave), fetches up to `batch_size` events of
+//!    the handler's categories with `global_position > checkpoint` in strict
+//!    `global_position` order, and runs the handler on each event inside a
+//!    `SAVEPOINT sp_event`.
+//! 2. A `#404` authoritative uniqueness violation (23505 on one of the four
+//!    projection constraints in [`crate::projectors::invariant_skip`]) rolls
+//!    back the savepoint, logs `warn!` and skips the event without a
+//!    dead-letter row.
+//! 3. Any other permanent `#37` error (SQLSTATE `22*`/`23*` or a decode
+//!    failure, see [`super::dead_letter`]) is retried up to
+//!    [`MAX_EVENT_ATTEMPTS`] times, then the savepoint rolls back, the event is
+//!    inserted into `projection_dead_letter` and logged at `error!` with the
+//!    `#37` marker — the batch keeps going and the checkpoint advances past
+//!    it. A transient error rolls the whole batch back and propagates to the
+//!    caller/supervisor.
+//! 4. After the batch the checkpoint is advanced and committed atomically
+//!    with the successful handler writes and any dead-letter rows.
+//!
+//! `run` wraps `process_once` in a wake-up loop: a [`sqlx::postgres::PgListener`]
+//! on channel [`ES_EVENTS_CHANNEL`] (`es_events`, notified by the event
+//! store's append transaction) wakes the runner as soon as a new event
+//! commits, and a bounded polling interval (`2 s` production default,
+//! [`TEST_POLL_INTERVAL`] for tests) covers missed notifications and listener
+//! outages. A [`ShutdownSignal`] drains the pending batches before `run`
+//! returns `Ok(())`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use breakdown_core::es::StoredEvent;
+use breakdown_core::shared::EventMetadata;
+use sqlx::postgres::{PgListener, PgRow};
+use sqlx::{PgPool, Postgres, Row, Transaction};
+use tracing::{debug, error, warn};
+
+use crate::ai::worker_loop::{ShutdownSignal, stop_requested};
+use crate::db_time::PgRowTimeExt;
+use crate::pg_projectors::dead_letter::{self, DeadLetterRecord};
+use crate::projectors::invariant_skip;
+
+/// PostgreSQL notify channel emitted by the event store after each append.
+pub const ES_EVENTS_CHANNEL: &str = "es_events";
+
+/// Maximum events fetched by one [`PgProjectorRunner::process_once`] batch.
+pub const DEFAULT_BATCH_SIZE: i64 = 500;
+
+/// Production polling fallback interval when no notification arrives.
+pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Fast polling interval for integration tests (never use in production).
+pub const TEST_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// How many times the runner invokes the handler on one event before
+/// dead-lettering (permanent errors) or rolling back the batch (transient).
+pub const MAX_EVENT_ATTEMPTS: usize = 5;
+
+/// One projector event handler consuming PostgreSQL event-store rows.
+///
+/// The handler runs inside the runner's batch transaction and must be
+/// idempotent under replay (for example `ON CONFLICT DO NOTHING` or version
+/// guards): an aborted batch or a checkpoint reset re-delivers already
+/// projected events. Return `Err(sqlx::Error::Decode(..))` for a payload
+/// deserialization failure so it is classified as permanent (`#37`); `Err`
+/// carrying SQLSTATE class `22`/`23` is permanent too. Every other `Err` is
+/// treated as transient and retried/rolled back.
+#[async_trait]
+pub trait PgEventHandler: Send + Sync {
+    /// Stable projector identity written to `event_store.es_checkpoints`
+    /// (`projector_name`) and `projection_dead_letter` (`projection_id`).
+    fn projector_name(&self) -> &'static str;
+
+    /// Aggregate categories this projector consumes (`event_store.es_events.category`).
+    fn categories(&self) -> &'static [&'static str];
+
+    /// Project one event inside the runner's transaction.
+    async fn handle(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        event: &StoredEvent,
+    ) -> Result<(), sqlx::Error>;
+}
+
+/// Outcome of one [`PgProjectorRunner::process_once`] batch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProcessOutcome {
+    /// Events fetched from `event_store.es_events` in this batch.
+    pub fetched: usize,
+    /// Events whose handler returned `Ok(())`.
+    pub processed: usize,
+    /// Events skipped by the `#404` authoritative-uniqueness path.
+    pub skipped: usize,
+    /// Events recorded in `projection_dead_letter` via the `#37` path.
+    pub dead_lettered: usize,
+    /// `last_global_position` after the batch (`checkpoint` when empty).
+    pub last_global_position: i64,
+}
+
+/// Supervised PostgreSQL projector runner.
+///
+/// Holds the shared connection pool plus the handler as a Poor Man's DI trait
+/// object (`Arc<dyn PgEventHandler>`) wired at the composition root, matching
+/// the [`super::super::event_store`] adapters' pool ownership.
+#[derive(Clone)]
+pub struct PgProjectorRunner {
+    pool: PgPool,
+    handler: Arc<dyn PgEventHandler>,
+    batch_size: i64,
+    poll_interval: Duration,
+}
+
+impl PgProjectorRunner {
+    /// Create a runner with production defaults ([`DEFAULT_BATCH_SIZE`],
+    /// [`DEFAULT_POLL_INTERVAL`]).
+    #[must_use]
+    pub fn new(pool: PgPool, handler: Arc<dyn PgEventHandler>) -> Self {
+        Self {
+            pool,
+            handler,
+            batch_size: DEFAULT_BATCH_SIZE,
+            poll_interval: DEFAULT_POLL_INTERVAL,
+        }
+    }
+
+    /// Override the maximum number of events fetched per batch.
+    #[must_use]
+    pub fn with_batch_size(mut self, batch_size: i64) -> Self {
+        self.batch_size = batch_size;
+        self
+    }
+
+    /// Override the fallback polling interval (tests use [`TEST_POLL_INTERVAL`]).
+    #[must_use]
+    pub fn with_poll_interval(mut self, poll_interval: Duration) -> Self {
+        self.poll_interval = poll_interval;
+        self
+    }
+
+    /// Process at most one batch of events for this projector.
+    ///
+    /// Events are fetched in strict `global_position` order above the stored
+    /// checkpoint. Handler successes, `#404` skips and `#37` dead-letters are
+    /// committed together with the checkpoint advance in one transaction. A
+    /// transient handler failure rolls the batch transaction back and returns
+    /// the error so a supervisor can retry after backoff.
+    pub async fn process_once(&self) -> Result<ProcessOutcome, sqlx::Error> {
+        let projector = self.handler.projector_name();
+        let mut tx = self.pool.begin().await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO event_store.es_checkpoints (projector_name, last_global_position)
+            VALUES ($1, 0)
+            ON CONFLICT (projector_name) DO NOTHING
+            "#,
+        )
+        .bind(projector)
+        .execute(&mut *tx)
+        .await?;
+
+        let checkpoint: i64 = sqlx::query_scalar(
+            r#"
+            SELECT last_global_position
+            FROM event_store.es_checkpoints
+            WHERE projector_name = $1
+            FOR UPDATE
+            "#,
+        )
+        .bind(projector)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        let categories: Vec<String> = self
+            .handler
+            .categories()
+            .iter()
+            .map(|category| (*category).to_owned())
+            .collect();
+        let rows = sqlx::query(
+            r#"
+            SELECT global_position, event_id, stream_id, stream_version, category,
+                   event_type, payload, metadata, recorded_at
+            FROM event_store.es_events
+            WHERE category = ANY($1) AND global_position > $2
+            ORDER BY global_position ASC
+            LIMIT $3
+            "#,
+        )
+        .bind(&categories)
+        .bind(checkpoint)
+        .bind(self.batch_size)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        let mut outcome = ProcessOutcome {
+            fetched: rows.len(),
+            last_global_position: checkpoint,
+            ..ProcessOutcome::default()
+        };
+        let mut advanced_to = checkpoint;
+
+        for row in rows {
+            let global_position: i64 = row.try_get("global_position")?;
+            match stored_event_from_row(&row) {
+                Ok(event) => {
+                    sqlx::query("SAVEPOINT sp_event").execute(&mut *tx).await?;
+                    if let Err(error) = self
+                        .apply_event_with_savepoint(&mut tx, &event, &mut outcome)
+                        .await
+                    {
+                        // Transient handler failure (or a savepoint/dead-letter
+                        // storage failure): roll the whole batch back so no
+                        // partial projection or checkpoint survives, then hand
+                        // the error to the supervisor.
+                        if let Err(rollback_error) = tx.rollback().await {
+                            warn!(
+                                projector,
+                                error = %rollback_error,
+                                "failed to roll back projector batch after handler error"
+                            );
+                        }
+                        return Err(error);
+                    }
+                }
+                Err(decode_error) => {
+                    // A row whose payload/metadata cannot be decoded is a
+                    // permanent deserialization failure (#37): dead-letter it
+                    // and advance the checkpoint past it instead of looping.
+                    let stream_id = row
+                        .try_get::<String, _>("stream_id")
+                        .unwrap_or_else(|_| "<undecodable>".to_owned());
+                    let event_name = row
+                        .try_get::<String, _>("event_type")
+                        .unwrap_or_else(|_| "<undecodable>".to_owned());
+                    let record = DeadLetterRecord {
+                        projection_id: projector,
+                        global_position,
+                        stream_id: &stream_id,
+                        event_name: &event_name,
+                        attempts: 1,
+                    };
+                    dead_letter::record_dead_letter(&mut tx, &record, &decode_error).await?;
+                    let (sqlstate, constraint) = dead_letter::error_details(&decode_error);
+                    error!(
+                        projector,
+                        global_position,
+                        stream_id = %stream_id,
+                        event_name = %event_name,
+                        sqlstate = sqlstate.as_deref().unwrap_or("-"),
+                        constraint = constraint.as_deref().unwrap_or("-"),
+                        error = %decode_error,
+                        "projector #37 dead-lettered undecodable event"
+                    );
+                    outcome.dead_lettered += 1;
+                }
+            }
+            advanced_to = global_position;
+        }
+
+        if advanced_to > checkpoint {
+            sqlx::query(
+                r#"
+                UPDATE event_store.es_checkpoints
+                SET last_global_position = $2, updated_at = now()
+                WHERE projector_name = $1
+                "#,
+            )
+            .bind(projector)
+            .bind(advanced_to)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        outcome.last_global_position = advanced_to;
+        Ok(outcome)
+    }
+
+    /// Run one event through the handler inside `tx` behind the current
+    /// `SAVEPOINT sp_event` (created by the caller) and update `outcome`.
+    async fn apply_event_with_savepoint(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        event: &StoredEvent,
+        outcome: &mut ProcessOutcome,
+    ) -> Result<(), sqlx::Error> {
+        let projector = self.handler.projector_name();
+        let mut attempts = 0usize;
+
+        loop {
+            attempts += 1;
+            match self.handler.handle(tx, event).await {
+                Ok(()) => {
+                    sqlx::query("RELEASE SAVEPOINT sp_event")
+                        .execute(&mut **tx)
+                        .await?;
+                    outcome.processed += 1;
+                    return Ok(());
+                }
+                Err(error) => {
+                    // A failed handler statement aborts the current
+                    // transaction state; roll back to the event savepoint
+                    // before classifying or retrying.
+                    sqlx::query("ROLLBACK TO SAVEPOINT sp_event")
+                        .execute(&mut **tx)
+                        .await?;
+
+                    if invariant_skip::is_authoritative_invariant_violation(&error) {
+                        sqlx::query("RELEASE SAVEPOINT sp_event")
+                            .execute(&mut **tx)
+                            .await?;
+                        warn!(
+                            projector,
+                            global_position = event.global_position,
+                            stream_id = %event.stream_id,
+                            event_type = %event.event_type,
+                            error = %error,
+                            "skipped #404 invariant-violating event"
+                        );
+                        outcome.skipped += 1;
+                        return Ok(());
+                    }
+
+                    let permanent = dead_letter::is_permanent_error(&error);
+                    if attempts < MAX_EVENT_ATTEMPTS {
+                        debug!(
+                            projector,
+                            global_position = event.global_position,
+                            attempt = attempts,
+                            permanent,
+                            error = %error,
+                            "event handler failed; retrying"
+                        );
+                        continue;
+                    }
+
+                    if permanent {
+                        sqlx::query("RELEASE SAVEPOINT sp_event")
+                            .execute(&mut **tx)
+                            .await?;
+                        let attempts_i32 = i32::try_from(attempts).unwrap_or(i32::MAX);
+                        let record = DeadLetterRecord::from_event(projector, event, attempts_i32);
+                        dead_letter::record_dead_letter(tx, &record, &error).await?;
+                        let (sqlstate, constraint) = dead_letter::error_details(&error);
+                        error!(
+                            projector,
+                            global_position = event.global_position,
+                            stream_id = %event.stream_id,
+                            event_type = %event.event_type,
+                            attempts,
+                            sqlstate = sqlstate.as_deref().unwrap_or("-"),
+                            constraint = constraint.as_deref().unwrap_or("-"),
+                            error = %error,
+                            "projector #37 dead-lettered permanently failing event"
+                        );
+                        outcome.dead_lettered += 1;
+                        return Ok(());
+                    }
+
+                    // Transient failure after the retry budget: the caller
+                    // rolls the whole batch transaction back and propagates.
+                    return Err(error);
+                }
+            }
+        }
+    }
+
+    /// Run the projector until `shutdown` is requested.
+    ///
+    /// Connects a [`PgListener`] to [`ES_EVENTS_CHANNEL`] before draining so a
+    /// notification for a commit during the initial catch-up is not missed.
+    /// Each iteration drains every pending batch (`process_once` until empty),
+    /// then waits for a notification, the fallback poll timer, or shutdown.
+    /// When shutdown is requested (including a pre-set signal), the pending
+    /// batches are drained before returning `Ok(())`.
+    pub async fn run(&self, mut shutdown: ShutdownSignal) -> Result<(), sqlx::Error> {
+        let projector = self.handler.projector_name();
+        let mut listener: Option<PgListener> = None;
+
+        loop {
+            if listener.is_none() && !stop_requested(&shutdown) {
+                listener = self.connect_listener(projector).await;
+            }
+
+            self.drain_pending().await?;
+
+            if stop_requested(&shutdown) {
+                return Ok(());
+            }
+
+            let wake = match listener.as_mut() {
+                Some(listener) => {
+                    tokio::select! {
+                        biased;
+                        _ = shutdown.changed() => Wake::Shutdown,
+                        notification = listener.recv() => match notification {
+                            Ok(_) => Wake::Notification,
+                            Err(error) => {
+                                warn!(
+                                    projector,
+                                    error = %error,
+                                    "PostgreSQL projector listener dropped; reconnecting"
+                                );
+                                Wake::ListenerLost
+                            }
+                        },
+                        () = tokio::time::sleep(self.poll_interval) => Wake::Poll,
+                    }
+                }
+                None => {
+                    tokio::select! {
+                        biased;
+                        _ = shutdown.changed() => Wake::Shutdown,
+                        () = tokio::time::sleep(self.poll_interval) => Wake::Poll,
+                    }
+                }
+            };
+
+            if matches!(wake, Wake::ListenerLost) {
+                listener = None;
+            }
+        }
+    }
+
+    /// Drain every currently available batch, stopping when one yields no rows.
+    async fn drain_pending(&self) -> Result<(), sqlx::Error> {
+        loop {
+            let outcome = self.process_once().await?;
+            if outcome.fetched == 0 {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Connect and subscribe a `PgListener`; on failure return `None` so the
+    /// runner continues on the polling fallback (notifications only make
+    /// catch-up faster, the poll loop keeps correctness).
+    async fn connect_listener(&self, projector: &'static str) -> Option<PgListener> {
+        match PgListener::connect_with(&self.pool).await {
+            Ok(mut listener) => match listener.listen(ES_EVENTS_CHANNEL).await {
+                Ok(()) => {
+                    debug!(
+                        projector,
+                        channel = ES_EVENTS_CHANNEL,
+                        "projector listener connected"
+                    );
+                    Some(listener)
+                }
+                Err(error) => {
+                    warn!(
+                        projector,
+                        channel = ES_EVENTS_CHANNEL,
+                        error = %error,
+                        "failed to listen on the projector notify channel; using polling fallback"
+                    );
+                    None
+                }
+            },
+            Err(error) => {
+                warn!(
+                    projector,
+                    channel = ES_EVENTS_CHANNEL,
+                    error = %error,
+                    "failed to connect the projector notify listener; using polling fallback"
+                );
+                None
+            }
+        }
+    }
+}
+
+/// What woke the runner's wait arm.
+enum Wake {
+    Notification,
+    Poll,
+    Shutdown,
+    ListenerLost,
+}
+
+/// Decode one `event_store.es_events` row into a [`StoredEvent`].
+///
+/// Mirrors `pg_event_store::store::stored_event_from_row`, mapping both a bad
+/// column and a metadata JSON deserialization failure to [`sqlx::Error::Decode`]
+/// so the runner can dead-letter the row as a permanent `#37` error.
+fn stored_event_from_row(row: &PgRow) -> Result<StoredEvent, sqlx::Error> {
+    let global_position: i64 = row.try_get("global_position")?;
+    let event_id: uuid::Uuid = row.try_get("event_id")?;
+    let stream_id: String = row.try_get("stream_id")?;
+    let stream_version_raw: i64 = row.try_get("stream_version")?;
+    let category: String = row.try_get("category")?;
+    let event_type: String = row.try_get("event_type")?;
+    let payload: Vec<u8> = row.try_get("payload")?;
+    let metadata_value: serde_json::Value = row.try_get("metadata")?;
+    let metadata: EventMetadata = serde_json::from_value(metadata_value)
+        .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
+    let recorded_at = row.get_ts("recorded_at")?;
+    let stream_version = u64::try_from(stream_version_raw).map_err(|_| {
+        sqlx::Error::Decode(Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("negative stream_version {stream_version_raw}"),
+        )))
+    })?;
+
+    Ok(StoredEvent {
+        global_position,
+        event_id,
+        stream_id,
+        stream_version,
+        category,
+        event_type,
+        payload,
+        metadata,
+        recorded_at,
+    })
+}
