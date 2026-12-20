@@ -11,6 +11,7 @@ mod block;
 mod character;
 mod costume_category;
 mod episode;
+pub(crate) mod event_store_migration;
 mod internal_queries;
 mod mapping;
 mod membership;

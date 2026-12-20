@@ -2015,3 +2015,156 @@ AI_VISION_REQUIRED_PROVIDERS=ovhcloud AI_VISION_ADVISORY_PROVIDERS=scaleway \
 | `provider … does not declare Zero Data Retention, no training on inputs, and EU data residency (or is missing the AI config's ZDR attestation)` | The gate refused the call; **zero bytes left the process**. | Check the provider key against the table above; for `nebius`, enable `ZDR Mode` AND the config's attestation. |
 | Import holds for hours on one provider | `#871` breaker open (see section 16). | Create/point an AI config at another declared provider from the table; the held job is claimable on the new pair once its existing `next_attempt_at` is due (step 4 above) — the save does not bring it forward. |
 | `cost.status = unknown` for a job | No `ai_model_pricing` row for that `(provider, model)`. | Honest absence, not a zero-cost snapshot; the seed covers the curated IDs, a custom model has no price. |
+
+## 19. Event Store Migration and Blue-Green Cutover (ADR-044)
+
+This section describes the SierraDB to PostgreSQL event-store migration
+(ADR-044 §5). The tool is `migrate_event_store`. It has two subcommands:
+
+| Subcommand | Effect |
+|---|---|
+| `backfill` | Scan every domain stream in SierraDB. Skip `reservation-*` streams. Insert the events into `event_store.es_streams` and `event_store.es_events` with `ON CONFLICT (event_id) DO NOTHING`. Derive `event_store.es_uniqueness_claims` from the realized `SeasonCreated`, `BlockCreated`, `EpisodeCreated` and `SceneShootPlanned` events. |
+| `verify` | Compare the two event stores stream by stream. Compare the audit `event_key` sets of SierraDB, `event_store` and `projection_audit`. Compare the derived claims with the stored rows. Assert that no `reservation-*` stream was copied. Compare the rows of each entity-owned `projection_*` table with the rows that the backfilled events imply. Exit with code `1` on any mismatch. |
+
+Both subcommands read SierraDB only. They never write to SierraDB and they never
+dual-write to both stores. Exactly one store is active at a time.
+
+The tool reads `DATABASE_URL` and `SIERRADB_URL`. Set
+`SIERRADB_TLS_ROOT_CERT` when SierraDB is reached through the TLS sidecar
+(`rediss://…`).
+
+### Prerequisites
+
+1. Apply the PostgreSQL migrations. Start the Blue API once, or run it with the
+   migrator role, so that `event_store.*` exists.
+2. Confirm that `EVENT_STORE_BACKEND` is `sierradb` on Blue. This is the default.
+   Blue continues to write to SierraDB during Phase 1.
+3. Confirm that the `/v1/health` endpoint of Blue is green.
+
+### Phase 1: Online backfill while Blue serves traffic
+
+1. Run the backfill against the production database.
+
+   ```bash
+   migrate_event_store backfill
+   ```
+
+2. Read the three report lines. `stream(s) enumerated` is the number of domain
+   streams from the read model. `event(s) inserted` is non-zero on the first
+   run. `claim(s) inserted` is the number of realized ADR-036 claims.
+3. Run the backfill again.
+
+   ```bash
+   migrate_event_store backfill
+   ```
+
+   The second run must report `0 event(s) inserted` and `0 uniqueness claim(s)
+   inserted`. A non-zero value means that Blue appended events between the two
+   runs. That is correct behaviour, not an error.
+4. Blue keeps writing to SierraDB. The backfill is idempotent. Run it as often
+   as necessary to reduce the delta before Phase 3.
+
+### Phase 2: Validate Green against PostgreSQL
+
+1. Boot the Green instance with the switch set.
+
+   ```bash
+   EVENT_STORE_BACKEND=postgres …
+   ```
+
+   In ADR-044 Wave 4.1 (issue #1146) the switch is parsed and validated only.
+   Green continues to compose SierraDB. The command adapters follow in Wave 4.2
+   (issue #1147). Do not route client traffic to Green in Wave 4.1.
+2. Run the verifier.
+
+   ```bash
+   migrate_event_store verify
+   ```
+
+3. Read the five check lines. Every line must read `[ok]`. Each mismatch line
+   names the stream, the event, the claim or the table. Resolve every mismatch
+   before you continue.
+4. Check the health of Green.
+   - `GET /v1/health` answers `200`.
+   - `projection_dead_letter` holds `0` rows:
+
+     ```sql
+     SELECT count(*) FROM projection_dead_letter;
+     ```
+
+   - The projector checkpoints advance. See section 8 for the dead-letter
+     queries.
+5. Compare the reports of Green and Blue. The Dispo, Shoot Day and Soll-Ist
+   reports of a season must match.
+
+### Phase 3: Write freeze and proxy switch
+
+1. Enable the write freeze on the HTTPS edge proxy. Reject `POST`, `PUT`,
+   `PATCH` and `DELETE` at the edge. Keep `GET` open. The freeze window is
+   seconds to a few minutes.
+2. Confirm that Blue has no in-flight write. Read the `/v1/health` endpoint and
+   the API logs.
+3. Run the final backfill. It copies only the events that Blue appended since
+   the previous run.
+
+   ```bash
+   migrate_event_store backfill
+   ```
+
+4. Run the verifier.
+
+   ```bash
+   migrate_event_store verify
+   ```
+
+   The verifier must exit with code `0`. Do not switch the proxy when it exits
+   with code `1`.
+5. Switch the HTTPS edge proxy to Green.
+6. Remove the write freeze on the proxy.
+7. Confirm that Green serves writes. Send one write request and check the health
+   endpoint.
+
+### Phase 4: Rollback boundary
+
+The rollback boundary is the first write that Green commits.
+
+| Time | Blue | Green | Rollback |
+|---|---|---|---|
+| Before the proxy switch | serves traffic, writes to SierraDB | validation only | Stop Green. No action is necessary. |
+| After the proxy switch, Green commits **no** write | no traffic | serves reads | Switch the proxy back to Blue within the freeze. Remove the freeze. No data is lost. |
+| After Green commits **one or more** writes | no traffic | serves traffic, writes to PostgreSQL | Instant rollback is no longer possible: the new events exist only in `event_store`. Do a forward fix, or do a controlled reverse export of the events that Green appended into SierraDB, then switch the proxy back. |
+
+Rules for the rollback decision:
+
+- Do not write to SierraDB and to PostgreSQL at the same time. That is
+  active-active dual write and it creates split-brain data.
+- A reverse export is a controlled operation. Export the events that Green
+  appended after the switch. Append them to SierraDB with the same stream ids
+  and event ids. Confirm the parity with `migrate_event_store verify` before you
+  switch the proxy back.
+- A forward fix is the default response after the first Green write. The
+  PostgreSQL event store is the authoritative store from that moment.
+
+### Verification checksum reference
+
+The verifier derives `projection_audit.event_key`
+(`{entity_type}:{entity_id}:{event_type}:{payload}`) from two sources:
+
+- the CBOR payload of the SierraDB event, and
+- the JSON payload bytes of `event_store.es_events`.
+
+It also reads the stored `projection_audit` rows. The three key sets must be
+equal. Because the key embeds the re-serialized payload, an equal key set proves
+that the CBOR to JSON translation kept the value set, including the UUID
+rendering.
+
+### Troubleshooting
+
+| Symptom | Meaning | Action |
+|---|---|---|
+| `verify` reports `event-store streams: … SierraDB holds N event(s), event_store.es_events holds M` | An event is missing in `event_store`, or an extra event exists there. | Run `backfill` again. If the counts still differ, compare the event ids in the mismatch line. |
+| `verify` reports `audit event_key: … only on the left/right` | `projection_audit` lags, or a payload translation changed the value set. | Check the projector checkpoint (section 8). Run `backfill` again. |
+| `verify` reports `projection row counts: projection_x: N row(s), but the event store implies M` | The read model and the event store disagree. A projector missed events, or a deleted entity is still present. | Check the projector dead letters (section 8). Re-run the projection after you clear the cause. |
+| `verify` reports `reservation streams excluded` | A `reservation-*` stream was copied into `event_store`. | Delete the `reservation-*` rows from `event_store` (`es_events` first). The claims table carries the derived state. |
+| `backfill` aborts with `CBOR byte string … has no JSON rendering` | An event payload carries binary data that is not a 16-byte UUID. | Stop the migration. The translation does not support the new field type. |
+| `backfill` aborts with `EAPPEND`/`ESCAN` errors | SierraDB is unreachable, or it returned an error. | Check `SIERRADB_URL` and the sidecar TLS configuration. The transaction rolled back; no partial copy exists. |

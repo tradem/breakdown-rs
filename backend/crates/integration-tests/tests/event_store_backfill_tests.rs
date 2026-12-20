@@ -1,0 +1,676 @@
+// SPDX-License-Identifier: AGPL-3.0
+// Copyright (C) 2024-2026 Breakdown RS Contributors
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+//! ADR-044 (issue #1146): Tier-4 test for the SierraDB → PostgreSQL event-store
+//! backfill and verifier (`migrate_event_store`).
+//!
+//! The test drives exactly the code the operator binary runs
+//! (`infra::event_store_migration::{backfill, verify}`) against a real
+//! SierraDB and a real PostgreSQL 16 container:
+//!
+//! 1. **Seed** six aggregates in SierraDB (`Season` with two events, `Block`,
+//!    `Episode`, `Scene`, `ShootingDay`, `SceneShoot`), plus one
+//!    `reservation-*` bookkeeping stream that must **not** be copied. The
+//!    legacy projectors run so the PostgreSQL read model
+//!    (`projection_*`, `projection_audit`) reflects those streams.
+//! 2. **Backfill twice** — the first run inserts every event and the four
+//!    realized ADR-036 claims, the second run inserts nothing (idempotency).
+//! 3. **Verify** — every check passes, the audit `event_key` sets of SierraDB,
+//!    `event_store` and `projection_audit` are identical (7 events), and
+//!    `es_uniqueness_claims` holds the four derived claims.
+//! 4. **Drift detection** — deleting one `projection_audit` row, one
+//!    `es_events` row and one claim row each make exactly the matching check
+//!    fail (the CLI turns that into exit code `1`).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test binary: unwrap/expect/panic are the assertion mechanism, AGENTS.md §3"
+)]
+mod fixtures;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use breakdown_core::block::events::BlockEvent;
+use breakdown_core::episode::events::EpisodeEvent;
+use breakdown_core::scene::events::{SceneDetails, SceneEvent, SceneSource};
+use breakdown_core::scene_shoot::events::SceneShootEvent;
+use breakdown_core::season::events::SeasonEvent;
+use breakdown_core::shared::{
+    AggregateVersion, BlockId, EpisodeId, EventMetadata, LexicalSortKey, ProjectId, Provenance,
+    SceneShootId, SceneShootStatus, ShootingDayId,
+};
+use breakdown_core::shooting_day::events::{ShootingDayEvent, ShootingDaySource};
+use infra::event_store_migration::sierra::read_stream;
+use infra::event_store_migration::{BackfillReport, CheckOutcome, VerifyReport, backfill, verify};
+use infra::projectors::supervisor::Supervisor;
+use infra::projectors::{
+    AuditCategory, AuditProjectorHandles, ProjectorFlushConfig, spawn_block_projector,
+    spawn_episode_projector, spawn_scene_projector, spawn_scene_shoot_projector,
+    spawn_season_projector, spawn_shooting_day_projector, spawn_single_audit_projector,
+};
+use infra::reservations::event::ReservationEvent;
+use redis::aio::MultiplexedConnection;
+use sierradb_client::{AsyncTypedCommands, EAppendOptions};
+use sqlx::{PgPool, Row};
+use testcontainers::runners::AsyncRunner;
+use testcontainers::{ContainerAsync, ImageExt, ReuseDirective};
+use testcontainers_modules::postgres::Postgres as PostgresImage;
+use uuid::Uuid;
+
+/// Upper bound for the legacy projectors to catch up on the seeded events.
+const PROJECTION_DEADLINE: Duration = Duration::from_secs(30);
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Starts a PostgreSQL 16 container and applies the real schema.
+///
+/// Mirrors `pg_event_store_concurrency.rs`: the shared fixture default
+/// (`postgres:11-alpine`) cannot run the SQL/JSON `IS JSON OBJECT` predicate of
+/// migration `20261217000001`, while CI runs `postgres:16-alpine`.
+async fn spawn_postgres_16(
+    max_connections: u32,
+) -> Result<(PgPool, ContainerAsync<PostgresImage>)> {
+    let container = fixtures::build_postgres_container_request()
+        .with_tag("16-alpine")
+        .with_reuse(ReuseDirective::Never)
+        .start()
+        .await?;
+    let host = container.get_host().await?;
+    let port = container.get_host_port_ipv4(5432).await?;
+    let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(max_connections)
+        .connect(&url)
+        .await?;
+    sqlx::query("SELECT 1").fetch_one(&pool).await?;
+    sqlx::migrate!("../infra/migrations").run(&pool).await?;
+    Ok((pool, container))
+}
+
+/// The ids of every seeded stream/aggregate, so the assertions can name them.
+struct Seeded {
+    project_id: ProjectId,
+    season_id: Uuid,
+    block_id: Uuid,
+    episode_id: Uuid,
+    scene_id: Uuid,
+    day_id: ShootingDayId,
+    scene_shoot_id: SceneShootId,
+}
+
+/// Appends one CBOR event to SierraDB the way `kameo_es` does: payload encoded
+/// with `ciborium`, metadata wrapped in `kameo_es::Metadata`.
+async fn append_event<T: serde::Serialize>(
+    conn: &mut MultiplexedConnection,
+    stream_id: &str,
+    event_name: &str,
+    event: &T,
+    timestamp_millis: u64,
+    project_id: ProjectId,
+    expected: sierradb_client::ExpectedVersion,
+) -> Result<()> {
+    let mut payload = Vec::new();
+    ciborium::into_writer(event, &mut payload).map_err(|e| anyhow!("CBOR payload: {e}"))?;
+    let envelope: kameo_es::Metadata<EventMetadata> = kameo_es::Metadata {
+        causation_command: None,
+        causation_event: None,
+        data: Some(EventMetadata {
+            actor: None,
+            provenance: Provenance::Human,
+            project_id: Some(project_id),
+        }),
+    };
+    let mut metadata = Vec::new();
+    ciborium::into_writer(&envelope, &mut metadata).map_err(|e| anyhow!("CBOR metadata: {e}"))?;
+
+    let options = EAppendOptions::new()
+        .expected_version(expected)
+        .payload(payload)
+        .metadata(metadata)
+        .timestamp(UNIX_EPOCH + Duration::from_millis(timestamp_millis));
+    let _info: sierradb_client::AppendInfo = conn
+        .eappend(stream_id, event_name, options)
+        .await
+        .map_err(|e| anyhow!("EAPPEND {stream_id}: {e}"))?;
+    Ok(())
+}
+
+/// Seeds the six aggregates plus one `reservation-*` stream.
+async fn seed_sierra(conn: &mut MultiplexedConnection, base_millis: u64) -> Result<Seeded> {
+    let project_id = ProjectId::new();
+    let season_id = Uuid::now_v7();
+    let block_id = Uuid::now_v7();
+    let episode_id = Uuid::now_v7();
+    let scene_id = Uuid::now_v7();
+    let day_id = ShootingDayId(Uuid::now_v7());
+    let scene_shoot_id = SceneShootId(Uuid::now_v7());
+
+    let season_stream = format!("season-{season_id}");
+    append_event(
+        conn,
+        &season_stream,
+        "SeasonCreated",
+        &SeasonEvent::SeasonCreated {
+            id: season_id,
+            project_id,
+            number: 1,
+            title: Some("Staffel 1".into()),
+            version: AggregateVersion::INITIAL,
+        },
+        base_millis,
+        project_id,
+        sierradb_client::ExpectedVersion::Empty,
+    )
+    .await?;
+    append_event(
+        conn,
+        &season_stream,
+        "SeasonRenamed",
+        &SeasonEvent::SeasonRenamed {
+            id: season_id,
+            title: Some("Staffel Eins".into()),
+            version: AggregateVersion::INITIAL.next(),
+        },
+        base_millis + 10,
+        project_id,
+        sierradb_client::ExpectedVersion::Exact(0),
+    )
+    .await?;
+
+    append_event(
+        conn,
+        &format!("block-{block_id}"),
+        "BlockCreated",
+        &BlockEvent::BlockCreated {
+            id: block_id,
+            season_id: breakdown_core::shared::SeasonId::from_uuid(season_id),
+            project_id,
+            number: 1,
+            start_date: None,
+            end_date: None,
+            version: AggregateVersion::INITIAL,
+        },
+        base_millis + 20,
+        project_id,
+        sierradb_client::ExpectedVersion::Empty,
+    )
+    .await?;
+
+    append_event(
+        conn,
+        &format!("episode-{episode_id}"),
+        "EpisodeCreated",
+        &EpisodeEvent::EpisodeCreated {
+            id: episode_id,
+            block_id: BlockId::from_uuid(block_id),
+            project_id,
+            number: 1,
+            name: Some("Episode 1".into()),
+            version: AggregateVersion::INITIAL,
+        },
+        base_millis + 30,
+        project_id,
+        sierradb_client::ExpectedVersion::Empty,
+    )
+    .await?;
+
+    append_event(
+        conn,
+        &format!("scene-{scene_id}"),
+        "SceneCreated",
+        &SceneEvent::SceneCreated {
+            id: scene_id,
+            episode_id: EpisodeId::from_uuid(episode_id),
+            details: SceneDetails {
+                scene_number: Some(1),
+                location: Some("Berlin".into()),
+                mood: None,
+                is_schedule_set: true,
+                summary: None,
+                script_day: None,
+                scene_score: None,
+                synopsis_score: None,
+            },
+            assigned_characters: vec![],
+            source: SceneSource::Manual,
+            version: AggregateVersion::INITIAL,
+        },
+        base_millis + 40,
+        project_id,
+        sierradb_client::ExpectedVersion::Empty,
+    )
+    .await?;
+
+    append_event(
+        conn,
+        &format!("shooting_day-{}", day_id.0),
+        "ShootingDayCreated",
+        &ShootingDayEvent::ShootingDayCreated {
+            id: day_id,
+            episode_id: EpisodeId::from_uuid(episode_id),
+            label: Some("Day 1".into()),
+            order_key: LexicalSortKey::new("a")?,
+            date: None,
+            source: ShootingDaySource::Manual,
+            version: AggregateVersion::INITIAL,
+        },
+        base_millis + 50,
+        project_id,
+        sierradb_client::ExpectedVersion::Empty,
+    )
+    .await?;
+
+    append_event(
+        conn,
+        &format!("scene_shoot-{}", scene_shoot_id.0),
+        "SceneShootPlanned",
+        &SceneShootEvent::SceneShootPlanned {
+            id: scene_shoot_id,
+            scene_id,
+            shooting_day_id: day_id,
+            planned_order: LexicalSortKey::new("a")?,
+            status: SceneShootStatus::Planned,
+            version: AggregateVersion::INITIAL,
+        },
+        base_millis + 60,
+        project_id,
+        sierradb_client::ExpectedVersion::Empty,
+    )
+    .await?;
+
+    // A reservation-* bookkeeping stream: the migration must skip it and derive
+    // the claim from `SeasonCreated` instead.
+    let reservation_stream = format!("reservation-seasnum-{}-1", project_id.0.simple());
+    append_event(
+        conn,
+        &reservation_stream,
+        "ReservationReserved",
+        &ReservationEvent::Reserved {
+            aggregate_id: season_id,
+        },
+        base_millis + 70,
+        project_id,
+        sierradb_client::ExpectedVersion::Empty,
+    )
+    .await?;
+
+    Ok(Seeded {
+        project_id,
+        season_id,
+        block_id,
+        episode_id,
+        scene_id,
+        day_id,
+        scene_shoot_id,
+    })
+}
+
+/// Polls `count_sql` until it reaches `expected` or the deadline expires.
+async fn await_row_count(
+    pool: &PgPool,
+    what: &str,
+    count_sql: &'static str,
+    expected: i64,
+) -> Result<()> {
+    let deadline = Instant::now() + PROJECTION_DEADLINE;
+    loop {
+        let count: i64 = sqlx::query_scalar(count_sql).fetch_one(pool).await?;
+        if count == expected {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            bail!("projection lag: {what} holds {count} row(s), expected {expected}");
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Spawns the legacy projectors for the seeded categories plus their audit
+/// projectors, and returns the supervisors for teardown.
+async fn spawn_projectors(pool: &PgPool, client: &Arc<redis::Client>) -> Result<Vec<Supervisor>> {
+    let config = ProjectorFlushConfig::test_profile();
+    let mut supervisors = vec![
+        spawn_season_projector(pool.clone(), Arc::clone(client), config)
+            .await?
+            .into_supervisor(),
+        spawn_block_projector(pool.clone(), Arc::clone(client), config)
+            .await?
+            .into_supervisor(),
+        spawn_episode_projector(pool.clone(), Arc::clone(client), config)
+            .await?
+            .into_supervisor(),
+        spawn_scene_projector(pool.clone(), Arc::clone(client), config)
+            .await?
+            .into_supervisor(),
+        spawn_shooting_day_projector(pool.clone(), Arc::clone(client), config)
+            .await?
+            .into_supervisor(),
+        spawn_scene_shoot_projector(pool.clone(), Arc::clone(client), config)
+            .await?
+            .into_supervisor(),
+    ];
+    let mut audit = AuditProjectorHandles::new();
+    for category in [
+        AuditCategory::Season,
+        AuditCategory::Block,
+        AuditCategory::Episode,
+        AuditCategory::Scene,
+        AuditCategory::ShootingDay,
+        AuditCategory::SceneShoot,
+    ] {
+        spawn_single_audit_projector(
+            category,
+            &mut audit,
+            pool.clone(),
+            Arc::clone(client),
+            config,
+        )
+        .await?;
+    }
+    supervisors.append(&mut audit.into_supervisors());
+    Ok(supervisors)
+}
+
+/// Looks a named check up in a verification report.
+fn check<'a>(report: &'a VerifyReport, name: &str) -> &'a CheckOutcome {
+    report
+        .checks
+        .iter()
+        .find(|check| check.name == name)
+        .unwrap_or_else(|| panic!("report has no check named {name:?}"))
+}
+
+#[tokio::test]
+async fn backfill_is_idempotent_and_verify_detects_drift() -> Result<()> {
+    let (pool, _pg) = spawn_postgres_16(20).await?;
+    let (client, mut conn, _sierra) = fixtures::spawn_sierradb().await?;
+
+    // Start the legacy projectors first so they catch up on the seeded events
+    // (they subscribe to the stream notifications).
+    let supervisors = spawn_projectors(&pool, &client).await?;
+
+    let base_millis: u64 = 1_780_000_000_000;
+    let seeded = seed_sierra(&mut conn, base_millis).await?;
+
+    // Wait until the read model reflects the seeded events: one row per
+    // aggregate, 7 audit rows (season has two events), and the scene shoot.
+    for (what, sql) in [
+        (
+            "projection_season",
+            "SELECT count(*) FROM projection_season",
+        ),
+        ("projection_block", "SELECT count(*) FROM projection_block"),
+        (
+            "projection_episode",
+            "SELECT count(*) FROM projection_episode",
+        ),
+        ("projection_scene", "SELECT count(*) FROM projection_scene"),
+        (
+            "projection_shooting_day",
+            "SELECT count(*) FROM projection_shooting_day",
+        ),
+        (
+            "projection_scene_shoot",
+            "SELECT count(*) FROM projection_scene_shoot",
+        ),
+        ("projection_audit", "SELECT count(*) FROM projection_audit"),
+    ] {
+        let expected = if what == "projection_audit" { 7 } else { 1 };
+        await_row_count(&pool, what, sql, expected).await?;
+    }
+
+    // --- backfill (first run) ------------------------------------------------
+    let mut migration_conn = conn.clone();
+    let first = backfill(&mut migration_conn, &pool).await?;
+    assert_eq!(first.streams, 6, "six domain streams are enumerated");
+    assert_eq!(
+        first.events_scanned, 7,
+        "seven domain events, reservation excluded"
+    );
+    assert_eq!(first.events_inserted, 7);
+    assert_eq!(first.events_already_present, 0);
+    assert_eq!(
+        first.claims_inserted, 4,
+        "season, block, episode, scene_shoot claim"
+    );
+    assert_eq!(first.claims_already_present, 0);
+
+    // The reservation-* stream was not copied.
+    let reservation_streams: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM event_store.es_streams WHERE stream_id LIKE 'reservation-%'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(reservation_streams, 0);
+
+    // Re-reading one stream through the shared ESCAN helper is the same set the
+    // backfill saw (sanity check of the source side).
+    let sierra_season =
+        read_stream(&mut migration_conn, &format!("season-{}", seeded.season_id)).await?;
+    assert_eq!(sierra_season.len(), 2);
+
+    // --- backfill (second run): idempotent -----------------------------------
+    let second = backfill(&mut migration_conn, &pool).await?;
+    assert_eq!(second.streams, 6);
+    assert_eq!(second.events_scanned, 7);
+    assert_eq!(second.events_inserted, 0, "a re-run must insert no event");
+    assert_eq!(second.events_already_present, 7);
+    assert_eq!(second.claims_inserted, 0, "a re-run must insert no claim");
+    assert_eq!(second.claims_already_present, 4);
+
+    let (event_store_events, event_store_streams): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM event_store.es_events), \
+                (SELECT count(*) FROM event_store.es_streams)",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(event_store_events, 7);
+    assert_eq!(event_store_streams, 6);
+
+    // --- verify: all five checks pass ----------------------------------------
+    let clean = verify(&mut migration_conn, &pool).await?;
+    assert!(
+        clean.is_clean(),
+        "verify must be clean after a successful backfill: {:?}",
+        clean
+            .checks
+            .iter()
+            .filter(|check| !check.passed())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(clean.checks.len(), 5);
+    assert!(
+        check(&clean, "audit event_key")
+            .summary
+            .contains("7 audit event_key(s)"),
+        "the audit check compares all 7 keys: {}",
+        check(&clean, "audit event_key").summary
+    );
+    assert_eq!(check(&clean, "uniqueness claims").mismatches.len(), 0);
+    assert_eq!(
+        check(&clean, "reservation streams excluded")
+            .mismatches
+            .len(),
+        0
+    );
+    assert_eq!(check(&clean, "projection row counts").mismatches.len(), 0);
+
+    // --- drift 1: a deleted projection_audit row ----------------------------
+    let removed_audit = sqlx::query("DELETE FROM projection_audit WHERE entity_type = 'season'")
+        .execute(&pool)
+        .await?
+        .rows_affected();
+    assert_eq!(removed_audit, 2, "two season audit rows to remove");
+    let after_audit_delete = verify(&mut migration_conn, &pool).await?;
+    assert!(!after_audit_delete.is_clean());
+    assert!(
+        !check(&after_audit_delete, "audit event_key").passed(),
+        "the audit check must detect the missing projection_audit rows"
+    );
+    assert!(
+        check(&after_audit_delete, "event-store streams").passed(),
+        "the event-store streams are untouched by an audit deletion"
+    );
+
+    // --- drift 2: a deleted event row -----------------------------------------
+    let season_renamed_event_id: Uuid = sqlx::query_scalar(
+        "SELECT event_id FROM event_store.es_events WHERE stream_id = $1 AND event_type = $2",
+    )
+    .bind(format!("season-{}", seeded.season_id))
+    .bind("SeasonRenamed")
+    .fetch_one(&pool)
+    .await?;
+    let removed_event = sqlx::query("DELETE FROM event_store.es_events WHERE event_id = $1")
+        .bind(season_renamed_event_id)
+        .execute(&pool)
+        .await?
+        .rows_affected();
+    assert_eq!(removed_event, 1, "the seeded SeasonRenamed row to remove");
+    let after_event_delete = verify(&mut migration_conn, &pool).await?;
+    let streams_check = check(&after_event_delete, "event-store streams");
+    assert!(!streams_check.passed(), "a missing event must be detected");
+    assert!(
+        streams_check
+            .mismatches
+            .iter()
+            .any(|line| line.contains(&format!("season-{}", seeded.season_id))),
+        "the mismatch names the affected stream: {:?}",
+        streams_check.mismatches
+    );
+
+    // --- drift 3: a deleted uniqueness claim ---------------------------------
+    let removed_claim = sqlx::query("DELETE FROM event_store.es_uniqueness_claims")
+        .execute(&pool)
+        .await?
+        .rows_affected();
+    assert_eq!(removed_claim, 4, "all four claims to remove");
+    let after_claim_delete = verify(&mut migration_conn, &pool).await?;
+    assert!(
+        !check(&after_claim_delete, "uniqueness claims").passed(),
+        "a missing claim row must be detected"
+    );
+
+    // The checks keep their summaries in every failure report, so the operator
+    // sees what was compared next to what failed.
+    let summaries: String = after_claim_delete
+        .checks
+        .iter()
+        .map(|check| check.summary.as_str())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    assert!(summaries.contains("audit event_key(s)"));
+
+    // Keep the seeded ids referenced (they document what the drift checks target).
+    assert_ne!(seeded.project_id.0, Uuid::nil());
+    assert_ne!(seeded.block_id, seeded.episode_id);
+    assert_ne!(seeded.scene_id, seeded.day_id.0);
+    assert_ne!(seeded.scene_shoot_id.0, Uuid::nil());
+
+    // Teardown: stop every projector loop this test started.
+    for supervisor in supervisors {
+        supervisor.stop_and_join().await;
+    }
+    Ok(())
+}
+
+/// The backfill report of a store with no domain streams must be all zeros (and
+/// must not fail on an empty deployment).
+#[tokio::test]
+async fn backfill_of_an_empty_store_is_a_noop() -> Result<()> {
+    let (pool, _pg) = spawn_postgres_16(5).await?;
+    let (_client, mut conn, _sierra) = fixtures::spawn_sierradb().await?;
+
+    let report: BackfillReport = backfill(&mut conn, &pool).await?;
+    assert_eq!(report.streams, 0);
+    assert_eq!(report.events_scanned, 0);
+    assert_eq!(report.events_inserted, 0);
+    assert_eq!(report.claims_inserted, 0);
+
+    let verify_report = verify(&mut conn, &pool)
+        .await
+        .context("verify an empty store")?;
+    assert!(verify_report.is_clean());
+
+    // Nothing was written to `event_store`.
+    let streams: i64 = sqlx::query_scalar("SELECT count(*) FROM event_store.es_streams")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(streams, 0);
+    Ok(())
+}
+
+/// `es_streams.current_version` must be written from the source stream, not
+/// left at the placeholder value.
+#[tokio::test]
+async fn es_streams_current_version_matches_the_highest_event() -> Result<()> {
+    let (pool, _pg) = spawn_postgres_16(5).await?;
+    let (_client, mut conn, _sierra) = fixtures::spawn_sierradb().await?;
+
+    // No projectors here: seed a season stream, write its projection row by
+    // hand so the enumeration finds the stream, then backfill.
+    let project_id = ProjectId::new();
+    let season_id = Uuid::now_v7();
+    append_event(
+        &mut conn,
+        &format!("season-{season_id}"),
+        "SeasonCreated",
+        &SeasonEvent::SeasonCreated {
+            id: season_id,
+            project_id,
+            number: 1,
+            title: None,
+            version: AggregateVersion::INITIAL,
+        },
+        1_780_000_000_000,
+        project_id,
+        sierradb_client::ExpectedVersion::Empty,
+    )
+    .await?;
+    append_event(
+        &mut conn,
+        &format!("season-{season_id}"),
+        "SeasonRenamed",
+        &SeasonEvent::SeasonRenamed {
+            id: season_id,
+            title: Some("Renamed".into()),
+            version: AggregateVersion::INITIAL.next(),
+        },
+        1_780_000_000_010,
+        project_id,
+        sierradb_client::ExpectedVersion::Exact(0),
+    )
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO projection_season
+            (id, project_id, number, title, archived, version, projector_version, updated_at)
+        VALUES ($1, $2, 1, NULL, false, 2, 1, now())
+        "#,
+    )
+    .bind(season_id)
+    .bind(project_id.0)
+    .execute(&pool)
+    .await?;
+
+    let report = backfill(&mut conn, &pool).await?;
+    assert_eq!(report.streams, 1);
+    assert_eq!(report.events_inserted, 2);
+    assert_eq!(report.claims_inserted, 1);
+
+    let row = sqlx::query(
+        "SELECT current_version, category FROM event_store.es_streams WHERE stream_id = $1",
+    )
+    .bind(format!("season-{season_id}"))
+    .fetch_one(&pool)
+    .await?;
+    let current_version: i64 = row.try_get("current_version")?;
+    let category: String = row.try_get("category")?;
+    assert_eq!(current_version, 1, "zero-based version of the second event");
+    assert_eq!(category, "season");
+    Ok(())
+}

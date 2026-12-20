@@ -17,6 +17,31 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.107.0] - Unreleased
+### Added (issue #1146, ADR-044 Wave 4.1)
+
+- **`event_store_migration`: SierraDB -> PostgreSQL event-store backfill and
+  parity verifier.** `backfill` enumerates every domain stream from the read
+  model (`infra::queries::event_store_migration::domain_stream_ids`: the category
+  projection tables plus `projection_audit`, which keeps the ids of deleted
+  aggregates), reads each stream with `ESCAN`, translates the compact-CBOR
+  payload and `kameo_es` metadata envelope into the canonical JSON wire form
+  (a 16-byte CBOR byte string is a `serde`-compact UUID and renders as its
+  hyphenated string; every other byte string is a hard error), and inserts the
+  events in causal order into `event_store.es_streams` / `es_events` with
+  `ON CONFLICT (event_id) DO NOTHING` inside one transaction. `reservation-*`
+  bookkeeping streams are never copied; `es_uniqueness_claims` is derived from
+  the realized `SeasonCreated`, `BlockCreated`, `EpisodeCreated` and
+  `SceneShootPlanned` events with the canonical ADR-036 key builders.
+  `verify` runs five read-only checks: per-stream event parity (count, version,
+  event id, event type, `es_streams.current_version`), the
+  `projection_audit.event_key` sets derived from the SierraDB CBOR payloads, the
+  `event_store` JSON payloads and the live `projection_audit` table, the derived
+  uniqueness claims against the stored rows, the `reservation-*` exclusion, and
+  the row counts of the 13 entity-owned `projection_*` tables against the live
+  entities the backfilled events imply (the `SceneShoot` cascades included). No
+  HTTP, S3 or Vault client is called and nothing is written to SierraDB.
+
 ## [0.106.0] - Unreleased
 ### Added (issue #1145, ADR-044 Wave 3.3)
 
