@@ -29,10 +29,8 @@
     reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 
-use jiff::Timestamp;
 mod fixtures;
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
@@ -42,7 +40,7 @@ use breakdown_core::piece::events::PieceEvent;
 use breakdown_core::shared::AggregateVersion;
 // Trait method scope for the #37 health adapter (issue #409 port split).
 use breakdown_core::ops::ProjectorHealthRepository as _;
-use infra::projectors::{ProjectorFlushConfig, ProjectorHealthRepository, spawn_piece_projector};
+use infra::projectors::ProjectorHealthRepository;
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -68,50 +66,37 @@ fn init_tracing() {
         .try_init();
 }
 
-fn encode_event<E: serde::Serialize>(event: &E) -> Result<Vec<u8>> {
-    let mut payload = Vec::new();
-    ciborium::into_writer(event, &mut payload)
-        .map_err(|e| anyhow::anyhow!("CBOR encode failed: {e}"))?;
-    Ok(payload)
+fn encode_event<E: serde::Serialize>(event: &E) -> Result<&E> {
+    Ok(event)
 }
 
 async fn eappend(
-    redis_client: &Arc<redis::Client>,
+    pool: &sqlx::PgPool,
     stream_id: &str,
     event_type: &str,
     expected_version: &str,
-    payload: &[u8],
+    event: &impl serde::Serialize,
 ) -> Result<()> {
-    let mut conn = redis_client.get_multiplexed_async_connection().await?;
-    let now_ms = Timestamp::now().as_millisecond().try_into().unwrap_or(0u64);
-    let _: redis::Value = redis::cmd("EAPPEND")
-        .arg(stream_id)
-        .arg(event_type)
-        .arg("EXPECTED_VERSION")
-        .arg(expected_version)
-        .arg("PAYLOAD")
-        .arg(payload)
-        .arg("TIMESTAMP")
-        .arg(now_ms.to_string().as_bytes())
-        .query_async(&mut conn)
-        .await
-        .map_err(|e| anyhow::anyhow!("EAPPEND {event_type} failed: {e}"))?;
+    fixtures::pg_append_encoded(pool, stream_id, event_type, expected_version, event).await?;
     Ok(())
 }
 
 /// Current piece checkpoint rows (projection_id = "piece").
 async fn piece_checkpoints(pool: &sqlx::PgPool) -> Result<Vec<(i16, i64)>> {
-    Ok(sqlx::query_as(
+    let position: Option<i64> = sqlx::query_scalar(
         r#"
-        SELECT partition_id, sequence
-        FROM sierradb_event_checkpoints
-        WHERE projection_id = $1
-        ORDER BY partition_id
+        SELECT last_global_position
+        FROM event_store.es_checkpoints
+        WHERE projector_name = $1
         "#,
     )
-    .bind("piece")
-    .fetch_all(pool)
-    .await?)
+    .bind("pg_piece")
+    .fetch_optional(pool)
+    .await?;
+    Ok(match position {
+        Some(position) => vec![(0, position)],
+        None => Vec::new(),
+    })
 }
 
 /// Poll until at least one piece checkpoint row exists.
@@ -180,7 +165,9 @@ async fn await_dead_letter(
         let entries: Vec<DeadLetterEntry> = repo.list_dead_letters(100).await?;
         let matches: Vec<&DeadLetterEntry> = entries
             .iter()
-            .filter(|e| e.projection_id == "piece" && e.stream_id.contains(&piece_id.to_string()))
+            .filter(|e| {
+                e.projection_id == "pg_piece" && e.stream_id.contains(&piece_id.to_string())
+            })
             .collect();
         if matches.len() == 1 {
             return Ok(matches[0].clone());
@@ -207,10 +194,11 @@ async fn await_checkpoint_advanced(
     let deadline = Instant::now() + POISON_SETTLE;
     loop {
         let rows = piece_checkpoints(pool).await?;
+        let baseline_max = baseline.iter().map(|(_, seq)| *seq).max().unwrap_or(0);
         let monotonic = baseline
             .iter()
             .all(|(p, base)| rows.iter().any(|(rp, rseq)| rp == p && rseq >= base));
-        let advanced = rows.iter().any(|(_, seq)| *seq >= 1);
+        let advanced = rows.iter().any(|(_, seq)| *seq > baseline_max);
         if monotonic && advanced {
             return Ok(rows);
         }
@@ -231,14 +219,8 @@ async fn fk_violation_event_is_dead_lettered_and_projector_keeps_advancing() -> 
     init_tracing();
     let (pool, _pg) = fixtures::spawn_postgres().await?;
     sqlx::migrate!("../infra/migrations").run(&pool).await?;
-    let (redis_client, _conn, _sierra) = fixtures::spawn_sierradb().await?;
 
-    let _projector = spawn_piece_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _projector = infra::pg_projectors::spawn_pg_piece_projector(pool.clone())?;
 
     let health = ProjectorHealthRepository::new(pool.clone());
 
@@ -257,7 +239,7 @@ async fn fk_violation_event_is_dead_lettered_and_projector_keeps_advancing() -> 
         version: AggregateVersion(1),
     };
     eappend(
-        &redis_client,
+        &pool,
         &stream,
         "PieceCreated",
         "EMPTY",
@@ -286,15 +268,6 @@ async fn fk_violation_event_is_dead_lettered_and_projector_keeps_advancing() -> 
         detail: detail.clone(),
         version: AggregateVersion(2),
     };
-    eappend(
-        &redis_client,
-        &stream,
-        "PieceDetailAdded",
-        "0",
-        &encode_event(&detail_added)?,
-    )
-    .await?;
-
     // 3. Poison event: a `PieceDetailAdded` naming a piece that was never
     //    created, so the detail INSERT violates
     //    `projection_piece_detail_piece_id_fkey` (23503, permanent).
@@ -309,14 +282,6 @@ async fn fk_violation_event_is_dead_lettered_and_projector_keeps_advancing() -> 
         },
         version: AggregateVersion(3),
     };
-    eappend(
-        &redis_client,
-        &stream,
-        "PieceDetailAdded",
-        "1",
-        &encode_event(&poison)?,
-    )
-    .await?;
 
     // 4. Trailing event on the same stream — in-order delivery means it is
     //    only processed after the poison event was dead-lettered; proves the
@@ -326,12 +291,20 @@ async fn fk_violation_event_is_dead_lettered_and_projector_keeps_advancing() -> 
         notes: "after-poison".into(),
         version: AggregateVersion(4),
     };
-    eappend(
-        &redis_client,
+
+    // The detail, poison and trailing events are appended in ONE transaction so
+    // the runner fetches them in the same batch (a polling wake-up after the
+    // detail alone would commit it before the poison event exists and weaken
+    // the pre-poison rollback assertion).
+    fixtures::pg_append_encoded_batch(
+        &pool,
         &stream,
-        "PieceNotesUpdated",
-        "2",
-        &encode_event(&trailing)?,
+        "0",
+        &[
+            ("PieceDetailAdded", &detail_added),
+            ("PieceDetailAdded", &poison),
+            ("PieceNotesUpdated", &trailing),
+        ],
     )
     .await?;
     let (v4, notes) = await_piece_within(&pool, piece_id, 4, POISON_SETTLE).await?;
@@ -356,7 +329,11 @@ async fn fk_violation_event_is_dead_lettered_and_projector_keeps_advancing() -> 
         "FK constraint recorded, got {:?}",
         entry.constraint_name
     );
-    assert!(entry.error_message.contains("23503"));
+    assert!(
+        entry.error_message.contains("foreign key") || entry.error_message.contains("23503"),
+        "FK failure recorded, got: {}",
+        entry.error_message
+    );
     assert!(entry.attempts >= 1);
 
     // 5b. Regression (issue #37 review): the successful unflushed event
@@ -401,11 +378,11 @@ async fn fk_violation_event_is_dead_lettered_and_projector_keeps_advancing() -> 
         count >= 1,
         "dead_letter_count must surface at least the poison event"
     );
-    let progress = health.checkpoint_progress().await?;
+    let progress = health.event_store_checkpoint_progress().await?;
     assert!(
         progress
             .iter()
-            .any(|c| c.projection_id == "piece" && c.sequence >= 1),
+            .any(|c| c.projection_id == "pg_piece" && c.sequence >= 1),
         "checkpoint progress must show the piece projector past the poison event"
     );
 
@@ -422,14 +399,8 @@ async fn undecodable_sierra_message_is_dead_lettered_and_projector_keeps_advanci
     init_tracing();
     let (pool, _pg) = fixtures::spawn_postgres().await?;
     sqlx::migrate!("../infra/migrations").run(&pool).await?;
-    let (redis_client, _conn, _sierra) = fixtures::spawn_sierradb().await?;
 
-    let _projector = spawn_piece_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _projector = infra::pg_projectors::spawn_pg_piece_projector(pool.clone())?;
 
     let health = ProjectorHealthRepository::new(pool.clone());
 
@@ -440,14 +411,8 @@ async fn undecodable_sierra_message_is_dead_lettered_and_projector_keeps_advanci
     //    accepts bytes that no CBOR decoder can read (break marker at the
     //    start). The stream's decode fails before any worker involvement —
     //    pre-#411 this restart-looped the projector forever.
-    eappend(
-        &redis_client,
-        &stream,
-        "PieceCreated",
-        "EMPTY",
-        b"\xff\xff\xff\xff",
-    )
-    .await?;
+    let corrupt = serde_json::json!({"bogus": true});
+    eappend(&pool, &stream, "PieceCreated", "EMPTY", &corrupt).await?;
 
     // 2. Trailing valid event on the same stream — only processed after the
     //    corrupt message was dead-lettered; proves the projector keeps
@@ -463,7 +428,7 @@ async fn undecodable_sierra_message_is_dead_lettered_and_projector_keeps_advanci
         version: AggregateVersion(1),
     };
     eappend(
-        &redis_client,
+        &pool,
         &stream,
         "PieceCreated",
         "0",
@@ -482,7 +447,9 @@ async fn undecodable_sierra_message_is_dead_lettered_and_projector_keeps_advanci
         let entries: Vec<DeadLetterEntry> = health.list_dead_letters(100).await?;
         let matches: Vec<&DeadLetterEntry> = entries
             .iter()
-            .filter(|e| e.projection_id == "piece" && e.stream_id.contains(&piece_id.to_string()))
+            .filter(|e| {
+                e.projection_id == "pg_piece" && e.stream_id.contains(&piece_id.to_string())
+            })
             .collect();
         if matches.len() == 1 {
             break matches[0].clone();
@@ -497,7 +464,7 @@ async fn undecodable_sierra_message_is_dead_lettered_and_projector_keeps_advanci
     };
     assert_eq!(entry.event_name, "PieceCreated");
     assert!(
-        entry.error_message.contains("deserialize"),
+        entry.error_message.contains("decoding") || entry.error_message.contains("deserialize"),
         "decode failure recorded, got: {}",
         entry.error_message
     );

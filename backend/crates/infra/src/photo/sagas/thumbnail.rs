@@ -11,6 +11,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::event_store::kameo_bridge::{KameoCommandBridge, KameoEntityBridge, KameoEventBridge};
+use crate::pg_event_store::command_backend::BackendExecuteExt as _;
+use crate::pg_event_store::{CommandBackend, CommandError, CommandOutcome};
 use anyhow::Result;
 use breakdown_core::es::Aggregate;
 use breakdown_core::photo::aggregate::PhotoAggregate;
@@ -21,9 +23,6 @@ use breakdown_core::shared::{
     AggregateVersion, EventMetadata, PhotoId, PhotoVariant, ProjectId, Provenance, VariantStatus,
 };
 use kameo_es::command_service::CommandService;
-use kameo_es::command_service::ExecuteExt;
-use kameo_es::command_service::ExecuteResult;
-use kameo_es::error::ExecuteError;
 use kameo_es::event_handler::EventHandlerStreamBuilder;
 use kameo_es::event_handler::{EntityEventHandler, EventHandler};
 use kameo_es::event_handler::{EventHandlerError, EventProcessor};
@@ -32,6 +31,7 @@ use redis::Client as RedisClient;
 use sierradb_client::AsyncCommands;
 use sierradb_client::ExpectedVersion;
 use sierradb_client::SierraAsyncClientExt;
+use sqlx::PgPool;
 use tracing::warn;
 
 use crate::photo::sagas::retry_transient;
@@ -52,14 +52,23 @@ use crate::projectors::supervisor;
 /// aggregate has advanced converges instead of version-conflicting.
 #[derive(Clone, Debug)]
 pub struct PhotoThumbnailSaga {
-    cmd_service: CommandService,
+    commands: CommandBackend,
     storage: OpenDalPhotoStorage,
 }
 
 impl PhotoThumbnailSaga {
     pub fn new(cmd_service: CommandService, storage: OpenDalPhotoStorage) -> Self {
         Self {
-            cmd_service,
+            commands: CommandBackend::sierra(cmd_service),
+            storage,
+        }
+    }
+
+    /// Build the saga over the PostgreSQL event store (ADR-044, issue #1147).
+    #[must_use]
+    pub fn new_postgres(pool: PgPool, storage: OpenDalPhotoStorage) -> Self {
+        Self {
+            commands: CommandBackend::postgres(pool),
             storage,
         }
     }
@@ -69,13 +78,11 @@ impl EventHandler<()> for PhotoThumbnailSaga {
     type Error = anyhow::Error;
 }
 
-impl EntityEventHandler<KameoEntityBridge<PhotoAggregate>, ()> for PhotoThumbnailSaga {
-    async fn handle(
-        &mut self,
-        _ctx: &mut (),
-        _id: PhotoId,
+impl PhotoThumbnailSaga {
+    async fn handle_photo_event(
+        &self,
         event: Event<KameoEventBridge<PhotoEvent>, EventMetadata>,
-    ) -> Result<(), Self::Error> {
+    ) -> Result<(), anyhow::Error> {
         if let PhotoEvent::PhotoUploaded { id, .. } = event.data.0 {
             // CQRS boundary: audit context must come from the event data
             // (populated at the API edge), never from a read-model projection.
@@ -85,6 +92,17 @@ impl EntityEventHandler<KameoEntityBridge<PhotoAggregate>, ()> for PhotoThumbnai
             self.process_upload_with_recovery(id, project_id).await?;
         }
         Ok(())
+    }
+}
+
+impl EntityEventHandler<KameoEntityBridge<PhotoAggregate>, ()> for PhotoThumbnailSaga {
+    async fn handle(
+        &mut self,
+        _ctx: &mut (),
+        _id: PhotoId,
+        event: Event<KameoEventBridge<PhotoEvent>, EventMetadata>,
+    ) -> Result<(), Self::Error> {
+        self.handle_photo_event(event).await
     }
 }
 
@@ -114,22 +132,43 @@ impl PhotoThumbnailSaga {
         let stream_id =
             StreamId::new_from_parts(KameoEntityBridge::<PhotoAggregate>::category(), id)
                 .to_string();
-        let mut conn = self.cmd_service.conn();
         let mut state = PhotoAggregate::default();
-        let mut from_version = 0u64;
-        loop {
-            let batch: sierradb_client::EventBatch = conn
-                .escan(&stream_id, from_version, None, Some(1_000))
-                .await
-                .map_err(|e| anyhow::anyhow!("escan photo stream {stream_id}: {e}"))?;
-            for event in &batch.events {
-                let photo_event: PhotoEvent = ciborium::from_reader(event.payload.as_slice())
-                    .map_err(|e| anyhow::anyhow!("deserialize photo stream {stream_id}: {e}"))?;
-                state.apply(&photo_event, &EventMetadata::default());
-                from_version = event.stream_version + 1;
+        match &self.commands {
+            CommandBackend::Postgres(runtime) => {
+                use breakdown_core::es::EventStore as _;
+                let history = runtime
+                    .store()
+                    .read_stream(&stream_id)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("read photo stream {stream_id}: {e}"))?;
+                for stored in &history {
+                    let photo_event: PhotoEvent =
+                        serde_json::from_slice(&stored.payload).map_err(|e| {
+                            anyhow::anyhow!("deserialize photo stream {stream_id}: {e}")
+                        })?;
+                    state.apply(&photo_event, &stored.metadata);
+                }
             }
-            if !batch.has_more {
-                break;
+            CommandBackend::Sierra(cmd_service) => {
+                let mut conn = cmd_service.conn();
+                let mut from_version = 0u64;
+                loop {
+                    let batch: sierradb_client::EventBatch = conn
+                        .escan(&stream_id, from_version, None, Some(1_000))
+                        .await
+                        .map_err(|e| anyhow::anyhow!("escan photo stream {stream_id}: {e}"))?;
+                    for event in &batch.events {
+                        let photo_event: PhotoEvent =
+                            ciborium::from_reader(event.payload.as_slice()).map_err(|e| {
+                                anyhow::anyhow!("deserialize photo stream {stream_id}: {e}")
+                            })?;
+                        state.apply(&photo_event, &EventMetadata::default());
+                        from_version = event.stream_version + 1;
+                    }
+                    if !batch.has_more {
+                        break;
+                    }
+                }
             }
         }
         Ok(state)
@@ -161,7 +200,7 @@ impl PhotoThumbnailSaga {
         for variant in [PhotoVariant::Thumb, PhotoVariant::Medium] {
             let fail_id = id;
             let result = KameoEntityBridge::<PhotoAggregate>::execute(
-                &self.cmd_service,
+                &self.commands,
                 fail_id,
                 KameoCommandBridge(MarkVariantFailed {
                     id,
@@ -315,7 +354,7 @@ impl PhotoThumbnailSaga {
             version: AggregateVersion::INITIAL,
         };
         let result = KameoEntityBridge::<PhotoAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             norm_id,
             KameoCommandBridge(norm_cmd),
         )
@@ -339,7 +378,7 @@ impl PhotoThumbnailSaga {
             version: AggregateVersion::INITIAL,
         };
         let result = KameoEntityBridge::<PhotoAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             thumb_id,
             KameoCommandBridge(thumb_cmd),
         )
@@ -363,7 +402,7 @@ impl PhotoThumbnailSaga {
             version: AggregateVersion::INITIAL,
         };
         let result = KameoEntityBridge::<PhotoAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             med_id,
             KameoCommandBridge(med_cmd),
         )
@@ -389,13 +428,7 @@ impl PhotoThumbnailSaga {
     /// rejects empty event lists), producing no events is not an error here.
     /// Real failures (domain `Handle` errors, store write conflicts) still
     /// propagate.
-    fn map_saga_execute<Ent, Err>(
-        result: Result<ExecuteResult<Ent>, ExecuteError<Err>>,
-    ) -> Result<(), anyhow::Error>
-    where
-        Ent: kameo_es::Entity + kameo_es::Apply + std::fmt::Debug + Send + Sync + 'static,
-        Err: std::fmt::Debug,
-    {
+    fn map_saga_execute(result: Result<CommandOutcome, CommandError>) -> Result<(), anyhow::Error> {
         match result {
             Ok(_) => Ok(()),
             Err(err) => Err(anyhow::anyhow!("{err}")),
@@ -584,6 +617,53 @@ fn apply_orientation(img: image::DynamicImage, orientation: u32) -> (image::Dyna
         }
         _ => (img, false), // 1 = normal, 2/4/5/7 = mirror-only (skipped in v1)
     }
+}
+
+/// PostgreSQL projector handler for the thumbnail saga.
+struct PgPhotoThumbnailHandler {
+    saga: PhotoThumbnailSaga,
+}
+
+#[async_trait::async_trait]
+impl crate::pg_projectors::PgEventHandler for PgPhotoThumbnailHandler {
+    fn projector_name(&self) -> &'static str {
+        "pg_photo_thumbnail_saga"
+    }
+
+    fn categories(&self) -> &'static [&'static str] {
+        &["photo"]
+    }
+
+    async fn handle(
+        &self,
+        _tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        event: &breakdown_core::es::StoredEvent,
+    ) -> Result<(), sqlx::Error> {
+        let kameo_event = crate::pg_projectors::to_kameo_event::<PhotoAggregate>(event)?;
+        self.saga
+            .handle_photo_event(kameo_event)
+            .await
+            .map_err(|error| sqlx::Error::Protocol(error.to_string()))
+    }
+}
+
+/// Spawn the thumbnail saga on the PostgreSQL event store.
+///
+/// `runner_pool` serves the runner's batch transaction while `app_pool` serves
+/// the saga's nested photo-state reads and command dispatch, so a
+/// one-connection application pool cannot block against the runner.
+pub async fn spawn_photo_thumbnail_saga_postgres(
+    runner_pool: PgPool,
+    app_pool: PgPool,
+    storage: OpenDalPhotoStorage,
+) -> Result<supervisor::Supervisor> {
+    let saga = PhotoThumbnailSaga::new_postgres(app_pool, storage);
+    let handler = PgPhotoThumbnailHandler { saga };
+    crate::pg_projectors::spawn_supervised_handler(
+        runner_pool,
+        Arc::new(handler),
+        "pg_photo_thumbnail_saga",
+    )
 }
 
 #[cfg(test)]

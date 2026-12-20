@@ -27,10 +27,8 @@
 //! - A trailing event on the authoritative stream proves the projector
 //!   processed *through* the poison event and its follow-ups.
 
-use jiff::Timestamp;
 mod fixtures;
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
@@ -41,40 +39,25 @@ use breakdown_core::scene_shoot::views::SceneShootView;
 use breakdown_core::shared::{
     AggregateVersion, LexicalSortKey, SceneShootId, SceneShootStatus, ShootingDayId,
 };
-use infra::projectors::spawn_scene_shoot_projector;
 use infra::queries::SceneShootRepositoryImpl;
+use jiff::Timestamp;
 use uuid::Uuid;
 
 const PROJECTION_DEADLINE: Duration = Duration::from_secs(15);
 const POLL_INTERVAL: Duration = Duration::from_millis(150);
 
-fn encode_event<E: serde::Serialize>(event: &E) -> Result<Vec<u8>> {
-    let mut payload = Vec::new();
-    ciborium::into_writer(event, &mut payload).map_err(|e| anyhow!("CBOR encode failed: {e}"))?;
-    Ok(payload)
+fn encode_event<E: serde::Serialize>(event: &E) -> Result<&E> {
+    Ok(event)
 }
 
 async fn eappend(
-    redis_client: &Arc<redis::Client>,
+    pool: &sqlx::PgPool,
     stream_id: &str,
     event_type: &str,
     expected_version: &str,
-    payload: &[u8],
+    event: &impl serde::Serialize,
 ) -> Result<()> {
-    let mut conn = redis_client.get_multiplexed_async_connection().await?;
-    let now_ms = Timestamp::now().as_millisecond().try_into().unwrap_or(0u64);
-    let _: redis::Value = redis::cmd("EAPPEND")
-        .arg(stream_id)
-        .arg(event_type)
-        .arg("EXPECTED_VERSION")
-        .arg(expected_version)
-        .arg("PAYLOAD")
-        .arg(payload)
-        .arg("TIMESTAMP")
-        .arg(now_ms.to_string().as_bytes())
-        .query_async(&mut conn)
-        .await
-        .map_err(|e| anyhow!("EAPPEND {event_type} failed: {e}"))?;
+    fixtures::pg_append_encoded(pool, stream_id, event_type, expected_version, event).await?;
     Ok(())
 }
 
@@ -149,14 +132,8 @@ async fn duplicate_pair_is_skipped_and_follow_up_events_are_harmless() -> Result
         .try_init();
     let (pool, _pg) = fixtures::spawn_postgres().await?;
     sqlx::migrate!("../infra/migrations").run(&pool).await?;
-    let (redis_client, _conn, _sierra) = fixtures::spawn_sierradb().await?;
 
-    let _projector = spawn_scene_shoot_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _projector = infra::pg_projectors::spawn_pg_scene_shoot_projector(pool.clone())?;
     // Give the subscription time to establish before appending.
     tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -180,7 +157,7 @@ async fn duplicate_pair_is_skipped_and_follow_up_events_are_harmless() -> Result
         version: AggregateVersion(1),
     };
     eappend(
-        &redis_client,
+        &pool,
         &format!("scene_shoot-{}", shoot_a.0),
         "SceneShootPlanned",
         "EMPTY",
@@ -202,7 +179,7 @@ async fn duplicate_pair_is_skipped_and_follow_up_events_are_harmless() -> Result
         version: AggregateVersion(1),
     };
     eappend(
-        &redis_client,
+        &pool,
         &format!("scene_shoot-{}", shoot_b.0),
         "SceneShootPlanned",
         "EMPTY",
@@ -219,7 +196,7 @@ async fn duplicate_pair_is_skipped_and_follow_up_events_are_harmless() -> Result
         version: AggregateVersion(2),
     };
     eappend(
-        &redis_client,
+        &pool,
         &format!("scene_shoot-{}", shoot_b.0),
         "SceneShootStarted",
         "0",
@@ -237,7 +214,7 @@ async fn duplicate_pair_is_skipped_and_follow_up_events_are_harmless() -> Result
         version: AggregateVersion(2),
     };
     eappend(
-        &redis_client,
+        &pool,
         &format!("scene_shoot-{}", shoot_a.0),
         "ShootDayNoteAdded",
         "0",

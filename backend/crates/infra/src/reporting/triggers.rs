@@ -36,8 +36,10 @@ use kameo_es::event_handler::{
 use kameo_es::{Entity, Event};
 use redis::Client as RedisClient;
 use sierradb_client::SierraAsyncClientExt;
+use sqlx::PgPool;
 use tracing::{info, warn};
 
+use crate::pg_projectors::{PgEventHandler, spawn_supervised_handler};
 use crate::projectors::supervisor;
 use crate::reporting::jobs::PgReportArchivalQueue;
 
@@ -275,4 +277,59 @@ pub async fn spawn_wrap_archival_saga(
         }
     })?;
     Ok(handle)
+}
+
+/// PostgreSQL projector handler for the `ShootingDayWrapped` reaction.
+///
+/// Enqueues the three archival jobs through the same deduplicated queue as the
+/// SierraDB saga; the runner persists its checkpoint atomically with the batch.
+struct PgReportArchivalOnWrapHandler {
+    queue: PgReportArchivalQueue,
+}
+
+#[async_trait::async_trait]
+impl PgEventHandler for PgReportArchivalOnWrapHandler {
+    fn projector_name(&self) -> &'static str {
+        "pg_report_archival_on_wrap"
+    }
+
+    fn categories(&self) -> &'static [&'static str] {
+        &["shooting_day"]
+    }
+
+    async fn handle(
+        &self,
+        _tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        event: &breakdown_core::es::StoredEvent,
+    ) -> Result<(), sqlx::Error> {
+        let day_event: ShootingDayEvent = serde_json::from_slice(&event.payload)
+            .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
+        if let ShootingDayEvent::ShootingDayWrapped { id, .. } = day_event {
+            let created = enqueue_for_day(&self.queue, id, ArchivalTrigger::Wrapped)
+                .await
+                .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+            info!(
+                day = %id.0,
+                created,
+                "ShootingDayWrapped enqueued report archival jobs"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Spawn the wrap-reaction saga against the PostgreSQL event store.
+///
+/// `runner_pool` serves the runner's batch transaction; the queue keeps its own
+/// application pool for the archival-job inserts.
+pub async fn spawn_wrap_archival_saga_postgres(
+    runner_pool: PgPool,
+    queue: PgReportArchivalQueue,
+) -> Result<supervisor::Supervisor> {
+    let handler = PgReportArchivalOnWrapHandler { queue };
+    spawn_supervised_handler(
+        runner_pool,
+        std::sync::Arc::new(handler),
+        "pg_report_archival_on_wrap",
+    )
 }

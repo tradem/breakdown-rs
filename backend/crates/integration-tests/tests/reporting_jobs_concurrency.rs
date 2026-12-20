@@ -23,13 +23,18 @@
 
 mod fixtures;
 
+use std::time::{Duration, Instant};
+
 use anyhow::Result;
+use breakdown_core::es::ExpectedVersion;
 use breakdown_core::reporting::{
     ArchivalTrigger, EnqueueArchivalRequest, ReportKind, ReportLocale, SnapshotIdentity,
     TEMPLATE_VERSION,
 };
-use breakdown_core::shared::ShootingDayId;
+use breakdown_core::shared::{AggregateVersion, ShootingDayId};
+use breakdown_core::shooting_day::events::ShootingDayEvent;
 use infra::reporting::PgReportArchivalQueue;
+use jiff::Timestamp;
 use uuid::Uuid;
 
 /// Seed the `projection_shooting_day` row that `report_ops.report_job`
@@ -89,6 +94,51 @@ async fn enqueue_dedup_key_returns_existing_job_id() -> Result<()> {
     assert_eq!(rows, 1, "the dedup key must leave exactly one job row");
 
     Ok(())
+}
+
+/// Review finding (issue #1147): the `ShootingDayWrapped` reaction now has a
+/// PostgreSQL handler, so a wrapped day enqueues the three archival kinds on
+/// the active backend.
+#[tokio::test]
+async fn pg_wrap_archival_handler_enqueues_jobs_on_wrapped_event() -> Result<()> {
+    let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let queue = PgReportArchivalQueue::new(pool.clone());
+    let day_id = ShootingDayId::new();
+    seed_shooting_day(&pool, day_id).await?;
+
+    let _saga = infra::reporting::spawn_wrap_archival_saga_postgres(pool.clone(), queue).await?;
+
+    let stream = format!("shooting_day-{}", day_id.0);
+    crate::fixtures::pg_append_event(
+        &pool,
+        &stream,
+        "shooting_day",
+        ExpectedVersion::Empty,
+        "ShootingDayWrapped",
+        &ShootingDayEvent::ShootingDayWrapped {
+            id: day_id,
+            wrapped_at: Timestamp::now(),
+            version: AggregateVersion(1),
+        },
+    )
+    .await?;
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let jobs: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM report_ops.report_job WHERE shooting_day_id = $1",
+        )
+        .bind(day_id.0)
+        .fetch_one(&pool)
+        .await?;
+        if jobs == 3 {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            anyhow::bail!("expected 3 archival jobs after ShootingDayWrapped, saw {jobs}");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 #[tokio::test]

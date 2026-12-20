@@ -231,13 +231,13 @@ jobs:
       # killed the run with zero results recorded). Each step fails cleanly
       # early instead, keeping headroom for the remaining steps.
       - name: Postgres-only integration tests (parallel)
-        timeout-minutes: 8
+        timeout-minutes: 12
         env:
           RUST_LOG: info
         run: task -x rust:integration-postgres
         working-directory: .
 
-      - name: SierraDB round-trip integration tests (sequential)
+      - name: SierraDB rollback integration tests (sequential)
         timeout-minutes: 18
         env:
           RUST_LOG: info,sierradb=debug,kameo_es=debug

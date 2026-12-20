@@ -27,7 +27,6 @@
 
 mod fixtures;
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -41,14 +40,12 @@ use breakdown_core::photo::views::PhotoView;
 use breakdown_core::shared::{
     AggregateVersion, EventMetadata, PhotoId, PhotoVariant, ProjectId, Provenance, VariantStatus,
 };
-use fixtures::{build_storage, spawn_garage, spawn_postgres, spawn_sierradb};
+use fixtures::{build_storage, spawn_garage, spawn_postgres};
 use infra::event_store::kameo_bridge::KameoEventBridge;
 use infra::photo::repository::PhotoRepositoryImpl;
 use infra::photo::sagas::PhotoThumbnailSaga;
-use kameo_es::command_service::CommandService;
 use kameo_es::event_handler::EntityEventHandler;
 use kameo_es::{Event, Metadata, StreamId};
-use sierradb_client::AsyncCommands;
 use uuid::Uuid;
 
 fn test_user() -> breakdown_core::shared::UserId {
@@ -204,17 +201,10 @@ fn uploaded_event(
 /// in stream order. Proves directly whether redelivery appended duplicate
 /// events — independent of projector timing (the projection check alone can
 /// pass before a stray duplicate reaches the projector).
-async fn photo_stream_event_names(
-    sierra_client: &redis::Client,
-    photo_id: PhotoId,
-) -> Result<Vec<String>> {
-    let stream_id = StreamId::new_from_parts(PhotoAggregate::category(), photo_id).to_string();
-    let mut conn = sierra_client.get_multiplexed_async_connection().await?;
-    let batch: sierradb_client::EventBatch = conn
-        .escan(&stream_id, 0, None, Some(100))
-        .await
-        .map_err(|e| anyhow::anyhow!("ESCAN photo stream {stream_id}: {e}"))?;
-    Ok(batch.events.into_iter().map(|e| e.event_name).collect())
+async fn photo_stream_event_names(pool: &sqlx::PgPool, photo_id: PhotoId) -> Result<Vec<String>> {
+    let stream_id = format!("photo-{}", photo_id.0);
+    let stored = fixtures::pg_read_stream(pool, &stream_id).await?;
+    Ok(stored.into_iter().map(|event| event.event_type).collect())
 }
 
 #[tokio::test]
@@ -222,25 +212,14 @@ async fn thumbnail_saga_redelivery_is_idempotent_and_converges() -> Result<()> {
     // Start all three tiers: Postgres (projection), SierraDB (event store),
     // Garage (photo bytes).
     let (pg_pool, _pg_guard) = spawn_postgres().await?;
-    let (sierra_client, _conn, _sierra_guard) = spawn_sierradb().await?;
     let (creds, _garage_guard) = spawn_garage().await?;
 
     let storage = build_storage(&creds);
-    let cmd_service = {
-        let conn = sierra_client.get_multiplexed_async_connection().await?;
-        CommandService::new(conn)
-    };
     let photo_repo = PhotoRepositoryImpl::new(pg_pool.clone());
-    let photo_commands = infra::event_store::PhotoCommandsImpl::new(cmd_service.clone());
+    let photo_commands = infra::event_store::PhotoCommandsImpl::new_postgres(pg_pool.clone());
 
     // Spawn the photo projector so the projection reflects the events.
-    let redis_client = Arc::clone(&sierra_client);
-    let _photo_projector = infra::projectors::spawn_photo_projector(
-        pg_pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _photo_projector = infra::pg_projectors::spawn_pg_photo_projector(pg_pool.clone())?;
 
     // Store the original bytes and upload the photo (writes `PhotoUploaded`).
     let photo_id = PhotoId::new();
@@ -278,7 +257,7 @@ async fn thumbnail_saga_redelivery_is_idempotent_and_converges() -> Result<()> {
         binding,
         project_id,
     );
-    let mut saga = PhotoThumbnailSaga::new(cmd_service.clone(), storage.clone());
+    let mut saga = PhotoThumbnailSaga::new_postgres(pg_pool.clone(), storage.clone());
 
     // ── 1st delivery: normalise + generate thumb/medium. ───────────────────
     saga.handle(&mut (), photo_id, event.clone())
@@ -316,7 +295,7 @@ async fn thumbnail_saga_redelivery_is_idempotent_and_converges() -> Result<()> {
     // the redelivery below must not append any further events (idempotent
     // no-op + storage guard) — verified against the store itself, not the
     // (asynchronous) projection.
-    let stream_after_first = photo_stream_event_names(&sierra_client, photo_id).await?;
+    let stream_after_first = photo_stream_event_names(&pg_pool, photo_id).await?;
     assert_eq!(
         stream_after_first,
         vec![
@@ -337,7 +316,7 @@ async fn thumbnail_saga_redelivery_is_idempotent_and_converges() -> Result<()> {
 
     // Direct event-store assertion: no duplicate/extra event may have been
     // appended by the redelivery.
-    let stream_after_redelivery = photo_stream_event_names(&sierra_client, photo_id).await?;
+    let stream_after_redelivery = photo_stream_event_names(&pg_pool, photo_id).await?;
     assert_eq!(
         stream_after_redelivery, stream_after_first,
         "redelivery must not append any events to the photo stream"

@@ -23,10 +23,8 @@
 //! A trailing distinct event proves the projector processed *through* the
 //! redeliveries (i.e. they were handled, not lost).
 
-use jiff::Timestamp;
 mod fixtures;
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
@@ -37,40 +35,25 @@ use breakdown_core::scene_shoot::views::SceneShootView;
 use breakdown_core::shared::{
     AggregateVersion, LexicalSortKey, SceneShootId, SceneShootStatus, ShootingDayId,
 };
-use infra::projectors::spawn_scene_shoot_projector;
 use infra::queries::SceneShootRepositoryImpl;
+use jiff::Timestamp;
 use uuid::Uuid;
 
 const PROJECTION_DEADLINE: Duration = Duration::from_secs(15);
 const POLL_INTERVAL: Duration = Duration::from_millis(150);
 
-fn encode_event<E: serde::Serialize>(event: &E) -> Result<Vec<u8>> {
-    let mut payload = Vec::new();
-    ciborium::into_writer(event, &mut payload).map_err(|e| anyhow!("CBOR encode failed: {e}"))?;
-    Ok(payload)
+fn encode_event<E: serde::Serialize>(event: &E) -> Result<&E> {
+    Ok(event)
 }
 
 async fn eappend(
-    redis_client: &Arc<redis::Client>,
+    pool: &sqlx::PgPool,
     stream_id: &str,
     event_type: &str,
     expected_version: &str,
-    payload: &[u8],
+    event: &impl serde::Serialize,
 ) -> Result<()> {
-    let mut conn = redis_client.get_multiplexed_async_connection().await?;
-    let now_ms = Timestamp::now().as_millisecond().try_into().unwrap_or(0u64);
-    let _: redis::Value = redis::cmd("EAPPEND")
-        .arg(stream_id)
-        .arg(event_type)
-        .arg("EXPECTED_VERSION")
-        .arg(expected_version)
-        .arg("PAYLOAD")
-        .arg(payload)
-        .arg("TIMESTAMP")
-        .arg(now_ms.to_string().as_bytes())
-        .query_async(&mut conn)
-        .await
-        .map_err(|e| anyhow!("EAPPEND {event_type} failed: {e}"))?;
+    fixtures::pg_append_encoded(pool, stream_id, event_type, expected_version, event).await?;
     Ok(())
 }
 
@@ -142,14 +125,8 @@ async fn scene_shoot_projector_is_idempotent_under_redelivery() -> Result<()> {
         .try_init();
     let (pool, _pg) = fixtures::spawn_postgres().await?;
     sqlx::migrate!("../infra/migrations").run(&pool).await?;
-    let (redis_client, _conn, _sierra) = fixtures::spawn_sierradb().await?;
 
-    let _projector = spawn_scene_shoot_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _projector = infra::pg_projectors::spawn_pg_scene_shoot_projector(pool.clone())?;
     // Give the subscription time to establish before appending.
     tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -174,14 +151,7 @@ async fn scene_shoot_projector_is_idempotent_under_redelivery() -> Result<()> {
 
     // 1. First append (stream EMPTY → version 0).
     let payload = encode_event(&planned)?;
-    eappend(
-        &redis_client,
-        &stream_id,
-        "SceneShootPlanned",
-        "EMPTY",
-        &payload,
-    )
-    .await?;
+    eappend(&pool, &stream_id, "SceneShootPlanned", "EMPTY", &payload).await?;
     let view = await_scene_shoot_version(&repo, shoot_id, 1).await?;
     assert_eq!(view.version.0, 1, "first append projected at version 1");
     assert_eq!(view.status, SceneShootStatus::Planned);
@@ -189,14 +159,7 @@ async fn scene_shoot_projector_is_idempotent_under_redelivery() -> Result<()> {
     // 2. Redelivery: same logical event, fresh SierraDB append (stream 0 → 1).
     //    The payload still carries aggregate version 1; the version guard must
     //    skip the write.
-    eappend(
-        &redis_client,
-        &stream_id,
-        "SceneShootPlanned",
-        "0",
-        &payload,
-    )
-    .await?;
+    eappend(&pool, &stream_id, "SceneShootPlanned", "0", &payload).await?;
 
     // 3. Distinct event to prove the projector processed through the redelivery.
     let note_id = Uuid::now_v7();
@@ -208,28 +171,14 @@ async fn scene_shoot_projector_is_idempotent_under_redelivery() -> Result<()> {
         version: AggregateVersion(2),
     };
     let note_payload = encode_event(&note_added)?;
-    eappend(
-        &redis_client,
-        &stream_id,
-        "ShootDayNoteAdded",
-        "1",
-        &note_payload,
-    )
-    .await?;
+    eappend(&pool, &stream_id, "ShootDayNoteAdded", "1", &note_payload).await?;
     let view = await_scene_shoot_version(&repo, shoot_id, 2).await?;
     assert_eq!(view.notes.len(), 1, "note projected");
     assert_eq!(view.notes[0].body, "first note");
 
     // 4. Redeliver the note event (stream 2 → 3, payload version still 2).
     //    Without the version guard this would append a duplicate note.
-    eappend(
-        &redis_client,
-        &stream_id,
-        "ShootDayNoteAdded",
-        "2",
-        &note_payload,
-    )
-    .await?;
+    eappend(&pool, &stream_id, "ShootDayNoteAdded", "2", &note_payload).await?;
 
     // 5. Distinct event to prove the projector processed through the note redelivery.
     let started = SceneShootEvent::SceneShootStarted {
@@ -239,7 +188,7 @@ async fn scene_shoot_projector_is_idempotent_under_redelivery() -> Result<()> {
     };
     let started_payload = encode_event(&started)?;
     eappend(
-        &redis_client,
+        &pool,
         &stream_id,
         "SceneShootStarted",
         "3",
@@ -267,14 +216,8 @@ async fn scene_shoot_projector_is_idempotent_under_redelivery() -> Result<()> {
 async fn continuity_photo_link_is_idempotent_under_redelivery() -> Result<()> {
     let (pool, _pg) = fixtures::spawn_postgres().await?;
     sqlx::migrate!("../infra/migrations").run(&pool).await?;
-    let (redis_client, _conn, _sierra) = fixtures::spawn_sierradb().await?;
 
-    let _projector = spawn_scene_shoot_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _projector = infra::pg_projectors::spawn_pg_scene_shoot_projector(pool.clone())?;
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let repo = SceneShootRepositoryImpl::new(pool.clone());
@@ -296,14 +239,7 @@ async fn continuity_photo_link_is_idempotent_under_redelivery() -> Result<()> {
         version: AggregateVersion(1),
     };
     let payload = encode_event(&planned)?;
-    eappend(
-        &redis_client,
-        &stream_id,
-        "SceneShootPlanned",
-        "EMPTY",
-        &payload,
-    )
-    .await?;
+    eappend(&pool, &stream_id, "SceneShootPlanned", "EMPTY", &payload).await?;
     await_scene_shoot_version(&repo, shoot_id, 1).await?;
 
     // Link a continuity photo (version 2).
@@ -315,7 +251,7 @@ async fn continuity_photo_link_is_idempotent_under_redelivery() -> Result<()> {
     };
     let link_payload = encode_event(&link)?;
     eappend(
-        &redis_client,
+        &pool,
         &stream_id,
         "ContinuityPhotoLinked",
         "0",
@@ -327,7 +263,7 @@ async fn continuity_photo_link_is_idempotent_under_redelivery() -> Result<()> {
 
     // Redeliver the link event (stream 1 → 2, payload version still 2).
     eappend(
-        &redis_client,
+        &pool,
         &stream_id,
         "ContinuityPhotoLinked",
         "1",
@@ -342,7 +278,7 @@ async fn continuity_photo_link_is_idempotent_under_redelivery() -> Result<()> {
     };
     let skipped_payload = encode_event(&skipped)?;
     eappend(
-        &redis_client,
+        &pool,
         &stream_id,
         "SceneShootSkipped",
         "2",

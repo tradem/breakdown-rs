@@ -26,7 +26,6 @@
 
 mod fixtures;
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -41,13 +40,7 @@ use breakdown_core::season::commands::CreateSeason;
 use breakdown_core::season::ports::SeasonCommands;
 use breakdown_core::shared::{BlockId, ProjectId, SeasonId, UserId};
 use infra::event_store::{BlockCommandsImpl, MembershipCommandsImpl, SeasonCommandsImpl};
-use infra::projectors::{
-    spawn_block_projector, spawn_membership_projector, spawn_project_membership_projector,
-    spawn_season_projector,
-};
 use infra::queries::MembershipRepositoryImpl;
-use kameo_es::command_service::CommandService;
-use redis::Client as RedisClient;
 use sqlx::PgPool;
 use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
@@ -217,34 +210,15 @@ async fn await_block_member_active(
     }
 }
 
-/// EAPPEND a `ProjectMembershipEvent` to a SierraDB stream (CBOR payload),
-/// mirroring `eappend_membership` in `membership_round_trip.rs`.
+/// Append a `ProjectMembershipEvent` through the PostgreSQL event store.
 async fn eappend_project_membership(
-    client: &Arc<RedisClient>,
+    pool: &PgPool,
     stream_id: &str,
     event_name: &str,
     expected_version: &str,
     event: &ProjectMembershipEvent,
 ) -> Result<()> {
-    let mut payload = Vec::new();
-    ciborium::into_writer(event, &mut payload).map_err(|e| anyhow!("CBOR encode failed: {e}"))?;
-    let now_ms = jiff::Timestamp::now()
-        .as_millisecond()
-        .try_into()
-        .unwrap_or(0u64);
-    let mut conn = client.get_multiplexed_async_connection().await?;
-    let _resp: redis::Value = redis::cmd("EAPPEND")
-        .arg(stream_id)
-        .arg(event_name)
-        .arg("EXPECTED_VERSION")
-        .arg(expected_version)
-        .arg("PAYLOAD")
-        .arg(&payload)
-        .arg("TIMESTAMP")
-        .arg(now_ms.to_string().as_bytes())
-        .query_async(&mut conn)
-        .await
-        .map_err(|e| anyhow!("EAPPEND {event_name} failed: {e}"))?;
+    fixtures::pg_append_encoded(pool, stream_id, event_name, expected_version, event).await?;
     Ok(())
 }
 
@@ -252,57 +226,17 @@ async fn eappend_project_membership(
 /// case's duration (issue #1066).
 type Projectors = Vec<infra::projectors::supervisor::Supervisor>;
 
-/// Postgres + SierraDB + every projector this file reads from (season, block,
-/// block membership, project membership) and a SierraDB-backed
-/// `CommandService`.
-async fn init_project_membership() -> Result<(
-    Projectors,
-    PgPool,
-    Arc<RedisClient>,
-    CommandService,
-    ContainerAsync<Postgres>,
-    ContainerAsync<fixtures::SierraDbImage>,
-)> {
+/// Postgres + every PostgreSQL projector this file reads from (season, block,
+/// block membership, project membership) (ADR-044, issue #1147).
+async fn init_project_membership() -> Result<(Projectors, PgPool, ContainerAsync<Postgres>)> {
     let (pool, pg_guard) = fixtures::spawn_postgres().await?;
-    let (sierra_client, _sierra_conn, sierra_guard) = fixtures::spawn_sierradb().await?;
-    let flush = infra::projectors::ProjectorFlushConfig::test_profile();
-
-    // Owned, not dropped: the `Supervisor` is what keeps each loop alive, so it is
-    // handed to the case (issue #1066 — this used to go into a process-global
-    // registry).
     let projectors: Projectors = vec![
-        spawn_project_membership_projector(pool.clone(), Arc::clone(&sierra_client), flush)
-            .await?
-            .into_supervisor(),
-        // The project fallback resolves the project THROUGH `projection_season`.
-        spawn_season_projector(pool.clone(), Arc::clone(&sierra_client), flush)
-            .await?
-            .into_supervisor(),
-        // Block scope: `projection_block` feeds both membership scopes.
-        spawn_block_projector(pool.clone(), Arc::clone(&sierra_client), flush)
-            .await?
-            .into_supervisor(),
-        spawn_membership_projector(pool.clone(), Arc::clone(&sierra_client), flush)
-            .await?
-            .into_supervisor(),
+        infra::pg_projectors::spawn_pg_project_membership_projector(pool.clone())?,
+        infra::pg_projectors::spawn_pg_season_projector(pool.clone())?,
+        infra::pg_projectors::spawn_pg_block_projector(pool.clone())?,
+        infra::pg_projectors::spawn_pg_membership_projector(pool.clone())?,
     ];
-    // Let the subscriptions settle before appending events.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-
-    let cmd_service = CommandService::new(
-        sierra_client
-            .get_multiplexed_async_connection()
-            .await
-            .map_err(|e| anyhow!("SierraDB connection failed: {e}"))?,
-    );
-    Ok((
-        projectors,
-        pool,
-        sierra_client,
-        cmd_service,
-        pg_guard,
-        sierra_guard,
-    ))
+    Ok((projectors, pool, pg_guard))
 }
 
 /// Tier-3 (task 2.2 / 2.5): the project-membership projector is idempotent
@@ -318,8 +252,7 @@ async fn init_project_membership() -> Result<(
 ///    `active`, so a revoked grant is inert.
 #[tokio::test]
 async fn project_membership_projector_is_idempotent_under_redelivery() -> Result<()> {
-    let (_projectors, pool, redis_client, _cmd_svc, _pg, _sierra) =
-        init_project_membership().await?;
+    let (_projectors, pool, _pg) = init_project_membership().await?;
     let project_id = ProjectId::from_uuid(Uuid::now_v7());
     let owner = UserId::from_sub("project-owner");
     let supervisor = UserId::from_sub("project-supervisor");
@@ -333,7 +266,7 @@ async fn project_membership_projector_is_idempotent_under_redelivery() -> Result
         role: Role::CostumeDesigner,
     };
     eappend_project_membership(
-        &redis_client,
+        &pool,
         &stream_id,
         "ProjectOwnerBootstrapped",
         "EMPTY",
@@ -344,7 +277,7 @@ async fn project_membership_projector_is_idempotent_under_redelivery() -> Result
 
     // Redelivery of the same logical event (fresh SierraDB append → new event.id).
     eappend_project_membership(
-        &redis_client,
+        &pool,
         &stream_id,
         "ProjectOwnerBootstrapped",
         "0",
@@ -357,8 +290,7 @@ async fn project_membership_projector_is_idempotent_under_redelivery() -> Result
         user_id: supervisor.clone(),
         role: Role::WardrobeSupervisor,
     };
-    eappend_project_membership(&redis_client, &stream_id, "ProjectRoleGranted", "1", &grant)
-        .await?;
+    eappend_project_membership(&pool, &stream_id, "ProjectRoleGranted", "1", &grant).await?;
     await_projected_grant(
         &pool,
         project_id,
@@ -380,14 +312,7 @@ async fn project_membership_projector_is_idempotent_under_redelivery() -> Result
         project_id,
         user_id: supervisor.clone(),
     };
-    eappend_project_membership(
-        &redis_client,
-        &stream_id,
-        "ProjectRoleRevoked",
-        "2",
-        &revoke,
-    )
-    .await?;
+    eappend_project_membership(&pool, &stream_id, "ProjectRoleRevoked", "2", &revoke).await?;
     await_projected_grant(
         &pool,
         project_id,
@@ -423,9 +348,8 @@ async fn project_membership_projector_is_idempotent_under_redelivery() -> Result
 /// answered `403 ai-import.forbidden` for the production's own costume designer.
 #[tokio::test]
 async fn season_creation_bootstraps_the_project_scoped_owner_role() -> Result<()> {
-    let (_projectors, pool, _redis_client, cmd_svc, _pg, _sierra) =
-        init_project_membership().await?;
-    let seasons = SeasonCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init_project_membership().await?;
+    let seasons = SeasonCommandsImpl::new_postgres(pool.clone());
     let repo = MembershipRepositoryImpl::new(pool.clone());
 
     let project_id = ProjectId::from_uuid(Uuid::now_v7());
@@ -512,11 +436,10 @@ async fn season_creation_bootstraps_the_project_scoped_owner_role() -> Result<()
 ///    grant never reaches `has_active_report_archive_role_in_season`.
 #[tokio::test]
 async fn effective_role_resolves_block_first_then_the_seasons_project() -> Result<()> {
-    let (_projectors, pool, redis_client, cmd_svc, _pg, _sierra) =
-        init_project_membership().await?;
-    let seasons = SeasonCommandsImpl::new(cmd_svc.clone());
-    let blocks = BlockCommandsImpl::new(cmd_svc.clone());
-    let membership = MembershipCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init_project_membership().await?;
+    let seasons = SeasonCommandsImpl::new_postgres(pool.clone());
+    let blocks = BlockCommandsImpl::new_postgres(pool.clone());
+    let membership = MembershipCommandsImpl::new_postgres(pool.clone());
     let repo = MembershipRepositoryImpl::new(pool.clone());
 
     let project_id = ProjectId::from_uuid(Uuid::now_v7());
@@ -581,7 +504,7 @@ async fn effective_role_resolves_block_first_then_the_seasons_project() -> Resul
     // ordering, this test only needs the event to exist.
     let stream_id = format!("project_membership-{}", project_id.0);
     eappend_project_membership(
-        &redis_client,
+        &pool,
         &stream_id,
         "ProjectRoleGranted",
         "0",
@@ -666,7 +589,7 @@ async fn effective_role_resolves_block_first_then_the_seasons_project() -> Resul
 
     // A revocation takes the project fallback away again (state transition).
     eappend_project_membership(
-        &redis_client,
+        &pool,
         &stream_id,
         "ProjectRoleRevoked",
         // SierraDB versions are 0-based indexes of the last appended event:
@@ -706,18 +629,18 @@ async fn effective_role_resolves_block_first_then_the_seasons_project() -> Resul
 /// grant is refused by the aggregate and appends no event.
 #[tokio::test]
 async fn the_aggregate_refuses_a_non_costume_project_grant() -> Result<()> {
-    use kameo_es::command_service::ExecuteExt;
+    use infra::pg_event_store::command_backend::BackendExecuteExt as _;
     use sierradb_client::ExpectedVersion;
 
-    let (_projectors, pool, _redis_client, cmd_svc, _pg, _sierra) =
-        init_project_membership().await?;
+    let (_projectors, pool, _pg) = init_project_membership().await?;
     let project_id = ProjectId::from_uuid(Uuid::now_v7());
 
     use infra::event_store::kameo_bridge::{KameoCommandBridge, KameoEntityBridge};
 
+    let backend = infra::pg_event_store::CommandBackend::postgres(pool.clone());
     let result =
         KameoEntityBridge::<breakdown_core::project_membership::ProjectMembership>::execute(
-            &cmd_svc,
+            &backend,
             project_id.0,
             KameoCommandBridge(GrantProjectRole {
                 project_id,

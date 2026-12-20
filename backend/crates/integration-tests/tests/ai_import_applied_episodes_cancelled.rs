@@ -67,15 +67,13 @@ use breakdown_core::ai::{
 };
 use breakdown_core::error::DomainError;
 use breakdown_core::shared::{BlockId, EpisodeId, ProjectId, SeasonId, UserId};
-use fixtures::{spawn_postgres_with_connections, spawn_sierradb};
+use fixtures::spawn_postgres_with_connections;
 use infra::ai::{ApplyScriptRequest, ApplyWorker, PgAiImportMappingRepository, PgAiImportQueue};
 use infra::event_store::{
     CharacterCommandsImpl, EpisodeCommandsImpl, SceneCommandsImpl, SceneShootCommandsImpl,
-    ShootingDayCommandsImpl, WardrobeCommandsImpl, WrapFinalityGate,
+    ShootingDayCommandsImpl, WardrobeCommandsImpl,
 };
-use infra::projectors::{ProjectorFlushConfig, spawn_scene_projector};
 use infra::queries::SeasonRepositoryImpl;
-use kameo_es::command_service::CommandService;
 
 const DEADLINE: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(100);
@@ -242,37 +240,22 @@ async fn await_confirmed_scene_projection(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancelled_apply_still_leaves_its_summary_resolvable() -> Result<()> {
     let (pool, _pg) = spawn_postgres_with_connections(20).await?;
-    let (redis_client, conn, _sierra) = spawn_sierradb().await?;
 
     // The real projector: the derivation joins the mapping to the PROJECTED
     // scene, so the summary is only complete once the projection caught up —
     // exactly the production ordering.
-    let _scene_proj = spawn_scene_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-
-    let cmd_service = CommandService::new(conn);
-    let finality_gate = WrapFinalityGate::new(pool.clone());
+    let _scene_proj = infra::pg_projectors::spawn_pg_scene_projector(pool.clone())?;
     let queue = Arc::new(PgAiImportQueue::new(pool.clone()));
     // The gate: the test learns the moment the first scene mapping is committed
     // and the worker stays parked there until the future is dropped.
     let (confirmed_tx, mut confirmed_rx) = tokio::sync::mpsc::channel(1);
     let worker = ApplyWorker {
-        scene_commands: Arc::new(SceneCommandsImpl::new(cmd_service.clone())),
-        character_commands: Arc::new(CharacterCommandsImpl::new(cmd_service.clone())),
-        wardrobe_commands: Arc::new(WardrobeCommandsImpl::new(cmd_service.clone())),
-        episode_commands: Arc::new(EpisodeCommandsImpl::new(cmd_service.clone())),
-        shooting_day_commands: Arc::new(ShootingDayCommandsImpl::new(
-            cmd_service.clone(),
-            finality_gate.clone(),
-        )),
-        scene_shoot_commands: Arc::new(SceneShootCommandsImpl::new(
-            cmd_service.clone(),
-            finality_gate,
-        )),
+        scene_commands: Arc::new(SceneCommandsImpl::new_postgres(pool.clone())),
+        character_commands: Arc::new(CharacterCommandsImpl::new_postgres(pool.clone())),
+        wardrobe_commands: Arc::new(WardrobeCommandsImpl::new_postgres(pool.clone())),
+        episode_commands: Arc::new(EpisodeCommandsImpl::new_postgres(pool.clone())),
+        shooting_day_commands: Arc::new(ShootingDayCommandsImpl::new_postgres(pool.clone())),
+        scene_shoot_commands: Arc::new(SceneShootCommandsImpl::new_postgres(pool.clone())),
         mappings: Arc::new(GatedMappings {
             inner: PgAiImportMappingRepository::new(pool.clone()),
             confirmed: confirmed_tx,

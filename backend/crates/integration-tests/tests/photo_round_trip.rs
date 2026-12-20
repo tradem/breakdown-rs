@@ -25,7 +25,6 @@ fn test_user() -> breakdown_core::shared::UserId {
     crate::fixtures::test_user()
 }
 
-use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -34,10 +33,9 @@ use breakdown_core::photo::commands::UploadPhoto;
 use breakdown_core::photo::ports::{PhotoCommands, PhotoRepository, PhotoStorage};
 use breakdown_core::photo::views::PhotoView;
 use breakdown_core::shared::{PhotoId, PhotoVariant, VariantStatus};
-use fixtures::{await_photo, build_storage, spawn_garage, spawn_postgres, spawn_sierradb};
+use fixtures::{await_photo, build_storage, spawn_garage, spawn_postgres};
 
 use infra::photo::repository::PhotoRepositoryImpl;
-use kameo_es::command_service::CommandService;
 
 /// Seed a Season into projection_season.
 async fn seed_season(pool: &sqlx::PgPool) -> Result<breakdown_core::shared::SeasonId> {
@@ -156,14 +154,9 @@ async fn await_photo_settled(
 async fn photo_upload_then_delete_round_trip() -> Result<()> {
     // Start all three tiers.
     let (pg_pool, _pg_guard) = spawn_postgres().await?;
-    let (sierra_client, _conn, _sierra_guard) = spawn_sierradb().await?;
     let (creds, _garage_guard) = spawn_garage().await?;
 
     let storage = build_storage(&creds);
-    let cmd_service = {
-        let conn = sierra_client.get_multiplexed_async_connection().await?;
-        CommandService::new(conn)
-    };
     let photo_repo = PhotoRepositoryImpl::new(pg_pool.clone());
 
     // Seed Season → Character → Piece before creating PhotoCommandsImpl.
@@ -173,28 +166,28 @@ async fn photo_upload_then_delete_round_trip() -> Result<()> {
     let _character_id = seed_character(&pg_pool, season_id.0).await?;
     let piece_id = seed_piece(&pg_pool).await?;
 
-    let photo_commands = infra::event_store::PhotoCommandsImpl::new(cmd_service.clone());
+    let photo_commands = infra::event_store::PhotoCommandsImpl::new_postgres(pg_pool.clone());
 
     // Spawn the photo projector.
-    let redis_client = Arc::clone(&sierra_client);
-    let _photo_projector = infra::projectors::spawn_photo_projector(
-        pg_pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _photo_projector = infra::pg_projectors::spawn_pg_photo_projector(pg_pool.clone())?;
 
     // Spawn photo sagas — held for the rest of the case, because dropping a
-    // `Supervisor` aborts its loop (issue #1066).
-    let _thumbnail_saga = infra::photo::sagas::spawn_photo_thumbnail_saga(
-        cmd_service.clone(),
+    // `Supervisor` aborts its loop (issue #1066). The thumbnail saga gets a
+    // separate one-connection app pool plus the projector pool for its runner,
+    // proving nested state reads/commands do not stall the runner transaction.
+    let app_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pg_pool.connect_options()).clone())
+        .await?;
+    let _thumbnail_saga = infra::photo::sagas::spawn_photo_thumbnail_saga_postgres(
+        pg_pool.clone(),
+        app_pool,
         storage.clone(),
-        Arc::clone(&redis_client),
     )
     .await?;
-    let _bytes_cleanup_saga = infra::photo::sagas::spawn_photo_bytes_cleanup_saga(
+    let _bytes_cleanup_saga = infra::photo::sagas::spawn_photo_bytes_cleanup_saga_postgres(
+        pg_pool.clone(),
         storage.clone(),
-        Arc::clone(&redis_client),
     )
     .await?;
 

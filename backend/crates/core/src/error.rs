@@ -698,6 +698,20 @@ impl From<MembershipError> for DomainError {
     }
 }
 
+impl From<crate::project_membership::ProjectMembershipError> for DomainError {
+    fn from(err: crate::project_membership::ProjectMembershipError) -> Self {
+        match err {
+            crate::project_membership::ProjectMembershipError::NonCostumeRole(_) => {
+                DomainError::Validation {
+                    code: &crate::error_registry::MEMBERSHIP_VALIDATION,
+                    reason: "only costume-department roles may be granted at project scope".into(),
+                    usage: None,
+                }
+            }
+        }
+    }
+}
+
 impl From<SceneShootError> for DomainError {
     fn from(err: SceneShootError) -> Self {
         match err {

@@ -33,6 +33,8 @@ use breakdown_core::character::ports::{CharacterCommands, CharacterRepository};
 use breakdown_core::episode::commands::CreateEpisode;
 use breakdown_core::episode::ports::{EpisodeCommands, EpisodeRepository};
 use breakdown_core::error::DomainError;
+use breakdown_core::photo::commands::{NormalizeOriginal, UploadPhoto};
+use breakdown_core::photo::ports::PhotoCommands;
 use breakdown_core::piece::commands::{CreatePiece, SetPieceCategory};
 use breakdown_core::piece::events::PieceDetail;
 use breakdown_core::piece::ports::{PieceCommands, PieceRepository};
@@ -44,13 +46,12 @@ use breakdown_core::scene_shoot::ports::SceneShootCommands;
 use breakdown_core::season::commands::CreateSeason;
 use breakdown_core::season::ports::{SeasonCommands, SeasonRepository};
 use breakdown_core::shared::{
-    BlockId, CostumeCategoryId, EpisodeId, LexicalSortKey, ProjectId, SceneShootId, SeasonId,
-    ShootingDayId,
+    AggregateVersion, BlockId, CostumeCategoryId, EpisodeId, LexicalSortKey, PhotoId, ProjectId,
+    SceneShootId, SeasonId, ShootingDayId,
 };
 use breakdown_core::shooting_day::commands::{CreateShootingDay, WrapShootingDay};
 use breakdown_core::shooting_day::events::ShootingDaySource;
 use breakdown_core::shooting_day::ports::ShootingDayCommands;
-use kameo_es::command_service::CommandService;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
@@ -61,12 +62,12 @@ fn test_user() -> breakdown_core::shared::UserId {
 /// Seed a fresh season (and, if needed, an episode) into the projectors,
 /// returning the generated ids.  Must be called BEFORE any command that
 /// references season_id / episode_id.
-async fn seed_season(pool: &sqlx::PgPool, cmd_svc: &CommandService) -> (uuid::Uuid, uuid::Uuid) {
+async fn seed_season(pool: &sqlx::PgPool) -> (uuid::Uuid, uuid::Uuid) {
     // Create a season.
     let project_id = uuid::Uuid::now_v7();
     let season_id = uuid::Uuid::now_v7();
     {
-        let season_cmd = infra::event_store::SeasonCommandsImpl::new(cmd_svc.clone());
+        let season_cmd = infra::event_store::SeasonCommandsImpl::new_postgres(pool.clone());
         let cmd = CreateSeason {
             id: season_id,
             project_id: ProjectId(project_id),
@@ -83,17 +84,14 @@ async fn seed_season(pool: &sqlx::PgPool, cmd_svc: &CommandService) -> (uuid::Uu
 }
 
 /// Seed a season + episode hierarchy, returning (season_id, episode_id).
-async fn seed_season_and_episode(
-    pool: &sqlx::PgPool,
-    cmd_svc: &CommandService,
-) -> (uuid::Uuid, uuid::Uuid) {
-    let (season_id, project_id) = seed_season(pool, cmd_svc).await;
+async fn seed_season_and_episode(pool: &sqlx::PgPool) -> (uuid::Uuid, uuid::Uuid) {
+    let (season_id, project_id) = seed_season(pool).await;
     // Create an episode.  The episode command stores block_id + project_id
     // directly — no cross-reference validation is performed by the command
     // adapter.
     let episode_id = uuid::Uuid::now_v7();
     {
-        let ep_cmd = infra::event_store::EpisodeCommandsImpl::new(cmd_svc.clone());
+        let ep_cmd = infra::event_store::EpisodeCommandsImpl::new_postgres(pool.clone());
         let cmd = CreateEpisode {
             id: episode_id,
             block_id: BlockId(season_id),
@@ -191,82 +189,16 @@ async fn await_proj_version(pool: &sqlx::PgPool, table: &str, id: Uuid, min_vers
 /// loops it started (and nothing else).
 type Projectors = Vec<infra::projectors::supervisor::Supervisor>;
 
-/// Spin up: postgres + sierradb + all projectors.
+/// Spin up: one postgres container + all PostgreSQL projectors
+/// (ADR-044, issue #1147).
 async fn init() -> Result<(
     Projectors,
     sqlx::PgPool,
-    CommandService,
     testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
-    testcontainers::ContainerAsync<fixtures::SierraDbImage>,
 )> {
     let (pool, pg_guard) = fixtures::spawn_postgres().await?;
-    let (sierra_client, _sierra_conn, sierra_guard) = fixtures::spawn_sierradb().await?;
-
-    // All projector spawners take PgPool by value and Arc<RedisClient> by value.
-    // Clone the Arc (cheap refcount bump) for each projector, keeping the
-    // original for CommandService construction.
-    let r1 = std::sync::Arc::clone(&sierra_client);
-    let r2 = std::sync::Arc::clone(&sierra_client);
-    let r3 = std::sync::Arc::clone(&sierra_client);
-    let r4 = std::sync::Arc::clone(&sierra_client);
-    let r5 = std::sync::Arc::clone(&sierra_client);
-    let r6 = std::sync::Arc::clone(&sierra_client);
-
-    // Each spawner returns the actor handle AND the supervisor of its loop; the
-    // supervisor is what keeps the loop alive, so it is collected here (issue
-    // #1066) and handed to the case.
-    let projectors: Projectors = vec![
-        infra::projectors::spawn_season_projector(
-            pool.clone(),
-            r1,
-            infra::projectors::ProjectorFlushConfig::test_profile(),
-        )
-        .await?
-        .into_supervisor(),
-        infra::projectors::spawn_block_projector(
-            pool.clone(),
-            r2,
-            infra::projectors::ProjectorFlushConfig::test_profile(),
-        )
-        .await?
-        .into_supervisor(),
-        infra::projectors::spawn_episode_projector(
-            pool.clone(),
-            r3,
-            infra::projectors::ProjectorFlushConfig::test_profile(),
-        )
-        .await?
-        .into_supervisor(),
-        infra::projectors::spawn_scene_projector(
-            pool.clone(),
-            r4,
-            infra::projectors::ProjectorFlushConfig::test_profile(),
-        )
-        .await?
-        .into_supervisor(),
-        infra::projectors::spawn_character_projector(
-            pool.clone(),
-            r5,
-            infra::projectors::ProjectorFlushConfig::test_profile(),
-        )
-        .await?
-        .into_supervisor(),
-        infra::projectors::spawn_piece_projector(
-            pool.clone(),
-            r6,
-            infra::projectors::ProjectorFlushConfig::test_profile(),
-        )
-        .await?
-        .into_supervisor(),
-    ];
-
-    // Give the supervisor background tasks a chance to enter their epoch loop
-    // (tokio::spawn + first backoff + Redis subscription). In slow CI environments
-    // the projector subscriptions may not be ready immediately.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-
-    let cmd_service = CommandService::new(sierra_client.get_multiplexed_async_connection().await?);
-    Ok((projectors, pool, cmd_service, pg_guard, sierra_guard))
+    let projectors = infra::pg_projectors::spawn_all_pg_domain_projectors(&pool)?;
+    Ok((projectors, pool, pg_guard))
 }
 
 // ---------------------------------------------------------------------------
@@ -275,9 +207,9 @@ async fn init() -> Result<(
 
 #[tokio::test]
 async fn scene_create() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
-    let (_season_id, episode_id) = seed_season_and_episode(&pool, &cmd_svc).await;
-    let scene_cmd = infra::event_store::SceneCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init().await?;
+    let (_season_id, episode_id) = seed_season_and_episode(&pool).await;
+    let scene_cmd = infra::event_store::SceneCommandsImpl::new_postgres(pool.clone());
     let scene_repo = infra::queries::SceneRepositoryImpl::new(pool.clone());
 
     let scene_id = Uuid::now_v7();
@@ -314,9 +246,9 @@ async fn scene_create() -> Result<()> {
 
 #[tokio::test]
 async fn scene_update_details() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
-    let (_season_id, episode_id) = seed_season_and_episode(&pool, &cmd_svc).await;
-    let scene_cmd = infra::event_store::SceneCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init().await?;
+    let (_season_id, episode_id) = seed_season_and_episode(&pool).await;
+    let scene_cmd = infra::event_store::SceneCommandsImpl::new_postgres(pool.clone());
     let scene_repo = infra::queries::SceneRepositoryImpl::new(pool.clone());
 
     let scene_id = Uuid::now_v7();
@@ -375,9 +307,9 @@ async fn scene_update_details() -> Result<()> {
 
 #[tokio::test]
 async fn scene_assign_remove_character() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
-    let (_season_id, episode_id) = seed_season_and_episode(&pool, &cmd_svc).await;
-    let scene_cmd = infra::event_store::SceneCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init().await?;
+    let (_season_id, episode_id) = seed_season_and_episode(&pool).await;
+    let scene_cmd = infra::event_store::SceneCommandsImpl::new_postgres(pool.clone());
     let scene_repo = infra::queries::SceneRepositoryImpl::new(pool.clone());
 
     let scene_id = Uuid::now_v7();
@@ -446,9 +378,9 @@ async fn scene_assign_remove_character() -> Result<()> {
 
 #[tokio::test]
 async fn character_create() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
-    let (season_id, _project_id) = seed_season(&pool, &cmd_svc).await;
-    let char_cmd = infra::event_store::CharacterCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init().await?;
+    let (season_id, _project_id) = seed_season(&pool).await;
+    let char_cmd = infra::event_store::CharacterCommandsImpl::new_postgres(pool.clone());
     let char_repo = infra::queries::CharacterRepositoryImpl::new(pool.clone());
 
     let char_id = Uuid::now_v7();
@@ -474,9 +406,9 @@ async fn character_create() -> Result<()> {
 
 #[tokio::test]
 async fn character_update_measurements() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
-    let (season_id, _project_id) = seed_season(&pool, &cmd_svc).await;
-    let char_cmd = infra::event_store::CharacterCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init().await?;
+    let (season_id, _project_id) = seed_season(&pool).await;
+    let char_cmd = infra::event_store::CharacterCommandsImpl::new_postgres(pool.clone());
     let char_repo = infra::queries::CharacterRepositoryImpl::new(pool.clone());
 
     let char_id = Uuid::now_v7();
@@ -516,9 +448,9 @@ async fn character_update_measurements() -> Result<()> {
 
 #[tokio::test]
 async fn character_update_contact_info() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
-    let (season_id, _project_id) = seed_season(&pool, &cmd_svc).await;
-    let char_cmd = infra::event_store::CharacterCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init().await?;
+    let (season_id, _project_id) = seed_season(&pool).await;
+    let char_cmd = infra::event_store::CharacterCommandsImpl::new_postgres(pool.clone());
     let char_repo = infra::queries::CharacterRepositoryImpl::new(pool.clone());
 
     let char_id = Uuid::now_v7();
@@ -560,8 +492,8 @@ async fn character_update_contact_info() -> Result<()> {
 
 #[tokio::test]
 async fn piece_create() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
-    let piece_cmd = infra::event_store::WardrobeCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init().await?;
+    let piece_cmd = infra::event_store::WardrobeCommandsImpl::new_postgres(pool.clone());
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
     let piece_id = Uuid::now_v7();
@@ -588,8 +520,8 @@ async fn piece_create() -> Result<()> {
 
 #[tokio::test]
 async fn piece_notes() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
-    let piece_cmd = infra::event_store::WardrobeCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init().await?;
+    let piece_cmd = infra::event_store::WardrobeCommandsImpl::new_postgres(pool.clone());
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
     let piece_id = Uuid::now_v7();
@@ -628,8 +560,8 @@ async fn piece_set_category_noop_redelivery_succeeds() -> Result<()> {
     // (CodeRabbit review): re-setting the category the piece already
     // carries emits no event; the adapter must return Ok with the unchanged
     // version, never a 409 "command produced no events".
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
-    let piece_cmd = infra::event_store::WardrobeCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init().await?;
+    let piece_cmd = infra::event_store::WardrobeCommandsImpl::new_postgres(pool.clone());
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
     let piece_id = Uuid::now_v7();
@@ -686,8 +618,8 @@ async fn piece_set_category_noop_redelivery_succeeds() -> Result<()> {
 async fn piece_set_category_clear_empty_succeeds() -> Result<()> {
     // Issue #543: clearing an already-uncategorised piece is likewise a
     // state-based no-op and must succeed through the production adapter.
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
-    let piece_cmd = infra::event_store::WardrobeCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init().await?;
+    let piece_cmd = infra::event_store::WardrobeCommandsImpl::new_postgres(pool.clone());
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
     let piece_id = Uuid::now_v7();
@@ -728,10 +660,10 @@ async fn piece_set_category_clear_empty_succeeds() -> Result<()> {
 
 #[tokio::test]
 async fn piece_assign_unassign() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
-    let (season_id, _project_id) = seed_season(&pool, &cmd_svc).await;
-    let piece_cmd = infra::event_store::WardrobeCommandsImpl::new(cmd_svc.clone());
-    let char_cmd = infra::event_store::CharacterCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init().await?;
+    let (season_id, _project_id) = seed_season(&pool).await;
+    let piece_cmd = infra::event_store::WardrobeCommandsImpl::new_postgres(pool.clone());
+    let char_cmd = infra::event_store::CharacterCommandsImpl::new_postgres(pool.clone());
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
     let piece_id = Uuid::now_v7();
@@ -807,8 +739,8 @@ async fn piece_assign_unassign() -> Result<()> {
 
 #[tokio::test]
 async fn piece_detail_add_remove() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
-    let piece_cmd = infra::event_store::WardrobeCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init().await?;
+    let piece_cmd = infra::event_store::WardrobeCommandsImpl::new_postgres(pool.clone());
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
     let piece_id = Uuid::now_v7();
@@ -865,8 +797,8 @@ async fn piece_detail_add_remove() -> Result<()> {
 
 #[tokio::test]
 async fn piece_photo_link_unlink() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
-    let piece_cmd = infra::event_store::WardrobeCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init().await?;
+    let piece_cmd = infra::event_store::WardrobeCommandsImpl::new_postgres(pool.clone());
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
     let piece_id = Uuid::now_v7();
@@ -923,8 +855,8 @@ async fn piece_photo_link_unlink() -> Result<()> {
 
 #[tokio::test]
 async fn season_create() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
-    let season_cmd = infra::event_store::SeasonCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init().await?;
+    let season_cmd = infra::event_store::SeasonCommandsImpl::new_postgres(pool.clone());
     let season_repo = infra::queries::SeasonRepositoryImpl::new(pool.clone());
 
     let season_id = Uuid::now_v7();
@@ -950,8 +882,8 @@ async fn season_create() -> Result<()> {
 
 #[tokio::test]
 async fn block_create() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
-    let block_cmd = infra::event_store::BlockCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init().await?;
+    let block_cmd = infra::event_store::BlockCommandsImpl::new_postgres(pool.clone());
     let block_repo = infra::queries::BlockRepositoryImpl::new(pool.clone());
 
     let block_id = Uuid::now_v7();
@@ -978,8 +910,8 @@ async fn block_create() -> Result<()> {
 
 #[tokio::test]
 async fn episode_create() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
-    let episode_cmd = infra::event_store::EpisodeCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init().await?;
+    let episode_cmd = infra::event_store::EpisodeCommandsImpl::new_postgres(pool.clone());
     let episode_repo = infra::queries::EpisodeRepositoryImpl::new(pool.clone());
 
     let episode_id = Uuid::now_v7();
@@ -1015,12 +947,12 @@ async fn episode_create() -> Result<()> {
 /// `ShootingDayWrapped`.
 #[tokio::test]
 async fn scene_shoot_start_rejected_on_wrapped_day_write_side() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init().await?;
-    let (_season_id, episode_id) = seed_season_and_episode(&pool, &cmd_svc).await;
+    let (_projectors, pool, _pg) = init().await?;
+    let (_season_id, episode_id) = seed_season_and_episode(&pool).await;
     let episode_id = EpisodeId(episode_id);
 
     // Open scene.
-    let scene_cmd = infra::event_store::SceneCommandsImpl::new(cmd_svc.clone());
+    let scene_cmd = infra::event_store::SceneCommandsImpl::new_postgres(pool.clone());
     let scene_id = Uuid::now_v7();
     scene_cmd
         .create(
@@ -1045,10 +977,7 @@ async fn scene_shoot_start_rejected_on_wrapped_day_write_side() -> Result<()> {
         .await?;
 
     // Open shooting day.
-    let day_cmd = infra::event_store::ShootingDayCommandsImpl::new(
-        cmd_svc.clone(),
-        infra::event_store::WrapFinalityGate::new(pool.clone()),
-    );
+    let day_cmd = infra::event_store::ShootingDayCommandsImpl::new_postgres(pool.clone());
     let day_id = ShootingDayId::new();
     let (_, day_version) = day_cmd
         .create(
@@ -1066,10 +995,7 @@ async fn scene_shoot_start_rejected_on_wrapped_day_write_side() -> Result<()> {
         .await?;
 
     // Plan the scene shoot onto the open day.
-    let shoot_cmd = infra::event_store::SceneShootCommandsImpl::new(
-        cmd_svc.clone(),
-        infra::event_store::WrapFinalityGate::new(pool.clone()),
-    );
+    let shoot_cmd = infra::event_store::SceneShootCommandsImpl::new_postgres(pool.clone());
     let shoot_id = SceneShootId::new();
     let (_, shoot_version) = shoot_cmd
         .plan(
@@ -1114,6 +1040,176 @@ async fn scene_shoot_start_rejected_on_wrapped_day_write_side() -> Result<()> {
     assert!(
         matches!(err, DomainError::ShootingDayWrapped { .. }),
         "unexpected error: {err:?}"
+    );
+    Ok(())
+}
+
+/// Review finding (issue #1147): the day-open probe runs before local no-op
+/// returns, so repeating an already-started shoot on a wrapped day keeps
+/// `ShootingDayWrapped` instead of collapsing to a generic conflict.
+#[tokio::test]
+async fn scene_shoot_idempotent_start_on_wrapped_day_keeps_wrapped_code() -> Result<()> {
+    let (_projectors, pool, _pg) = init().await?;
+    let (_season_id, episode_id) = seed_season_and_episode(&pool).await;
+    let episode_id = EpisodeId(episode_id);
+
+    let scene_cmd = infra::event_store::SceneCommandsImpl::new_postgres(pool.clone());
+    let scene_id = Uuid::now_v7();
+    scene_cmd
+        .create(
+            test_user(),
+            CreateScene {
+                id: scene_id,
+                episode_id,
+                project_id: Some(ProjectId::new()),
+                details: SceneDetails {
+                    scene_score: None,
+                    synopsis_score: None,
+                    scene_number: Some(1),
+                    location: None,
+                    mood: None,
+                    is_schedule_set: false,
+                    summary: None,
+                    script_day: None,
+                },
+                source: SceneSource::Manual,
+            },
+        )
+        .await?;
+
+    let day_cmd = infra::event_store::ShootingDayCommandsImpl::new_postgres(pool.clone());
+    let day_id = ShootingDayId::new();
+    let (_, day_version) = day_cmd
+        .create(
+            test_user(),
+            CreateShootingDay {
+                id: day_id,
+                episode_id,
+                project_id: Some(ProjectId::new()),
+                label: Some("Day 1".into()),
+                order_key: LexicalSortKey::new("a")?,
+                date: None,
+                source: ShootingDaySource::Manual,
+            },
+        )
+        .await?;
+
+    let shoot_cmd = infra::event_store::SceneShootCommandsImpl::new_postgres(pool.clone());
+    let shoot_id = SceneShootId::new();
+    let (_, shoot_version) = shoot_cmd
+        .plan(
+            test_user(),
+            PlanSceneShoot {
+                id: shoot_id,
+                scene_id,
+                shooting_day_id: day_id,
+                project_id: Some(ProjectId::new()),
+                planned_order: LexicalSortKey::new("a")?,
+            },
+        )
+        .await?;
+
+    let start_dt = jiff::Timestamp::now();
+    let started_version = shoot_cmd
+        .start(
+            test_user(),
+            StartSceneShoot {
+                id: shoot_id,
+                shooting_day_id: day_id,
+                start_dt,
+                project_id: Some(ProjectId::new()),
+                version: shoot_version,
+            },
+        )
+        .await?;
+
+    day_cmd
+        .wrap(
+            test_user(),
+            WrapShootingDay {
+                id: day_id,
+                project_id: Some(ProjectId::new()),
+                version: day_version,
+            },
+        )
+        .await?;
+
+    let err = shoot_cmd
+        .start(
+            test_user(),
+            StartSceneShoot {
+                id: shoot_id,
+                shooting_day_id: day_id,
+                start_dt,
+                project_id: Some(ProjectId::new()),
+                version: started_version,
+            },
+        )
+        .await
+        .expect_err("repeated start on wrapped day must answer ShootingDayWrapped");
+    assert!(
+        matches!(err, DomainError::ShootingDayWrapped { .. }),
+        "unexpected error: {err:?}"
+    );
+    Ok(())
+}
+
+/// Review finding (issue #1147): the caller's `ExpectedVersion` is checked
+/// against the replayed stream before idempotent/empty handling, matching the
+/// SierraDB builder's `concurrency.version-mismatch`.
+#[tokio::test]
+async fn photo_normalize_original_stale_version_returns_version_conflict() -> Result<()> {
+    let (_projectors, pool, _pg) = init().await?;
+    let photo_cmd = infra::event_store::PhotoCommandsImpl::new_postgres(pool.clone());
+    let photo_id = PhotoId::new();
+
+    photo_cmd
+        .upload(
+            test_user(),
+            UploadPhoto {
+                id: photo_id,
+                content_type: "image/jpeg".into(),
+                size_bytes: 42,
+                binding: breakdown_core::photo::binding::PhotoBinding::Piece {
+                    piece_id: Uuid::now_v7(),
+                },
+                project_id: Some(ProjectId::new()),
+            },
+        )
+        .await?;
+
+    let ready_version = photo_cmd
+        .normalize_original(
+            test_user(),
+            NormalizeOriginal {
+                id: photo_id,
+                new_size: 40,
+                rotated: false,
+                project_id: Some(ProjectId::new()),
+                version: AggregateVersion(1),
+            },
+        )
+        .await?;
+
+    // A redelivery with a stale version must fail the caller precondition even
+    // though the aggregate would treat normalization of a Ready original as an
+    // empty idempotent batch.
+    let err = photo_cmd
+        .normalize_original(
+            test_user(),
+            NormalizeOriginal {
+                id: photo_id,
+                new_size: 40,
+                rotated: false,
+                project_id: Some(ProjectId::new()),
+                version: AggregateVersion(1),
+            },
+        )
+        .await
+        .expect_err("stale expected version must not be masked as an empty batch");
+    assert!(
+        matches!(err, DomainError::VersionConflict { .. }),
+        "expected VersionConflict (ready at {ready_version:?}), got {err:?}"
     );
     Ok(())
 }
@@ -1178,7 +1274,7 @@ async fn await_wrap_advisory_lock_wait(pool: &sqlx::PgPool, context: &str) {
 /// proved by `pg_stat_activity` instead of a bounded `yield_now()` loop.
 #[tokio::test]
 async fn wrap_finality_gate_serializes_per_day() -> Result<()> {
-    let (_projectors, pool, _cmd_svc, _pg, _sierra) = init().await?;
+    let (_projectors, pool, _pg) = init().await?;
     let lock_pool = scoped_pool(&pool).await?;
     let gate = infra::event_store::WrapFinalityGate::new(lock_pool.clone());
     let day_a = ShootingDayId::new();

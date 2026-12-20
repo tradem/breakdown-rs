@@ -44,9 +44,7 @@ use breakdown_core::ai::reasoning::ReasoningEffortChoice;
 use breakdown_core::ai::views::{CostDisplayPreference, DocumentKind};
 use breakdown_core::shared::{AggregateVersion, UserId};
 use infra::event_store::AiConfigCommandsImpl;
-use infra::projectors::{ProjectorFlushConfig, spawn_ai_config_projector};
 use infra::queries::AiConfigRepositoryImpl;
-use kameo_es::command_service::CommandService;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -242,17 +240,9 @@ fn update_cmd(
 #[tokio::test]
 async fn decision_model_reaches_projection_and_worker_config() -> Result<()> {
     let (pool, _pg_guard) = fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra_guard) = fixtures::spawn_sierradb().await?;
 
-    let _projector = spawn_ai_config_projector(
-        pool.clone(),
-        std::sync::Arc::clone(&redis_client),
-        ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-
-    let conn = redis_client.get_multiplexed_async_connection().await?;
-    let commands = AiConfigCommandsImpl::new(CommandService::new(conn));
+    let _projector = infra::pg_projectors::spawn_pg_ai_config_projector(pool.clone())?;
+    let commands = AiConfigCommandsImpl::new_postgres(pool.clone());
 
     // 1) Create a config WITHOUT a Decision Model — the state #769 found in the
     //    store (two events, no `decision_*` payload).
@@ -381,17 +371,9 @@ async fn decision_model_reaches_projection_and_worker_config() -> Result<()> {
 #[tokio::test]
 async fn zdr_attestation_round_trips_and_is_bound_to_its_credential() -> Result<()> {
     let (pool, _pg_guard) = fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra_guard) = fixtures::spawn_sierradb().await?;
 
-    let _projector = spawn_ai_config_projector(
-        pool.clone(),
-        std::sync::Arc::clone(&redis_client),
-        ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-
-    let conn = redis_client.get_multiplexed_async_connection().await?;
-    let commands = AiConfigCommandsImpl::new(CommandService::new(conn));
+    let _projector = infra::pg_projectors::spawn_pg_ai_config_projector(pool.clone())?;
+    let commands = AiConfigCommandsImpl::new_postgres(pool.clone());
 
     // 1) Create with the attestation SET.
     let config_id = Uuid::now_v7();
@@ -483,17 +465,9 @@ async fn zdr_attestation_round_trips_and_is_bound_to_its_credential() -> Result<
 #[tokio::test]
 async fn vision_slot_reaches_the_projection_and_the_read_view() -> Result<()> {
     let (pool, _pg_guard) = fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra_guard) = fixtures::spawn_sierradb().await?;
 
-    let _projector = spawn_ai_config_projector(
-        pool.clone(),
-        std::sync::Arc::clone(&redis_client),
-        ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-
-    let conn = redis_client.get_multiplexed_async_connection().await?;
-    let commands = AiConfigCommandsImpl::new(CommandService::new(conn));
+    let _projector = infra::pg_projectors::spawn_pg_ai_config_projector(pool.clone())?;
+    let commands = AiConfigCommandsImpl::new_postgres(pool.clone());
 
     // 1) A config whose TEXT pair is EURouter and whose page-image pair is a
     //    different, compliant provider with its own credential.

@@ -29,10 +29,15 @@
 //! inside any of these transactions, and all time handling stays on
 //! [`crate::db_time`] / `jiff::Timestamp`.
 
+pub mod command_backend;
 pub mod executor;
 pub mod store;
 
 pub use crate::event_store::lock_key;
+pub use command_backend::{
+    BackendExecute, BackendExecuteExt, CommandBackend, CommandError, CommandOutcome,
+    PgCommandRuntime,
+};
 pub use executor::{PgAggregateExecutor, UniquenessClaim};
 pub use store::{APPEND_ORDER_LOCK_KEY, AppendRequest, PgEventStore};
 

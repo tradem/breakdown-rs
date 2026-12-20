@@ -187,6 +187,22 @@ impl PgAggregateExecutor {
         commit(tx).await?;
         Ok(appended)
     }
+
+    /// Read-only probe of the shooting day's authoritative event stream.
+    ///
+    /// Used by the command adapters before local no-op / error returns, which
+    /// bypass the append-time guard: a wrapped or deleted day must keep its
+    /// stable problem code even when the aggregate turns the command into an
+    /// empty or idempotent batch. Non-empty appends still run
+    /// [`Self::append_with_day_wrap_guard`] inside their own transaction.
+    pub async fn ensure_day_open(&self, day_id: ShootingDayId) -> Result<(), DomainError> {
+        let mut conn = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| sql_error("acquire shooting day probe connection", &error))?;
+        ensure_shooting_day_open_conn(&mut conn, day_id).await
+    }
 }
 
 /// Inserts the claim row (or verifies an existing holder) inside `tx`.
@@ -282,6 +298,13 @@ async fn ensure_shooting_day_open(
     tx: &mut Transaction<'_, Postgres>,
     day_id: ShootingDayId,
 ) -> Result<(), DomainError> {
+    ensure_shooting_day_open_conn(&mut *tx, day_id).await
+}
+
+async fn ensure_shooting_day_open_conn(
+    conn: &mut sqlx::PgConnection,
+    day_id: ShootingDayId,
+) -> Result<(), DomainError> {
     let stream_id = stream_id_for(SHOOTING_DAY_CATEGORY, day_id.0);
     let deleted: bool = sqlx::query_scalar(
         r#"
@@ -294,7 +317,7 @@ async fn ensure_shooting_day_open(
     )
     .bind(&stream_id)
     .bind(SHOOTING_DAY_DELETED_EVENT_TYPE)
-    .fetch_one(&mut **tx)
+    .fetch_one(&mut *conn)
     .await
     .map_err(|error| sql_error("probe shooting day deleted state", &error))?;
 
@@ -317,7 +340,7 @@ async fn ensure_shooting_day_open(
     )
     .bind(&stream_id)
     .bind(SHOOTING_DAY_WRAPPED_EVENT_TYPE)
-    .fetch_one(&mut **tx)
+    .fetch_one(&mut *conn)
     .await
     .map_err(|error| sql_error("probe shooting day wrap state", &error))?;
 

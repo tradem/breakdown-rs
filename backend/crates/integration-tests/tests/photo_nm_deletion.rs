@@ -30,7 +30,6 @@ fn test_user() -> breakdown_core::shared::UserId {
     breakdown_core::shared::UserId("test-user".into())
 }
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -39,11 +38,10 @@ use breakdown_core::photo::ports::{PhotoCommands, PhotoRepository, PhotoStorage}
 use breakdown_core::piece::commands::{CreatePiece, LinkPiecePhoto, UnlinkPiecePhoto};
 use breakdown_core::piece::ports::{PieceCommands, PieceRepository};
 use breakdown_core::shared::{PhotoId, PhotoVariant};
-use fixtures::{await_photo, build_storage, spawn_garage, spawn_postgres, spawn_sierradb};
+use fixtures::{await_photo, build_storage, spawn_garage, spawn_postgres};
 use infra::event_store::{PhotoCommandsImpl, WardrobeCommandsImpl};
 use infra::photo::repository::PhotoRepositoryImpl;
 use infra::queries::PieceRepositoryImpl;
-use kameo_es::command_service::CommandService;
 use uuid::Uuid;
 
 /// Poll `SELECT COUNT(*) FROM projection_piece_photo WHERE photo_id = $1`
@@ -117,62 +115,51 @@ async fn photo_nm_deletion_round_trip() -> Result<()> {
     // 1. Infrastructure: Postgres + SierraDB + Garage
     // -----------------------------------------------------------------------
     let (pool, _pg_guard) = spawn_postgres().await?;
-    let (sierra_client, _conn, _sierra_guard) = spawn_sierradb().await?;
     let (creds, _garage_guard) = spawn_garage().await?;
 
     let storage = build_storage(&creds);
-    let cmd_service = {
-        let conn = sierra_client.get_multiplexed_async_connection().await?;
-        CommandService::new(conn)
-    };
 
     // -----------------------------------------------------------------------
     // 2. Adapters
     // -----------------------------------------------------------------------
-    let photo_commands = PhotoCommandsImpl::new(cmd_service.clone());
-    let piece_commands = WardrobeCommandsImpl::new(cmd_service.clone());
+    let photo_commands = PhotoCommandsImpl::new_postgres(pool.clone());
+    let piece_commands = WardrobeCommandsImpl::new_postgres(pool.clone());
     let photo_repo = PhotoRepositoryImpl::new(pool.clone());
     let _piece_repo = PieceRepositoryImpl::new(pool.clone());
 
     // -----------------------------------------------------------------------
     // 3. Projectors (photo + piece — both needed for FK refs)
     // -----------------------------------------------------------------------
-    let redis_client = Arc::clone(&sierra_client);
-    let _photo_projector = infra::projectors::spawn_photo_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _piece_projector = infra::projectors::spawn_piece_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _photo_projector = infra::pg_projectors::spawn_pg_photo_projector(pool.clone())?;
+    let _piece_projector = infra::pg_projectors::spawn_pg_piece_projector(pool.clone())?;
 
     // -----------------------------------------------------------------------
     // 4. Sagas (thumbnail, deletion, bytes-cleanup)
     // -----------------------------------------------------------------------
+    // One-connection application pool: the deletion saga's runner transaction
+    // gets the separate `pool`, its nested refcount/command work gets the
+    // one-connection pool (review finding: no runner/nested deadlock).
+    let app_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await?;
     // Held for the rest of the case: dropping a `Supervisor` aborts its loop
     // (issue #1066).
-    let _thumbnail_saga = infra::photo::sagas::spawn_photo_thumbnail_saga(
-        cmd_service.clone(),
+    let _thumbnail_saga = infra::photo::sagas::spawn_photo_thumbnail_saga_postgres(
+        pool.clone(),
+        app_pool.clone(),
         storage.clone(),
-        Arc::clone(&redis_client),
     )
     .await?;
-    let _deletion_saga = infra::photo::sagas::spawn_photo_deletion_saga(
-        cmd_service.clone(),
-        photo_repo.clone(),
-        Arc::clone(&redis_client),
+    let deletion_saga = infra::photo::sagas::spawn_photo_deletion_saga_postgres(
+        pool.clone(),
+        app_pool.clone(),
+        PhotoRepositoryImpl::new(app_pool.clone()),
     )
     .await?;
-    let _bytes_cleanup_saga = infra::photo::sagas::spawn_photo_bytes_cleanup_saga(
-        storage.clone(),
-        Arc::clone(&redis_client),
-    )
-    .await?;
+    let _bytes_cleanup_saga =
+        infra::photo::sagas::spawn_photo_bytes_cleanup_saga_postgres(pool.clone(), storage.clone())
+            .await?;
 
     // -----------------------------------------------------------------------
     // 5. Create photo P (store bytes + UploadPhoto)
@@ -310,6 +297,39 @@ async fn photo_nm_deletion_round_trip() -> Result<()> {
     // Wait for both links to appear in projection_piece_photo.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     await_photo_refcount(&pool, photo_id, 2, deadline).await?;
+
+    // Restart the deletion saga after both link events are checkpointed: its
+    // persistent checkpoint resumes after them, so the refcounts must be
+    // rebuilt from event history rather than an empty in-memory map.
+    let latest_ref_event: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(global_position), 0) FROM event_store.es_events \
+         WHERE category IN ('piece', 'outfit')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let checkpoint: Option<i64> = sqlx::query_scalar(
+            "SELECT last_global_position FROM event_store.es_checkpoints \
+             WHERE projector_name = 'pg_photo_deletion_saga'",
+        )
+        .fetch_optional(&pool)
+        .await?;
+        if checkpoint.unwrap_or(0) >= latest_ref_event {
+            break;
+        }
+        if tokio::time::Instant::now() > deadline {
+            anyhow::bail!("deletion saga did not checkpoint the link events");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    deletion_saga.stop_and_join().await;
+    let _deletion_saga = infra::photo::sagas::spawn_photo_deletion_saga_postgres(
+        pool.clone(),
+        app_pool.clone(),
+        PhotoRepositoryImpl::new(app_pool),
+    )
+    .await?;
 
     // -----------------------------------------------------------------------
     // 8. Unlink from piece A — refcount drops to 1, bytes should survive

@@ -18,6 +18,16 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.80.0] - Unreleased
+### Changed (issue #1147, ADR-044 Wave 4.2)
+
+- **Default event store is PostgreSQL.** `EventStoreBackend::DEFAULT` is now
+  `postgres`; `EVENT_STORE_BACKEND=sierradb` stays functional as the rollback
+  path. The composition root composes the PostgreSQL command adapters, all
+  domain/audit `PgProjectorRunner` projectors, the photo/season-seeding sagas
+  and skips the SierraDB command service, reservation reaper and legacy
+  `kameo_es` subscriptions when `postgres` is selected.
+
 ## [0.79.0] - Unreleased
 ### Added (issue #1146, ADR-044 Wave 4.1)
 

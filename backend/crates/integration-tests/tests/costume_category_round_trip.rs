@@ -26,10 +26,8 @@
 //! Requirements: Docker (or a compatible container runtime) and network access
 //! to pull the SierraDB image. Excluded from `cargo-mutants` (`.mutants.toml`).
 
-use jiff::Timestamp;
 mod fixtures;
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
@@ -49,33 +47,18 @@ use uuid::Uuid;
 const PROJECTION_DEADLINE: Duration = Duration::from_secs(15);
 const POLL_INTERVAL: Duration = Duration::from_millis(150);
 
-fn encode_event<E: serde::Serialize>(event: &E) -> Result<Vec<u8>> {
-    let mut payload = Vec::new();
-    ciborium::into_writer(event, &mut payload).map_err(|e| anyhow!("CBOR encode failed: {e}"))?;
-    Ok(payload)
+fn encode_event<E: serde::Serialize>(event: &E) -> Result<&E> {
+    Ok(event)
 }
 
 async fn eappend(
-    redis_client: &Arc<redis::Client>,
+    pool: &sqlx::PgPool,
     stream_id: &str,
     event_type: &str,
     expected_version: &str,
-    payload: &[u8],
+    event: &impl serde::Serialize,
 ) -> Result<()> {
-    let mut conn = redis_client.get_multiplexed_async_connection().await?;
-    let now_ms = Timestamp::now().as_millisecond().try_into().unwrap_or(0u64);
-    let _: redis::Value = redis::cmd("EAPPEND")
-        .arg(stream_id)
-        .arg(event_type)
-        .arg("EXPECTED_VERSION")
-        .arg(expected_version)
-        .arg("PAYLOAD")
-        .arg(payload)
-        .arg("TIMESTAMP")
-        .arg(now_ms.to_string().as_bytes())
-        .query_async(&mut conn)
-        .await
-        .map_err(|e| anyhow!("EAPPEND {event_type} failed: {e}"))?;
+    fixtures::pg_append_encoded(pool, stream_id, event_type, expected_version, event).await?;
     Ok(())
 }
 
@@ -200,14 +183,8 @@ async fn await_piece_with_details(
 #[tokio::test]
 async fn eappend_costume_category_created_round_trips_into_projection() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _ref = infra::projectors::spawn_costume_category_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _ref = infra::pg_projectors::spawn_pg_costume_category_projector(pool.clone())?;
 
     let repo = CostumeCategoryRepositoryImpl::new(pool.clone());
 
@@ -224,7 +201,7 @@ async fn eappend_costume_category_created_round_trips_into_projection() -> Resul
     };
     let payload = encode_event(&created)?;
     eappend(
-        &redis_client,
+        &pool,
         &stream_id,
         "CostumeCategoryCreated",
         "EMPTY",
@@ -253,28 +230,19 @@ async fn eappend_costume_category_created_round_trips_into_projection() -> Resul
 #[tokio::test]
 async fn season_created_seeds_exactly_five_categories_and_is_idempotent() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    // CommandService drives the saga's category creation (NEW aggregates only
-    // write via ECREATE/EAPPEND — no broken ESCAN path is touched).
-    let sierra_conn = redis_client.get_multiplexed_async_connection().await?;
-    let cmd_service = kameo_es::command_service::CommandService::new(sierra_conn);
-
-    let _cat_ref = infra::projectors::spawn_costume_category_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _cat_ref = infra::pg_projectors::spawn_pg_costume_category_projector(pool.clone())?;
+    // One-connection application pool + separate runner pool: proves the saga
+    // runner transaction cannot deadlock the nested count/command work.
+    let app_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await?;
     // Spawn the saga BEFORE emitting SeasonCreated so it catches the event.
     // The returned `Supervisor` owns the reactor loop; keeping it alive for the
     // test body is what makes the loop run at all (a dropped one aborts).
-    let _season_seeding = infra::sagas::spawn_season_seeding_saga(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        cmd_service.clone(),
-    )
-    .await?;
+    let _season_seeding =
+        infra::sagas::spawn_season_seeding_saga_postgres(pool.clone(), app_pool).await?;
 
     let repo = CostumeCategoryRepositoryImpl::new(pool.clone());
 
@@ -288,14 +256,7 @@ async fn season_created_seeds_exactly_five_categories_and_is_idempotent() -> Res
         version: AggregateVersion::INITIAL,
     };
     let payload = encode_event(&season_created)?;
-    eappend(
-        &redis_client,
-        &stream_id,
-        "SeasonCreated",
-        "EMPTY",
-        &payload,
-    )
-    .await?;
+    eappend(&pool, &stream_id, "SeasonCreated", "EMPTY", &payload).await?;
 
     // The saga seeds the five default German categories for this season.
     let list = await_category_list(&repo, season_id, 5).await?;
@@ -319,14 +280,7 @@ async fn season_created_seeds_exactly_five_categories_and_is_idempotent() -> Res
         version: AggregateVersion::INITIAL,
     };
     let payload = encode_event(&season_created_again)?;
-    eappend(
-        &redis_client,
-        &second_stream,
-        "SeasonCreated",
-        "EMPTY",
-        &payload,
-    )
-    .await?;
+    eappend(&pool, &second_stream, "SeasonCreated", "EMPTY", &payload).await?;
 
     // Give the saga a moment to (not) re-seed, then assert no duplicates.
     tokio::time::sleep(POLL_INTERVAL * 4).await;
@@ -349,20 +303,9 @@ async fn season_created_seeds_exactly_five_categories_and_is_idempotent() -> Res
 async fn costume_category_derives_from_categorized_detail_and_view_is_pure_description()
 -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _cat_ref = infra::projectors::spawn_costume_category_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _piece_ref = infra::projectors::spawn_piece_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _cat_ref = infra::pg_projectors::spawn_pg_costume_category_projector(pool.clone())?;
+    let _piece_ref = infra::pg_projectors::spawn_pg_piece_projector(pool.clone())?;
 
     let cat_repo = CostumeCategoryRepositoryImpl::new(pool.clone());
     let piece_repo = PieceRepositoryImpl::new(pool.clone());
@@ -380,7 +323,7 @@ async fn costume_category_derives_from_categorized_detail_and_view_is_pure_descr
     };
     let payload = encode_event(&cat_created)?;
     eappend(
-        &redis_client,
+        &pool,
         &cat_stream,
         "CostumeCategoryCreated",
         "EMPTY",
@@ -403,14 +346,7 @@ async fn costume_category_derives_from_categorized_detail_and_view_is_pure_descr
         version: AggregateVersion::INITIAL,
     };
     let payload = encode_event(&piece_created)?;
-    eappend(
-        &redis_client,
-        &piece_stream,
-        "PieceCreated",
-        "EMPTY",
-        &payload,
-    )
-    .await?;
+    eappend(&pool, &piece_stream, "PieceCreated", "EMPTY", &payload).await?;
 
     let detail_id = Uuid::now_v7();
     let detail_added = PieceEvent::PieceDetailAdded {
@@ -423,14 +359,7 @@ async fn costume_category_derives_from_categorized_detail_and_view_is_pure_descr
         version: AggregateVersion(1),
     };
     let payload = encode_event(&detail_added)?;
-    eappend(
-        &redis_client,
-        &piece_stream,
-        "PieceDetailAdded",
-        "0",
-        &payload,
-    )
-    .await?;
+    eappend(&pool, &piece_stream, "PieceDetailAdded", "0", &payload).await?;
 
     let view = await_piece_found(&piece_repo, piece_id).await?;
     assert_eq!(
@@ -456,14 +385,8 @@ async fn costume_category_derives_from_categorized_detail_and_view_is_pure_descr
 #[tokio::test]
 async fn costume_category_projector_is_idempotent_under_redelivery() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _ref = infra::projectors::spawn_costume_category_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _ref = infra::pg_projectors::spawn_pg_costume_category_projector(pool.clone())?;
 
     let repo = CostumeCategoryRepositoryImpl::new(pool.clone());
 
@@ -481,21 +404,14 @@ async fn costume_category_projector_is_idempotent_under_redelivery() -> Result<(
     let payload = encode_event(&created)?;
     // Deliver the same event twice (simulating redelivery at the stream).
     eappend(
-        &redis_client,
+        &pool,
         &stream_id,
         "CostumeCategoryCreated",
         "EMPTY",
         &payload,
     )
     .await?;
-    eappend(
-        &redis_client,
-        &stream_id,
-        "CostumeCategoryCreated",
-        "0",
-        &payload,
-    )
-    .await?;
+    eappend(&pool, &stream_id, "CostumeCategoryCreated", "0", &payload).await?;
 
     let list = await_category_list(&repo, season_id, 1).await?;
     assert_eq!(list.len(), 1, "redelivery must not create a duplicate row");
@@ -552,20 +468,9 @@ async fn await_outfit_name(
 #[tokio::test]
 async fn rename_category_refreshes_outfit_name() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _cat_ref = infra::projectors::spawn_costume_category_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _piece_ref = infra::projectors::spawn_piece_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _cat_ref = infra::pg_projectors::spawn_pg_costume_category_projector(pool.clone())?;
+    let _piece_ref = infra::pg_projectors::spawn_pg_piece_projector(pool.clone())?;
 
     let cat_repo = CostumeCategoryRepositoryImpl::new(pool.clone());
     let piece_repo = PieceRepositoryImpl::new(pool.clone());
@@ -574,7 +479,7 @@ async fn rename_category_refreshes_outfit_name() -> Result<()> {
     let season_id = SeasonId::new();
     let cat_stream = format!("costume_category-{cat_id}");
     eappend(
-        &redis_client,
+        &pool,
         &cat_stream,
         "CostumeCategoryCreated",
         "EMPTY",
@@ -592,7 +497,7 @@ async fn rename_category_refreshes_outfit_name() -> Result<()> {
     let piece_id = Uuid::now_v7();
     let piece_stream = format!("piece-{piece_id}");
     eappend(
-        &redis_client,
+        &pool,
         &piece_stream,
         "PieceCreated",
         "EMPTY",
@@ -610,7 +515,7 @@ async fn rename_category_refreshes_outfit_name() -> Result<()> {
     .await?;
     let detail_id = Uuid::now_v7();
     eappend(
-        &redis_client,
+        &pool,
         &piece_stream,
         "PieceDetailAdded",
         "0",
@@ -632,7 +537,7 @@ async fn rename_category_refreshes_outfit_name() -> Result<()> {
     // new name into projection_piece.category_name (issue #543: the
     // category lives on the piece now).
     eappend(
-        &redis_client,
+        &pool,
         &cat_stream,
         "CostumeCategoryRenamed",
         "0",
@@ -656,20 +561,9 @@ async fn rename_category_refreshes_outfit_name() -> Result<()> {
 #[tokio::test]
 async fn archive_category_preserves_piece_name_and_hides_from_picker() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _cat_ref = infra::projectors::spawn_costume_category_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _piece_ref = infra::projectors::spawn_piece_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _cat_ref = infra::pg_projectors::spawn_pg_costume_category_projector(pool.clone())?;
+    let _piece_ref = infra::pg_projectors::spawn_pg_piece_projector(pool.clone())?;
 
     let cat_repo = CostumeCategoryRepositoryImpl::new(pool.clone());
     let piece_repo = PieceRepositoryImpl::new(pool.clone());
@@ -678,7 +572,7 @@ async fn archive_category_preserves_piece_name_and_hides_from_picker() -> Result
     let season_id = SeasonId::new();
     let cat_stream = format!("costume_category-{cat_id}");
     eappend(
-        &redis_client,
+        &pool,
         &cat_stream,
         "CostumeCategoryCreated",
         "EMPTY",
@@ -696,7 +590,7 @@ async fn archive_category_preserves_piece_name_and_hides_from_picker() -> Result
     let piece_id = Uuid::now_v7();
     let piece_stream = format!("piece-{piece_id}");
     eappend(
-        &redis_client,
+        &pool,
         &piece_stream,
         "PieceCreated",
         "EMPTY",
@@ -714,7 +608,7 @@ async fn archive_category_preserves_piece_name_and_hides_from_picker() -> Result
     .await?;
     let detail_id = Uuid::now_v7();
     eappend(
-        &redis_client,
+        &pool,
         &piece_stream,
         "PieceDetailAdded",
         "0",
@@ -733,7 +627,7 @@ async fn archive_category_preserves_piece_name_and_hides_from_picker() -> Result
 
     // Archive the (referenced) category. It must NOT null the piece's name.
     eappend(
-        &redis_client,
+        &pool,
         &cat_stream,
         "CostumeCategoryArchived",
         "0",
@@ -765,28 +659,12 @@ async fn archive_category_preserves_piece_name_and_hides_from_picker() -> Result
 #[tokio::test]
 async fn end_to_end_piece_categorisation_with_character() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _cat_ref = infra::projectors::spawn_costume_category_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _piece_ref = infra::projectors::spawn_piece_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _cat_ref = infra::pg_projectors::spawn_pg_costume_category_projector(pool.clone())?;
+    let _piece_ref = infra::pg_projectors::spawn_pg_piece_projector(pool.clone())?;
     // The projection_piece table has a FK to projection_character,
     // so we need the character projector to populate it.
-    let _char_ref = infra::projectors::spawn_character_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _char_ref = infra::pg_projectors::spawn_pg_character_projector(pool.clone())?;
 
     let cat_repo = CostumeCategoryRepositoryImpl::new(pool.clone());
     let piece_repo = PieceRepositoryImpl::new(pool.clone());
@@ -796,7 +674,7 @@ async fn end_to_end_piece_categorisation_with_character() -> Result<()> {
     let season_id = SeasonId::new();
     let cat_stream = format!("costume_category-{cat_id}");
     eappend(
-        &redis_client,
+        &pool,
         &cat_stream,
         "CostumeCategoryCreated",
         "EMPTY",
@@ -815,7 +693,7 @@ async fn end_to_end_piece_categorisation_with_character() -> Result<()> {
     let char_id = Uuid::now_v7();
     let char_stream = format!("character-{char_id}");
     eappend(
-        &redis_client,
+        &pool,
         &char_stream,
         "CharacterCreated",
         "EMPTY",
@@ -838,7 +716,7 @@ async fn end_to_end_piece_categorisation_with_character() -> Result<()> {
     let piece_id = Uuid::now_v7();
     let piece_stream = format!("piece-{piece_id}");
     eappend(
-        &redis_client,
+        &pool,
         &piece_stream,
         "PieceCreated",
         "EMPTY",
@@ -855,7 +733,7 @@ async fn end_to_end_piece_categorisation_with_character() -> Result<()> {
     )
     .await?;
     eappend(
-        &redis_client,
+        &pool,
         &piece_stream,
         "PieceAddedToSeason",
         "0",
@@ -867,7 +745,7 @@ async fn end_to_end_piece_categorisation_with_character() -> Result<()> {
     )
     .await?;
     eappend(
-        &redis_client,
+        &pool,
         &piece_stream,
         "PieceCategorySet",
         "1",
@@ -880,7 +758,7 @@ async fn end_to_end_piece_categorisation_with_character() -> Result<()> {
     .await?;
     let detail_id = Uuid::now_v7();
     eappend(
-        &redis_client,
+        &pool,
         &piece_stream,
         "PieceDetailAdded",
         "2",
@@ -918,20 +796,9 @@ async fn piece_category_replay_parity_aggregate_vs_projector() -> Result<()> {
     use breakdown_core::piece::aggregate::PieceAggregate;
 
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _cat_ref = infra::projectors::spawn_costume_category_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _piece_ref = infra::projectors::spawn_piece_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _cat_ref = infra::pg_projectors::spawn_pg_costume_category_projector(pool.clone())?;
+    let _piece_ref = infra::pg_projectors::spawn_pg_piece_projector(pool.clone())?;
 
     let cat_repo = CostumeCategoryRepositoryImpl::new(pool.clone());
     let piece_repo = PieceRepositoryImpl::new(pool.clone());
@@ -940,7 +807,7 @@ async fn piece_category_replay_parity_aggregate_vs_projector() -> Result<()> {
     let season_id = SeasonId::new();
     let cat_stream = format!("costume_category-{cat_id}");
     eappend(
-        &redis_client,
+        &pool,
         &cat_stream,
         "CostumeCategoryCreated",
         "EMPTY",
@@ -973,7 +840,7 @@ async fn piece_category_replay_parity_aggregate_vs_projector() -> Result<()> {
     };
     let payload = encode_event(&legacy)?;
     eappend(
-        &redis_client,
+        &pool,
         &format!("piece-{piece_id}"),
         "PieceCreated",
         "EMPTY",
@@ -1025,20 +892,9 @@ async fn piece_category_replay_parity_aggregate_vs_projector() -> Result<()> {
 #[tokio::test]
 async fn costume_category_set_event_round_trips_and_clears() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _cat_ref = infra::projectors::spawn_costume_category_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _piece_ref = infra::projectors::spawn_piece_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _cat_ref = infra::pg_projectors::spawn_pg_costume_category_projector(pool.clone())?;
+    let _piece_ref = infra::pg_projectors::spawn_pg_piece_projector(pool.clone())?;
 
     let cat_repo = CostumeCategoryRepositoryImpl::new(pool.clone());
     let piece_repo = PieceRepositoryImpl::new(pool.clone());
@@ -1046,7 +902,7 @@ async fn costume_category_set_event_round_trips_and_clears() -> Result<()> {
     let cat_id = CostumeCategoryId(Uuid::now_v7());
     let season_id = SeasonId::new();
     eappend(
-        &redis_client,
+        &pool,
         &format!("costume_category-{cat_id}"),
         "CostumeCategoryCreated",
         "EMPTY",
@@ -1064,7 +920,7 @@ async fn costume_category_set_event_round_trips_and_clears() -> Result<()> {
     let piece_id = Uuid::now_v7();
     let piece_stream = format!("piece-{piece_id}");
     eappend(
-        &redis_client,
+        &pool,
         &piece_stream,
         "PieceCreated",
         "EMPTY",
@@ -1083,7 +939,7 @@ async fn costume_category_set_event_round_trips_and_clears() -> Result<()> {
 
     // Set the category explicitly.
     eappend(
-        &redis_client,
+        &pool,
         &piece_stream,
         "PieceCategorySet",
         "0",
@@ -1118,7 +974,7 @@ async fn costume_category_set_event_round_trips_and_clears() -> Result<()> {
 
     // Clearing (`None`) nulls both columns.
     eappend(
-        &redis_client,
+        &pool,
         &piece_stream,
         "PieceCategorySet",
         "1",

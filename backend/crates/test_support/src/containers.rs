@@ -114,7 +114,7 @@ pub async fn spawn_postgres_url() -> Result<(String, ContainerAsync<PostgresImag
 /// default tag `11-alpine` was never pre-pulled). Repo prefix like
 /// `docker.io/` is normalized away — the fixture keeps the module's default
 /// `postgres` repository and overrides only the tag.
-/// Local default stays the module default (`postgres:11-alpine`).
+/// Local default is `postgres:16-alpine` (ADR-044 event-store migration).
 pub fn build_postgres_container_request() -> ContainerRequest<PostgresImage> {
     let tag = env::var("POSTGRES_IMAGE").ok().and_then(|image| {
         let image = image.trim();
@@ -135,7 +135,11 @@ pub fn build_postgres_container_request() -> ContainerRequest<PostgresImage> {
     };
     let base = match tag {
         Some(tag) => base.with_tag(tag),
-        None => base,
+        // ADR-044 (issue #1147): the PostgreSQL event store migration uses the
+        // SQL/JSON `IS JSON OBJECT` predicate, which requires PostgreSQL 16
+        // (the module default `11-alpine` fails it). Keep the fixture aligned
+        // with the CI image (`postgres:16-alpine`).
+        None => base.with_tag("16-alpine"),
     };
     // Allow enough connections for many projectors to hold long-lived
     // transactions simultaneously + concurrent test queries.

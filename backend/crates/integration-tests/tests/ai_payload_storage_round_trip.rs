@@ -38,10 +38,9 @@ use infra::ai::{
 };
 use infra::event_store::{
     CharacterCommandsImpl, EpisodeCommandsImpl, SceneCommandsImpl, SceneShootCommandsImpl,
-    ShootingDayCommandsImpl, WardrobeCommandsImpl, WrapFinalityGate,
+    ShootingDayCommandsImpl, WardrobeCommandsImpl,
 };
 use infra::queries::{SceneRepositoryImpl, SeasonRepositoryImpl};
-use kameo_es::command_service::CommandService;
 use uuid::Uuid;
 
 /// Bounded-retry window for asynchronous state visibility (ADR-015 eventual
@@ -397,29 +396,22 @@ async fn ai_payload_storage_lifecycle_survives_restart() -> Result<()> {
 #[tokio::test]
 async fn ai_payload_apply_round_trips_through_projection() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
     let (creds, _garage) = crate::fixtures::spawn_garage().await?;
 
-    // Production write chain: CommandService → SceneCommandsImpl → SierraDB.
-    let cmd_service = CommandService::new(conn);
-    let scene_commands = SceneCommandsImpl::new(cmd_service.clone());
+    // Production write chain: PostgreSQL command adapters.
+    let scene_commands = SceneCommandsImpl::new_postgres(pool.clone());
     // The apply worker drives figures and pieces through their own ports. The
     // fixture's draft row names no character, so nothing is dispatched on them —
     // but the production write chain must be wired, or the test would prove less
     // than the handler does.
-    let character_commands = CharacterCommandsImpl::new(cmd_service.clone());
-    let piece_commands = WardrobeCommandsImpl::new(cmd_service.clone());
+    let character_commands = CharacterCommandsImpl::new_postgres(pool.clone());
+    let piece_commands = WardrobeCommandsImpl::new_postgres(pool.clone());
     // The fixture applies to an existing episode, so no group maps to a NEW
     // episode and this port stays idle — but the production write chain must
     // be wired for the worker to compile (issue #581 shape).
-    let episode_commands = EpisodeCommandsImpl::new(cmd_service.clone());
+    let episode_commands = EpisodeCommandsImpl::new_postgres(pool.clone());
     let scene_repo = SceneRepositoryImpl::new(pool.clone());
-    let _scene_ref = infra::projectors::spawn_scene_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _scene_ref = infra::pg_projectors::spawn_pg_scene_projector(pool.clone())?;
 
     // --- Upload + queue persistence (production interfaces) ----------------
     let storage_a = build_ai_payload_storage(&creds);
@@ -523,14 +515,8 @@ async fn ai_payload_apply_round_trips_through_projection() -> Result<()> {
         episode_commands: Arc::new(episode_commands),
         // The fixture's rows carry no day metadata, so neither day port is
         // consulted (issue #706 wiring).
-        shooting_day_commands: Arc::new(ShootingDayCommandsImpl::new(
-            cmd_service.clone(),
-            WrapFinalityGate::new(pool.clone()),
-        )),
-        scene_shoot_commands: Arc::new(SceneShootCommandsImpl::new(
-            cmd_service.clone(),
-            WrapFinalityGate::new(pool.clone()),
-        )),
+        shooting_day_commands: Arc::new(ShootingDayCommandsImpl::new_postgres(pool.clone())),
+        scene_shoot_commands: Arc::new(SceneShootCommandsImpl::new_postgres(pool.clone())),
         mappings: Arc::new(mappings_b),
         queue: Arc::new(queue_b),
         // The row names no figure, so the outfit step (and with it the

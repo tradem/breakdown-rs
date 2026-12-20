@@ -32,10 +32,8 @@
 //! Requirements: Docker (or a compatible container runtime) and network access
 //! to pull the SierraDB image. Excluded from `cargo-mutants` (`.mutants.toml`).
 
-use jiff::Timestamp;
 mod fixtures;
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
@@ -48,6 +46,7 @@ use breakdown_core::shooting_day::events::{ShootingDayEvent, ShootingDaySource};
 use breakdown_core::shooting_day::ports::ShootingDayRepository as _;
 use breakdown_core::shooting_day::views::ShootingDayView;
 use infra::queries::{SceneRepositoryImpl, ShootingDayRepositoryImpl};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 /// Bounded-retry window for the projector to catch up (ADR-015 eventual
@@ -56,33 +55,18 @@ use uuid::Uuid;
 const PROJECTION_DEADLINE: Duration = Duration::from_secs(15);
 const POLL_INTERVAL: Duration = Duration::from_millis(150);
 
-fn encode_event<E: serde::Serialize>(event: &E) -> Result<Vec<u8>> {
-    let mut payload = Vec::new();
-    ciborium::into_writer(event, &mut payload).map_err(|e| anyhow!("CBOR encode failed: {e}"))?;
-    Ok(payload)
+fn encode_event<E: serde::Serialize>(event: &E) -> Result<&E> {
+    Ok(event)
 }
 
 async fn eappend(
-    redis_client: &Arc<redis::Client>,
-    stream_id: &str,
-    event_type: &str,
-    expected_version: &str,
-    payload: &[u8],
+    pool: &sqlx::PgPool,
+    stream: &str,
+    etype: &str,
+    ver: &str,
+    event: &impl serde::Serialize,
 ) -> Result<()> {
-    let mut conn = redis_client.get_multiplexed_async_connection().await?;
-    let now_ms = Timestamp::now().as_millisecond().try_into().unwrap_or(0u64);
-    let _: redis::Value = redis::cmd("EAPPEND")
-        .arg(stream_id)
-        .arg(event_type)
-        .arg("EXPECTED_VERSION")
-        .arg(expected_version)
-        .arg("PAYLOAD")
-        .arg(payload)
-        .arg("TIMESTAMP")
-        .arg(now_ms.to_string().as_bytes())
-        .query_async(&mut conn)
-        .await
-        .map_err(|e| anyhow!("EAPPEND {event_type} failed: {e}"))?;
+    fixtures::pg_append_encoded(pool, stream, etype, ver, event).await?;
     Ok(())
 }
 
@@ -248,14 +232,7 @@ async fn await_scenes_by_shooting_day(
 #[tokio::test]
 async fn eappend_shooting_day_created_round_trips_into_list() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
-
-    let _sd_ref = infra::projectors::spawn_shooting_day_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _sd_ref = infra::pg_projectors::spawn_pg_shooting_day_projector(pool.clone())?;
 
     let repo = ShootingDayRepositoryImpl::new(pool.clone());
 
@@ -277,14 +254,7 @@ async fn eappend_shooting_day_created_round_trips_into_list() -> Result<()> {
         version: AggregateVersion::INITIAL,
     };
     let payload = encode_event(&created)?;
-    eappend(
-        &redis_client,
-        &stream_id,
-        "ShootingDayCreated",
-        "EMPTY",
-        &payload,
-    )
-    .await?;
+    eappend(&pool, &stream_id, "ShootingDayCreated", "EMPTY", &payload).await?;
 
     // find_by_id resolves.
     let view = await_shooting_day_found(&repo, id).await?;
@@ -307,20 +277,8 @@ async fn eappend_shooting_day_created_round_trips_into_list() -> Result<()> {
 #[tokio::test]
 async fn eappend_schedule_scene_links_join_and_reverse_query() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
-
-    let _scene_ref = infra::projectors::spawn_scene_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _sd_ref = infra::projectors::spawn_shooting_day_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _scene_ref = infra::pg_projectors::spawn_pg_scene_projector(pool.clone())?;
+    let _sd_ref = infra::pg_projectors::spawn_pg_shooting_day_projector(pool.clone())?;
 
     let scene_repo = SceneRepositoryImpl::new(pool.clone());
     let sd_repo = ShootingDayRepositoryImpl::new(pool.clone());
@@ -348,14 +306,7 @@ async fn eappend_schedule_scene_links_join_and_reverse_query() -> Result<()> {
         source: SceneSource::Manual,
     };
     let payload = encode_event(&scene_created)?;
-    eappend(
-        &redis_client,
-        &scene_stream,
-        "SceneCreated",
-        "EMPTY",
-        &payload,
-    )
-    .await?;
+    eappend(&pool, &scene_stream, "SceneCreated", "EMPTY", &payload).await?;
     let scene = await_scene_found(&scene_repo, scene_id).await?;
     assert!(scene.shooting_day_ids.is_empty());
 
@@ -376,14 +327,7 @@ async fn eappend_schedule_scene_links_join_and_reverse_query() -> Result<()> {
         version: AggregateVersion::INITIAL,
     };
     let payload = encode_event(&sd_created)?;
-    eappend(
-        &redis_client,
-        &sd_stream,
-        "ShootingDayCreated",
-        "EMPTY",
-        &payload,
-    )
-    .await?;
+    eappend(&pool, &sd_stream, "ShootingDayCreated", "EMPTY", &payload).await?;
     await_shooting_day_found(&sd_repo, sd_id).await?;
 
     // Schedule the scene onto the shooting day (ShootingDayScheduled on the SCENE stream).
@@ -393,14 +337,7 @@ async fn eappend_schedule_scene_links_join_and_reverse_query() -> Result<()> {
         version: AggregateVersion(1),
     };
     let payload = encode_event(&scheduled)?;
-    eappend(
-        &redis_client,
-        &scene_stream,
-        "ShootingDayScheduled",
-        "0",
-        &payload,
-    )
-    .await?;
+    eappend(&pool, &scene_stream, "ShootingDayScheduled", "0", &payload).await?;
 
     // Scene view gains the shooting_day_id once the projector applies
     // ShootingDayScheduled. The Scene and ShootingDay projectors run
@@ -426,20 +363,8 @@ async fn eappend_schedule_scene_links_join_and_reverse_query() -> Result<()> {
 #[tokio::test]
 async fn eappend_archive_while_referenced_hides_from_picker_keeps_link() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
-
-    let _scene_ref = infra::projectors::spawn_scene_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _sd_ref = infra::projectors::spawn_shooting_day_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _scene_ref = infra::pg_projectors::spawn_pg_scene_projector(pool.clone())?;
+    let _sd_ref = infra::pg_projectors::spawn_pg_shooting_day_projector(pool.clone())?;
 
     let scene_repo = SceneRepositoryImpl::new(pool.clone());
     let sd_repo = ShootingDayRepositoryImpl::new(pool.clone());
@@ -466,14 +391,7 @@ async fn eappend_archive_while_referenced_hides_from_picker_keeps_link() -> Resu
         source: SceneSource::Manual,
     };
     let payload = encode_event(&scene_created)?;
-    eappend(
-        &redis_client,
-        &scene_stream,
-        "SceneCreated",
-        "EMPTY",
-        &payload,
-    )
-    .await?;
+    eappend(&pool, &scene_stream, "SceneCreated", "EMPTY", &payload).await?;
     await_scene_found(&scene_repo, scene_id).await?;
 
     let sd_id = ShootingDayId::new();
@@ -492,14 +410,7 @@ async fn eappend_archive_while_referenced_hides_from_picker_keeps_link() -> Resu
         version: AggregateVersion::INITIAL,
     };
     let payload = encode_event(&sd_created)?;
-    eappend(
-        &redis_client,
-        &sd_stream,
-        "ShootingDayCreated",
-        "EMPTY",
-        &payload,
-    )
-    .await?;
+    eappend(&pool, &sd_stream, "ShootingDayCreated", "EMPTY", &payload).await?;
     await_shooting_day_found(&sd_repo, sd_id).await?;
 
     // Link the scene to the shooting day (wait for the scheduled event to project).
@@ -509,14 +420,7 @@ async fn eappend_archive_while_referenced_hides_from_picker_keeps_link() -> Resu
         version: AggregateVersion(1),
     };
     let payload = encode_event(&scheduled)?;
-    eappend(
-        &redis_client,
-        &scene_stream,
-        "ShootingDayScheduled",
-        "0",
-        &payload,
-    )
-    .await?;
+    eappend(&pool, &scene_stream, "ShootingDayScheduled", "0", &payload).await?;
     let scene = await_scene_links(&scene_repo, scene_id, sd_id).await?;
     assert_eq!(scene.shooting_day_ids, vec![sd_id]);
 
@@ -526,14 +430,7 @@ async fn eappend_archive_while_referenced_hides_from_picker_keeps_link() -> Resu
         version: AggregateVersion(1),
     };
     let payload = encode_event(&archived)?;
-    eappend(
-        &redis_client,
-        &sd_stream,
-        "ShootingDayArchived",
-        "0",
-        &payload,
-    )
-    .await?;
+    eappend(&pool, &sd_stream, "ShootingDayArchived", "0", &payload).await?;
 
     // The day becomes archived (still resolvable by id).
     let archived_view = await_shooting_day_archived(&sd_repo, sd_id).await?;
@@ -568,14 +465,7 @@ async fn eappend_archive_while_referenced_hides_from_picker_keeps_link() -> Resu
 #[tokio::test]
 async fn eappend_reorder_with_midpoint_orders_projection() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
-
-    let _sd_ref = infra::projectors::spawn_shooting_day_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _sd_ref = infra::pg_projectors::spawn_pg_shooting_day_projector(pool.clone())?;
 
     let repo = ShootingDayRepositoryImpl::new(pool.clone());
     let episode_id = EpisodeId::new();
@@ -601,7 +491,7 @@ async fn eappend_reorder_with_midpoint_orders_projection() -> Result<()> {
     };
     let payload = encode_event(&a_created)?;
     eappend(
-        &redis_client,
+        &pool,
         &format!("shooting_day-{a}"),
         "ShootingDayCreated",
         "EMPTY",
@@ -621,7 +511,7 @@ async fn eappend_reorder_with_midpoint_orders_projection() -> Result<()> {
     };
     let payload = encode_event(&b_created)?;
     eappend(
-        &redis_client,
+        &pool,
         &format!("shooting_day-{b}"),
         "ShootingDayCreated",
         "EMPTY",
@@ -641,7 +531,7 @@ async fn eappend_reorder_with_midpoint_orders_projection() -> Result<()> {
     };
     let payload = encode_event(&c_created)?;
     eappend(
-        &redis_client,
+        &pool,
         &format!("shooting_day-{c}"),
         "ShootingDayCreated",
         "EMPTY",

@@ -37,10 +37,8 @@
     reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
 
-use jiff::Timestamp;
 mod fixtures;
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
@@ -49,7 +47,6 @@ use breakdown_core::season::events::SeasonEvent;
 use breakdown_core::season::ports::SeasonRepository as _;
 use breakdown_core::season::views::SeasonView;
 use breakdown_core::shared::{AggregateVersion, ProjectId};
-use infra::projectors::spawn_season_projector;
 use infra::queries::SeasonRepositoryImpl;
 use tracing::field::{Field, Visit};
 use tracing_subscriber::prelude::*;
@@ -154,33 +151,18 @@ fn init_tracing() {
         .try_init();
 }
 
-fn encode_event<E: serde::Serialize>(event: &E) -> Result<Vec<u8>> {
-    let mut payload = Vec::new();
-    ciborium::into_writer(event, &mut payload).map_err(|e| anyhow!("CBOR encode failed: {e}"))?;
-    Ok(payload)
+fn encode_event<E: serde::Serialize>(event: &E) -> Result<&E> {
+    Ok(event)
 }
 
 async fn eappend(
-    redis_client: &Arc<redis::Client>,
+    pool: &sqlx::PgPool,
     stream_id: &str,
     event_type: &str,
     expected_version: &str,
-    payload: &[u8],
+    event: &impl serde::Serialize,
 ) -> Result<()> {
-    let mut conn = redis_client.get_multiplexed_async_connection().await?;
-    let now_ms = Timestamp::now().as_millisecond().try_into().unwrap_or(0u64);
-    let _: redis::Value = redis::cmd("EAPPEND")
-        .arg(stream_id)
-        .arg(event_type)
-        .arg("EXPECTED_VERSION")
-        .arg(expected_version)
-        .arg("PAYLOAD")
-        .arg(payload)
-        .arg("TIMESTAMP")
-        .arg(now_ms.to_string().as_bytes())
-        .query_async(&mut conn)
-        .await
-        .map_err(|e| anyhow!("EAPPEND {event_type} failed: {e}"))?;
+    fixtures::pg_append_encoded(pool, stream_id, event_type, expected_version, event).await?;
     Ok(())
 }
 
@@ -201,21 +183,23 @@ async fn await_season(repo: &SeasonRepositoryImpl, id: Uuid) -> Result<SeasonVie
     }
 }
 
-/// Current `sierradb_event_checkpoints` rows for the season projector.
-/// Streams hash into distinct partitions — each partition carries its own
-/// checkpoint row with a per-partition 0-based event position.
+/// Current PostgreSQL checkpoint for the season projector (`partition_id = 0`
+/// mirrors the shared `projection_dead_letter` row shape).
 async fn season_checkpoints(pool: &sqlx::PgPool) -> Result<Vec<(i16, i64)>> {
-    Ok(sqlx::query_as(
+    let position: Option<i64> = sqlx::query_scalar(
         r#"
-        SELECT partition_id, sequence
-        FROM sierradb_event_checkpoints
-        WHERE projection_id = $1
-        ORDER BY partition_id
+        SELECT last_global_position
+        FROM event_store.es_checkpoints
+        WHERE projector_name = $1
         "#,
     )
-    .bind("season")
-    .fetch_all(pool)
-    .await?)
+    .bind("pg_season")
+    .fetch_optional(pool)
+    .await?;
+    Ok(match position {
+        Some(position) => vec![(0, position)],
+        None => Vec::new(),
+    })
 }
 
 /// Poll until the season checkpoint rows exist and return them.
@@ -250,10 +234,11 @@ async fn await_checkpoint_advanced(
     let deadline = Instant::now() + PROJECTION_DEADLINE;
     loop {
         let rows = season_checkpoints(pool).await?;
+        let baseline_max = baseline.iter().map(|(_, seq)| *seq).max().unwrap_or(0);
         let monotonic = baseline
             .iter()
             .all(|(p, base)| rows.iter().any(|(rp, rseq)| rp == p && rseq >= base));
-        let advanced = rows.iter().any(|(_, seq)| *seq >= 1);
+        let advanced = rows.iter().any(|(_, seq)| *seq > baseline_max);
         if monotonic && advanced {
             return Ok(rows);
         }
@@ -274,14 +259,8 @@ async fn duplicate_season_number_is_skipped_and_checkpoint_advances() -> Result<
     init_tracing();
     let (pool, _pg) = fixtures::spawn_postgres().await?;
     sqlx::migrate!("../infra/migrations").run(&pool).await?;
-    let (redis_client, _conn, _sierra) = fixtures::spawn_sierradb().await?;
 
-    let _projector = spawn_season_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _projector = infra::pg_projectors::spawn_pg_season_projector(pool.clone())?;
 
     let repo = SeasonRepositoryImpl::new(pool.clone());
 
@@ -299,7 +278,7 @@ async fn duplicate_season_number_is_skipped_and_checkpoint_advances() -> Result<
         version: AggregateVersion(1),
     };
     eappend(
-        &redis_client,
+        &pool,
         &format!("season-{season_a}"),
         "SeasonCreated",
         "EMPTY",
@@ -325,7 +304,7 @@ async fn duplicate_season_number_is_skipped_and_checkpoint_advances() -> Result<
         version: AggregateVersion(1),
     };
     eappend(
-        &redis_client,
+        &pool,
         &format!("season-{season_b}"),
         "SeasonCreated",
         "EMPTY",
@@ -342,7 +321,7 @@ async fn duplicate_season_number_is_skipped_and_checkpoint_advances() -> Result<
         version: AggregateVersion(2),
     };
     eappend(
-        &redis_client,
+        &pool,
         &format!("season-{season_b}"),
         "SeasonRenamed",
         "0",
@@ -361,7 +340,7 @@ async fn duplicate_season_number_is_skipped_and_checkpoint_advances() -> Result<
         version: AggregateVersion(1),
     };
     eappend(
-        &redis_client,
+        &pool,
         &format!("season-{season_c}"),
         "SeasonCreated",
         "EMPTY",
@@ -377,9 +356,10 @@ async fn duplicate_season_number_is_skipped_and_checkpoint_advances() -> Result<
     // 5. Checkpoints advanced strictly past the baseline — the skip
     //    acknowledged the poison event (see `await_checkpoint_advanced`).
     let advanced = await_checkpoint_advanced(&pool, &baseline).await?;
+    let baseline_max = baseline.iter().map(|(_, seq)| *seq).max().unwrap_or(0);
     assert!(
-        advanced.iter().any(|(_, seq)| *seq >= 1),
-        "the poison partition must flush a checkpoint beyond the skipped event"
+        advanced.iter().any(|(_, seq)| *seq > baseline_max),
+        "the checkpoint must advance beyond the skipped poison event"
     );
 
     // 6. Exactly one warn per skipped event, filtered by the poison id.

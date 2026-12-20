@@ -2055,10 +2055,14 @@ pass (Phase 3, step 4).
 
 ### Prerequisites
 
-1. Apply the PostgreSQL migrations. Start the Blue API once, or run it with the
+1. Pin Blue to the legacy store explicitly **before** its first startup: set
+   `EVENT_STORE_BACKEND=sierradb` on the Blue instance. Since ADR-044 Wave 4.2
+   (issue #1147) the default is `postgres`, so starting Blue unset would boot
+   the PostgreSQL projectors and sagas against the production database; Blue
+   must carry the explicit value and continues to write to SierraDB during
+   Phase 1.
+2. Apply the PostgreSQL migrations. Start the Blue API once, or run it with the
    migrator role, so that `event_store.*` exists.
-2. Confirm that `EVENT_STORE_BACKEND` is `sierradb` on Blue. This is the default.
-   Blue continues to write to SierraDB during Phase 1.
 3. Confirm that the `/v1/health` endpoint of Blue is green.
 
 ### Phase 1: Online rehearsal while Blue serves traffic
@@ -2107,14 +2111,13 @@ authoritative?" above). The rows are discarded in Phase 3 before the final pass.
    EVENT_STORE_BACKEND=postgres …
    ```
 
-   In ADR-044 Wave 4.1 (issue #1146) the switch is parsed and validated only.
-   The instance still composes SierraDB and still runs its own background
-   producers (projectors, sagas, apply-run worker). Do not boot a second
-   instance against the production SierraDB and read model: two sets of
-   producers would compete for `sierradb_event_checkpoints` and could dispatch
-   commands. An unknown value must fail the boot; check the log line that names
-   the selected backend. The PostgreSQL write path follows in Wave 4.2 (issue
-   #1147).
+   Since ADR-044 Wave 4.2 (issue #1147) the `postgres` selection composes the
+   PostgreSQL write path (`PgEventStore` command adapters, `PgProjectorRunner`
+   projectors and PostgreSQL sagas) — this is the default; `sierradb` remains
+   the rollback path. Do not boot a second set of producers against the same
+   read model while Blue is serving traffic: the PostgreSQL projectors write
+   the same `projection_*` tables. An unknown value must fail the boot; check
+   the log line that names the selected backend.
 2. Run the verifier against the production database.
 
    ```bash

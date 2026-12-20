@@ -339,6 +339,9 @@ services:
       # root is pinned via SIERRADB_TLS_ROOT_CERT (rediss:// + build_with_tls).
       SIERRADB_URL: rediss://stunnel:9091/?protocol=resp3
       SIERRADB_TLS_ROOT_CERT: /certs/root_ca.crt
+      # ADR-044 Wave 4.2 (issue #1147): the default backend is PostgreSQL.
+      # Pin the Blue/rollback instance with EVENT_STORE_BACKEND=sierradb.
+      EVENT_STORE_BACKEND: ${EVENT_STORE_BACKEND:-postgres}
       BIND_ADDR: "0.0.0.0:3000"
       # Startup gate: refuses plaintext prod URLs (missing sslmode,
       # redis:// SIERRADB_URL, http:// S3_ENDPOINT).

@@ -18,6 +18,13 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.98.0] - Unreleased
+### Added (issue #1147, ADR-044 Wave 4.2)
+
+- `From<ProjectMembershipError> for DomainError`, mapping a non-costume
+  project-scope grant to the registered `membership.validation` problem code so
+  the PostgreSQL command backend can surface it through the shared error surface.
+
 ## [0.97.0] - Unreleased
 ### Changed (issues #1141, #1142, ADR-044)
 

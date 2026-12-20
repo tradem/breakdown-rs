@@ -11,11 +11,18 @@
 //! projector. The existing `kameo_es::PostgresProcessor` projectors stay in
 //! place until ADR-044 Wave 4 switches the composition root.
 
+pub mod adapters;
 pub mod dead_letter;
 pub mod runner;
+pub mod spawn;
 
+pub use adapters::{
+    PgBridgeHandler, entity_id_from_stream, spawn_supervised_handler, to_kameo_event,
+};
 pub use dead_letter::{DeadLetterRecord, error_details, is_permanent_error, record_dead_letter};
 pub use runner::{
     DEFAULT_BATCH_SIZE, DEFAULT_POLL_INTERVAL, ES_EVENTS_CHANNEL, PgEventHandler,
     PgProjectorRunner, ProcessOutcome, TEST_POLL_INTERVAL,
 };
+
+pub use spawn::*;
