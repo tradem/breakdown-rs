@@ -23,18 +23,16 @@
 //! Drives the full chain: EAPPEND → SierraDB → projectors → Postgres projections
 //! and Garage byte storage.
 
-use jiff::Timestamp;
 mod fixtures;
 
 fn test_user() -> breakdown_core::shared::UserId {
     breakdown_core::shared::UserId("test-user".into())
 }
 
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use breakdown_core::photo::commands::UploadPhoto;
 use breakdown_core::photo::ports::{PhotoCommands, PhotoStorage};
 use breakdown_core::scene_shoot::events::SceneShootEvent;
@@ -43,46 +41,26 @@ use breakdown_core::shared::{
     AggregateVersion, LexicalSortKey, PhotoId, PhotoVariant, SceneShootId, SceneShootStatus,
     ShootingDayId,
 };
-use fixtures::{await_photo, build_storage, spawn_garage, spawn_postgres, spawn_sierradb};
+use fixtures::{await_photo, build_storage, spawn_garage, spawn_postgres};
 use infra::event_store::PhotoCommandsImpl;
 use infra::photo::repository::PhotoRepositoryImpl;
-use infra::projectors::{
-    spawn_photo_projector, spawn_scene_projector, spawn_scene_shoot_projector,
-    spawn_shooting_day_projector,
-};
-use kameo_es::command_service::CommandService;
 use uuid::Uuid;
 
 const DEADLINE: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(200);
 
-fn encode<E: serde::Serialize>(event: &E) -> Result<Vec<u8>> {
-    let mut buf = Vec::new();
-    ciborium::into_writer(event, &mut buf).map_err(|e| anyhow!("CBOR: {e}"))?;
-    Ok(buf)
+fn encode<E: serde::Serialize>(event: &E) -> Result<&E> {
+    Ok(event)
 }
 
 async fn eappend(
-    client: &Arc<redis::Client>,
+    pool: &sqlx::PgPool,
     stream: &str,
     etype: &str,
     ver: &str,
-    payload: &[u8],
+    event: &impl serde::Serialize,
 ) -> Result<()> {
-    let mut conn = client.get_multiplexed_async_connection().await?;
-    let ms = Timestamp::now().as_millisecond().try_into().unwrap_or(0u64);
-    let _: redis::Value = redis::cmd("EAPPEND")
-        .arg(stream)
-        .arg(etype)
-        .arg("EXPECTED_VERSION")
-        .arg(ver)
-        .arg("PAYLOAD")
-        .arg(payload)
-        .arg("TIMESTAMP")
-        .arg(ms.to_string().as_bytes())
-        .query_async(&mut conn)
-        .await
-        .map_err(|e| anyhow!("EAPPEND {etype}: {e}"))?;
+    fixtures::pg_append_encoded(pool, stream, etype, ver, event).await?;
     Ok(())
 }
 
@@ -195,38 +173,16 @@ async fn await_refcount(pool: &sqlx::PgPool, photo_id: PhotoId, expected: i64) -
 #[tokio::test]
 async fn continuity_photo_upload_projection() -> Result<()> {
     let (pool, _pg) = spawn_postgres().await?;
-    let (client, _conn, _sierra) = spawn_sierradb().await?;
     let (creds, _garage) = spawn_garage().await?;
 
     let storage = build_storage(&creds);
-    let cmd_service = CommandService::new(client.get_multiplexed_async_connection().await?);
-    let photo_commands = PhotoCommandsImpl::new(cmd_service.clone());
+    let photo_commands = PhotoCommandsImpl::new_postgres(pool.clone());
     let photo_repo = PhotoRepositoryImpl::new(pool.clone());
 
-    let _scene_proj = spawn_scene_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _sd_proj = spawn_shooting_day_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _ss_proj = spawn_scene_shoot_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _photo_proj = spawn_photo_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _scene_proj = infra::pg_projectors::spawn_pg_scene_projector(pool.clone())?;
+    let _sd_proj = infra::pg_projectors::spawn_pg_shooting_day_projector(pool.clone())?;
+    let _ss_proj = infra::pg_projectors::spawn_pg_scene_shoot_projector(pool.clone())?;
+    let _photo_proj = infra::pg_projectors::spawn_pg_photo_projector(pool.clone())?;
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let shoot_id = SceneShootId::new();
@@ -246,7 +202,7 @@ async fn continuity_photo_upload_projection() -> Result<()> {
         version: AggregateVersion(1),
     };
     eappend(
-        &client,
+        &pool,
         &ss_stream,
         "SceneShootPlanned",
         "EMPTY",
@@ -330,51 +286,28 @@ async fn continuity_photo_upload_projection() -> Result<()> {
 #[tokio::test]
 async fn continuity_photo_delete_on_zero_refcount() -> Result<()> {
     let (pool, _pg) = spawn_postgres().await?;
-    let (client, _conn, _sierra) = spawn_sierradb().await?;
     let (creds, _garage) = spawn_garage().await?;
 
     let storage = build_storage(&creds);
-    let cmd_service = CommandService::new(client.get_multiplexed_async_connection().await?);
-    let photo_commands = PhotoCommandsImpl::new(cmd_service.clone());
+    let photo_commands = PhotoCommandsImpl::new_postgres(pool.clone());
     let photo_repo = PhotoRepositoryImpl::new(pool.clone());
 
-    let _scene_proj = spawn_scene_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _sd_proj = spawn_shooting_day_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _ss_proj = spawn_scene_shoot_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _photo_proj = spawn_photo_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _scene_proj = infra::pg_projectors::spawn_pg_scene_projector(pool.clone())?;
+    let _sd_proj = infra::pg_projectors::spawn_pg_shooting_day_projector(pool.clone())?;
+    let _ss_proj = infra::pg_projectors::spawn_pg_scene_shoot_projector(pool.clone())?;
+    let _photo_proj = infra::pg_projectors::spawn_pg_photo_projector(pool.clone())?;
 
     // Spawn ContinuityDeletionSaga (after projectors so replay picks up events).
     tokio::time::sleep(Duration::from_millis(500)).await;
     // Both sagas are held for the rest of the case: dropping a `Supervisor`
     // aborts its loop (issue #1066).
-    let _continuity_deletion_saga = infra::photo::sagas::spawn_continuity_deletion_saga(
-        cmd_service.clone(),
+    let _continuity_deletion_saga = infra::photo::sagas::spawn_continuity_deletion_saga_postgres(
+        pool.clone(),
         photo_repo.clone(),
-        Arc::clone(&client),
     )
     .await?;
     let _bytes_cleanup_saga =
-        infra::photo::sagas::spawn_photo_bytes_cleanup_saga(storage.clone(), Arc::clone(&client))
+        infra::photo::sagas::spawn_photo_bytes_cleanup_saga_postgres(pool.clone(), storage.clone())
             .await?;
 
     let shoot_id = SceneShootId::new();
@@ -394,7 +327,7 @@ async fn continuity_photo_delete_on_zero_refcount() -> Result<()> {
         version: AggregateVersion(1),
     };
     eappend(
-        &client,
+        &pool,
         &ss_stream,
         "SceneShootPlanned",
         "EMPTY",
@@ -446,7 +379,7 @@ async fn continuity_photo_delete_on_zero_refcount() -> Result<()> {
         version: AggregateVersion(2),
     };
     eappend(
-        &client,
+        &pool,
         &ss_stream,
         "ContinuityPhotoLinked",
         "0",
@@ -478,7 +411,7 @@ async fn continuity_photo_delete_on_zero_refcount() -> Result<()> {
         version: AggregateVersion(3),
     };
     eappend(
-        &client,
+        &pool,
         &ss_stream,
         "ContinuityPhotoUnlinked",
         "1",

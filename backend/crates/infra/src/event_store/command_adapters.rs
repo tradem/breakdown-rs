@@ -106,15 +106,20 @@ use breakdown_core::shooting_day::commands::{
     ArchiveShootingDay, CreateShootingDay, EnsureShootingDayOpen, RenameShootingDay,
     ReorderShootingDay, RescheduleShootingDay, WrapShootingDay,
 };
-use breakdown_core::shooting_day::error::ShootingDayError;
 use breakdown_core::shooting_day::ports::ShootingDayCommands;
 use kameo_es::ConnectionPool;
 
 use crate::event_store::kameo_bridge::{KameoCommandBridge, KameoEntityBridge};
-use kameo_es::command_service::{CommandService, ExecuteExt, ExecuteResult};
-use kameo_es::error::ExecuteError;
+use kameo_es::command_service::CommandService;
 use sierradb_client::{CurrentVersion, ExpectedVersion};
+use sqlx::PgPool;
 use uuid::Uuid;
+
+use crate::pg_event_store::UniquenessClaim;
+use crate::pg_event_store::command_backend::{
+    BackendExecuteExt as _, CommandBackend, CommandError, CommandOutcome,
+};
+use crate::reservations::event::ReservationKind;
 
 use crate::reservations::event::{
     block_number_key, episode_number_key, scene_shoot_pair_key, season_number_key,
@@ -142,12 +147,12 @@ use breakdown_core::error_registry::{
 ///   by probing the event store (§3.2).
 ///
 /// Never masks the original error; the create failure propagates unchanged.
-async fn compensate_create_claim<ResultValue, Err>(
+async fn compensate_create_claim(
     store: &ReservationStore,
     claim: &ReservationClaim,
-    result: &Result<ResultValue, ExecuteError<Err>>,
+    result: &Result<CommandOutcome, CommandError>,
 ) {
-    if let Err(ExecuteError::Handle(_)) = result
+    if matches!(result, Err(error) if error.rejected_before_append)
         && let Err(release_err) = store
             .release(&claim.key, claim.aggregate_id, claim.claim_version)
             .await
@@ -177,12 +182,22 @@ use async_trait::async_trait;
 /// Command adapter for the Scene aggregate.
 #[derive(Clone, Debug)]
 pub struct SceneCommandsImpl {
-    cmd_service: CommandService,
+    commands: CommandBackend,
 }
 
 impl SceneCommandsImpl {
     pub fn new(cmd_service: CommandService) -> Self {
-        Self { cmd_service }
+        Self {
+            commands: CommandBackend::sierra(cmd_service),
+        }
+    }
+
+    /// Build the adapter over the PostgreSQL event store (ADR-044, issue #1147).
+    #[must_use]
+    pub fn new_postgres(pool: PgPool) -> Self {
+        Self {
+            commands: CommandBackend::postgres(pool),
+        }
     }
 }
 
@@ -195,7 +210,7 @@ impl SceneCommands for SceneCommandsImpl {
         let id = cmd.id;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SceneAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -219,7 +234,7 @@ impl SceneCommands for SceneCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SceneAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -243,7 +258,7 @@ impl SceneCommands for SceneCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SceneAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -267,7 +282,7 @@ impl SceneCommands for SceneCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SceneAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -291,7 +306,7 @@ impl SceneCommands for SceneCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SceneAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -315,7 +330,7 @@ impl SceneCommands for SceneCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SceneAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -339,7 +354,7 @@ impl SceneCommands for SceneCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SceneAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -363,7 +378,7 @@ impl SceneCommands for SceneCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SceneAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -387,7 +402,7 @@ impl SceneCommands for SceneCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SceneAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -405,7 +420,7 @@ impl SceneCommands for SceneCommandsImpl {
 /// Command adapter for the `ShootingDay` aggregate.
 #[derive(Clone, Debug)]
 pub struct ShootingDayCommandsImpl {
-    cmd_service: CommandService,
+    commands: CommandBackend,
     /// Per-day wrap-finality lock (PR #389 review follow-up): the wrap
     /// transition holds it across its append so no frozen SceneShoot
     /// mutation can interleave with the wrap on the same day.
@@ -413,12 +428,37 @@ pub struct ShootingDayCommandsImpl {
 }
 
 impl ShootingDayCommandsImpl {
+    /// Take the legacy per-day advisory lock only on the SierraDB backend
+    /// (the PostgreSQL backend takes the same lock inside the append
+    /// transaction via `append_shooting_day_wrap`).
+    async fn lock_day_if_sierra(
+        &self,
+        day_id: ShootingDayId,
+    ) -> Result<Option<crate::event_store::WrapDayLockGuard>, DomainError> {
+        if self.commands.is_postgres() {
+            Ok(None)
+        } else {
+            Ok(Some(self.finality_gate.lock_day(day_id).await?))
+        }
+    }
+
     pub fn new(
         cmd_service: CommandService,
         finality_gate: crate::event_store::WrapFinalityGate,
     ) -> Self {
         Self {
-            cmd_service,
+            commands: CommandBackend::sierra(cmd_service),
+            finality_gate,
+        }
+    }
+
+    /// Build the adapter over the PostgreSQL event store (wrap finality is
+    /// enforced inside the wrap append transaction).
+    #[must_use]
+    pub fn new_postgres(pool: PgPool) -> Self {
+        let finality_gate = crate::event_store::WrapFinalityGate::new(pool.clone());
+        Self {
+            commands: CommandBackend::postgres(pool),
             finality_gate,
         }
     }
@@ -433,7 +473,7 @@ impl ShootingDayCommands for ShootingDayCommandsImpl {
         let id = cmd.id;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<ShootingDayAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -457,7 +497,7 @@ impl ShootingDayCommands for ShootingDayCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<ShootingDayAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -481,7 +521,7 @@ impl ShootingDayCommands for ShootingDayCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<ShootingDayAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -505,7 +545,7 @@ impl ShootingDayCommands for ShootingDayCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<ShootingDayAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -529,7 +569,7 @@ impl ShootingDayCommands for ShootingDayCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<ShootingDayAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -552,13 +592,13 @@ impl ShootingDayCommands for ShootingDayCommandsImpl {
         // this day (distributed per-day advisory lock, PR #389 review
         // follow-up): after `wrap` completes, no execution mutation for the
         // day can still be appended.
-        let _day_lock = self.finality_gate.lock_day(cmd.id).await?;
+        let _day_lock = self.lock_day_if_sierra(cmd.id).await?;
         let id = cmd.id;
         let version = cmd.version;
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<ShootingDayAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -568,6 +608,7 @@ impl ShootingDayCommands for ShootingDayCommandsImpl {
             provenance: Provenance::Human,
             project_id,
         })
+        .shooting_day_wrap(id)
         .await;
         map_version_only(result)
     }
@@ -576,12 +617,22 @@ impl ShootingDayCommands for ShootingDayCommandsImpl {
 /// Command adapter for the Settings aggregate.
 #[derive(Clone, Debug)]
 pub struct SettingsCommandsImpl {
-    cmd_service: CommandService,
+    commands: CommandBackend,
 }
 
 impl SettingsCommandsImpl {
     pub fn new(cmd_service: CommandService) -> Self {
-        Self { cmd_service }
+        Self {
+            commands: CommandBackend::sierra(cmd_service),
+        }
+    }
+
+    /// Build the adapter over the PostgreSQL event store (ADR-044, issue #1147).
+    #[must_use]
+    pub fn new_postgres(pool: PgPool) -> Self {
+        Self {
+            commands: CommandBackend::postgres(pool),
+        }
     }
 }
 
@@ -594,7 +645,7 @@ impl SettingsCommands for SettingsCommandsImpl {
     ) -> Result<(Uuid, AggregateVersion), DomainError> {
         let id = cmd.id;
         let result = KameoEntityBridge::<SettingsAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -617,7 +668,7 @@ impl SettingsCommands for SettingsCommandsImpl {
         let version = cmd.version;
         check_nonzero_version(version)?;
         let result = KameoEntityBridge::<SettingsAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -640,7 +691,7 @@ impl SettingsCommands for SettingsCommandsImpl {
         let version = cmd.version;
         check_nonzero_version(version)?;
         let result = KameoEntityBridge::<SettingsAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -658,12 +709,22 @@ impl SettingsCommands for SettingsCommandsImpl {
 /// Command adapter for the Character aggregate.
 #[derive(Clone, Debug)]
 pub struct CharacterCommandsImpl {
-    cmd_service: CommandService,
+    commands: CommandBackend,
 }
 
 impl CharacterCommandsImpl {
     pub fn new(cmd_service: CommandService) -> Self {
-        Self { cmd_service }
+        Self {
+            commands: CommandBackend::sierra(cmd_service),
+        }
+    }
+
+    /// Build the adapter over the PostgreSQL event store (ADR-044, issue #1147).
+    #[must_use]
+    pub fn new_postgres(pool: PgPool) -> Self {
+        Self {
+            commands: CommandBackend::postgres(pool),
+        }
     }
 }
 
@@ -676,7 +737,7 @@ impl CharacterCommands for CharacterCommandsImpl {
         let id = cmd.id;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<CharacterAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -700,7 +761,7 @@ impl CharacterCommands for CharacterCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<CharacterAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -724,7 +785,7 @@ impl CharacterCommands for CharacterCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<CharacterAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -748,7 +809,7 @@ impl CharacterCommands for CharacterCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<CharacterAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -771,12 +832,22 @@ impl CharacterCommands for CharacterCommandsImpl {
 /// single seam to inject.
 #[derive(Clone, Debug)]
 pub struct WardrobeCommandsImpl {
-    cmd_service: CommandService,
+    commands: CommandBackend,
 }
 
 impl WardrobeCommandsImpl {
     pub fn new(cmd_service: CommandService) -> Self {
-        Self { cmd_service }
+        Self {
+            commands: CommandBackend::sierra(cmd_service),
+        }
+    }
+
+    /// Build the adapter over the PostgreSQL event store (ADR-044, issue #1147).
+    #[must_use]
+    pub fn new_postgres(pool: PgPool) -> Self {
+        Self {
+            commands: CommandBackend::postgres(pool),
+        }
     }
 }
 
@@ -792,7 +863,7 @@ impl PieceCommands for WardrobeCommandsImpl {
         // A piece created without a season carries `None`.
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<PieceAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -816,7 +887,7 @@ impl PieceCommands for WardrobeCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<PieceAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -827,11 +898,7 @@ impl PieceCommands for WardrobeCommandsImpl {
             project_id,
         })
         .await;
-        // State-based no-op: renaming to the identical name emits no event.
-        match result {
-            Ok(ExecuteResult::Executed(events)) if events.is_empty() => Ok(version),
-            other => map_version_only(other),
-        }
+        map_state_based_noop(result, version)
     }
 
     async fn update_notes(
@@ -844,7 +911,7 @@ impl PieceCommands for WardrobeCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<PieceAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -871,7 +938,7 @@ impl PieceCommands for WardrobeCommandsImpl {
         // here) and is never allowed to block the command.
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<PieceAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -882,12 +949,7 @@ impl PieceCommands for WardrobeCommandsImpl {
             project_id,
         })
         .await;
-        // State-based no-op: re-adding a season already in the repertoire
-        // emits NO event — that is a success with the unchanged version.
-        match result {
-            Ok(ExecuteResult::Executed(events)) if events.is_empty() => Ok(version),
-            other => map_version_only(other),
-        }
+        map_state_based_noop(result, version)
     }
 
     async fn remove_from_season(
@@ -900,7 +962,7 @@ impl PieceCommands for WardrobeCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<PieceAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -911,12 +973,7 @@ impl PieceCommands for WardrobeCommandsImpl {
             project_id,
         })
         .await;
-        // Idempotent mirror of `add_to_season`: removing a season that is not
-        // in the repertoire emits no event.
-        match result {
-            Ok(ExecuteResult::Executed(events)) if events.is_empty() => Ok(version),
-            other => map_version_only(other),
-        }
+        map_state_based_noop(result, version)
     }
 
     async fn add_detail(
@@ -929,7 +986,7 @@ impl PieceCommands for WardrobeCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<PieceAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -953,7 +1010,7 @@ impl PieceCommands for WardrobeCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<PieceAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -977,7 +1034,7 @@ impl PieceCommands for WardrobeCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<PieceAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1001,7 +1058,7 @@ impl PieceCommands for WardrobeCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<PieceAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1013,13 +1070,7 @@ impl PieceCommands for WardrobeCommandsImpl {
         })
         .await;
         // State-based no-op: the aggregate emits NO event when the target
-        // category equals the current one (re-dispatch, or clearing an
-        // already-empty piece). The version fence matched, so the aggregate is
-        // exactly at the caller's version: success, version unchanged.
-        match result {
-            Ok(ExecuteResult::Executed(events)) if events.is_empty() => Ok(version),
-            other => map_version_only(other),
-        }
+        map_state_based_noop(result, version)
     }
 
     async fn link_photo(
@@ -1032,7 +1083,7 @@ impl PieceCommands for WardrobeCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<PieceAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1056,7 +1107,7 @@ impl PieceCommands for WardrobeCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<PieceAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1080,14 +1131,11 @@ impl PieceCommands for WardrobeCommandsImpl {
 /// `map_version_only` would turn into a 409. The version fence matched, so the
 /// aggregate is exactly at the caller's version: this is a success.
 fn map_state_based_noop(
-    result: Result<
-        ExecuteResult<KameoEntityBridge<OutfitAggregate>>,
-        ExecuteError<breakdown_core::outfit::error::OutfitError>,
-    >,
+    result: Result<CommandOutcome, CommandError>,
     version: AggregateVersion,
 ) -> Result<AggregateVersion, DomainError> {
     match result {
-        Ok(ExecuteResult::Executed(events)) if events.is_empty() => Ok(version),
+        Ok(CommandOutcome::Executed { event_count: 0, .. }) => Ok(version),
         other => map_version_only(other),
     }
 }
@@ -1101,7 +1149,7 @@ impl OutfitCommands for WardrobeCommandsImpl {
         let id = cmd.id;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<OutfitAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1126,7 +1174,7 @@ impl OutfitCommands for WardrobeCommandsImpl {
         // command; this adapter never reads the source stream or projection.
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<OutfitAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1150,7 +1198,7 @@ impl OutfitCommands for WardrobeCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<OutfitAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1174,7 +1222,7 @@ impl OutfitCommands for WardrobeCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<OutfitAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1198,7 +1246,7 @@ impl OutfitCommands for WardrobeCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<OutfitAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1222,7 +1270,7 @@ impl OutfitCommands for WardrobeCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<OutfitAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1246,7 +1294,7 @@ impl OutfitCommands for WardrobeCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<OutfitAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1270,7 +1318,7 @@ impl OutfitCommands for WardrobeCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<OutfitAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1288,17 +1336,29 @@ impl OutfitCommands for WardrobeCommandsImpl {
 /// Command adapter for the Season aggregate.
 #[derive(Clone, Debug)]
 pub struct SeasonCommandsImpl {
-    cmd_service: CommandService,
+    commands: CommandBackend,
     /// ADR-036: `(project_id, number)` claim store; built from the same pooled
     /// SierraDB connection the CommandService dispatches over.
-    reservations: ReservationStore,
+    reservations: Option<ReservationStore>,
 }
 
 impl SeasonCommandsImpl {
     pub fn new(cmd_service: CommandService) -> Self {
         Self {
-            reservations: ReservationStore::new(ConnectionPool::from(cmd_service.conn())),
-            cmd_service,
+            reservations: Some(ReservationStore::new(ConnectionPool::from(
+                cmd_service.conn(),
+            ))),
+            commands: CommandBackend::sierra(cmd_service),
+        }
+    }
+
+    /// Build the adapter over the PostgreSQL event store (ADR-036 claims are
+    /// inserted atomically inside the append transaction).
+    #[must_use]
+    pub fn new_postgres(pool: PgPool) -> Self {
+        Self {
+            reservations: None,
+            commands: CommandBackend::postgres(pool),
         }
     }
 
@@ -1327,7 +1387,7 @@ impl SeasonCommandsImpl {
             user_id: actor.clone(),
         };
         let result = KameoEntityBridge::<ProjectMembership>::execute(
-            &self.cmd_service,
+            &self.commands,
             project_id.0,
             KameoCommandBridge(cmd),
         )
@@ -1357,18 +1417,25 @@ impl SeasonCommands for SeasonCommandsImpl {
     ) -> Result<(Uuid, AggregateVersion), DomainError> {
         let id = cmd.id;
         let project_id = cmd.project_id;
-        let claim = reserve_create_claim(
-            &self.reservations,
-            &season_number_key(project_id.0, cmd.number),
-            id,
-            DomainError::Conflict {
-                code: &SEASON_NUMBER_ALREADY_EXISTS,
-                reason: "season number already taken".into(),
-            },
-        )
-        .await?;
+        let claim_key = season_number_key(project_id.0, cmd.number);
+        let claim = if let Some(reservations) = &self.reservations {
+            Some(
+                reserve_create_claim(
+                    reservations,
+                    &claim_key,
+                    id,
+                    DomainError::Conflict {
+                        code: &SEASON_NUMBER_ALREADY_EXISTS,
+                        reason: "season number already taken".into(),
+                    },
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         let result = KameoEntityBridge::<SeasonAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1378,8 +1445,15 @@ impl SeasonCommands for SeasonCommandsImpl {
             provenance: Provenance::Human,
             project_id: Some(project_id),
         })
+        .uniqueness_claim(UniquenessClaim::new(
+            claim_key,
+            ReservationKind::SeasonNumber,
+            id,
+        ))
         .await;
-        compensate_create_claim(&self.reservations, &claim, &result).await;
+        if let (Some(reservations), Some(claim)) = (&self.reservations, &claim) {
+            compensate_create_claim(reservations, claim, &result).await;
+        }
         let created = map_executed(id, result);
         // design D3: the season creator becomes the project's first
         // project-scoped `costume_designer`. Only after the season exists, and
@@ -1400,7 +1474,7 @@ impl SeasonCommands for SeasonCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SeasonAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1424,7 +1498,7 @@ impl SeasonCommands for SeasonCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SeasonAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1442,16 +1516,28 @@ impl SeasonCommands for SeasonCommandsImpl {
 /// Command adapter for the Block aggregate.
 #[derive(Clone, Debug)]
 pub struct BlockCommandsImpl {
-    cmd_service: CommandService,
+    commands: CommandBackend,
     /// ADR-036: `(project_id, number)` claim store.
-    reservations: ReservationStore,
+    reservations: Option<ReservationStore>,
 }
 
 impl BlockCommandsImpl {
     pub fn new(cmd_service: CommandService) -> Self {
         Self {
-            reservations: ReservationStore::new(ConnectionPool::from(cmd_service.conn())),
-            cmd_service,
+            reservations: Some(ReservationStore::new(ConnectionPool::from(
+                cmd_service.conn(),
+            ))),
+            commands: CommandBackend::sierra(cmd_service),
+        }
+    }
+
+    /// Build the adapter over the PostgreSQL event store (ADR-036 claims are
+    /// inserted atomically inside the append transaction).
+    #[must_use]
+    pub fn new_postgres(pool: PgPool) -> Self {
+        Self {
+            reservations: None,
+            commands: CommandBackend::postgres(pool),
         }
     }
 }
@@ -1464,18 +1550,25 @@ impl BlockCommands for BlockCommandsImpl {
     ) -> Result<(Uuid, AggregateVersion), DomainError> {
         let id = cmd.id;
         let project_id = Some(cmd.project_id);
-        let claim = reserve_create_claim(
-            &self.reservations,
-            &block_number_key(cmd.project_id.0, cmd.number),
-            id,
-            DomainError::Conflict {
-                code: &BLOCK_NUMBER_ALREADY_EXISTS,
-                reason: "block number already taken".into(),
-            },
-        )
-        .await?;
+        let claim_key = block_number_key(cmd.project_id.0, cmd.number);
+        let claim = if let Some(reservations) = &self.reservations {
+            Some(
+                reserve_create_claim(
+                    reservations,
+                    &claim_key,
+                    id,
+                    DomainError::Conflict {
+                        code: &BLOCK_NUMBER_ALREADY_EXISTS,
+                        reason: "block number already taken".into(),
+                    },
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         let result = KameoEntityBridge::<BlockAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1485,8 +1578,15 @@ impl BlockCommands for BlockCommandsImpl {
             provenance: Provenance::Human,
             project_id,
         })
+        .uniqueness_claim(UniquenessClaim::new(
+            claim_key,
+            ReservationKind::BlockNumber,
+            id,
+        ))
         .await;
-        compensate_create_claim(&self.reservations, &claim, &result).await;
+        if let (Some(reservations), Some(claim)) = (&self.reservations, &claim) {
+            compensate_create_claim(reservations, claim, &result).await;
+        }
         map_executed(id, result)
     }
 
@@ -1500,7 +1600,7 @@ impl BlockCommands for BlockCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<BlockAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1518,18 +1618,30 @@ impl BlockCommands for BlockCommandsImpl {
 /// Command adapter for the Episode aggregate.
 #[derive(Clone, Debug)]
 pub struct EpisodeCommandsImpl {
-    cmd_service: CommandService,
+    commands: CommandBackend,
     /// ADR-036: `(project_id, number)` claim store — this closes the
     /// pre-check-to-append race on BOTH write paths (manual `POST /episodes`
     /// and the AI-apply worker call `EpisodeCommands::create`).
-    reservations: ReservationStore,
+    reservations: Option<ReservationStore>,
 }
 
 impl EpisodeCommandsImpl {
     pub fn new(cmd_service: CommandService) -> Self {
         Self {
-            reservations: ReservationStore::new(ConnectionPool::from(cmd_service.conn())),
-            cmd_service,
+            reservations: Some(ReservationStore::new(ConnectionPool::from(
+                cmd_service.conn(),
+            ))),
+            commands: CommandBackend::sierra(cmd_service),
+        }
+    }
+
+    /// Build the adapter over the PostgreSQL event store (ADR-036 claims are
+    /// inserted atomically inside the append transaction).
+    #[must_use]
+    pub fn new_postgres(pool: PgPool) -> Self {
+        Self {
+            reservations: None,
+            commands: CommandBackend::postgres(pool),
         }
     }
 }
@@ -1542,18 +1654,25 @@ impl EpisodeCommands for EpisodeCommandsImpl {
     ) -> Result<(Uuid, AggregateVersion), DomainError> {
         let id = cmd.id;
         let project_id = Some(cmd.project_id);
-        let claim = reserve_create_claim(
-            &self.reservations,
-            &episode_number_key(cmd.project_id.0, cmd.number),
-            id,
-            DomainError::Conflict {
-                code: &EPISODE_NUMBER_ALREADY_EXISTS,
-                reason: "episode number already taken".into(),
-            },
-        )
-        .await?;
+        let claim_key = episode_number_key(cmd.project_id.0, cmd.number);
+        let claim = if let Some(reservations) = &self.reservations {
+            Some(
+                reserve_create_claim(
+                    reservations,
+                    &claim_key,
+                    id,
+                    DomainError::Conflict {
+                        code: &EPISODE_NUMBER_ALREADY_EXISTS,
+                        reason: "episode number already taken".into(),
+                    },
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         let result = KameoEntityBridge::<EpisodeAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1563,8 +1682,15 @@ impl EpisodeCommands for EpisodeCommandsImpl {
             provenance: Provenance::Human,
             project_id,
         })
+        .uniqueness_claim(UniquenessClaim::new(
+            claim_key,
+            ReservationKind::EpisodeNumber,
+            id,
+        ))
         .await;
-        compensate_create_claim(&self.reservations, &claim, &result).await;
+        if let (Some(reservations), Some(claim)) = (&self.reservations, &claim) {
+            compensate_create_claim(reservations, claim, &result).await;
+        }
         map_executed(id, result)
     }
 
@@ -1578,7 +1704,7 @@ impl EpisodeCommands for EpisodeCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<EpisodeAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1601,12 +1727,22 @@ impl EpisodeCommands for EpisodeCommandsImpl {
 /// The `project_id` is resolved from the targeted block's season.
 #[derive(Clone, Debug)]
 pub struct MembershipCommandsImpl {
-    cmd_service: CommandService,
+    commands: CommandBackend,
 }
 
 impl MembershipCommandsImpl {
     pub fn new(cmd_service: CommandService) -> Self {
-        Self { cmd_service }
+        Self {
+            commands: CommandBackend::sierra(cmd_service),
+        }
+    }
+
+    /// Build the adapter over the PostgreSQL event store (ADR-044, issue #1147).
+    #[must_use]
+    pub fn new_postgres(pool: PgPool) -> Self {
+        Self {
+            commands: CommandBackend::postgres(pool),
+        }
     }
 }
 
@@ -1615,7 +1751,7 @@ impl MembershipCommands for MembershipCommandsImpl {
     async fn invite(&self, actor: UserId, cmd: InviteMember) -> Result<(), DomainError> {
         let project_id = Some(cmd.project_id);
         let result = KameoEntityBridge::<BlockMembership>::execute(
-            &self.cmd_service,
+            &self.commands,
             cmd.block_id.0,
             KameoCommandBridge(cmd),
         )
@@ -1637,7 +1773,7 @@ impl MembershipCommands for MembershipCommandsImpl {
     ) -> Result<(), DomainError> {
         let project_id = Some(cmd.project_id);
         let result = KameoEntityBridge::<BlockMembership>::execute(
-            &self.cmd_service,
+            &self.commands,
             cmd.block_id.0,
             KameoCommandBridge(cmd),
         )
@@ -1655,7 +1791,7 @@ impl MembershipCommands for MembershipCommandsImpl {
     async fn grant_role(&self, actor: UserId, cmd: GrantRole) -> Result<(), DomainError> {
         let project_id = Some(cmd.project_id);
         let result = KameoEntityBridge::<BlockMembership>::execute(
-            &self.cmd_service,
+            &self.commands,
             cmd.block_id.0,
             KameoCommandBridge(cmd),
         )
@@ -1673,7 +1809,7 @@ impl MembershipCommands for MembershipCommandsImpl {
     async fn remove_member(&self, actor: UserId, cmd: RemoveMember) -> Result<(), DomainError> {
         let project_id = Some(cmd.project_id);
         let result = KameoEntityBridge::<BlockMembership>::execute(
-            &self.cmd_service,
+            &self.commands,
             cmd.block_id.0,
             KameoCommandBridge(cmd),
         )
@@ -1691,7 +1827,7 @@ impl MembershipCommands for MembershipCommandsImpl {
     async fn leave_block(&self, actor: UserId, cmd: LeaveBlock) -> Result<(), DomainError> {
         let project_id = Some(cmd.project_id);
         let result = KameoEntityBridge::<BlockMembership>::execute(
-            &self.cmd_service,
+            &self.commands,
             cmd.block_id.0,
             KameoCommandBridge(cmd),
         )
@@ -1709,7 +1845,7 @@ impl MembershipCommands for MembershipCommandsImpl {
     async fn bootstrap_owner(&self, actor: UserId, cmd: BootstrapOwner) -> Result<(), DomainError> {
         let project_id = Some(cmd.project_id);
         let result = KameoEntityBridge::<BlockMembership>::execute(
-            &self.cmd_service,
+            &self.commands,
             cmd.block_id.0,
             KameoCommandBridge(cmd),
         )
@@ -1728,12 +1864,22 @@ impl MembershipCommands for MembershipCommandsImpl {
 /// Command adapter for the CostumeCategory aggregate.
 #[derive(Clone, Debug)]
 pub struct CostumeCategoryCommandsImpl {
-    cmd_service: CommandService,
+    commands: CommandBackend,
 }
 
 impl CostumeCategoryCommandsImpl {
     pub fn new(cmd_service: CommandService) -> Self {
-        Self { cmd_service }
+        Self {
+            commands: CommandBackend::sierra(cmd_service),
+        }
+    }
+
+    /// Build the adapter over the PostgreSQL event store (ADR-044, issue #1147).
+    #[must_use]
+    pub fn new_postgres(pool: PgPool) -> Self {
+        Self {
+            commands: CommandBackend::postgres(pool),
+        }
     }
 }
 
@@ -1746,7 +1892,7 @@ impl CostumeCategoryCommands for CostumeCategoryCommandsImpl {
         let id = cmd.id;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<CostumeCategoryAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1770,7 +1916,7 @@ impl CostumeCategoryCommands for CostumeCategoryCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<CostumeCategoryAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1794,7 +1940,7 @@ impl CostumeCategoryCommands for CostumeCategoryCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<CostumeCategoryAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1818,7 +1964,7 @@ impl CostumeCategoryCommands for CostumeCategoryCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<CostumeCategoryAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1836,12 +1982,22 @@ impl CostumeCategoryCommands for CostumeCategoryCommandsImpl {
 /// Command adapter for the Photo aggregate.
 #[derive(Clone, Debug)]
 pub struct PhotoCommandsImpl {
-    cmd_service: CommandService,
+    commands: CommandBackend,
 }
 
 impl PhotoCommandsImpl {
     pub fn new(cmd_service: CommandService) -> Self {
-        Self { cmd_service }
+        Self {
+            commands: CommandBackend::sierra(cmd_service),
+        }
+    }
+
+    /// Build the adapter over the PostgreSQL event store (ADR-044, issue #1147).
+    #[must_use]
+    pub fn new_postgres(pool: PgPool) -> Self {
+        Self {
+            commands: CommandBackend::postgres(pool),
+        }
     }
 }
 
@@ -1855,7 +2011,7 @@ impl PhotoCommands for PhotoCommandsImpl {
         let id = cmd.id;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<PhotoAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1879,7 +2035,7 @@ impl PhotoCommands for PhotoCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<PhotoAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1903,7 +2059,7 @@ impl PhotoCommands for PhotoCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<PhotoAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1927,7 +2083,7 @@ impl PhotoCommands for PhotoCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<PhotoAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1951,7 +2107,7 @@ impl PhotoCommands for PhotoCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<PhotoAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -1968,13 +2124,13 @@ impl PhotoCommands for PhotoCommandsImpl {
 /// Command adapter for the SceneShoot aggregate.
 #[derive(Clone, Debug)]
 pub struct SceneShootCommandsImpl {
-    cmd_service: CommandService,
+    commands: CommandBackend,
     /// Per-day wrap-finality lock (PR #389 review follow-up): serializes the
     /// [probe → append] critical section of every frozen command against the
     /// day's `WrapShootingDay` append.
     finality_gate: crate::event_store::WrapFinalityGate,
     /// ADR-036: `(scene_id, shooting_day_id)` pair claim store.
-    reservations: ReservationStore,
+    reservations: Option<ReservationStore>,
 }
 
 impl SceneShootCommandsImpl {
@@ -1983,8 +2139,22 @@ impl SceneShootCommandsImpl {
         finality_gate: crate::event_store::WrapFinalityGate,
     ) -> Self {
         Self {
-            reservations: ReservationStore::new(ConnectionPool::from(cmd_service.conn())),
-            cmd_service,
+            reservations: Some(ReservationStore::new(ConnectionPool::from(
+                cmd_service.conn(),
+            ))),
+            commands: CommandBackend::sierra(cmd_service),
+            finality_gate,
+        }
+    }
+
+    /// Build the adapter over the PostgreSQL event store (ADR-036 claims and
+    /// day-wrap finality are enforced inside the append transaction).
+    #[must_use]
+    pub fn new_postgres(pool: PgPool) -> Self {
+        let finality_gate = crate::event_store::WrapFinalityGate::new(pool.clone());
+        Self {
+            reservations: None,
+            commands: CommandBackend::postgres(pool),
             finality_gate,
         }
     }
@@ -2001,9 +2171,25 @@ impl SceneShootCommandsImpl {
     /// The check runs **under the per-day wrap-finality advisory lock**, so
     /// no `WrapShootingDay` append can interleave between this probe and
     /// the SceneShoot append (see [`crate::event_store::WrapFinalityGate`]).
+    async fn lock_day_if_sierra(
+        &self,
+        day_id: ShootingDayId,
+    ) -> Result<Option<crate::event_store::WrapDayLockGuard>, DomainError> {
+        if self.commands.is_postgres() {
+            Ok(None)
+        } else {
+            Ok(Some(self.finality_gate.lock_day(day_id).await?))
+        }
+    }
+
     async fn ensure_day_open(&self, day_id: ShootingDayId) -> Result<(), DomainError> {
+        if self.commands.is_postgres() {
+            // The PostgreSQL append carries the authoritative day probe inside
+            // its own transaction (`append_with_day_wrap_guard`).
+            return Ok(());
+        }
         let result = KameoEntityBridge::<ShootingDayAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             day_id,
             KameoCommandBridge(EnsureShootingDayOpen { id: day_id }),
         )
@@ -2012,13 +2198,7 @@ impl SceneShootCommandsImpl {
         match result {
             // Open day: no events emitted, probe succeeded.
             Ok(_) => Ok(()),
-            Err(ExecuteError::Handle(ShootingDayError::Wrapped { id })) => {
-                Err(DomainError::ShootingDayWrapped {
-                    shooting_day_id: id.0,
-                })
-            }
-            Err(ExecuteError::Handle(err)) => Err(err.into()),
-            Err(err) => Err(DomainError::conflict(err.to_string())),
+            Err(error) => Err(error.into_domain()),
         }
     }
 }
@@ -2031,18 +2211,25 @@ impl SceneShootCommands for SceneShootCommandsImpl {
     ) -> Result<(SceneShootId, AggregateVersion), DomainError> {
         let id = cmd.id;
         let project_id = cmd.project_id;
-        let claim = reserve_create_claim(
-            &self.reservations,
-            &scene_shoot_pair_key(cmd.scene_id, cmd.shooting_day_id.0),
-            id.0,
-            DomainError::Conflict {
-                code: &SCENE_SHOOT_PAIR_ALREADY_EXISTS,
-                reason: "scene is already scheduled on this shooting day".into(),
-            },
-        )
-        .await?;
+        let claim_key = scene_shoot_pair_key(cmd.scene_id, cmd.shooting_day_id.0);
+        let claim = if let Some(reservations) = &self.reservations {
+            Some(
+                reserve_create_claim(
+                    reservations,
+                    &claim_key,
+                    id.0,
+                    DomainError::Conflict {
+                        code: &SCENE_SHOOT_PAIR_ALREADY_EXISTS,
+                        reason: "scene is already scheduled on this shooting day".into(),
+                    },
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         let result = KameoEntityBridge::<SceneShootAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -2052,8 +2239,15 @@ impl SceneShootCommands for SceneShootCommandsImpl {
             provenance: Provenance::Human,
             project_id,
         })
+        .uniqueness_claim(UniquenessClaim::new(
+            claim_key,
+            ReservationKind::SceneShootPair,
+            id.0,
+        ))
         .await;
-        compensate_create_claim(&self.reservations, &claim, &result).await;
+        if let (Some(reservations), Some(claim)) = (&self.reservations, &claim) {
+            compensate_create_claim(reservations, claim, &result).await;
+        }
         map_executed(id, result)
     }
 
@@ -2067,7 +2261,7 @@ impl SceneShootCommands for SceneShootCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SceneShootAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -2088,14 +2282,15 @@ impl SceneShootCommands for SceneShootCommandsImpl {
     ) -> Result<AggregateVersion, DomainError> {
         // Serialize [probe -> append] against the day's wrap transition
         // (distributed per-day advisory lock, PR #389 review follow-up).
-        let _day_lock = self.finality_gate.lock_day(cmd.shooting_day_id).await?;
+        let _day_lock = self.lock_day_if_sierra(cmd.shooting_day_id).await?;
         self.ensure_day_open(cmd.shooting_day_id).await?;
+        let shooting_day_id = cmd.shooting_day_id;
         let id = cmd.id;
         let version = cmd.version;
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SceneShootAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -2105,6 +2300,7 @@ impl SceneShootCommands for SceneShootCommandsImpl {
             provenance: Provenance::Human,
             project_id,
         })
+        .day_wrap_guard(shooting_day_id)
         .await;
         map_version_only(result)
     }
@@ -2116,14 +2312,15 @@ impl SceneShootCommands for SceneShootCommandsImpl {
     ) -> Result<AggregateVersion, DomainError> {
         // Serialize [probe -> append] against the day's wrap transition
         // (distributed per-day advisory lock, PR #389 review follow-up).
-        let _day_lock = self.finality_gate.lock_day(cmd.shooting_day_id).await?;
+        let _day_lock = self.lock_day_if_sierra(cmd.shooting_day_id).await?;
         self.ensure_day_open(cmd.shooting_day_id).await?;
+        let shooting_day_id = cmd.shooting_day_id;
         let id = cmd.id;
         let version = cmd.version;
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SceneShootAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -2133,6 +2330,7 @@ impl SceneShootCommands for SceneShootCommandsImpl {
             provenance: Provenance::Human,
             project_id,
         })
+        .day_wrap_guard(shooting_day_id)
         .await;
         map_version_only(result)
     }
@@ -2144,14 +2342,15 @@ impl SceneShootCommands for SceneShootCommandsImpl {
     ) -> Result<AggregateVersion, DomainError> {
         // Serialize [probe -> append] against the day's wrap transition
         // (distributed per-day advisory lock, PR #389 review follow-up).
-        let _day_lock = self.finality_gate.lock_day(cmd.shooting_day_id).await?;
+        let _day_lock = self.lock_day_if_sierra(cmd.shooting_day_id).await?;
         self.ensure_day_open(cmd.shooting_day_id).await?;
+        let shooting_day_id = cmd.shooting_day_id;
         let id = cmd.id;
         let version = cmd.version;
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SceneShootAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -2161,6 +2360,7 @@ impl SceneShootCommands for SceneShootCommandsImpl {
             provenance: Provenance::Human,
             project_id,
         })
+        .day_wrap_guard(shooting_day_id)
         .await;
         map_version_only(result)
     }
@@ -2172,14 +2372,15 @@ impl SceneShootCommands for SceneShootCommandsImpl {
     ) -> Result<AggregateVersion, DomainError> {
         // Serialize [probe -> append] against the day's wrap transition
         // (distributed per-day advisory lock, PR #389 review follow-up).
-        let _day_lock = self.finality_gate.lock_day(cmd.shooting_day_id).await?;
+        let _day_lock = self.lock_day_if_sierra(cmd.shooting_day_id).await?;
         self.ensure_day_open(cmd.shooting_day_id).await?;
+        let shooting_day_id = cmd.shooting_day_id;
         let id = cmd.id;
         let version = cmd.version;
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SceneShootAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -2189,6 +2390,7 @@ impl SceneShootCommands for SceneShootCommandsImpl {
             provenance: Provenance::Human,
             project_id,
         })
+        .day_wrap_guard(shooting_day_id)
         .await;
         map_version_only(result)
     }
@@ -2200,12 +2402,13 @@ impl SceneShootCommands for SceneShootCommandsImpl {
     ) -> Result<AggregateVersion, DomainError> {
         // Serialize [probe -> append] against the day's wrap transition
         // (distributed per-day advisory lock, PR #389 review follow-up).
-        let _day_lock = self.finality_gate.lock_day(cmd.shooting_day_id).await?;
+        let _day_lock = self.lock_day_if_sierra(cmd.shooting_day_id).await?;
         self.ensure_day_open(cmd.shooting_day_id).await?;
+        let shooting_day_id = cmd.shooting_day_id;
         let id = cmd.id;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SceneShootAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -2215,6 +2418,7 @@ impl SceneShootCommands for SceneShootCommandsImpl {
             provenance: Provenance::Human,
             project_id,
         })
+        .day_wrap_guard(shooting_day_id)
         .await;
         map_version_only(result)
     }
@@ -2226,14 +2430,15 @@ impl SceneShootCommands for SceneShootCommandsImpl {
     ) -> Result<AggregateVersion, DomainError> {
         // Serialize [probe -> append] against the day's wrap transition
         // (distributed per-day advisory lock, PR #389 review follow-up).
-        let _day_lock = self.finality_gate.lock_day(cmd.shooting_day_id).await?;
+        let _day_lock = self.lock_day_if_sierra(cmd.shooting_day_id).await?;
         self.ensure_day_open(cmd.shooting_day_id).await?;
+        let shooting_day_id = cmd.shooting_day_id;
         let id = cmd.id;
         let version = cmd.version;
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SceneShootAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -2243,6 +2448,7 @@ impl SceneShootCommands for SceneShootCommandsImpl {
             provenance: Provenance::Human,
             project_id,
         })
+        .day_wrap_guard(shooting_day_id)
         .await;
         map_version_only(result)
     }
@@ -2254,14 +2460,15 @@ impl SceneShootCommands for SceneShootCommandsImpl {
     ) -> Result<AggregateVersion, DomainError> {
         // Serialize [probe -> append] against the day's wrap transition
         // (distributed per-day advisory lock, PR #389 review follow-up).
-        let _day_lock = self.finality_gate.lock_day(cmd.shooting_day_id).await?;
+        let _day_lock = self.lock_day_if_sierra(cmd.shooting_day_id).await?;
         self.ensure_day_open(cmd.shooting_day_id).await?;
+        let shooting_day_id = cmd.shooting_day_id;
         let id = cmd.id;
         let version = cmd.version;
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SceneShootAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -2271,6 +2478,7 @@ impl SceneShootCommands for SceneShootCommandsImpl {
             provenance: Provenance::Human,
             project_id,
         })
+        .day_wrap_guard(shooting_day_id)
         .await;
         map_version_only(result)
     }
@@ -2285,7 +2493,7 @@ impl SceneShootCommands for SceneShootCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SceneShootAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -2309,7 +2517,7 @@ impl SceneShootCommands for SceneShootCommandsImpl {
         check_nonzero_version(version)?;
         let project_id = cmd.project_id;
         let result = KameoEntityBridge::<SceneShootAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -2324,26 +2532,18 @@ impl SceneShootCommands for SceneShootCommandsImpl {
     }
 }
 
-pub fn map_version_only<Ent, Err>(
-    result: Result<ExecuteResult<Ent>, ExecuteError<Err>>,
-) -> Result<AggregateVersion, DomainError>
-where
-    Ent: kameo_es::Entity + kameo_es::Apply + std::fmt::Debug + Send + Sync + 'static,
-    Err: Into<DomainError> + std::fmt::Debug + Send + Sync + 'static,
-{
+pub fn map_version_only(
+    result: Result<CommandOutcome, CommandError>,
+) -> Result<AggregateVersion, DomainError> {
     let (id, version) = map_executed_result(Uuid::nil(), result)?;
     let _ = id;
     Ok(version)
 }
 
-pub fn map_executed<Ent, Err, Id>(
+pub fn map_executed<Id>(
     id: Id,
-    result: Result<ExecuteResult<Ent>, ExecuteError<Err>>,
-) -> Result<(Id, AggregateVersion), DomainError>
-where
-    Ent: kameo_es::Entity + kameo_es::Apply + std::fmt::Debug + Send + Sync + 'static,
-    Err: Into<DomainError> + std::fmt::Debug + Send + Sync + 'static,
-{
+    result: Result<CommandOutcome, CommandError>,
+) -> Result<(Id, AggregateVersion), DomainError> {
     map_executed_result(id, result)
 }
 
@@ -2381,38 +2581,23 @@ pub fn domain_to_stream_checked(version: AggregateVersion) -> Result<u64, Domain
     }
 }
 
-pub fn map_executed_result<Ent, Err, Id>(
+pub fn map_executed_result<Id>(
     id: Id,
-    result: Result<ExecuteResult<Ent>, ExecuteError<Err>>,
-) -> Result<(Id, AggregateVersion), DomainError>
-where
-    Ent: kameo_es::Entity + kameo_es::Apply + std::fmt::Debug + Send + Sync + 'static,
-    Err: Into<DomainError> + std::fmt::Debug + Send + Sync + 'static,
-{
+    result: Result<CommandOutcome, CommandError>,
+) -> Result<(Id, AggregateVersion), DomainError> {
     match result {
-        Ok(ExecuteResult::Executed(events)) => {
-            let version = events
-                .last()
-                .map(|e| stream_to_domain(e.stream_version))
-                .ok_or_else(|| DomainError::conflict("command produced no events"))?;
-            Ok((id, version))
+        Ok(CommandOutcome::Executed { event_count: 0, .. }) => {
+            Err(DomainError::conflict("command produced no events"))
         }
-        Ok(ExecuteResult::Idempotent { current_version }) => {
-            Ok((id, version_from_current(current_version)))
-        }
-        Ok(ExecuteResult::PendingTransaction { .. }) => {
-            Err(DomainError::conflict("pending transaction not supported"))
-        }
-        Err(ExecuteError::Handle(err)) => Err(err.into()),
-        Err(ExecuteError::IncorrectExpectedVersion {
-            stream_id: _,
-            current,
+        Ok(CommandOutcome::Executed {
+            version: Some(version),
             ..
-        }) => Err(DomainError::VersionConflict {
-            expected: AggregateVersion(0),
-            current: version_from_current(current),
-        }),
-        Err(err) => Err(DomainError::conflict(err.to_string())),
+        }) => Ok((id, version)),
+        Ok(CommandOutcome::Executed { version: None, .. }) => {
+            Err(DomainError::conflict("command produced no events"))
+        }
+        Ok(CommandOutcome::Idempotent { version }) => Ok((id, version)),
+        Err(error) => Err(error.into_domain()),
     }
 }
 
@@ -2452,12 +2637,22 @@ pub fn check_nonzero_version(version: AggregateVersion) -> Result<(), DomainErro
 /// Command adapter for the dedicated AI configuration aggregate.
 #[derive(Clone, Debug)]
 pub struct AiConfigCommandsImpl {
-    cmd_service: CommandService,
+    commands: CommandBackend,
 }
 
 impl AiConfigCommandsImpl {
     pub fn new(cmd_service: CommandService) -> Self {
-        Self { cmd_service }
+        Self {
+            commands: CommandBackend::sierra(cmd_service),
+        }
+    }
+
+    /// Build the adapter over the PostgreSQL event store (ADR-044, issue #1147).
+    #[must_use]
+    pub fn new_postgres(pool: PgPool) -> Self {
+        Self {
+            commands: CommandBackend::postgres(pool),
+        }
     }
 }
 
@@ -2469,18 +2664,15 @@ impl AiConfigCommands for AiConfigCommandsImpl {
         command: CreateAiConfig,
     ) -> Result<(Uuid, AggregateVersion), DomainError> {
         let id = command.id;
-        let result = KameoEntityBridge::<AiConfig>::execute(
-            &self.cmd_service,
-            id,
-            KameoCommandBridge(command),
-        )
-        .expected_version(ExpectedVersion::Empty)
-        .metadata(EventMetadata {
-            actor: Some(actor),
-            provenance: Provenance::Human,
-            project_id: None,
-        })
-        .await;
+        let result =
+            KameoEntityBridge::<AiConfig>::execute(&self.commands, id, KameoCommandBridge(command))
+                .expected_version(ExpectedVersion::Empty)
+                .metadata(EventMetadata {
+                    actor: Some(actor),
+                    provenance: Provenance::Human,
+                    project_id: None,
+                })
+                .await;
         map_executed(id, result)
     }
 
@@ -2492,18 +2684,15 @@ impl AiConfigCommands for AiConfigCommandsImpl {
         let id = command.id;
         let version = command.version;
         check_nonzero_version(version)?;
-        let result = KameoEntityBridge::<AiConfig>::execute(
-            &self.cmd_service,
-            id,
-            KameoCommandBridge(command),
-        )
-        .expected_version(ExpectedVersion::Exact(domain_to_stream_checked(version)?))
-        .metadata(EventMetadata {
-            actor: Some(actor),
-            provenance: Provenance::Human,
-            project_id: None,
-        })
-        .await;
+        let result =
+            KameoEntityBridge::<AiConfig>::execute(&self.commands, id, KameoCommandBridge(command))
+                .expected_version(ExpectedVersion::Exact(domain_to_stream_checked(version)?))
+                .metadata(EventMetadata {
+                    actor: Some(actor),
+                    provenance: Provenance::Human,
+                    project_id: None,
+                })
+                .await;
         map_version_only(result)
     }
 
@@ -2515,18 +2704,15 @@ impl AiConfigCommands for AiConfigCommandsImpl {
         let id = command.id;
         let version = command.version;
         check_nonzero_version(version)?;
-        let result = KameoEntityBridge::<AiConfig>::execute(
-            &self.cmd_service,
-            id,
-            KameoCommandBridge(command),
-        )
-        .expected_version(ExpectedVersion::Exact(domain_to_stream_checked(version)?))
-        .metadata(EventMetadata {
-            actor: Some(actor),
-            provenance: Provenance::Human,
-            project_id: None,
-        })
-        .await;
+        let result =
+            KameoEntityBridge::<AiConfig>::execute(&self.commands, id, KameoCommandBridge(command))
+                .expected_version(ExpectedVersion::Exact(domain_to_stream_checked(version)?))
+                .metadata(EventMetadata {
+                    actor: Some(actor),
+                    provenance: Provenance::Human,
+                    project_id: None,
+                })
+                .await;
         map_version_only(result)
     }
 }

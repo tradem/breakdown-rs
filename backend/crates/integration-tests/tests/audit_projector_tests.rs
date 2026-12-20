@@ -11,10 +11,8 @@
     clippy::dbg_macro,
     reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
-use jiff::Timestamp;
 mod fixtures;
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -23,9 +21,7 @@ use breakdown_core::audit::views::AuditEntry;
 use breakdown_core::membership::Role;
 use breakdown_core::membership::events::MembershipEvent;
 use breakdown_core::shared::{BlockId, UserId};
-use infra::projectors::spawn_membership_audit_projector;
 use infra::queries::AuditRepositoryImpl;
-use redis::Client as RedisClient;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -64,28 +60,13 @@ async fn await_audit_count(
 /// EAPPEND a `MembershipEvent` to a SierraDB stream (CBOR payload), mirroring
 /// the scene projector round-trip helper.
 async fn eappend_membership(
-    client: &Arc<RedisClient>,
+    pool: &sqlx::PgPool,
     stream_id: &str,
     event_name: &str,
     expected_version: &str,
     event: &MembershipEvent,
 ) -> Result<()> {
-    let mut payload = Vec::new();
-    ciborium::into_writer(event, &mut payload).map_err(|e| anyhow!("CBOR encode failed: {e}"))?;
-    let now_ms = Timestamp::now().as_millisecond().try_into().unwrap_or(0u64);
-    let mut conn = client.get_multiplexed_async_connection().await?;
-    let _resp: redis::Value = redis::cmd("EAPPEND")
-        .arg(stream_id)
-        .arg(event_name)
-        .arg("EXPECTED_VERSION")
-        .arg(expected_version)
-        .arg("PAYLOAD")
-        .arg(&payload)
-        .arg("TIMESTAMP")
-        .arg(now_ms.to_string().as_bytes())
-        .query_async(&mut conn)
-        .await
-        .map_err(|e| anyhow!("EAPPEND {event_name} failed: {e}"))?;
+    fixtures::pg_append_encoded(pool, stream_id, event_name, expected_version, event).await?;
     Ok(())
 }
 
@@ -94,16 +75,10 @@ async fn eappend_membership(
 #[tokio::test]
 async fn eappend_owner_bootstrapped_round_trips_into_audit() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _audit_ref = spawn_membership_audit_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _audit_ref = infra::pg_projectors::spawn_pg_membership_audit_projector(pool.clone())?;
 
-    let repo = AuditRepositoryImpl::new(pool);
+    let repo = AuditRepositoryImpl::new(pool.clone());
 
     let block_id = Uuid::now_v7();
     let user_a = UserId::from_sub("owner-a");
@@ -116,14 +91,7 @@ async fn eappend_owner_bootstrapped_round_trips_into_audit() -> Result<()> {
         role: Role::CostumeAssistant,
     };
 
-    eappend_membership(
-        &redis_client,
-        &stream_id,
-        "OwnerBootstrapped",
-        "EMPTY",
-        &event,
-    )
-    .await?;
+    eappend_membership(&pool, &stream_id, "OwnerBootstrapped", "EMPTY", &event).await?;
 
     let entries = await_audit_count(&repo, block_id, 1).await?;
     assert_eq!(entries.len(), 1, "exactly one audit row expected");
@@ -167,16 +135,10 @@ async fn eappend_owner_bootstrapped_round_trips_into_audit() -> Result<()> {
 #[tokio::test]
 async fn audit_projector_is_idempotent_under_redelivery() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _audit_ref = spawn_membership_audit_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _audit_ref = infra::pg_projectors::spawn_pg_membership_audit_projector(pool.clone())?;
 
-    let repo = AuditRepositoryImpl::new(pool);
+    let repo = AuditRepositoryImpl::new(pool.clone());
 
     let block_id = Uuid::now_v7();
     let user_a = UserId::from_sub("owner-a");
@@ -191,27 +153,13 @@ async fn audit_projector_is_idempotent_under_redelivery() -> Result<()> {
     };
 
     // 1. First append (EXPECTED_VERSION EMPTY → version 0→1).
-    eappend_membership(
-        &redis_client,
-        &stream_id,
-        "OwnerBootstrapped",
-        "EMPTY",
-        &bootstrap,
-    )
-    .await?;
+    eappend_membership(&pool, &stream_id, "OwnerBootstrapped", "EMPTY", &bootstrap).await?;
     let entries = await_audit_count(&repo, block_id, 1).await?;
     assert_eq!(entries.len(), 1, "first bootstrap projected");
     assert_eq!(entries[0].event_type, "OwnerBootstrapped");
 
     // 2. Redelivery: same logical event, fresh SierraDB append (version 1→2).
-    eappend_membership(
-        &redis_client,
-        &stream_id,
-        "OwnerBootstrapped",
-        "0",
-        &bootstrap,
-    )
-    .await?;
+    eappend_membership(&pool, &stream_id, "OwnerBootstrapped", "0", &bootstrap).await?;
 
     // 3. Distinct event to prove the projector processed through the redelivery.
     let invite = MembershipEvent::MemberInvited {
@@ -219,7 +167,7 @@ async fn audit_projector_is_idempotent_under_redelivery() -> Result<()> {
         user_id: user_b.clone(),
         role: Role::CostumeDesigner,
     };
-    eappend_membership(&redis_client, &stream_id, "MemberInvited", "1", &invite).await?;
+    eappend_membership(&pool, &stream_id, "MemberInvited", "1", &invite).await?;
 
     // Projector must have processed all three appends; the redelivery is deduped.
     let entries = await_audit_count(&repo, block_id, 2).await?;

@@ -54,10 +54,8 @@
 //! nothing to do with this rename. Building the `ciborium::Value` directly is
 //! what makes these fixtures byte-faithful to what a pre-rename build wrote.
 
-use jiff::Timestamp;
 mod fixtures;
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -68,9 +66,7 @@ use breakdown_core::season::events::SeasonEvent;
 use breakdown_core::season::ports::SeasonRepository as _;
 use breakdown_core::shared::{AggregateVersion, EventMetadata, ProjectId};
 use ciborium::Value as Cbor;
-use infra::projectors::AuditCategory;
 use infra::queries::{AuditRepositoryImpl, SeasonRepositoryImpl};
-use redis::Client as RedisClient;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -130,48 +126,55 @@ fn legacy_event_metadata_inner_cbor() -> Cbor {
     ])
 }
 
-fn legacy_event_metadata_cbor() -> Cbor {
-    Cbor::Map(vec![(
-        Cbor::Text("data".into()),
-        legacy_event_metadata_inner_cbor(),
-    )])
-}
-
 fn cbor_bytes(value: &Cbor) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     ciborium::into_writer(value, &mut buf).map_err(|e| anyhow!("CBOR encode failed: {e}"))?;
     Ok(buf)
 }
 
-/// CBOR-encode + `EAPPEND` a **pre-rename** event payload into SierraDB.
-///
-/// Takes `&Cbor` rather than a typed event on purpose: the caller hands over
-/// the exact bytes a pre-rename build would have persisted.
-async fn eappend_legacy_cbor(
-    client: &Arc<RedisClient>,
+/// Append a pre-rename `SeasonCreated` JSON payload (carrying the legacy
+/// `series_id` key) through the PostgreSQL event store, with pre-rename
+/// metadata (`EventMetadata::project_id` serializes as `series_id`).
+async fn eappend_legacy_season_created(
+    pool: &sqlx::PgPool,
     stream_id: &str,
-    event_name: &str,
     expected_version: &str,
-    payload: &Cbor,
+    season_id: Uuid,
+    number: i64,
+    title: &str,
 ) -> Result<()> {
-    let metadata = cbor_bytes(&legacy_event_metadata_cbor())?;
-    let encoded = cbor_bytes(payload)?;
-    let mut conn = client.get_multiplexed_async_connection().await?;
-    let now_ms = Timestamp::now().as_millisecond().try_into().unwrap_or(0u64);
-    let _resp: redis::Value = redis::cmd("EAPPEND")
-        .arg(stream_id)
-        .arg(event_name)
-        .arg("EXPECTED_VERSION")
-        .arg(expected_version)
-        .arg("PAYLOAD")
-        .arg(&encoded)
-        .arg("METADATA")
-        .arg(&metadata)
-        .arg("TIMESTAMP")
-        .arg(now_ms.to_string().as_bytes())
-        .query_async(&mut conn)
-        .await
-        .map_err(|e| anyhow!("EAPPEND {event_name} failed: {e}"))?;
+    let payload = json!({
+        "SeasonCreated": {
+            "id": season_id,
+            "series_id": legacy_project(),
+            "number": number,
+            "title": title,
+            "version": AggregateVersion::INITIAL.0,
+        }
+    });
+    let category = stream_id
+        .split_once('-')
+        .map_or(stream_id, |(category, _)| category);
+    let expected = if expected_version.eq_ignore_ascii_case("EMPTY") {
+        breakdown_core::es::ExpectedVersion::Empty
+    } else {
+        breakdown_core::es::ExpectedVersion::Exact(expected_version.parse::<u64>()?)
+    };
+    let metadata = EventMetadata {
+        actor: Some(breakdown_core::shared::UserId::from_sub("fixture-owner")),
+        provenance: breakdown_core::shared::Provenance::Human,
+        project_id: Some(ProjectId::from_uuid(legacy_project())),
+    };
+    fixtures::pg_append_event_with_metadata(
+        pool,
+        stream_id,
+        category,
+        expected,
+        "SeasonCreated",
+        &payload,
+        &metadata,
+    )
+    .await?;
     Ok(())
 }
 
@@ -339,24 +342,19 @@ fn audit_event_key_survives_the_rename() -> Result<()> {
 #[tokio::test]
 async fn pre_rename_event_flows_through_projector_to_projection() -> Result<()> {
     let (pool, _pg) = fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = fixtures::spawn_sierradb().await?;
 
-    let _season_ref = infra::projectors::spawn_season_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _season_ref = infra::pg_projectors::spawn_pg_season_projector(pool.clone())?;
 
     let repo = SeasonRepositoryImpl::new(pool.clone());
     let season_id = Uuid::now_v7();
 
-    eappend_legacy_cbor(
-        &redis_client,
+    eappend_legacy_season_created(
+        &pool,
         &format!("season-{season_id}"),
-        "SeasonCreated",
         "EMPTY",
-        &legacy_season_created_cbor(season_id, 7, "Staffel 7"),
+        season_id,
+        7,
+        "Staffel 7",
     )
     .await?;
 
@@ -396,27 +394,19 @@ async fn pre_rename_event_flows_through_projector_to_projection() -> Result<()> 
 #[tokio::test]
 async fn pre_rename_event_audits_exactly_once() -> Result<()> {
     let (pool, _pg) = fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = fixtures::spawn_sierradb().await?;
 
-    let mut handles = infra::projectors::AuditProjectorHandles::new();
-    infra::projectors::spawn_audit_projectors_for_types(
-        &[AuditCategory::Season],
-        &mut handles,
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _audit_ref = infra::pg_projectors::spawn_pg_season_audit_projector(pool.clone())?;
 
     let audit_repo = AuditRepositoryImpl::new(pool.clone());
     let season_id = Uuid::now_v7();
 
-    eappend_legacy_cbor(
-        &redis_client,
+    eappend_legacy_season_created(
+        &pool,
         &format!("season-{season_id}"),
-        "SeasonCreated",
         "EMPTY",
-        &legacy_season_created_cbor(season_id, 4, "Staffel 4"),
+        season_id,
+        4,
+        "Staffel 4",
     )
     .await?;
 
@@ -434,12 +424,13 @@ async fn pre_rename_event_audits_exactly_once() -> Result<()> {
     // first event = 0), so the second append expects version 0 — note this is
     // the *stream* version, distinct from the 1-based `AggregateVersion` in
     // the event payload.
-    eappend_legacy_cbor(
-        &redis_client,
+    eappend_legacy_season_created(
+        &pool,
         &format!("season-{season_id}"),
-        "SeasonCreated",
         "0",
-        &legacy_season_created_cbor(season_id, 4, "Staffel 4"),
+        season_id,
+        4,
+        "Staffel 4",
     )
     .await?;
 

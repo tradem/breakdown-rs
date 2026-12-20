@@ -24,13 +24,11 @@
 //! points in the projector SQL statements (e.g. `sqlx::query().execute()`
 //! returning `Ok(())` vs `Err`).
 
-use jiff::Timestamp;
 mod fixtures;
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 
 use breakdown_core::character::category::CharacterCategory;
 use breakdown_core::character::ports::CharacterRepository;
@@ -39,7 +37,6 @@ use breakdown_core::piece::ports::PieceRepository;
 use breakdown_core::scene::events::SceneSource;
 use breakdown_core::scene::ports::SceneRepository;
 use breakdown_core::shared::{AggregateVersion, EpisodeId, SeasonId};
-use redis::Client as RedisClient;
 use uuid::Uuid;
 
 // ---------------------------------------------------------------------------
@@ -105,36 +102,17 @@ async fn await_proj_version(
     }
 }
 
-/// EAPPEND an event stream in SierraDB and return the Redis client for
-/// subsequent events. Uses ciborium to CBOR-encode the event as kameo_es expects.
+/// Append one event through the PostgreSQL event store.
 async fn eappend_event<T: serde::Serialize>(
-    client: Arc<RedisClient>,
+    pool: &sqlx::PgPool,
     stream_id: &str,
     event_name: &str,
     expected_version: &str,
     payload: &T,
-) -> Result<(redis::aio::MultiplexedConnection, u64)> {
-    let mut conn = client.get_multiplexed_async_connection().await?;
-
-    let mut encoded = Vec::new();
-    ciborium::into_writer(payload, &mut encoded).map_err(|e| anyhow!("CBOR encode failed: {e}"))?;
-
-    let now_ms = Timestamp::now().as_millisecond().try_into().unwrap_or(0u64);
-
-    let _resp: redis::Value = redis::cmd("EAPPEND")
-        .arg(stream_id)
-        .arg(event_name)
-        .arg("EXPECTED_VERSION")
-        .arg(expected_version)
-        .arg("PAYLOAD")
-        .arg(&encoded)
-        .arg("TIMESTAMP")
-        .arg(now_ms.to_string().as_bytes())
-        .query_async(&mut conn)
-        .await
-        .map_err(|e| anyhow!("EAPPEND {event_name} failed: {e}"))?;
-
-    Ok((conn, now_ms))
+) -> Result<()> {
+    crate::fixtures::pg_append_encoded(pool, stream_id, event_name, expected_version, payload)
+        .await?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -144,14 +122,8 @@ async fn eappend_event<T: serde::Serialize>(
 #[tokio::test]
 async fn scene_created_projects_scene_details() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _scene_ref = infra::projectors::spawn_scene_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _scene_ref = infra::pg_projectors::spawn_pg_scene_projector(pool.clone())?;
 
     let scene_repo = infra::queries::SceneRepositoryImpl::new(pool.clone());
 
@@ -177,14 +149,7 @@ async fn scene_created_projects_scene_details() -> Result<()> {
         source: SceneSource::Manual,
     };
 
-    eappend_event(
-        Arc::clone(&redis_client),
-        &stream_id,
-        "SceneCreated",
-        "EMPTY",
-        &event,
-    )
-    .await?;
+    eappend_event(&pool, &stream_id, "SceneCreated", "EMPTY", &event).await?;
 
     await_proj_row(
         || {
@@ -207,14 +172,8 @@ async fn scene_created_projects_scene_details() -> Result<()> {
 #[tokio::test]
 async fn scene_details_updated_projects_changes() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _scene_ref = infra::projectors::spawn_scene_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _scene_ref = infra::pg_projectors::spawn_pg_scene_projector(pool.clone())?;
 
     let scene_repo = infra::queries::SceneRepositoryImpl::new(pool.clone());
 
@@ -240,14 +199,7 @@ async fn scene_details_updated_projects_changes() -> Result<()> {
         version: AggregateVersion::INITIAL,
         source: SceneSource::Manual,
     };
-    eappend_event(
-        Arc::clone(&redis_client),
-        &stream_id,
-        "SceneCreated",
-        "EMPTY",
-        &created,
-    )
-    .await?;
+    eappend_event(&pool, &stream_id, "SceneCreated", "EMPTY", &created).await?;
 
     // 2. SceneDetailsUpdated
     let updated = breakdown_core::scene::events::SceneEvent::SceneDetailsUpdated {
@@ -264,14 +216,7 @@ async fn scene_details_updated_projects_changes() -> Result<()> {
         },
         version: AggregateVersion(2),
     };
-    eappend_event(
-        Arc::clone(&redis_client),
-        &stream_id,
-        "SceneDetailsUpdated",
-        "0",
-        &updated,
-    )
-    .await?;
+    eappend_event(&pool, &stream_id, "SceneDetailsUpdated", "0", &updated).await?;
 
     await_proj_version(&pool, "projection_scene", scene_id, 2).await?;
 
@@ -288,14 +233,8 @@ async fn scene_details_updated_projects_changes() -> Result<()> {
 #[tokio::test]
 async fn scene_assign_character_creates_sub_row() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _scene_ref = infra::projectors::spawn_scene_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _scene_ref = infra::pg_projectors::spawn_pg_scene_projector(pool.clone())?;
 
     let scene_repo = infra::queries::SceneRepositoryImpl::new(pool.clone());
 
@@ -306,7 +245,7 @@ async fn scene_assign_character_creates_sub_row() -> Result<()> {
 
     // SceneCreated
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "SceneCreated",
         "EMPTY",
@@ -332,7 +271,7 @@ async fn scene_assign_character_creates_sub_row() -> Result<()> {
 
     // CharacterAssigned
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "CharacterAssigned",
         "0",
@@ -356,14 +295,8 @@ async fn scene_assign_character_creates_sub_row() -> Result<()> {
 #[tokio::test]
 async fn scene_remove_character_clears_sub_row() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _scene_ref = infra::projectors::spawn_scene_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _scene_ref = infra::pg_projectors::spawn_pg_scene_projector(pool.clone())?;
 
     let scene_repo = infra::queries::SceneRepositoryImpl::new(pool.clone());
 
@@ -373,7 +306,7 @@ async fn scene_remove_character_clears_sub_row() -> Result<()> {
     let stream_id = format!("scene-{scene_id}");
 
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "SceneCreated",
         "EMPTY",
@@ -399,7 +332,7 @@ async fn scene_remove_character_clears_sub_row() -> Result<()> {
 
     // CharacterRemoved
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "CharacterRemoved",
         "0",
@@ -426,14 +359,8 @@ async fn scene_remove_character_clears_sub_row() -> Result<()> {
 #[tokio::test]
 async fn character_created_projects_basic_fields() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _char_ref = infra::projectors::spawn_character_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _char_ref = infra::pg_projectors::spawn_pg_character_projector(pool.clone())?;
 
     let char_repo = infra::queries::CharacterRepositoryImpl::new(pool.clone());
 
@@ -442,7 +369,7 @@ async fn character_created_projects_basic_fields() -> Result<()> {
     let stream_id = format!("character-{char_id}");
 
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "CharacterCreated",
         "EMPTY",
@@ -470,14 +397,8 @@ async fn character_created_projects_basic_fields() -> Result<()> {
 #[tokio::test]
 async fn character_measurements_updated_projects_values() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _char_ref = infra::projectors::spawn_character_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _char_ref = infra::pg_projectors::spawn_pg_character_projector(pool.clone())?;
 
     let char_repo = infra::queries::CharacterRepositoryImpl::new(pool.clone());
 
@@ -487,7 +408,7 @@ async fn character_measurements_updated_projects_values() -> Result<()> {
 
     // Create
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "CharacterCreated",
         "EMPTY",
@@ -510,7 +431,7 @@ async fn character_measurements_updated_projects_values() -> Result<()> {
         ..Default::default()
     };
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "MeasurementsUpdated",
         "0",
@@ -537,14 +458,8 @@ async fn character_measurements_updated_projects_values() -> Result<()> {
 #[tokio::test]
 async fn character_contact_info_updated_projects_values() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _char_ref = infra::projectors::spawn_character_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _char_ref = infra::pg_projectors::spawn_pg_character_projector(pool.clone())?;
 
     let char_repo = infra::queries::CharacterRepositoryImpl::new(pool.clone());
 
@@ -554,7 +469,7 @@ async fn character_contact_info_updated_projects_values() -> Result<()> {
 
     // Create
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "CharacterCreated",
         "EMPTY",
@@ -572,7 +487,7 @@ async fn character_contact_info_updated_projects_values() -> Result<()> {
 
     // Update contact info
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "ContactInfoUpdated",
         "0",
@@ -603,14 +518,8 @@ async fn character_contact_info_updated_projects_values() -> Result<()> {
 #[tokio::test]
 async fn piece_created_projects_basic_fields() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _piece_ref = infra::projectors::spawn_piece_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _piece_ref = infra::pg_projectors::spawn_pg_piece_projector(pool.clone())?;
 
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
@@ -618,7 +527,7 @@ async fn piece_created_projects_basic_fields() -> Result<()> {
     let stream_id = format!("piece-{piece_id}");
 
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "PieceCreated",
         "EMPTY",
@@ -653,14 +562,8 @@ async fn piece_created_projects_basic_fields() -> Result<()> {
 #[tokio::test]
 async fn piece_notes_updated_projects_changes() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _piece_ref = infra::projectors::spawn_piece_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _piece_ref = infra::pg_projectors::spawn_pg_piece_projector(pool.clone())?;
 
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
@@ -668,7 +571,7 @@ async fn piece_notes_updated_projects_changes() -> Result<()> {
     let stream_id = format!("piece-{piece_id}");
 
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "PieceCreated",
         "EMPTY",
@@ -686,7 +589,7 @@ async fn piece_notes_updated_projects_changes() -> Result<()> {
     .await?;
 
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "PieceNotesUpdated",
         "0",
@@ -709,20 +612,9 @@ async fn piece_notes_updated_projects_changes() -> Result<()> {
 #[tokio::test]
 async fn piece_category_set_projects_name() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _piece_ref = infra::projectors::spawn_piece_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _category_ref = infra::projectors::spawn_costume_category_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _piece_ref = infra::pg_projectors::spawn_pg_piece_projector(pool.clone())?;
+    let _category_ref = infra::pg_projectors::spawn_pg_costume_category_projector(pool.clone())?;
 
     let piece_id = Uuid::now_v7();
     let category_id = Uuid::now_v7();
@@ -730,7 +622,7 @@ async fn piece_category_set_projects_name() -> Result<()> {
     let piece_stream_id = format!("piece-{piece_id}");
 
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &piece_stream_id,
         "PieceCreated",
         "EMPTY",
@@ -751,7 +643,7 @@ async fn piece_category_set_projects_name() -> Result<()> {
     // A category in the piece's repertoire season, then the set event.
     let category_stream_id = format!("costume_category-{category_id}");
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &category_stream_id,
         "CostumeCategoryCreated",
         "EMPTY",
@@ -767,7 +659,7 @@ async fn piece_category_set_projects_name() -> Result<()> {
     await_proj_version(&pool, "projection_costume_category", category_id, 1).await?;
 
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &piece_stream_id,
         "PieceCategorySet",
         "0",
@@ -795,14 +687,8 @@ async fn piece_category_set_projects_name() -> Result<()> {
 #[tokio::test]
 async fn piece_detail_add_remove() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _piece_ref = infra::projectors::spawn_piece_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _piece_ref = infra::pg_projectors::spawn_pg_piece_projector(pool.clone())?;
 
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
@@ -811,7 +697,7 @@ async fn piece_detail_add_remove() -> Result<()> {
     let stream_id = format!("piece-{piece_id}");
 
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "PieceCreated",
         "EMPTY",
@@ -830,7 +716,7 @@ async fn piece_detail_add_remove() -> Result<()> {
 
     // DetailAdded
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "PieceDetailAdded",
         "0",
@@ -857,7 +743,7 @@ async fn piece_detail_add_remove() -> Result<()> {
     // — no migration, and no second row. A cleared `subject` must land as
     // NULL, not survive from the previous value.
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "PieceDetailUpdated",
         "1",
@@ -883,7 +769,7 @@ async fn piece_detail_add_remove() -> Result<()> {
 
     // DetailRemoved
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "PieceDetailRemoved",
         "2",
@@ -906,14 +792,8 @@ async fn piece_detail_add_remove() -> Result<()> {
 #[tokio::test]
 async fn piece_photo_link_unlink() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _piece_ref = infra::projectors::spawn_piece_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _piece_ref = infra::pg_projectors::spawn_pg_piece_projector(pool.clone())?;
 
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
@@ -922,7 +802,7 @@ async fn piece_photo_link_unlink() -> Result<()> {
     let stream_id = format!("piece-{piece_id}");
 
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "PieceCreated",
         "EMPTY",
@@ -941,7 +821,7 @@ async fn piece_photo_link_unlink() -> Result<()> {
 
     // PhotoLinked
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "PiecePhotoLinked",
         "0",
@@ -961,7 +841,7 @@ async fn piece_photo_link_unlink() -> Result<()> {
 
     // PhotoUnlinked
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "PiecePhotoUnlinked",
         "1",
@@ -990,14 +870,8 @@ async fn piece_photo_link_unlink() -> Result<()> {
 #[tokio::test]
 async fn piece_created_with_repertoire_season_is_visible_in_season_stream() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _piece_ref = infra::projectors::spawn_piece_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _piece_ref = infra::pg_projectors::spawn_pg_piece_projector(pool.clone())?;
 
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
     let season_id = Uuid::now_v7();
@@ -1005,7 +879,7 @@ async fn piece_created_with_repertoire_season_is_visible_in_season_stream() -> R
     let stream_id = format!("piece-{piece_id}");
 
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "PieceCreated",
         "EMPTY",
@@ -1060,60 +934,28 @@ async fn piece_created_with_repertoire_season_is_visible_in_season_stream() -> R
 #[tokio::test]
 async fn piece_created_without_season_still_projects() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _piece_ref = infra::projectors::spawn_piece_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _piece_ref = infra::pg_projectors::spawn_pg_piece_projector(pool.clone())?;
 
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
 
     let piece_id = Uuid::now_v7();
     let stream_id = format!("piece-{piece_id}");
 
-    // Pre-#453 payload shape: externally tagged enum WITHOUT `season_id`,
-    // UUID encoded as CBOR bytes (matching the real old events' encoder).
-    let legacy_cbor = ciborium::value::Value::Map(vec![(
-        ciborium::value::Value::Text("PieceCreated".into()),
-        ciborium::value::Value::Map(vec![
-            (
-                ciborium::value::Value::Text("id".into()),
-                ciborium::value::Value::Bytes(piece_id.as_bytes().to_vec()),
-            ),
-            (
-                ciborium::value::Value::Text("name".into()),
-                ciborium::value::Value::Text("Fundus-Piece".into()),
-            ),
-            (
-                ciborium::value::Value::Text("notes".into()),
-                ciborium::value::Value::Text("Legacy piece".into()),
-            ),
-            (
-                ciborium::value::Value::Text("details".into()),
-                ciborium::value::Value::Array(vec![]),
-            ),
-            (
-                ciborium::value::Value::Text("photos".into()),
-                ciborium::value::Value::Array(vec![]),
-            ),
-            (
-                ciborium::value::Value::Text("version".into()),
-                ciborium::value::Value::Integer(1.into()),
-            ),
-        ]),
-    )]);
+    // Pre-#453 payload shape: externally tagged enum WITHOUT `season_id`
+    // (the backfilled JSON wire form carries the UUID as a string).
+    let legacy_cbor = serde_json::json!({
+        "PieceCreated": {
+            "id": piece_id.to_string(),
+            "name": "Fundus-Piece",
+            "notes": "Legacy piece",
+            "details": [],
+            "photos": [],
+            "version": 1,
+        }
+    });
 
-    eappend_event(
-        Arc::clone(&redis_client),
-        &stream_id,
-        "PieceCreated",
-        "EMPTY",
-        &legacy_cbor,
-    )
-    .await?;
+    eappend_event(&pool, &stream_id, "PieceCreated", "EMPTY", &legacy_cbor).await?;
 
     await_proj_row(
         || {
@@ -1146,14 +988,8 @@ async fn piece_created_without_season_still_projects() -> Result<()> {
 #[tokio::test]
 async fn piece_repertoire_spans_two_seasons_and_removal_leaves_one() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _piece_ref = infra::projectors::spawn_piece_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _piece_ref = infra::pg_projectors::spawn_pg_piece_projector(pool.clone())?;
 
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
     let season1 = Uuid::now_v7();
@@ -1163,7 +999,7 @@ async fn piece_repertoire_spans_two_seasons_and_removal_leaves_one() -> Result<(
 
     // Piece built for season 1.
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "PieceCreated",
         "EMPTY",
@@ -1182,7 +1018,7 @@ async fn piece_repertoire_spans_two_seasons_and_removal_leaves_one() -> Result<(
 
     // Carried over into season 2 (PieceAddedToSeason, v1 -> v2).
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "PieceAddedToSeason",
         "0",
@@ -1218,7 +1054,7 @@ async fn piece_repertoire_spans_two_seasons_and_removal_leaves_one() -> Result<(
     // Season 1 wrapped: the wardrobe carries the piece back (removal,
     // v2 -> v3) — it stays only in season 2.
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "PieceRemovedFromSeason",
         "1",
@@ -1263,59 +1099,27 @@ async fn piece_repertoire_spans_two_seasons_and_removal_leaves_one() -> Result<(
 #[tokio::test]
 async fn piece_repertoire_events_on_legacy_stream_project() -> Result<()> {
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = crate::fixtures::spawn_sierradb().await?;
 
-    let _piece_ref = infra::projectors::spawn_piece_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _piece_ref = infra::pg_projectors::spawn_pg_piece_projector(pool.clone())?;
 
     let piece_repo = infra::queries::PieceRepositoryImpl::new(pool.clone());
     let season1 = Uuid::now_v7();
     let piece_id = Uuid::now_v7();
     let stream_id = format!("piece-{piece_id}");
 
-    // Pre-#453 `PieceCreated` (no `season_id`) — CBOR bytes for UUIDs.
-    let legacy_cbor = ciborium::value::Value::Map(vec![(
-        ciborium::value::Value::Text("PieceCreated".into()),
-        ciborium::value::Value::Map(vec![
-            (
-                ciborium::value::Value::Text("id".into()),
-                ciborium::value::Value::Bytes(piece_id.as_bytes().to_vec()),
-            ),
-            (
-                ciborium::value::Value::Text("name".into()),
-                ciborium::value::Value::Text("Fundus-Piece".into()),
-            ),
-            (
-                ciborium::value::Value::Text("notes".into()),
-                ciborium::value::Value::Text("Legacy piece".into()),
-            ),
-            (
-                ciborium::value::Value::Text("details".into()),
-                ciborium::value::Value::Array(vec![]),
-            ),
-            (
-                ciborium::value::Value::Text("photos".into()),
-                ciborium::value::Value::Array(vec![]),
-            ),
-            (
-                ciborium::value::Value::Text("version".into()),
-                ciborium::value::Value::Integer(1.into()),
-            ),
-        ]),
-    )]);
+    // Pre-#453 `PieceCreated` (no `season_id`) in the backfilled JSON shape.
+    let legacy_cbor = serde_json::json!({
+        "PieceCreated": {
+            "id": piece_id.to_string(),
+            "name": "Fundus-Piece",
+            "notes": "Legacy piece",
+            "details": [],
+            "photos": [],
+            "version": 1,
+        }
+    });
 
-    eappend_event(
-        Arc::clone(&redis_client),
-        &stream_id,
-        "PieceCreated",
-        "EMPTY",
-        &legacy_cbor,
-    )
-    .await?;
+    eappend_event(&pool, &stream_id, "PieceCreated", "EMPTY", &legacy_cbor).await?;
 
     await_proj_row(
         || {
@@ -1329,7 +1133,7 @@ async fn piece_repertoire_events_on_legacy_stream_project() -> Result<()> {
     // Repertoire events on top of the legacy stream: add, then remove the
     // same season — final state: empty repertoire, version 3.
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "PieceAddedToSeason",
         "0",
@@ -1341,7 +1145,7 @@ async fn piece_repertoire_events_on_legacy_stream_project() -> Result<()> {
     )
     .await?;
     eappend_event(
-        Arc::clone(&redis_client),
+        &pool,
         &stream_id,
         "PieceRemovedFromSeason",
         "1",

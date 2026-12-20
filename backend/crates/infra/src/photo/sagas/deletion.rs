@@ -10,6 +10,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::event_store::kameo_bridge::{KameoCommandBridge, KameoEntityBridge, KameoEventBridge};
+use crate::pg_event_store::CommandBackend;
+use crate::pg_event_store::command_backend::BackendExecuteExt as _;
 use anyhow::Result;
 use breakdown_core::outfit::aggregate::OutfitAggregate;
 use breakdown_core::outfit::events::OutfitEvent;
@@ -20,7 +22,6 @@ use breakdown_core::piece::aggregate::PieceAggregate;
 use breakdown_core::piece::events::PieceEvent;
 use breakdown_core::shared::{EventMetadata, PhotoId, Provenance};
 use kameo_es::command_service::CommandService;
-use kameo_es::command_service::ExecuteExt;
 use kameo_es::event_handler::EventHandlerStreamBuilder;
 use kameo_es::event_handler::{EntityEventHandler, EventHandler};
 use kameo_es::event_handler::{EventHandlerError, EventProcessor};
@@ -28,6 +29,7 @@ use kameo_es::{Entity, Event};
 use redis::Client as RedisClient;
 use sierradb_client::ExpectedVersion;
 use sierradb_client::SierraAsyncClientExt;
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::event_store::map_version_only;
@@ -50,7 +52,7 @@ use crate::projectors::supervisor;
 /// combined count of zero deletes the photo.
 #[derive(Clone, Debug)]
 pub struct PhotoDeletionSaga {
-    cmd_service: CommandService,
+    commands: CommandBackend,
     repo: PhotoRepositoryImpl,
     /// In-memory photo-link refcounts keyed by `PhotoId`.
     /// Incremented on link events, decremented on unlink events.
@@ -60,7 +62,17 @@ pub struct PhotoDeletionSaga {
 impl PhotoDeletionSaga {
     pub fn new(cmd_service: CommandService, repo: PhotoRepositoryImpl) -> Self {
         Self {
-            cmd_service,
+            commands: CommandBackend::sierra(cmd_service),
+            repo,
+            refcounts: HashMap::new(),
+        }
+    }
+
+    /// Build the saga over the PostgreSQL event store (ADR-044, issue #1147).
+    #[must_use]
+    pub fn new_postgres(pool: PgPool, repo: PhotoRepositoryImpl) -> Self {
+        Self {
+            commands: CommandBackend::postgres(pool),
             repo,
             refcounts: HashMap::new(),
         }
@@ -106,7 +118,7 @@ impl PhotoDeletionSaga {
             anyhow::anyhow!("photo {photo_id} has version 0 — cannot determine stream version")
         })?;
         let result = KameoEntityBridge::<PhotoAggregate>::execute(
-            &self.cmd_service,
+            &self.commands,
             photo_id,
             KameoCommandBridge(DeletePhoto {
                 id: photo_id,
@@ -130,15 +142,13 @@ impl EventHandler<()> for PhotoDeletionSaga {
     type Error = anyhow::Error;
 }
 
-impl EntityEventHandler<KameoEntityBridge<PieceAggregate>, ()> for PhotoDeletionSaga {
-    async fn handle(
+impl PhotoDeletionSaga {
+    async fn handle_piece_event(
         &mut self,
-        _ctx: &mut (),
-        _id: Uuid,
-        event: Event<KameoEventBridge<PieceEvent>, EventMetadata>,
-    ) -> Result<(), Self::Error> {
-        let project_id = event.metadata.data.as_ref().and_then(|m| m.project_id);
-        match event.data.0 {
+        event: PieceEvent,
+        project_id: Option<breakdown_core::shared::ProjectId>,
+    ) -> Result<(), anyhow::Error> {
+        match event {
             PieceEvent::PiecePhotoLinked { photo_id, .. } => self.on_link(photo_id),
             PieceEvent::PiecePhotoUnlinked { photo_id, .. } => {
                 self.on_unlink(photo_id, project_id).await?;
@@ -146,6 +156,33 @@ impl EntityEventHandler<KameoEntityBridge<PieceAggregate>, ()> for PhotoDeletion
             _ => {}
         }
         Ok(())
+    }
+
+    async fn handle_outfit_event(
+        &mut self,
+        event: OutfitEvent,
+        project_id: Option<breakdown_core::shared::ProjectId>,
+    ) -> Result<(), anyhow::Error> {
+        match event {
+            OutfitEvent::OutfitPhotoLinked { photo_id, .. } => self.on_link(photo_id),
+            OutfitEvent::OutfitPhotoUnlinked { photo_id, .. } => {
+                self.on_unlink(photo_id, project_id).await?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl EntityEventHandler<KameoEntityBridge<PieceAggregate>, ()> for PhotoDeletionSaga {
+    async fn handle(
+        &mut self,
+        _ctx: &mut (),
+        _id: Uuid,
+        event: Event<KameoEventBridge<PieceEvent>, EventMetadata>,
+    ) -> Result<(), anyhow::Error> {
+        let project_id = event.metadata.data.as_ref().and_then(|m| m.project_id);
+        self.handle_piece_event(event.data.0, project_id).await
     }
 }
 
@@ -155,16 +192,9 @@ impl EntityEventHandler<KameoEntityBridge<OutfitAggregate>, ()> for PhotoDeletio
         _ctx: &mut (),
         _id: Uuid,
         event: Event<KameoEventBridge<OutfitEvent>, EventMetadata>,
-    ) -> Result<(), Self::Error> {
+    ) -> Result<(), anyhow::Error> {
         let project_id = event.metadata.data.as_ref().and_then(|m| m.project_id);
-        match event.data.0 {
-            OutfitEvent::OutfitPhotoLinked { photo_id, .. } => self.on_link(photo_id),
-            OutfitEvent::OutfitPhotoUnlinked { photo_id, .. } => {
-                self.on_unlink(photo_id, project_id).await?;
-            }
-            _ => {}
-        }
-        Ok(())
+        self.handle_outfit_event(event.data.0, project_id).await
     }
 }
 
@@ -266,4 +296,63 @@ pub async fn spawn_photo_deletion_saga(
     // which would stop the saga the moment it was started. The caller owns it and
     // is the only place that can stop *and join* it (issue #1066).
     Ok(handle)
+}
+
+/// PostgreSQL projector handler for the photo deletion saga.
+struct PgPhotoDeletionHandler {
+    saga: tokio::sync::Mutex<PhotoDeletionSaga>,
+}
+
+#[async_trait::async_trait]
+impl crate::pg_projectors::PgEventHandler for PgPhotoDeletionHandler {
+    fn projector_name(&self) -> &'static str {
+        "pg_photo_deletion_saga"
+    }
+
+    fn categories(&self) -> &'static [&'static str] {
+        &["piece", "outfit"]
+    }
+
+    async fn handle(
+        &self,
+        _tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        event: &breakdown_core::es::StoredEvent,
+    ) -> Result<(), sqlx::Error> {
+        let project_id = event.metadata.project_id;
+        let mut saga = self.saga.lock().await;
+        match event.category.as_str() {
+            "piece" => {
+                let piece_event: PieceEvent = serde_json::from_slice(&event.payload)
+                    .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
+                saga.handle_piece_event(piece_event, project_id)
+                    .await
+                    .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+            }
+            "outfit" => {
+                let outfit_event: OutfitEvent = serde_json::from_slice(&event.payload)
+                    .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
+                saga.handle_outfit_event(outfit_event, project_id)
+                    .await
+                    .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// Spawn the photo deletion saga on the PostgreSQL event store.
+pub async fn spawn_photo_deletion_saga_postgres(
+    pool: PgPool,
+    repo: PhotoRepositoryImpl,
+) -> Result<supervisor::Supervisor> {
+    let saga = PhotoDeletionSaga::new_postgres(pool.clone(), repo);
+    let handler = PgPhotoDeletionHandler {
+        saga: tokio::sync::Mutex::new(saga),
+    };
+    crate::pg_projectors::spawn_supervised_handler(
+        pool,
+        Arc::new(handler),
+        "pg_photo_deletion_saga",
+    )
 }

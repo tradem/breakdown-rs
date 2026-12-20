@@ -34,14 +34,11 @@
 //! the real projector, not a bypassed `CommandService` — the projection row
 //! is what the handler serves.
 
-use jiff::Timestamp;
 mod fixtures;
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use redis::Client as RedisClient;
 use uuid::Uuid;
 
 use breakdown_core::character::category::CharacterCategory;
@@ -56,28 +53,13 @@ const POLL_INTERVAL: Duration = Duration::from_millis(150);
 /// CBOR-encode + EAPPEND an event into SierraDB (same encoding path the
 /// kameo_es PostgresProcessor reads).
 async fn eappend_event<T: serde::Serialize>(
-    client: &Arc<RedisClient>,
+    pool: &sqlx::PgPool,
     stream_id: &str,
     event_name: &str,
     expected_version: &str,
     payload: &T,
 ) -> Result<()> {
-    let mut conn = client.get_multiplexed_async_connection().await?;
-    let mut encoded = Vec::new();
-    ciborium::into_writer(payload, &mut encoded).map_err(|e| anyhow!("CBOR encode failed: {e}"))?;
-    let now_ms = Timestamp::now().as_millisecond().try_into().unwrap_or(0u64);
-    let _resp: redis::Value = redis::cmd("EAPPEND")
-        .arg(stream_id)
-        .arg(event_name)
-        .arg("EXPECTED_VERSION")
-        .arg(expected_version)
-        .arg("PAYLOAD")
-        .arg(&encoded)
-        .arg("TIMESTAMP")
-        .arg(now_ms.to_string().as_bytes())
-        .query_async(&mut conn)
-        .await
-        .map_err(|e| anyhow!("EAPPEND {event_name} failed: {e}"))?;
+    fixtures::pg_append_encoded(pool, stream_id, event_name, expected_version, payload).await?;
     Ok(())
 }
 
@@ -104,14 +86,8 @@ async fn await_character_version(pool: &sqlx::PgPool, id: Uuid, min_version: i64
 #[tokio::test]
 async fn unset_measurements_round_trip_the_wire_as_null() -> Result<()> {
     let (pool, _pg) = fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = fixtures::spawn_sierradb().await?;
 
-    let _char_ref = infra::projectors::spawn_character_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _char_ref = infra::pg_projectors::spawn_pg_character_projector(pool.clone())?;
 
     let repo = infra::queries::CharacterRepositoryImpl::new(pool.clone());
 
@@ -121,7 +97,7 @@ async fn unset_measurements_round_trip_the_wire_as_null() -> Result<()> {
     // A freshly created character: every measurement + contact field unset
     // (the state the device-testing session in issue #423 reproduced).
     eappend_event(
-        &redis_client,
+        &pool,
         &format!("character-{char_id}"),
         "CharacterCreated",
         "EMPTY",
@@ -166,14 +142,8 @@ async fn unset_measurements_round_trip_the_wire_as_null() -> Result<()> {
 #[tokio::test]
 async fn set_measurements_round_trip_the_wire_as_strings() -> Result<()> {
     let (pool, _pg) = fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = fixtures::spawn_sierradb().await?;
 
-    let _char_ref = infra::projectors::spawn_character_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _char_ref = infra::pg_projectors::spawn_pg_character_projector(pool.clone())?;
 
     let repo = infra::queries::CharacterRepositoryImpl::new(pool.clone());
 
@@ -181,7 +151,7 @@ async fn set_measurements_round_trip_the_wire_as_strings() -> Result<()> {
     let season_id = SeasonId::new();
 
     eappend_event(
-        &redis_client,
+        &pool,
         &format!("character-{char_id}"),
         "CharacterCreated",
         "EMPTY",
@@ -203,7 +173,7 @@ async fn set_measurements_round_trip_the_wire_as_strings() -> Result<()> {
         ..Default::default()
     };
     eappend_event(
-        &redis_client,
+        &pool,
         &format!("character-{char_id}"),
         "MeasurementsUpdated",
         "0",

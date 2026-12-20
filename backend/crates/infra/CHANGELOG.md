@@ -17,6 +17,34 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.108.0] - Unreleased
+### Added (issue #1147, ADR-044 Wave 4.2)
+
+- **Backend-switchable command adapters.** New `pg_event_store::command_backend`
+  (`CommandBackend`, `BackendExecuteExt`, `CommandOutcome`) lets every
+  `*CommandsImpl` adapter run over either the PostgreSQL event store or the
+  legacy SierraDB `CommandService`. Every adapter gains a `new_postgres(pool)`
+  constructor; the four ADR-036 creates/plan route through
+  `append_with_uniqueness_claim`, `ShootingDayCommands::wrap` and the SceneShoot
+  execution commands route through `append_shooting_day_wrap` /
+  `append_with_day_wrap_guard` inside the append transaction.
+- **PostgreSQL projector and saga wiring.** New `pg_projectors` adapters
+  (`PgBridgeHandler`, typed `spawn_pg_*_projector` + audit spawners,
+  `spawn_all_pg_domain_projectors`, `spawn_all_pg_audit_projectors`) reuse the
+  existing SQL handlers on `PgProjectorRunner`. `SeasonSeedingSaga`, the four
+  photo sagas and the continuity deletion saga gain `*_postgres` constructors
+  and supervised `PgEventHandler` spawners.
+- **PostgreSQL tier-4 test fixture.** `test_support::containers` defaults to
+  PostgreSQL 16 (required by the event-store migration's `IS JSON OBJECT`
+  payload guard) and exposes `pg_append_event*` / `pg_read_stream` helpers.
+
+### Changed
+
+- `EventStoreBackend::DEFAULT` in the API composition root is now `postgres`
+  (issue #1147); `EVENT_STORE_BACKEND=sierradb` remains the rollback path.
+- Tier-4 integration suites (command adapters, round trips, projector/audit/
+  saga suites) now run against a single PostgreSQL container.
+
 ## [0.107.0] - Unreleased
 ### Added (issue #1146, ADR-044 Wave 4.1)
 

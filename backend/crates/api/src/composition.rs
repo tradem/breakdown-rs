@@ -187,20 +187,18 @@ fn parse_projector_pool_max_connections(raw: Option<&str>) -> u32 {
     )
 }
 
-/// Which event store the process boots against (ADR-044 §5, issue #1146).
+/// Which event store the process boots against (ADR-044 §5, issue #1147).
 ///
 /// Read once at startup from `EVENT_STORE_BACKEND`; an unknown value fails the
-/// boot instead of silently falling back. The default is [`Self::SierraDb`] in
-/// this wave — switching the default (and with it the write path) is ADR-044
-/// Wave 4.2 (issue #1147). Until then selecting `postgres` is accepted and
-/// logged, and the composition still serves SierraDB, so the Green instance of
-/// the Blue-Green cutover can already carry the switch in its configuration.
+/// boot instead of silently falling back. The default is [`Self::Postgres`]
+/// since ADR-044 Wave 4.2 (issue #1147). `sierradb` stays functional as the
+/// rollback/soak path until the contract wave removes the legacy stack.
 ///
 /// No active-active dual write exists: exactly one backend is composed per
 /// process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventStoreBackend {
-    /// SierraDB via the `kameo_es` bridge (the current default).
+    /// SierraDB via the `kameo_es` bridge (rollback/soak path).
     SierraDb,
     /// The PostgreSQL-native event store (`event_store` schema, ADR-044).
     Postgres,
@@ -209,8 +207,8 @@ pub enum EventStoreBackend {
 impl EventStoreBackend {
     /// Environment variable that selects the backend.
     pub const ENV_VAR: &'static str = "EVENT_STORE_BACKEND";
-    /// The backend this wave boots when the variable is unset.
-    pub const DEFAULT: Self = Self::SierraDb;
+    /// The backend this process boots when the variable is unset.
+    pub const DEFAULT: Self = Self::Postgres;
 
     /// Canonical lower-case name (the value the variable carries).
     #[must_use]
@@ -527,25 +525,17 @@ async fn build_app_inner(
         "redis://127.0.0.1:9090/?protocol=resp3".into()
     });
 
-    // --- Event-store backend switch (ADR-044 §5, issue #1146) ---
+    // --- Event-store backend switch (ADR-044 §5, issue #1146/#1147) ---
     //
     // Parsed once, here, before any supervisor or pool starts: a typo must fail
     // the boot, never run one store while the operator believes the other.
-    // Switching the default (and the write path) to `postgres` is ADR-044 Wave
-    // 4.2 (issue #1147), so this wave composes SierraDB either way and says so.
+    // Since ADR-044 Wave 4.2 (issue #1147) the default is `postgres`; the
+    // `sierradb` selection stays available as the rollback/soak path.
     let event_store_backend = EventStoreBackend::from_env()?;
-    match event_store_backend {
-        EventStoreBackend::SierraDb => info!(
-            backend = event_store_backend.as_str(),
-            "event store backend selected"
-        ),
-        EventStoreBackend::Postgres => warn!(
-            backend = event_store_backend.as_str(),
-            "EVENT_STORE_BACKEND=postgres accepted, but the write path still composes SierraDB \
-             until ADR-044 Wave 4.2 (issue #1147) switches the command adapters over — this boot \
-             continues on SierraDB"
-        ),
-    }
+    info!(
+        backend = event_store_backend.as_str(),
+        "event store backend selected"
+    );
 
     // --- In-transit TLS gate (ADR-024 / issue #156) ---
     //
@@ -707,195 +697,219 @@ async fn build_app_inner(
             None => Arc::new(RedisClient::open(sierradb_url)?),
         }
     };
-    let sierra_conn = redis_client.get_multiplexed_async_connection().await?;
-    let cmd_service = CommandService::new(sierra_conn);
+    // SierraDB connection is opened ONLY when the legacy backend is selected;
+    // the PostgreSQL default never touches SIERRADB_URL during boot.
+    let cmd_service: Option<CommandService> = match event_store_backend {
+        EventStoreBackend::SierraDb => {
+            let sierra_conn = redis_client.get_multiplexed_async_connection().await?;
+            Some(CommandService::new(sierra_conn))
+        }
+        EventStoreBackend::Postgres => None,
+    };
 
-    // Start one PostgresProcessor per aggregate, each with its own checkpoint stream.
-    owned.push(
-        infra::projectors::spawn_season_projector(
-            projector_pool.clone(),
-            Arc::clone(&redis_client),
-            infra::projectors::ProjectorFlushConfig::default(),
-        )
-        .await?
-        .into_supervisor(),
-    );
-    owned.push(
-        infra::projectors::spawn_block_projector(
-            projector_pool.clone(),
-            Arc::clone(&redis_client),
-            infra::projectors::ProjectorFlushConfig::default(),
-        )
-        .await?
-        .into_supervisor(),
-    );
-    owned.push(
-        infra::projectors::spawn_episode_projector(
-            projector_pool.clone(),
-            Arc::clone(&redis_client),
-            infra::projectors::ProjectorFlushConfig::default(),
-        )
-        .await?
-        .into_supervisor(),
-    );
-    owned.push(
-        infra::projectors::spawn_scene_projector(
-            projector_pool.clone(),
-            Arc::clone(&redis_client),
-            infra::projectors::ProjectorFlushConfig::default(),
-        )
-        .await?
-        .into_supervisor(),
-    );
-    owned.push(
-        infra::projectors::spawn_character_projector(
-            projector_pool.clone(),
-            Arc::clone(&redis_client),
-            infra::projectors::ProjectorFlushConfig::default(),
-        )
-        .await?
-        .into_supervisor(),
-    );
-    owned.push(
-        infra::projectors::spawn_piece_projector(
-            projector_pool.clone(),
-            Arc::clone(&redis_client),
-            infra::projectors::ProjectorFlushConfig::default(),
-        )
-        .await?
-        .into_supervisor(),
-    );
-    // Outfits are their own aggregate/stream: the character-bound look that
-    // scenes cast. A separate projector keeps replay/checkpoint independent.
-    owned.push(
-        infra::projectors::spawn_outfit_projector(
-            projector_pool.clone(),
-            Arc::clone(&redis_client),
-            infra::projectors::ProjectorFlushConfig::default(),
-        )
-        .await?
-        .into_supervisor(),
-    );
-    owned.push(
-        infra::projectors::spawn_membership_projector(
-            projector_pool.clone(),
-            Arc::clone(&redis_client),
-            infra::projectors::ProjectorFlushConfig::default(),
-        )
-        .await?
-        .into_supervisor(),
-    );
-    // Project-scoped costume membership (openspec change
-    // `project-scoped-membership`): a second, additive scope so a season with
-    // no blocks is not role-less by construction. Its own stream
-    // (`project_membership-<project_id>`) and checkpoint row.
-    owned.push(
-        infra::projectors::spawn_project_membership_projector(
-            projector_pool.clone(),
-            Arc::clone(&redis_client),
-            infra::projectors::ProjectorFlushConfig::default(),
-        )
-        .await?
-        .into_supervisor(),
-    );
-    // Spawn all 13 category audit projectors into a handle set THIS boot owns
-    // (issue #1066): the container is filled as the loops start, so the ones
-    // already running are adopted before the `?` below can return — the error
-    // path then stops and JOINS them instead of `?`-dropping (aborting) them.
-    let mut audit_handles = infra::projectors::AuditProjectorHandles::new();
-    let audit_result = infra::projectors::spawn_all_audit_projectors(
-        projector_pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::default(),
-        &mut audit_handles,
-    )
-    .await;
-    owned.extend(audit_handles.into_supervisors());
-    audit_result?;
-    owned.push(
-        infra::projectors::spawn_shooting_day_projector(
-            projector_pool.clone(),
-            Arc::clone(&redis_client),
-            infra::projectors::ProjectorFlushConfig::default(),
-        )
-        .await?
-        .into_supervisor(),
-    );
-    owned.push(
-        infra::projectors::spawn_costume_category_projector(
-            projector_pool.clone(),
-            Arc::clone(&redis_client),
-            infra::projectors::ProjectorFlushConfig::default(),
-        )
-        .await?
-        .into_supervisor(),
-    );
-    owned.push(
-        infra::projectors::spawn_settings_projector(
-            projector_pool.clone(),
-            Arc::clone(&redis_client),
-            infra::projectors::ProjectorFlushConfig::default(),
-        )
-        .await?
-        .into_supervisor(),
-    );
-    owned.push(
-        infra::projectors::spawn_ai_config_projector(
-            projector_pool.clone(),
-            Arc::clone(&redis_client),
-            infra::projectors::ProjectorFlushConfig::default(),
-        )
-        .await?
-        .into_supervisor(),
-    );
-    owned.push(
-        infra::projectors::spawn_scene_shoot_projector(
-            projector_pool.clone(),
-            Arc::clone(&redis_client),
-            infra::projectors::ProjectorFlushConfig::default(),
-        )
-        .await?
-        .into_supervisor(),
-    );
-    // ADR-036: claim-lifecycle projection for the `reservation` category
-    // (observability + reaper candidate selection only; the event store holds
-    // the authoritative claim state).
-    owned.push(
-        infra::projectors::spawn_reservation_projector(
-            projector_pool.clone(),
-            Arc::clone(&redis_client),
-            infra::projectors::ProjectorFlushConfig::default(),
-        )
-        .await?
-        .into_supervisor(),
-    );
-    // The photo read model (`projection_photo` + `projection_photo_variant`)
-    // is written ONLY by this projector. Without it the upload path still
-    // returns 201 and the thumbnail saga still generates variants, but the
-    // read side stays empty forever — `GET /pieces/{id}/photos` lists
-    // nothing and the client renders no thumbnail. The integration tests
-    // call `spawn_photo_projector` explicitly, which is why the omission
-    // was invisible to CI; the four photo sagas below are NOT a substitute
-    // (they dispatch commands, they do not project the read model).
-    owned.push(
-        infra::projectors::spawn_photo_projector(
-            projector_pool.clone(),
-            Arc::clone(&redis_client),
-            infra::projectors::ProjectorFlushConfig::default(),
-        )
-        .await?
-        .into_supervisor(),
-    );
-    // Event-reactor saga: seeds default costume categories on SeasonCreated.
-    // A `Supervisor`: dropping it aborts, so the fallible startup steps below
-    // cannot detach the reactor, and `teardown` joins it (PR #1060).
-    let season_seeding_saga = infra::sagas::spawn_season_seeding_saga(
-        projector_pool.clone(),
-        Arc::clone(&redis_client),
-        cmd_service.clone(),
-    )
-    .await?;
-    owned.push(season_seeding_saga);
+    match event_store_backend {
+        EventStoreBackend::Postgres => {
+            owned.extend(infra::pg_projectors::spawn_all_pg_domain_projectors(
+                &projector_pool,
+            )?);
+            owned.extend(infra::pg_projectors::spawn_all_pg_audit_projectors(
+                projector_pool.clone(),
+            )?);
+            owned.push(infra::sagas::spawn_season_seeding_saga_postgres(pool.clone()).await?);
+            info!("postgres projectors + season-seeding saga spawned");
+        }
+        EventStoreBackend::SierraDb => {
+            let Some(cmd_service) = cmd_service.as_ref() else {
+                anyhow::bail!("sierradb backend selected without a command service");
+            };
+            // Start one PostgresProcessor per aggregate, each with its own checkpoint stream.
+            owned.push(
+                infra::projectors::spawn_season_projector(
+                    projector_pool.clone(),
+                    Arc::clone(&redis_client),
+                    infra::projectors::ProjectorFlushConfig::default(),
+                )
+                .await?
+                .into_supervisor(),
+            );
+            owned.push(
+                infra::projectors::spawn_block_projector(
+                    projector_pool.clone(),
+                    Arc::clone(&redis_client),
+                    infra::projectors::ProjectorFlushConfig::default(),
+                )
+                .await?
+                .into_supervisor(),
+            );
+            owned.push(
+                infra::projectors::spawn_episode_projector(
+                    projector_pool.clone(),
+                    Arc::clone(&redis_client),
+                    infra::projectors::ProjectorFlushConfig::default(),
+                )
+                .await?
+                .into_supervisor(),
+            );
+            owned.push(
+                infra::projectors::spawn_scene_projector(
+                    projector_pool.clone(),
+                    Arc::clone(&redis_client),
+                    infra::projectors::ProjectorFlushConfig::default(),
+                )
+                .await?
+                .into_supervisor(),
+            );
+            owned.push(
+                infra::projectors::spawn_character_projector(
+                    projector_pool.clone(),
+                    Arc::clone(&redis_client),
+                    infra::projectors::ProjectorFlushConfig::default(),
+                )
+                .await?
+                .into_supervisor(),
+            );
+            owned.push(
+                infra::projectors::spawn_piece_projector(
+                    projector_pool.clone(),
+                    Arc::clone(&redis_client),
+                    infra::projectors::ProjectorFlushConfig::default(),
+                )
+                .await?
+                .into_supervisor(),
+            );
+            // Outfits are their own aggregate/stream: the character-bound look that
+            // scenes cast. A separate projector keeps replay/checkpoint independent.
+            owned.push(
+                infra::projectors::spawn_outfit_projector(
+                    projector_pool.clone(),
+                    Arc::clone(&redis_client),
+                    infra::projectors::ProjectorFlushConfig::default(),
+                )
+                .await?
+                .into_supervisor(),
+            );
+            owned.push(
+                infra::projectors::spawn_membership_projector(
+                    projector_pool.clone(),
+                    Arc::clone(&redis_client),
+                    infra::projectors::ProjectorFlushConfig::default(),
+                )
+                .await?
+                .into_supervisor(),
+            );
+            // Project-scoped costume membership (openspec change
+            // `project-scoped-membership`): a second, additive scope so a season with
+            // no blocks is not role-less by construction. Its own stream
+            // (`project_membership-<project_id>`) and checkpoint row.
+            owned.push(
+                infra::projectors::spawn_project_membership_projector(
+                    projector_pool.clone(),
+                    Arc::clone(&redis_client),
+                    infra::projectors::ProjectorFlushConfig::default(),
+                )
+                .await?
+                .into_supervisor(),
+            );
+            // Spawn all 13 category audit projectors into a handle set THIS boot owns
+            // (issue #1066): the container is filled as the loops start, so the ones
+            // already running are adopted before the `?` below can return — the error
+            // path then stops and JOINS them instead of `?`-dropping (aborting) them.
+            let mut audit_handles = infra::projectors::AuditProjectorHandles::new();
+            let audit_result = infra::projectors::spawn_all_audit_projectors(
+                projector_pool.clone(),
+                Arc::clone(&redis_client),
+                infra::projectors::ProjectorFlushConfig::default(),
+                &mut audit_handles,
+            )
+            .await;
+            owned.extend(audit_handles.into_supervisors());
+            audit_result?;
+            owned.push(
+                infra::projectors::spawn_shooting_day_projector(
+                    projector_pool.clone(),
+                    Arc::clone(&redis_client),
+                    infra::projectors::ProjectorFlushConfig::default(),
+                )
+                .await?
+                .into_supervisor(),
+            );
+            owned.push(
+                infra::projectors::spawn_costume_category_projector(
+                    projector_pool.clone(),
+                    Arc::clone(&redis_client),
+                    infra::projectors::ProjectorFlushConfig::default(),
+                )
+                .await?
+                .into_supervisor(),
+            );
+            owned.push(
+                infra::projectors::spawn_settings_projector(
+                    projector_pool.clone(),
+                    Arc::clone(&redis_client),
+                    infra::projectors::ProjectorFlushConfig::default(),
+                )
+                .await?
+                .into_supervisor(),
+            );
+            owned.push(
+                infra::projectors::spawn_ai_config_projector(
+                    projector_pool.clone(),
+                    Arc::clone(&redis_client),
+                    infra::projectors::ProjectorFlushConfig::default(),
+                )
+                .await?
+                .into_supervisor(),
+            );
+            owned.push(
+                infra::projectors::spawn_scene_shoot_projector(
+                    projector_pool.clone(),
+                    Arc::clone(&redis_client),
+                    infra::projectors::ProjectorFlushConfig::default(),
+                )
+                .await?
+                .into_supervisor(),
+            );
+            // ADR-036: claim-lifecycle projection for the `reservation` category
+            // (observability + reaper candidate selection only; the event store holds
+            // the authoritative claim state).
+            owned.push(
+                infra::projectors::spawn_reservation_projector(
+                    projector_pool.clone(),
+                    Arc::clone(&redis_client),
+                    infra::projectors::ProjectorFlushConfig::default(),
+                )
+                .await?
+                .into_supervisor(),
+            );
+            // The photo read model (`projection_photo` + `projection_photo_variant`)
+            // is written ONLY by this projector. Without it the upload path still
+            // returns 201 and the thumbnail saga still generates variants, but the
+            // read side stays empty forever — `GET /pieces/{id}/photos` lists
+            // nothing and the client renders no thumbnail. The integration tests
+            // call `spawn_photo_projector` explicitly, which is why the omission
+            // was invisible to CI; the four photo sagas below are NOT a substitute
+            // (they dispatch commands, they do not project the read model).
+            owned.push(
+                infra::projectors::spawn_photo_projector(
+                    projector_pool.clone(),
+                    Arc::clone(&redis_client),
+                    infra::projectors::ProjectorFlushConfig::default(),
+                )
+                .await?
+                .into_supervisor(),
+            );
+            // Event-reactor saga: seeds default costume categories on SeasonCreated.
+            // A `Supervisor`: dropping it aborts, so the fallible startup steps below
+            // cannot detach the reactor, and `teardown` joins it (PR #1060).
+            let season_seeding_saga = infra::sagas::spawn_season_seeding_saga(
+                projector_pool.clone(),
+                Arc::clone(&redis_client),
+                cmd_service.clone(),
+            )
+            .await?;
+            owned.push(season_seeding_saga);
+        }
+    }
     // Guarded (not discarded) and joined at teardown: the provider watch can
     // hold and expire jobs, so it must not keep probing after shutdown.
     let mut provider_watch: Option<infra::tasks::StoppableTask> = None;
@@ -938,50 +952,104 @@ async fn build_app_inner(
     let photo_storage = OpenDalPhotoStorage::recoverable(Arc::new(credential_vault.clone()));
     let audit_repo = AuditRepositoryImpl::new(pool.clone());
 
-    // Create command adapters with repository dependencies
-    let photo_commands = PhotoCommandsImpl::new(cmd_service.clone());
-    // Per-day wrap-finality advisory lock shared by the wrap transition and
-    // the frozen SceneShoot mutations (PR #389 review follow-up).
+    // Create command adapters with repository dependencies. One backend is
+    // composed per process (ADR-044 §5): PostgreSQL by default, SierraDB only
+    // when `EVENT_STORE_BACKEND=sierradb`.
     let wrap_finality_gate = WrapFinalityGate::new(pool.clone());
-    let scene_shoot_commands =
-        SceneShootCommandsImpl::new(cmd_service.clone(), wrap_finality_gate.clone());
+    macro_rules! command_adapter {
+        ($ty:ident) => {
+            match (&cmd_service, event_store_backend) {
+                (Some(service), EventStoreBackend::SierraDb) => $ty::new(service.clone()),
+                _ => $ty::new_postgres(pool.clone()),
+            }
+        };
+    }
+    macro_rules! gated_command_adapter {
+        ($ty:ident) => {
+            match (&cmd_service, event_store_backend) {
+                (Some(service), EventStoreBackend::SierraDb) => {
+                    $ty::new(service.clone(), wrap_finality_gate.clone())
+                }
+                _ => $ty::new_postgres(pool.clone()),
+            }
+        };
+    }
+    let photo_commands = command_adapter!(PhotoCommandsImpl);
+    let scene_shoot_commands = gated_command_adapter!(SceneShootCommandsImpl);
     let scene_shoot_report_repo = SceneShootReportRepositoryImpl::new(pool.clone());
 
     // --- Spawn photo sagas (thumbnail, deletion, bytes-cleanup) ---
     // Each returns the `Supervisor` its loop runs on, adopted here at creation:
     // a `?` further down stops and joins them via this boot's error path
     // (issue #1066 — previously they registered into a process-global slot).
-    owned.push(
-        infra::photo::sagas::spawn_photo_thumbnail_saga(
-            cmd_service.clone(),
-            photo_storage.clone(),
-            Arc::clone(&redis_client),
-        )
-        .await?,
-    );
-    owned.push(
-        infra::photo::sagas::spawn_photo_deletion_saga(
-            cmd_service.clone(),
-            photo_repo.clone(),
-            Arc::clone(&redis_client),
-        )
-        .await?,
-    );
-    owned.push(
-        infra::photo::sagas::spawn_photo_bytes_cleanup_saga(
-            photo_storage.clone(),
-            Arc::clone(&redis_client),
-        )
-        .await?,
-    );
-    owned.push(
-        infra::photo::sagas::spawn_continuity_deletion_saga(
-            cmd_service.clone(),
-            photo_repo.clone(),
-            Arc::clone(&redis_client),
-        )
-        .await?,
-    );
+    match event_store_backend {
+        EventStoreBackend::Postgres => {
+            owned.push(
+                infra::photo::sagas::spawn_photo_thumbnail_saga_postgres(
+                    pool.clone(),
+                    photo_storage.clone(),
+                )
+                .await?,
+            );
+            owned.push(
+                infra::photo::sagas::spawn_photo_deletion_saga_postgres(
+                    pool.clone(),
+                    photo_repo.clone(),
+                )
+                .await?,
+            );
+            owned.push(
+                infra::photo::sagas::spawn_photo_bytes_cleanup_saga_postgres(
+                    pool.clone(),
+                    photo_storage.clone(),
+                )
+                .await?,
+            );
+            owned.push(
+                infra::photo::sagas::spawn_continuity_deletion_saga_postgres(
+                    pool.clone(),
+                    photo_repo.clone(),
+                )
+                .await?,
+            );
+        }
+        EventStoreBackend::SierraDb => {
+            let Some(cmd_service) = cmd_service.as_ref() else {
+                anyhow::bail!("sierradb backend selected without a command service");
+            };
+            owned.push(
+                infra::photo::sagas::spawn_photo_thumbnail_saga(
+                    cmd_service.clone(),
+                    photo_storage.clone(),
+                    Arc::clone(&redis_client),
+                )
+                .await?,
+            );
+            owned.push(
+                infra::photo::sagas::spawn_photo_deletion_saga(
+                    cmd_service.clone(),
+                    photo_repo.clone(),
+                    Arc::clone(&redis_client),
+                )
+                .await?,
+            );
+            owned.push(
+                infra::photo::sagas::spawn_photo_bytes_cleanup_saga(
+                    photo_storage.clone(),
+                    Arc::clone(&redis_client),
+                )
+                .await?,
+            );
+            owned.push(
+                infra::photo::sagas::spawn_continuity_deletion_saga(
+                    cmd_service.clone(),
+                    photo_repo.clone(),
+                    Arc::clone(&redis_client),
+                )
+                .await?,
+            );
+        }
+    }
     info!("photo sagas spawned");
 
     // --- Spawn the orphan GC scheduler ---
@@ -1011,16 +1079,20 @@ async fn build_app_inner(
     // claims after the claim TTL and consumes realized ones. Disabled only
     // via `RESERVATION_REAPER_ENABLED=false` (documented runbook risk: an
     // orphaned claim blocks its key until the reaper runs).
-    early_tasks.extend(
-        infra::reservations::reaper::spawn_reaper(
-            pool.clone(),
-            infra::reservations::store::ReservationStore::new(kameo_es::ConnectionPool::from(
-                cmd_service.conn(),
-            )),
-        )
-        .map(infra::tasks::AbortOnDrop::new),
-    );
-    info!("reservation reaper spawned (ADR-036 §3.2)");
+    if let Some(cmd_service) = cmd_service.as_ref() {
+        early_tasks.extend(
+            infra::reservations::reaper::spawn_reaper(
+                pool.clone(),
+                infra::reservations::store::ReservationStore::new(kameo_es::ConnectionPool::from(
+                    cmd_service.conn(),
+                )),
+            )
+            .map(infra::tasks::AbortOnDrop::new),
+        );
+        info!("reservation reaper spawned (ADR-036 §3.2)");
+    } else {
+        info!("reservation reaper not spawned on the postgres backend (claims are transactional)");
+    }
 
     // --- Report archival (staging + external + worker + triggers) ---
     let report_archival_queue = PgReportArchivalQueue::new(pool.clone());
@@ -1221,26 +1293,26 @@ async fn build_app_inner(
     let health = Arc::new(crate::health::HealthRegistry::new(health_checks));
 
     let ports = ProductionPorts::new(
-        SceneCommandsImpl::new(cmd_service.clone()),
+        command_adapter!(SceneCommandsImpl),
         scene_repo,
-        ShootingDayCommandsImpl::new(cmd_service.clone(), wrap_finality_gate.clone()),
+        gated_command_adapter!(ShootingDayCommandsImpl),
         shooting_day_repo,
-        CharacterCommandsImpl::new(cmd_service.clone()),
+        command_adapter!(CharacterCommandsImpl),
         character_repo.clone(),
-        WardrobeCommandsImpl::new(cmd_service.clone()),
+        command_adapter!(WardrobeCommandsImpl),
         piece_repo,
         outfit_repo,
-        CostumeCategoryCommandsImpl::new(cmd_service.clone()),
+        command_adapter!(CostumeCategoryCommandsImpl),
         costume_category_repo,
-        SeasonCommandsImpl::new(cmd_service.clone()),
+        command_adapter!(SeasonCommandsImpl),
         season_repo,
-        BlockCommandsImpl::new(cmd_service.clone()),
+        command_adapter!(BlockCommandsImpl),
         block_repo.clone(),
-        EpisodeCommandsImpl::new(cmd_service.clone()),
+        command_adapter!(EpisodeCommandsImpl),
         episode_repo,
-        MembershipCommandsImpl::new(cmd_service.clone()),
+        command_adapter!(MembershipCommandsImpl),
         membership_repo_impl.clone(),
-        SettingsCommandsImpl::new(cmd_service.clone()),
+        command_adapter!(SettingsCommandsImpl),
         settings_repo,
         credential_vault,
         audit_repo.clone(),
@@ -1253,7 +1325,7 @@ async fn build_app_inner(
         report_archival_queue,
         report_renderer,
         AiPorts {
-            config_commands: AiConfigCommandsImpl::new(cmd_service.clone()),
+            config_commands: command_adapter!(AiConfigCommandsImpl),
             config_repo: ai_config_repo,
             import_queue: ai_import_queue,
             import_mapping: ai_import_mapping,
@@ -1862,16 +1934,16 @@ mod pool_tests {
 mod event_store_backend_tests {
     use super::EventStoreBackend;
 
-    /// Unset keeps the documented default: SierraDB until ADR-044 Wave 4.2
-    /// (issue #1147) flips it.
+    /// Unset keeps the documented default: PostgreSQL since ADR-044 Wave 4.2
+    /// (issue #1147).
     #[test]
-    fn unset_switch_defaults_to_sierradb() {
+    fn unset_switch_defaults_to_postgres() {
         assert_eq!(
             EventStoreBackend::parse(None).expect("unset is valid"),
-            EventStoreBackend::SierraDb
+            EventStoreBackend::Postgres
         );
-        assert_eq!(EventStoreBackend::DEFAULT, EventStoreBackend::SierraDb);
-        assert_eq!(EventStoreBackend::DEFAULT.as_str(), "sierradb");
+        assert_eq!(EventStoreBackend::DEFAULT, EventStoreBackend::Postgres);
+        assert_eq!(EventStoreBackend::DEFAULT.as_str(), "postgres");
     }
 
     /// Both documented values parse, surrounding whitespace included.

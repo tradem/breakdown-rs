@@ -18,10 +18,8 @@
 //! Drives the full chain: direct EAPPEND → SierraDB → PostgresProcessor →
 //! SceneShootRepository / SceneShootReportRepository asserts.
 
-use jiff::Timestamp;
 mod fixtures;
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
@@ -35,42 +33,25 @@ use breakdown_core::shared::{
 };
 use breakdown_core::shooting_day::events::{ShootingDayEvent, ShootingDaySource};
 use breakdown_core::shooting_day::ports::ShootingDayRepository as _;
-use infra::projectors::{
-    spawn_scene_projector, spawn_scene_shoot_projector, spawn_shooting_day_projector,
-};
 use infra::queries::{SceneShootReportRepositoryImpl, SceneShootRepositoryImpl};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 const DEADLINE: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(150);
 
-fn encode<E: serde::Serialize>(event: &E) -> Result<Vec<u8>> {
-    let mut buf = Vec::new();
-    ciborium::into_writer(event, &mut buf).map_err(|e| anyhow!("CBOR: {e}"))?;
-    Ok(buf)
+fn encode<E: serde::Serialize>(event: &E) -> Result<&E> {
+    Ok(event)
 }
 
 async fn eappend(
-    client: &Arc<redis::Client>,
+    pool: &sqlx::PgPool,
     stream: &str,
     etype: &str,
     ver: &str,
-    payload: &[u8],
+    event: &impl serde::Serialize,
 ) -> Result<()> {
-    let mut conn = client.get_multiplexed_async_connection().await?;
-    let ms = Timestamp::now().as_millisecond().try_into().unwrap_or(0u64);
-    let _: redis::Value = redis::cmd("EAPPEND")
-        .arg(stream)
-        .arg(etype)
-        .arg("EXPECTED_VERSION")
-        .arg(ver)
-        .arg("PAYLOAD")
-        .arg(payload)
-        .arg("TIMESTAMP")
-        .arg(ms.to_string().as_bytes())
-        .query_async(&mut conn)
-        .await
-        .map_err(|e| anyhow!("EAPPEND {etype}: {e}"))?;
+    fixtures::pg_append_encoded(pool, stream, etype, ver, event).await?;
     Ok(())
 }
 
@@ -126,26 +107,9 @@ async fn seed_parents(pool: &sqlx::PgPool, scene_id: Uuid, day_id: ShootingDayId
 #[tokio::test]
 async fn scene_shoot_lifecycle_round_trip() -> Result<()> {
     let (pool, _pg) = fixtures::spawn_postgres().await?;
-    let (client, _conn, _sierra) = fixtures::spawn_sierradb().await?;
-
-    let _scene_proj = spawn_scene_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _sd_proj = spawn_shooting_day_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _ss_proj = spawn_scene_shoot_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _scene_proj = infra::pg_projectors::spawn_pg_scene_projector(pool.clone())?;
+    let _sd_proj = infra::pg_projectors::spawn_pg_shooting_day_projector(pool.clone())?;
+    let _ss_proj = infra::pg_projectors::spawn_pg_scene_shoot_projector(pool.clone())?;
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let repo = SceneShootRepositoryImpl::new(pool.clone());
@@ -166,14 +130,7 @@ async fn scene_shoot_lifecycle_round_trip() -> Result<()> {
         status: SceneShootStatus::Planned,
         version: AggregateVersion(1),
     };
-    eappend(
-        &client,
-        &stream,
-        "SceneShootPlanned",
-        "EMPTY",
-        &encode(&planned)?,
-    )
-    .await?;
+    eappend(&pool, &stream, "SceneShootPlanned", "EMPTY", &planned).await?;
     let v = await_version(&repo, shoot_id, 1).await?;
     assert_eq!(v.status, SceneShootStatus::Planned);
 
@@ -183,14 +140,7 @@ async fn scene_shoot_lifecycle_round_trip() -> Result<()> {
         start_dt: Timestamp::now(),
         version: AggregateVersion(2),
     };
-    eappend(
-        &client,
-        &stream,
-        "SceneShootStarted",
-        "0",
-        &encode(&started)?,
-    )
-    .await?;
+    eappend(&pool, &stream, "SceneShootStarted", "0", &started).await?;
     let v = await_version(&repo, shoot_id, 2).await?;
     assert_eq!(v.status, SceneShootStatus::InProgress);
     assert!(v.start_dt.is_some());
@@ -201,14 +151,7 @@ async fn scene_shoot_lifecycle_round_trip() -> Result<()> {
         end_dt: Timestamp::now(),
         version: AggregateVersion(3),
     };
-    eappend(
-        &client,
-        &stream,
-        "SceneShootFinished",
-        "1",
-        &encode(&finished)?,
-    )
-    .await?;
+    eappend(&pool, &stream, "SceneShootFinished", "1", &finished).await?;
     let v = await_version(&repo, shoot_id, 3).await?;
     assert_eq!(v.status, SceneShootStatus::Shot);
     assert!(v.end_dt.is_some());
@@ -223,26 +166,9 @@ async fn scene_shoot_lifecycle_round_trip() -> Result<()> {
 #[tokio::test]
 async fn scene_shoot_notes_and_continuity_round_trip() -> Result<()> {
     let (pool, _pg) = fixtures::spawn_postgres().await?;
-    let (client, _conn, _sierra) = fixtures::spawn_sierradb().await?;
-
-    let _scene_proj = spawn_scene_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _sd_proj = spawn_shooting_day_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _ss_proj = spawn_scene_shoot_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _scene_proj = infra::pg_projectors::spawn_pg_scene_projector(pool.clone())?;
+    let _sd_proj = infra::pg_projectors::spawn_pg_shooting_day_projector(pool.clone())?;
+    let _ss_proj = infra::pg_projectors::spawn_pg_scene_shoot_projector(pool.clone())?;
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let repo = SceneShootRepositoryImpl::new(pool.clone());
@@ -263,14 +189,7 @@ async fn scene_shoot_notes_and_continuity_round_trip() -> Result<()> {
         status: SceneShootStatus::Planned,
         version: AggregateVersion(1),
     };
-    eappend(
-        &client,
-        &stream,
-        "SceneShootPlanned",
-        "EMPTY",
-        &encode(&planned)?,
-    )
-    .await?;
+    eappend(&pool, &stream, "SceneShootPlanned", "EMPTY", &planned).await?;
     await_version(&repo, shoot_id, 1).await?;
 
     // Add note
@@ -282,14 +201,7 @@ async fn scene_shoot_notes_and_continuity_round_trip() -> Result<()> {
         author: None,
         version: AggregateVersion(2),
     };
-    eappend(
-        &client,
-        &stream,
-        "ShootDayNoteAdded",
-        "0",
-        &encode(&note_added)?,
-    )
-    .await?;
+    eappend(&pool, &stream, "ShootDayNoteAdded", "0", &note_added).await?;
     let v = await_version(&repo, shoot_id, 2).await?;
     assert_eq!(v.notes.len(), 1);
     assert_eq!(v.notes[0].body, "hello");
@@ -301,14 +213,7 @@ async fn scene_shoot_notes_and_continuity_round_trip() -> Result<()> {
         photo_id,
         version: AggregateVersion(3),
     };
-    eappend(
-        &client,
-        &stream,
-        "ContinuityPhotoLinked",
-        "1",
-        &encode(&linked)?,
-    )
-    .await?;
+    eappend(&pool, &stream, "ContinuityPhotoLinked", "1", &linked).await?;
     let v = await_version(&repo, shoot_id, 3).await?;
     assert_eq!(v.continuity_photo_ids.len(), 1);
     assert_eq!(v.continuity_photo_ids[0], photo_id);
@@ -323,26 +228,9 @@ async fn scene_shoot_notes_and_continuity_round_trip() -> Result<()> {
 #[tokio::test]
 async fn wrapped_shooting_day_flips_report_final() -> Result<()> {
     let (pool, _pg) = fixtures::spawn_postgres().await?;
-    let (client, _conn, _sierra) = fixtures::spawn_sierradb().await?;
-
-    let _scene_proj = spawn_scene_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _sd_proj = spawn_shooting_day_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _ss_proj = spawn_scene_shoot_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _scene_proj = infra::pg_projectors::spawn_pg_scene_projector(pool.clone())?;
+    let _sd_proj = infra::pg_projectors::spawn_pg_shooting_day_projector(pool.clone())?;
+    let _ss_proj = infra::pg_projectors::spawn_pg_scene_shoot_projector(pool.clone())?;
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let sd_repo = infra::queries::ShootingDayRepositoryImpl::new(pool.clone());
@@ -365,11 +253,11 @@ async fn wrapped_shooting_day_flips_report_final() -> Result<()> {
         version: AggregateVersion::INITIAL,
     };
     eappend(
-        &client,
+        &pool,
         &sd_stream,
         "ShootingDayCreated",
         "EMPTY",
-        &encode(&sd_created)?,
+        &sd_created,
     )
     .await?;
     // Wait for projection
@@ -404,11 +292,11 @@ async fn wrapped_shooting_day_flips_report_final() -> Result<()> {
         source: SceneSource::Manual,
     };
     eappend(
-        &client,
+        &pool,
         &scene_stream,
         "SceneCreated",
         "EMPTY",
-        &encode(&scene_created)?,
+        &scene_created,
     )
     .await?;
     let dl = Instant::now() + DEADLINE;
@@ -439,14 +327,7 @@ async fn wrapped_shooting_day_flips_report_final() -> Result<()> {
         status: SceneShootStatus::Planned,
         version: AggregateVersion(1),
     };
-    eappend(
-        &client,
-        &ss_stream,
-        "SceneShootPlanned",
-        "EMPTY",
-        &encode(&planned)?,
-    )
-    .await?;
+    eappend(&pool, &ss_stream, "SceneShootPlanned", "EMPTY", &planned).await?;
     await_version(&ss_repo, shoot_id, 1).await?;
 
     // Before wrap: report is NOT final
@@ -460,14 +341,7 @@ async fn wrapped_shooting_day_flips_report_final() -> Result<()> {
         wrapped_at: Timestamp::now(),
         version: AggregateVersion(1),
     };
-    eappend(
-        &client,
-        &sd_stream,
-        "ShootingDayWrapped",
-        "0",
-        &encode(&wrapped)?,
-    )
-    .await?;
+    eappend(&pool, &sd_stream, "ShootingDayWrapped", "0", &wrapped).await?;
     // Wait for projection
     let dl = Instant::now() + DEADLINE;
     loop {
@@ -523,44 +397,13 @@ async fn await_exists(pool: &sqlx::PgPool, sql: &'static str, id: Uuid) -> Resul
 #[tokio::test]
 async fn aggregate_soll_ist_report_episode_and_season_scopes() -> Result<()> {
     let (pool, _pg) = fixtures::spawn_postgres().await?;
-    let (client, _conn, _sierra) = fixtures::spawn_sierradb().await?;
 
-    let _season_proj = infra::projectors::spawn_season_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _block_proj = infra::projectors::spawn_block_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _episode_proj = infra::projectors::spawn_episode_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _scene_proj = spawn_scene_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _sd_proj = spawn_shooting_day_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _ss_proj = spawn_scene_shoot_projector(
-        pool.clone(),
-        Arc::clone(&client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _season_proj = infra::pg_projectors::spawn_pg_season_projector(pool.clone())?;
+    let _block_proj = infra::pg_projectors::spawn_pg_block_projector(pool.clone())?;
+    let _episode_proj = infra::pg_projectors::spawn_pg_episode_projector(pool.clone())?;
+    let _scene_proj = infra::pg_projectors::spawn_pg_scene_projector(pool.clone())?;
+    let _sd_proj = infra::pg_projectors::spawn_pg_shooting_day_projector(pool.clone())?;
+    let _ss_proj = infra::pg_projectors::spawn_pg_scene_shoot_projector(pool.clone())?;
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let report_repo = SceneShootReportRepositoryImpl::new(pool.clone());
@@ -575,7 +418,7 @@ async fn aggregate_soll_ist_report_episode_and_season_scopes() -> Result<()> {
     let ep2 = EpisodeId::new();
 
     eappend(
-        &client,
+        &pool,
         &format!("season-{}", season_id.0),
         "SeasonCreated",
         "EMPTY",
@@ -596,7 +439,7 @@ async fn aggregate_soll_ist_report_episode_and_season_scopes() -> Result<()> {
     .await?;
 
     eappend(
-        &client,
+        &pool,
         &format!("block-{}", block_id.0),
         "BlockCreated",
         "EMPTY",
@@ -620,7 +463,7 @@ async fn aggregate_soll_ist_report_episode_and_season_scopes() -> Result<()> {
 
     for (id, number) in [(ep1, 1), (ep2, 2)] {
         eappend(
-            &client,
+            &pool,
             &format!("episode-{}", id.0),
             "EpisodeCreated",
             "EMPTY",
@@ -647,7 +490,7 @@ async fn aggregate_soll_ist_report_episode_and_season_scopes() -> Result<()> {
     let scene_y = Uuid::now_v7();
     for (sid, number) in [(scene_x, 1), (scene_y, 2)] {
         eappend(
-            &client,
+            &pool,
             &format!("scene-{sid}"),
             "SceneCreated",
             "EMPTY",
@@ -691,7 +534,7 @@ async fn aggregate_soll_ist_report_episode_and_season_scopes() -> Result<()> {
         (day4, ep1, "d", "Tagvier"),
     ] {
         eappend(
-            &client,
+            &pool,
             &format!("shooting_day-{id}"),
             "ShootingDayCreated",
             "EMPTY",
@@ -719,7 +562,7 @@ async fn aggregate_soll_ist_report_episode_and_season_scopes() -> Result<()> {
     let ss2 = SceneShootId::new();
     let ss3 = SceneShootId::new();
     eappend(
-        &client,
+        &pool,
         &format!("scene_shoot-{}", ss1.0),
         "SceneShootPlanned",
         "EMPTY",
@@ -734,7 +577,7 @@ async fn aggregate_soll_ist_report_episode_and_season_scopes() -> Result<()> {
     )
     .await?;
     eappend(
-        &client,
+        &pool,
         &format!("scene_shoot-{}", ss2.0),
         "SceneShootPlanned",
         "EMPTY",
@@ -749,7 +592,7 @@ async fn aggregate_soll_ist_report_episode_and_season_scopes() -> Result<()> {
     )
     .await?;
     eappend(
-        &client,
+        &pool,
         &format!("scene_shoot-{}", ss3.0),
         "SceneShootPlanned",
         "EMPTY",
@@ -767,7 +610,7 @@ async fn aggregate_soll_ist_report_episode_and_season_scopes() -> Result<()> {
 
     // Shot on d1: start + finish ⇒ status 'Shot'.
     eappend(
-        &client,
+        &pool,
         &format!("scene_shoot-{}", ss1.0),
         "SceneShootStarted",
         "0",
@@ -779,7 +622,7 @@ async fn aggregate_soll_ist_report_episode_and_season_scopes() -> Result<()> {
     )
     .await?;
     eappend(
-        &client,
+        &pool,
         &format!("scene_shoot-{}", ss1.0),
         "SceneShootFinished",
         "1",
@@ -794,7 +637,7 @@ async fn aggregate_soll_ist_report_episode_and_season_scopes() -> Result<()> {
 
     // Archive d4 — must vanish from every aggregate scope.
     eappend(
-        &client,
+        &pool,
         &format!("shooting_day-{day4}"),
         "ShootingDayArchived",
         "0",
@@ -869,7 +712,7 @@ async fn aggregate_soll_ist_report_episode_and_season_scopes() -> Result<()> {
 
     // Any unwrapped day keeps everything provisional: wrap d1.
     eappend(
-        &client,
+        &pool,
         &format!("shooting_day-{day1}"),
         "ShootingDayWrapped",
         "0",
@@ -900,7 +743,7 @@ async fn aggregate_soll_ist_report_episode_and_season_scopes() -> Result<()> {
     // Wrap the rest of the episode's days → episode final …
     for (id, ver) in [(day2, 0u64)] {
         eappend(
-            &client,
+            &pool,
             &format!("shooting_day-{id}"),
             "ShootingDayWrapped",
             &ver.to_string(),
@@ -940,7 +783,7 @@ async fn aggregate_soll_ist_report_episode_and_season_scopes() -> Result<()> {
 
     // Wrap d3 → season final.
     eappend(
-        &client,
+        &pool,
         &format!("shooting_day-{day3}"),
         "ShootingDayWrapped",
         "0",

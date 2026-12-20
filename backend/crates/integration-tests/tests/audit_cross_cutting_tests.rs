@@ -61,10 +61,8 @@
 //! - 6.3: `list_by_project` returns only the requested tenant's rows
 //! - 6.4: Idempotency under redelivery for non-membership categories
 
-use jiff::Timestamp;
 mod fixtures;
 
-use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -82,11 +80,7 @@ use breakdown_core::season::events::SeasonEvent;
 use breakdown_core::shared::{
     AggregateVersion, EventMetadata, LexicalSortKey, ProjectId, Provenance, SeasonId, UserId,
 };
-use infra::projectors::{AuditProjectorHandles, spawn_all_audit_projectors};
 use infra::queries::AuditRepositoryImpl;
-use kameo_es::Metadata;
-use redis::Client as RedisClient;
-use redis::Value;
 use serde::Serialize;
 use sierradb_client as _;
 use sqlx::PgPool;
@@ -102,20 +96,6 @@ const PROJECTION_DEADLINE: Duration = Duration::from_secs(45);
 /// Bounded-retry window for the audit projector to catch up (ADR-015 eventual
 /// consistency). Generous enough for CI containers where startup takes longer.
 const POLL_INTERVAL: Duration = Duration::from_millis(150);
-
-/// Per-attempt ceiling on one SierraDB RESP round trip (connect + `EAPPEND`).
-///
-/// redis-rs's multiplexed connection has NO default timeout: once the server
-/// accepts the TCP handshake but freezes (wedged container, resource
-/// starvation on the runner), `get_multiplexed_async_connection().await`
-/// never returns and the `eappend_event` retry loop — which only retries on
-/// `Err` — never advances. That is exactly the CI symptom of an integration
-/// run burning its whole 30-minute job budget inside `--test-threads=1`
-/// (2026-09-30: `audit_cross_cutting_tests` stalled for 24 minutes inside
-/// an EAPPEND connect). 10 s per attempt keeps a wedged container bounded:
-/// the retry loop treats the timeout like any other transient error, so the
-/// worst case per command is 13 × 10 s ≈ 2 min — surfaced, not hung.
-const RESP_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
 
 // ---------------------------------------------------------------------------
 // Shared container setup (background thread)
@@ -141,7 +121,6 @@ struct SharedContainers {
     /// separately so that projector workers never compete with test SQL
     /// for pool slots — a proven production pattern (ADR-016).
     query_pool: PgPool,
-    redis_client: Arc<RedisClient>,
     /// The ONE runtime this file runs on (issue #820).
     ///
     /// Everything that outlives a single test — the containers, both pools,
@@ -151,9 +130,8 @@ struct SharedContainers {
     /// tasks (the `JoinHandle` alone is not sufficient), and it would also
     /// invalidate every pool connection established on it.
     runtime: tokio::runtime::Runtime,
-    _handles: AuditProjectorHandles,
+    _handles: Vec<infra::projectors::supervisor::Supervisor>,
     _pg: ContainerAsync<testcontainers_modules::postgres::Postgres>,
-    _sierra: ContainerAsync<fixtures::SierraDbImage>,
 }
 
 /// Lazy, one-shot initialization of Postgres + SierraDB + audit projectors.
@@ -165,10 +143,8 @@ static CONTAINERS: OnceLock<SharedContainers> = OnceLock::new();
 struct InitStage {
     pg_pool: PgPool,
     query_pool: PgPool,
-    redis_client: Arc<RedisClient>,
-    handles: AuditProjectorHandles,
+    handles: Vec<infra::projectors::supervisor::Supervisor>,
     pg: ContainerAsync<testcontainers_modules::postgres::Postgres>,
-    sierra: ContainerAsync<fixtures::SierraDbImage>,
 }
 
 // test-only: the container stack is booted on a plain OS thread so the
@@ -200,9 +176,6 @@ fn init_containers() -> &'static SharedContainers {
                 let (_pool, pg) = fixtures::spawn_postgres()
                     .await
                     .expect("spawn_postgres failed");
-                let (redis_client, _sierra_conn, sierra) = fixtures::spawn_sierradb()
-                    .await
-                    .expect("spawn_sierradb failed");
 
                 let host = pg.get_host().await.expect("get_host failed");
                 let port = pg.get_host_port_ipv4(5432).await.expect("get_port failed");
@@ -233,15 +206,8 @@ fn init_containers() -> &'static SharedContainers {
                     .await
                     .expect("connect query pool failed");
 
-                let mut handles = AuditProjectorHandles::new();
-                spawn_all_audit_projectors(
-                    pg_pool.clone(),
-                    Arc::clone(&redis_client),
-                    infra::projectors::ProjectorFlushConfig::test_profile(),
-                    &mut handles,
-                )
-                .await
-                .expect("spawn audit projectors failed");
+                let handles = infra::pg_projectors::spawn_all_pg_audit_projectors(pg_pool.clone())
+                    .expect("spawn audit projectors failed");
 
                 // Give subscriptions 10 s to establish before we leave the
                 // runtime alive.
@@ -250,10 +216,8 @@ fn init_containers() -> &'static SharedContainers {
                 InitStage {
                     pg_pool,
                     query_pool,
-                    redis_client,
                     handles,
                     pg,
-                    sierra,
                 }
             });
 
@@ -263,10 +227,8 @@ fn init_containers() -> &'static SharedContainers {
             SharedContainers {
                 pg_pool: stage.pg_pool,
                 query_pool: stage.query_pool,
-                redis_client: stage.redis_client,
                 _handles: stage.handles,
                 _pg: stage.pg,
-                _sierra: stage.sierra,
                 runtime: rt,
             }
         })
@@ -333,146 +295,50 @@ where
 // ---------------------------------------------------------------------------
 
 /// Serialise an event to CBOR.
-fn encode_event<E: Serialize>(event: &E) -> Result<Vec<u8>> {
-    let mut buf = Vec::new();
-    ciborium::into_writer(event, &mut buf).map_err(|e| anyhow!("CBOR encode failed: {e}"))?;
-    Ok(buf)
+fn encode_event<E: Serialize>(event: &E) -> Result<&E> {
+    Ok(event)
 }
 
-/// EAPPEND a single event to a SierraDB stream using direct RESP3 commands.
-///
-/// Bounded everywhere: each attempt (multiplexed connect + command) is capped
-/// by [RESP_ATTEMPT_TIMEOUT] so a wedged container cannot hang the run, and
-/// the 12 retry rounds sleep 1 s between attempts (`/^12 retries × 1s/` —
-/// SierraDB in CI can need 5-10 s after ESVER passes).
-async fn eappend_event(
-    client: &Arc<RedisClient>,
+/// Append one event through the PostgreSQL event store.
+async fn eappend_event<E: Serialize>(
+    pool: &PgPool,
     stream_id: &str,
     event_name: &str,
     expected_version: &str,
-    payload: &[u8],
-    metadata: &[u8],
+    payload: &E,
+    metadata: &EventMetadata,
 ) -> Result<()> {
-    let mut last_err: Option<anyhow::Error> = None;
-    for attempt_no in 0..=12u32 {
-        if attempt_no > 0 {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            // Reconcile BEFORE re-appending. Redis 1.7 does NOT cancel a
-            // command that was already sent when the request future is
-            // dropped (timeout path below); SierraDB 0.3.1 generates a FRESH
-            // event id per EAPPEND (we send no `EVENT_ID`), so a blind retry
-            // with a stale EXPECTED_VERSION is guaranteed to fail after the
-            // earlier attempt persisted. Read back and match (event_name,
-            // payload) first: a match means success, absence means a retry is
-            // safe (CodeRabbit #4143046189).
-            let persisted = tokio::time::timeout(
-                RESP_ATTEMPT_TIMEOUT,
-                eappend_persisted(client, stream_id, event_name, payload),
-            )
-            .await
-            .map_err(|_| anyhow!("reconcile ESCAN exceeded {RESP_ATTEMPT_TIMEOUT:?}"))??;
-            if persisted {
-                return Ok(());
-            }
-        }
-        let now_ms = Timestamp::now().as_millisecond().try_into().unwrap_or(0u64);
-        let ts_string = now_ms.to_string();
-        let ts_bytes = ts_string.as_bytes();
-        // One attempt = connect + command, bounded by RESP_ATTEMPT_TIMEOUT
-        // so a wedged SierraDB cannot hang the multiplexed connect forever
-        // (redis-rs has no default connect timeout; see const docs).
-        let attempt = async {
-            let mut conn = client.get_multiplexed_async_connection().await?;
-            redis::cmd("EAPPEND")
-                .arg(stream_id)
-                .arg(event_name)
-                .arg("EXPECTED_VERSION")
-                .arg(expected_version)
-                .arg("PAYLOAD")
-                .arg(payload)
-                .arg("METADATA")
-                .arg(metadata)
-                .arg("TIMESTAMP")
-                .arg(ts_bytes)
-                .query_async::<Value>(&mut conn)
-                .await
-                .map_err(|e| anyhow!("EAPPEND {event_name} failed: {e}"))
-        };
-        match tokio::time::timeout(RESP_ATTEMPT_TIMEOUT, attempt).await {
-            Ok(Ok(_)) => return Ok(()),
-            Ok(Err(e)) => last_err = Some(e),
-            Err(_) => {
-                last_err = Some(anyhow!(
-                    "EAPPEND {event_name} exceeded {RESP_ATTEMPT_TIMEOUT:?} — SierraDB unresponsive"
-                ));
-            }
-        }
-    }
-    Err(anyhow!(
-        "operation failed after 12 retries: {}",
-        last_err.unwrap_or_else(|| anyhow!("no attempt recorded"))
-    ))
-}
-
-/// Whether the desired event (by `event_name` + exact `payload`) is already
-/// persisted on the stream — the read-back reconciliation for the timeout
-/// path. Running on the SAME per-test stream, the (name, payload) pair is a
-/// sufficient identity: no other writer appends concurrently, and a
-/// mid-flight duplicate would carry a different generated event id but the
-/// same bytes.
-async fn eappend_persisted(
-    client: &Arc<RedisClient>,
-    stream_id: &str,
-    event_name: &str,
-    payload: &[u8],
-) -> Result<bool> {
-    use sierradb_client::AsyncCommands;
-    let read = async {
-        let mut conn = client.get_multiplexed_async_connection().await?;
-        let batch: sierradb_client::EventBatch = conn
-            .escan(stream_id, 0, None, Some(50))
-            .await
-            .map_err(|e| anyhow!("reconcile ESCAN {stream_id} failed: {e}"))?;
-        Ok::<_, anyhow::Error>(batch)
+    let category = stream_id
+        .split_once('-')
+        .map_or(stream_id, |(category, _)| category);
+    let expected = if expected_version.eq_ignore_ascii_case("EMPTY") {
+        breakdown_core::es::ExpectedVersion::Empty
+    } else {
+        breakdown_core::es::ExpectedVersion::Exact(expected_version.parse::<u64>()?)
     };
-    let batch = tokio::time::timeout(RESP_ATTEMPT_TIMEOUT, read)
-        .await
-        .map_err(|_| anyhow!("reconcile ESCAN exceeded {RESP_ATTEMPT_TIMEOUT:?}"))??;
-    Ok(batch
-        .events
-        .iter()
-        .any(|e| e.event_name == event_name && e.payload == payload))
+    fixtures::pg_append_event_with_metadata(
+        pool, stream_id, category, expected, event_name, payload, metadata,
+    )
+    .await?;
+    Ok(())
 }
 
-/// Create CBOR-encoded saga metadata.
-fn saga_metadata(project_id: ProjectId, saga_name: &'static str) -> Result<Vec<u8>> {
-    let meta = EventMetadata {
+/// Build saga metadata: provenance = Saga(`saga_name`), actor = None.
+fn saga_metadata(project_id: ProjectId, saga_name: &'static str) -> Result<EventMetadata> {
+    Ok(EventMetadata {
         actor: None,
         provenance: Provenance::saga(saga_name),
         project_id: Some(project_id),
-    };
-    let wrapped = Metadata::<EventMetadata>::default().with_data(meta);
-    let mut buf = Vec::new();
-    ciborium::into_writer(&wrapped, &mut buf)
-        .map_err(|e| anyhow!("CBOR metadata encode failed: {e}"))?;
-    Ok(buf)
+    })
 }
 
-/// Create CBOR-encoded "human" metadata (actor set, provenance = Human, optional project).
-///
-/// The bytes must match what `kameo_es::CommandService::CommandExecution`
-/// produces — `EventMetadata` wrapped in `Metadata`.
-fn human_metadata(actor: UserId, project_id: Option<ProjectId>) -> Result<Vec<u8>> {
-    let meta = EventMetadata {
+/// Build "human" metadata (actor set, provenance = Human, optional project).
+fn human_metadata(actor: UserId, project_id: Option<ProjectId>) -> Result<EventMetadata> {
+    Ok(EventMetadata {
         actor: Some(actor),
         provenance: Provenance::Human,
         project_id,
-    };
-    let wrapped = Metadata::<EventMetadata>::default().with_data(meta);
-    let mut buf = Vec::new();
-    ciborium::into_writer(&wrapped, &mut buf)
-        .map_err(|e| anyhow!("CBOR metadata encode failed: {e}"))?;
-    Ok(buf)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -634,7 +500,6 @@ fn non_membership_events_produce_attributed_audit_rows() -> Result<()> {
 async fn non_membership_events_produce_attributed_audit_rows_body() -> Result<()> {
     let containers = init_containers();
     let pool = &containers.query_pool;
-    let redis_client = &containers.redis_client;
     let audit_repo = AuditRepositoryImpl::new(pool.clone());
 
     let actor = UserId::from_sub("test-actor-6.1");
@@ -654,7 +519,7 @@ async fn non_membership_events_produce_attributed_audit_rows_body() -> Result<()
     let season_meta = human_metadata(actor.clone(), Some(project_id))?;
 
     eappend_event(
-        redis_client,
+        pool,
         &season_stream,
         "SeasonCreated",
         "EMPTY",
@@ -716,7 +581,7 @@ async fn non_membership_events_produce_attributed_audit_rows_body() -> Result<()
     let char_meta = human_metadata(actor.clone(), Some(project_id))?;
 
     eappend_event(
-        redis_client,
+        pool,
         &char_stream,
         "CharacterCreated",
         "EMPTY",
@@ -767,7 +632,6 @@ fn costume_category_create_produces_attributed_audit_row() -> Result<()> {
 async fn costume_category_create_produces_attributed_audit_row_body() -> Result<()> {
     let containers = init_containers();
     let pool = &containers.query_pool;
-    let redis_client = &containers.redis_client;
     let audit_repo = AuditRepositoryImpl::new(pool.clone());
 
     let actor = UserId::from_sub("test-actor-cc");
@@ -787,7 +651,7 @@ async fn costume_category_create_produces_attributed_audit_row_body() -> Result<
     let season_meta = human_metadata(actor.clone(), Some(project_id))?;
 
     eappend_event(
-        redis_client,
+        pool,
         &season_stream,
         "SeasonCreated",
         "EMPTY",
@@ -813,7 +677,7 @@ async fn costume_category_create_produces_attributed_audit_row_body() -> Result<
     let cc_meta = human_metadata(actor.clone(), Some(project_id))?;
 
     eappend_event(
-        redis_client,
+        pool,
         &cc_stream,
         "CostumeCategoryCreated",
         "EMPTY",
@@ -881,25 +745,14 @@ async fn saga_dispatched_costume_category_shows_saga_provenance_body() -> Result
     // registry and outliving the case, which is what "since the body runs on the
     // shared runtime (issue #820) it keeps running for the rest of the process"
     // used to mean.
-    let _costume_category_projector = tokio::time::timeout(
-        Duration::from_secs(30),
-        infra::projectors::spawn_costume_category_projector(
-            containers.pg_pool.clone(),
-            Arc::clone(&containers.redis_client),
-            infra::projectors::ProjectorFlushConfig::test_profile(),
-        ),
-    )
-    .await
-    .map_err(|_| {
-        anyhow!("spawn_costume_category_projector exceeded 30s — SierraDB unresponsive")
-    })??;
+    let _costume_category_projector =
+        infra::pg_projectors::spawn_pg_costume_category_projector(containers.pg_pool.clone())?;
 
     // Let subscriptions settle.
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let cc_repo = infra::queries::CostumeCategoryRepositoryImpl::new(containers.query_pool.clone());
 
-    let redis_client = &containers.redis_client;
     let pool = &containers.query_pool;
 
     // Build saga metadata: provenance = Saga("SeasonSeedingSaga"),
@@ -922,7 +775,7 @@ async fn saga_dispatched_costume_category_shows_saga_provenance_body() -> Result
 
     // EAPPEND with saga metadata (simulates what SeasonSeedingSaga does).
     eappend_event(
-        redis_client,
+        pool,
         &stream_id,
         "CostumeCategoryCreated",
         "EMPTY",
@@ -1022,7 +875,6 @@ fn list_by_project_returns_tenant_scoped_rows() -> Result<()> {
 async fn list_by_project_returns_tenant_scoped_rows_body() -> Result<()> {
     let containers = init_containers();
     let pool = &containers.query_pool;
-    let redis_client = &containers.redis_client;
     let audit_repo = AuditRepositoryImpl::new(pool.clone());
 
     let actor = UserId::from_sub("tenant-test-6.3");
@@ -1042,7 +894,7 @@ async fn list_by_project_returns_tenant_scoped_rows_body() -> Result<()> {
     let season_a_payload = encode_event(&season_a_event)?;
     let season_a_meta = human_metadata(actor.clone(), Some(project_a))?;
     eappend_event(
-        redis_client,
+        pool,
         &season_a_stream,
         "SeasonCreated",
         "EMPTY",
@@ -1064,7 +916,7 @@ async fn list_by_project_returns_tenant_scoped_rows_body() -> Result<()> {
     let season_b_payload = encode_event(&season_b_event)?;
     let season_b_meta = human_metadata(actor.clone(), Some(project_b))?;
     eappend_event(
-        redis_client,
+        pool,
         &season_b_stream,
         "SeasonCreated",
         "EMPTY",
@@ -1134,7 +986,6 @@ fn non_membership_audit_projector_is_idempotent_under_redelivery() -> Result<()>
 async fn non_membership_audit_projector_is_idempotent_under_redelivery_body() -> Result<()> {
     let containers = init_containers();
     let pool = &containers.query_pool;
-    let redis_client = &containers.redis_client;
 
     // Wait for projectors to settle before emitting events.
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1160,7 +1011,7 @@ async fn non_membership_audit_projector_is_idempotent_under_redelivery_body() ->
 
     // 1. First append (EXPECTED_VERSION EMPTY).
     eappend_event(
-        redis_client,
+        pool,
         &stream_id,
         "CostumeCategoryCreated",
         "EMPTY",
@@ -1178,7 +1029,7 @@ async fn non_membership_audit_projector_is_idempotent_under_redelivery_body() ->
 
     // 2. Redelivery: same logical event, fresh SierraDB append at version 0.
     eappend_event(
-        redis_client,
+        pool,
         &stream_id,
         "CostumeCategoryCreated",
         "0",
@@ -1197,7 +1048,7 @@ async fn non_membership_audit_projector_is_idempotent_under_redelivery_body() ->
     };
     let payload2 = encode_event(&event2)?;
     eappend_event(
-        redis_client,
+        pool,
         &stream_id,
         "CostumeCategoryCreated",
         "1",

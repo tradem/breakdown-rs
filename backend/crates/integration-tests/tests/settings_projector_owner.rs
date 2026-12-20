@@ -28,13 +28,10 @@
 
 mod fixtures;
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use infra::projectors::{ProjectorFlushConfig, spawn_settings_projector};
 use kameo_es::Metadata;
-use redis::Client as RedisClient;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -49,33 +46,26 @@ const OWNER_SUB: &str = "settings-owner-test-user";
 /// (`Metadata<EventMetadata>`, CBOR) exactly as the command service writes
 /// it — the projector recovers the actor from this envelope.
 async fn eappend_with_metadata<T: serde::Serialize>(
-    client: &Arc<RedisClient>,
+    pool: &sqlx::PgPool,
     stream_id: &str,
     event_name: &str,
     expected_version: &str,
     payload: &T,
     metadata: &Metadata<EventMetadata>,
 ) -> Result<()> {
-    let mut conn = client.get_multiplexed_async_connection().await?;
-
-    let mut encoded = Vec::new();
-    ciborium::into_writer(payload, &mut encoded).map_err(|e| anyhow!("CBOR encode failed: {e}"))?;
-    let mut meta_buf = Vec::new();
-    ciborium::into_writer(metadata, &mut meta_buf)
-        .map_err(|e| anyhow!("CBOR metadata encode failed: {e}"))?;
-
-    let _resp: redis::Value = redis::cmd("EAPPEND")
-        .arg(stream_id)
-        .arg(event_name)
-        .arg("EXPECTED_VERSION")
-        .arg(expected_version)
-        .arg("PAYLOAD")
-        .arg(&encoded)
-        .arg("METADATA")
-        .arg(&meta_buf)
-        .query_async(&mut conn)
-        .await
-        .map_err(|e| anyhow!("EAPPEND {event_name} failed: {e}"))?;
+    let category = stream_id
+        .split_once('-')
+        .map_or(stream_id, |(category, _)| category);
+    let expected = if expected_version.eq_ignore_ascii_case("EMPTY") {
+        breakdown_core::es::ExpectedVersion::Empty
+    } else {
+        breakdown_core::es::ExpectedVersion::Exact(expected_version.parse::<u64>()?)
+    };
+    let data = metadata.data.clone().unwrap_or_default();
+    fixtures::pg_append_event_with_metadata(
+        pool, stream_id, category, expected, event_name, payload, &data,
+    )
+    .await?;
     Ok(())
 }
 
@@ -114,14 +104,8 @@ async fn await_owner(pool: &PgPool, id: Uuid) -> Result<Option<String>> {
 #[tokio::test]
 async fn settings_projector_records_the_binding_owner() -> Result<()> {
     let (pool, _pg) = fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = fixtures::spawn_sierradb().await?;
 
-    let _projector = spawn_settings_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _projector = infra::pg_projectors::spawn_pg_settings_projector(pool.clone())?;
 
     let settings_id = Uuid::now_v7();
     let stream_id = format!("settings-{settings_id}");
@@ -134,7 +118,7 @@ async fn settings_projector_records_the_binding_owner() -> Result<()> {
         version: AggregateVersion::INITIAL,
     };
     eappend_with_metadata(
-        &redis_client,
+        &pool,
         &stream_id,
         "CredentialBound",
         "EMPTY",
@@ -161,7 +145,7 @@ async fn settings_projector_records_the_binding_owner() -> Result<()> {
         version: AggregateVersion(2),
     };
     eappend_with_metadata(
-        &redis_client,
+        &pool,
         &stream_id,
         "CredentialRotated",
         "0",
@@ -203,14 +187,8 @@ async fn settings_projector_records_the_binding_owner() -> Result<()> {
 #[tokio::test]
 async fn rotation_keeps_a_legacy_null_owner() -> Result<()> {
     let (pool, _pg) = fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = fixtures::spawn_sierradb().await?;
 
-    let _projector = spawn_settings_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _projector = infra::pg_projectors::spawn_pg_settings_projector(pool.clone())?;
 
     let settings_id = Uuid::now_v7();
     let stream_id = format!("settings-{settings_id}");
@@ -225,7 +203,7 @@ async fn rotation_keeps_a_legacy_null_owner() -> Result<()> {
         version: AggregateVersion::INITIAL,
     };
     eappend_with_metadata(
-        &redis_client,
+        &pool,
         &stream_id,
         "CredentialBound",
         "EMPTY",
@@ -267,7 +245,7 @@ async fn rotation_keeps_a_legacy_null_owner() -> Result<()> {
         version: AggregateVersion(2),
     };
     eappend_with_metadata(
-        &redis_client,
+        &pool,
         &stream_id,
         "CredentialRotated",
         "0",

@@ -30,7 +30,6 @@ fn test_user() -> breakdown_core::shared::UserId {
     breakdown_core::shared::UserId("test-user".into())
 }
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -39,11 +38,10 @@ use breakdown_core::photo::ports::{PhotoCommands, PhotoRepository, PhotoStorage}
 use breakdown_core::piece::commands::{CreatePiece, LinkPiecePhoto, UnlinkPiecePhoto};
 use breakdown_core::piece::ports::{PieceCommands, PieceRepository};
 use breakdown_core::shared::{PhotoId, PhotoVariant};
-use fixtures::{await_photo, build_storage, spawn_garage, spawn_postgres, spawn_sierradb};
+use fixtures::{await_photo, build_storage, spawn_garage, spawn_postgres};
 use infra::event_store::{PhotoCommandsImpl, WardrobeCommandsImpl};
 use infra::photo::repository::PhotoRepositoryImpl;
 use infra::queries::PieceRepositoryImpl;
-use kameo_es::command_service::CommandService;
 use uuid::Uuid;
 
 /// Poll `SELECT COUNT(*) FROM projection_piece_photo WHERE photo_id = $1`
@@ -117,62 +115,38 @@ async fn photo_nm_deletion_round_trip() -> Result<()> {
     // 1. Infrastructure: Postgres + SierraDB + Garage
     // -----------------------------------------------------------------------
     let (pool, _pg_guard) = spawn_postgres().await?;
-    let (sierra_client, _conn, _sierra_guard) = spawn_sierradb().await?;
     let (creds, _garage_guard) = spawn_garage().await?;
 
     let storage = build_storage(&creds);
-    let cmd_service = {
-        let conn = sierra_client.get_multiplexed_async_connection().await?;
-        CommandService::new(conn)
-    };
 
     // -----------------------------------------------------------------------
     // 2. Adapters
     // -----------------------------------------------------------------------
-    let photo_commands = PhotoCommandsImpl::new(cmd_service.clone());
-    let piece_commands = WardrobeCommandsImpl::new(cmd_service.clone());
+    let photo_commands = PhotoCommandsImpl::new_postgres(pool.clone());
+    let piece_commands = WardrobeCommandsImpl::new_postgres(pool.clone());
     let photo_repo = PhotoRepositoryImpl::new(pool.clone());
     let _piece_repo = PieceRepositoryImpl::new(pool.clone());
 
     // -----------------------------------------------------------------------
     // 3. Projectors (photo + piece — both needed for FK refs)
     // -----------------------------------------------------------------------
-    let redis_client = Arc::clone(&sierra_client);
-    let _photo_projector = infra::projectors::spawn_photo_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let _piece_projector = infra::projectors::spawn_piece_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
+    let _photo_projector = infra::pg_projectors::spawn_pg_photo_projector(pool.clone())?;
+    let _piece_projector = infra::pg_projectors::spawn_pg_piece_projector(pool.clone())?;
 
     // -----------------------------------------------------------------------
     // 4. Sagas (thumbnail, deletion, bytes-cleanup)
     // -----------------------------------------------------------------------
     // Held for the rest of the case: dropping a `Supervisor` aborts its loop
     // (issue #1066).
-    let _thumbnail_saga = infra::photo::sagas::spawn_photo_thumbnail_saga(
-        cmd_service.clone(),
-        storage.clone(),
-        Arc::clone(&redis_client),
-    )
-    .await?;
-    let _deletion_saga = infra::photo::sagas::spawn_photo_deletion_saga(
-        cmd_service.clone(),
-        photo_repo.clone(),
-        Arc::clone(&redis_client),
-    )
-    .await?;
-    let _bytes_cleanup_saga = infra::photo::sagas::spawn_photo_bytes_cleanup_saga(
-        storage.clone(),
-        Arc::clone(&redis_client),
-    )
-    .await?;
+    let _thumbnail_saga =
+        infra::photo::sagas::spawn_photo_thumbnail_saga_postgres(pool.clone(), storage.clone())
+            .await?;
+    let _deletion_saga =
+        infra::photo::sagas::spawn_photo_deletion_saga_postgres(pool.clone(), photo_repo.clone())
+            .await?;
+    let _bytes_cleanup_saga =
+        infra::photo::sagas::spawn_photo_bytes_cleanup_saga_postgres(pool.clone(), storage.clone())
+            .await?;
 
     // -----------------------------------------------------------------------
     // 5. Create photo P (store bytes + UploadPhoto)

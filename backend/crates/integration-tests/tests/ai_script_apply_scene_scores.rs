@@ -42,15 +42,13 @@ use breakdown_core::ai::{
 use breakdown_core::error::DomainError;
 use breakdown_core::scene::ports::SceneRepository as _;
 use breakdown_core::shared::{EpisodeId, ProjectId, SeasonId};
-use fixtures::{spawn_postgres_with_connections, spawn_sierradb};
+use fixtures::spawn_postgres_with_connections;
 use infra::ai::{ApplyScriptRequest, ApplyWorker, PgAiImportMappingRepository, PgAiImportQueue};
 use infra::event_store::{
     CharacterCommandsImpl, EpisodeCommandsImpl, SceneCommandsImpl, SceneShootCommandsImpl,
-    ShootingDayCommandsImpl, WardrobeCommandsImpl, WrapFinalityGate,
+    ShootingDayCommandsImpl, WardrobeCommandsImpl,
 };
-use infra::projectors::{ProjectorFlushConfig, spawn_scene_projector, spawn_scene_shoot_projector};
 use infra::queries::{SceneRepositoryImpl, SeasonRepositoryImpl};
-use kameo_es::command_service::CommandService;
 use uuid::Uuid;
 
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -89,7 +87,6 @@ struct Harness {
     /// The container guards MUST live as long as the pool: dropping either
     /// stops the container and every later pool acquire times out.
     _pg: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
-    _sierra: testcontainers::ContainerAsync<fixtures::SierraDbImage>,
     worker: ApplyWorker<
         SceneCommandsImpl,
         CharacterCommandsImpl,
@@ -112,45 +109,21 @@ struct Harness {
 
 async fn harness() -> Result<Harness> {
     let (pool, pg_container) = spawn_postgres_with_connections(20).await?;
-    let (redis_client, conn, sierra_container) = spawn_sierradb().await?;
 
-    let mut projectors: Vec<infra::projectors::supervisor::Supervisor> = Vec::new();
-    let cmd_service = CommandService::new(conn);
-    let finality_gate = WrapFinalityGate::new(pool.clone());
-    projectors.push(
-        spawn_scene_projector(
-            pool.clone(),
-            Arc::clone(&redis_client),
-            ProjectorFlushConfig::test_profile(),
-        )
-        .await?
-        .into_supervisor(),
-    );
-    projectors.push(
-        spawn_scene_shoot_projector(
-            pool.clone(),
-            Arc::clone(&redis_client),
-            ProjectorFlushConfig::test_profile(),
-        )
-        .await?
-        .into_supervisor(),
-    );
+    let projectors: Vec<infra::projectors::supervisor::Supervisor> = vec![
+        infra::pg_projectors::spawn_pg_scene_projector(pool.clone())?,
+        infra::pg_projectors::spawn_pg_scene_shoot_projector(pool.clone())?,
+    ];
 
     let worker = ApplyWorker {
-        scene_commands: Arc::new(SceneCommandsImpl::new(cmd_service.clone())),
-        character_commands: Arc::new(CharacterCommandsImpl::new(cmd_service.clone())),
-        wardrobe_commands: Arc::new(WardrobeCommandsImpl::new(cmd_service.clone())),
+        scene_commands: Arc::new(SceneCommandsImpl::new_postgres(pool.clone())),
+        character_commands: Arc::new(CharacterCommandsImpl::new_postgres(pool.clone())),
+        wardrobe_commands: Arc::new(WardrobeCommandsImpl::new_postgres(pool.clone())),
         // No group maps to a NEW episode, so the episode port stays idle —
         // but the production write chain must be wired (issue #581 shape).
-        episode_commands: Arc::new(EpisodeCommandsImpl::new(cmd_service.clone())),
-        shooting_day_commands: Arc::new(ShootingDayCommandsImpl::new(
-            cmd_service.clone(),
-            finality_gate.clone(),
-        )),
-        scene_shoot_commands: Arc::new(SceneShootCommandsImpl::new(
-            cmd_service.clone(),
-            finality_gate,
-        )),
+        episode_commands: Arc::new(EpisodeCommandsImpl::new_postgres(pool.clone())),
+        shooting_day_commands: Arc::new(ShootingDayCommandsImpl::new_postgres(pool.clone())),
+        scene_shoot_commands: Arc::new(SceneShootCommandsImpl::new_postgres(pool.clone())),
         mappings: Arc::new(PgAiImportMappingRepository::new(pool.clone())),
         queue: Arc::new(infra::ai::PgAiImportQueue::new(pool.clone())),
         // CR-002/D2: the worker refuses the outfit step of an archived season.
@@ -158,7 +131,6 @@ async fn harness() -> Result<Harness> {
     };
     Ok(Harness {
         _pg: pg_container,
-        _sierra: sierra_container,
         worker,
         episode_id: EpisodeId::new(),
         pool,

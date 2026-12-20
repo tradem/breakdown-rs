@@ -21,10 +21,18 @@ use futures::Future;
 
 use crate::projectors::supervisor;
 
-pub use bytes_cleanup::{PhotoBytesCleanupSaga, spawn_photo_bytes_cleanup_saga};
-pub use continuity_deletion::{ContinuityDeletionSaga, spawn_continuity_deletion_saga};
-pub use deletion::{PhotoDeletionSaga, spawn_photo_deletion_saga};
-pub use thumbnail::{PhotoThumbnailSaga, spawn_photo_thumbnail_saga};
+pub use bytes_cleanup::{
+    PhotoBytesCleanupSaga, spawn_photo_bytes_cleanup_saga, spawn_photo_bytes_cleanup_saga_postgres,
+};
+pub use continuity_deletion::{
+    ContinuityDeletionSaga, spawn_continuity_deletion_saga, spawn_continuity_deletion_saga_postgres,
+};
+pub use deletion::{
+    PhotoDeletionSaga, spawn_photo_deletion_saga, spawn_photo_deletion_saga_postgres,
+};
+pub use thumbnail::{
+    PhotoThumbnailSaga, spawn_photo_thumbnail_saga, spawn_photo_thumbnail_saga_postgres,
+};
 
 /// Upper bound for a single backoff delay when retrying transient saga work.
 const TRANSIENT_MAX_DELAY: Duration = Duration::from_secs(30);

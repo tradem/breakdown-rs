@@ -14,6 +14,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::event_store::kameo_bridge::{KameoCommandBridge, KameoEntityBridge, KameoEventBridge};
+use crate::pg_event_store::CommandBackend;
+use crate::pg_event_store::command_backend::BackendExecuteExt as _;
 use anyhow::Result;
 use breakdown_core::photo::aggregate::PhotoAggregate;
 use breakdown_core::photo::commands::DeletePhoto;
@@ -22,7 +24,6 @@ use breakdown_core::scene_shoot::aggregate::SceneShootAggregate;
 use breakdown_core::scene_shoot::events::SceneShootEvent;
 use breakdown_core::shared::{EventMetadata, Provenance, SceneShootId};
 use kameo_es::command_service::CommandService;
-use kameo_es::command_service::ExecuteExt;
 use kameo_es::event_handler::EventHandlerStreamBuilder;
 use kameo_es::event_handler::{
     EntityEventHandler, EventHandler, EventHandlerError, EventProcessor,
@@ -31,6 +32,7 @@ use kameo_es::{Entity, Event};
 use redis::Client as RedisClient;
 use sierradb_client::ExpectedVersion;
 use sierradb_client::SierraAsyncClientExt;
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::event_store::map_version_only;
@@ -47,7 +49,7 @@ use crate::projectors::supervisor;
 /// dispatching delete.
 #[derive(Clone, Debug)]
 pub struct ContinuityDeletionSaga {
-    cmd_service: CommandService,
+    commands: CommandBackend,
     repo: PhotoRepositoryImpl,
     /// In-memory continuity-photo refcounts keyed by `PhotoId`.
     refcounts: HashMap<Uuid, u64>,
@@ -56,24 +58,28 @@ pub struct ContinuityDeletionSaga {
 impl ContinuityDeletionSaga {
     pub fn new(cmd_service: CommandService, repo: PhotoRepositoryImpl) -> Self {
         Self {
-            cmd_service,
+            commands: CommandBackend::sierra(cmd_service),
+            repo,
+            refcounts: HashMap::new(),
+        }
+    }
+
+    /// Build the saga over the PostgreSQL event store (ADR-044, issue #1147).
+    #[must_use]
+    pub fn new_postgres(pool: PgPool, repo: PhotoRepositoryImpl) -> Self {
+        Self {
+            commands: CommandBackend::postgres(pool),
             repo,
             refcounts: HashMap::new(),
         }
     }
 }
 
-impl EventHandler<()> for ContinuityDeletionSaga {
-    type Error = anyhow::Error;
-}
-
-impl EntityEventHandler<KameoEntityBridge<SceneShootAggregate>, ()> for ContinuityDeletionSaga {
-    async fn handle(
+impl ContinuityDeletionSaga {
+    async fn handle_scene_shoot_event(
         &mut self,
-        _ctx: &mut (),
-        _id: SceneShootId,
         event: Event<KameoEventBridge<SceneShootEvent>, EventMetadata>,
-    ) -> Result<(), Self::Error> {
+    ) -> Result<(), anyhow::Error> {
         match event.data.0 {
             SceneShootEvent::ContinuityPhotoLinked { photo_id, .. } => {
                 *self.refcounts.entry(photo_id.0).or_insert(0) += 1;
@@ -123,7 +129,7 @@ impl EntityEventHandler<KameoEntityBridge<SceneShootAggregate>, ()> for Continui
                         )
                     })?;
                     let result = KameoEntityBridge::<PhotoAggregate>::execute(
-                        &self.cmd_service,
+                        &self.commands,
                         photo_id,
                         KameoCommandBridge(DeletePhoto {
                             id: photo_id,
@@ -144,6 +150,21 @@ impl EntityEventHandler<KameoEntityBridge<SceneShootAggregate>, ()> for Continui
             _ => {}
         }
         Ok(())
+    }
+}
+
+impl EventHandler<()> for ContinuityDeletionSaga {
+    type Error = anyhow::Error;
+}
+
+impl EntityEventHandler<KameoEntityBridge<SceneShootAggregate>, ()> for ContinuityDeletionSaga {
+    async fn handle(
+        &mut self,
+        _ctx: &mut (),
+        _id: SceneShootId,
+        event: Event<KameoEventBridge<SceneShootEvent>, EventMetadata>,
+    ) -> Result<(), Self::Error> {
+        self.handle_scene_shoot_event(event).await
     }
 }
 
@@ -213,4 +234,66 @@ pub async fn spawn_continuity_deletion_saga(
     // which would stop the saga the moment it was started. The caller owns it and
     // is the only place that can stop *and join* it (issue #1066).
     Ok(handle)
+}
+
+/// PostgreSQL projector handler for the continuity-deletion saga.
+struct PgContinuityDeletionHandler {
+    saga: tokio::sync::Mutex<ContinuityDeletionSaga>,
+}
+
+#[async_trait::async_trait]
+impl crate::pg_projectors::PgEventHandler for PgContinuityDeletionHandler {
+    fn projector_name(&self) -> &'static str {
+        "pg_continuity_deletion_saga"
+    }
+
+    fn categories(&self) -> &'static [&'static str] {
+        &["scene_shoot"]
+    }
+
+    async fn handle(
+        &self,
+        _tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        event: &breakdown_core::es::StoredEvent,
+    ) -> Result<(), sqlx::Error> {
+        let data: SceneShootEvent = serde_json::from_slice(&event.payload)
+            .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
+        let kameo_event = kameo_es::Event {
+            id: event.event_id,
+            partition_key: Uuid::nil(),
+            partition_id: 0,
+            transaction_id: Uuid::nil(),
+            partition_sequence: u64::try_from(event.global_position).unwrap_or(0),
+            stream_version: event.stream_version,
+            stream_id: kameo_es::StreamId::new(event.stream_id.clone()),
+            name: event.event_type.clone(),
+            data: KameoEventBridge(data),
+            metadata: kameo_es::Metadata {
+                causation_command: None,
+                causation_event: None,
+                data: Some(event.metadata.clone()),
+            },
+            timestamp: event.recorded_at,
+        };
+        let mut saga = self.saga.lock().await;
+        saga.handle_scene_shoot_event(kameo_event)
+            .await
+            .map_err(|error| sqlx::Error::Protocol(error.to_string()))
+    }
+}
+
+/// Spawn the continuity-deletion saga on the PostgreSQL event store.
+pub async fn spawn_continuity_deletion_saga_postgres(
+    pool: PgPool,
+    repo: PhotoRepositoryImpl,
+) -> Result<supervisor::Supervisor> {
+    let saga = ContinuityDeletionSaga::new_postgres(pool.clone(), repo);
+    let handler = PgContinuityDeletionHandler {
+        saga: tokio::sync::Mutex::new(saga),
+    };
+    crate::pg_projectors::spawn_supervised_handler(
+        pool,
+        Arc::new(handler),
+        "pg_continuity_deletion_saga",
+    )
 }

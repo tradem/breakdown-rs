@@ -20,6 +20,8 @@ use std::sync::Arc;
 
 use crate::event_store::kameo_bridge::{KameoCommandBridge, KameoEntityBridge, KameoEventBridge};
 use crate::event_store::map_executed;
+use crate::pg_event_store::CommandBackend;
+use crate::pg_event_store::command_backend::BackendExecuteExt as _;
 use crate::projectors::supervisor;
 use crate::queries::CostumeCategoryRepositoryImpl;
 use anyhow::Result;
@@ -29,7 +31,7 @@ use breakdown_core::costume_category::ports::CostumeCategoryRepository;
 use breakdown_core::season::aggregate::SeasonAggregate;
 use breakdown_core::season::events::SeasonEvent;
 use breakdown_core::shared::{EventMetadata, LexicalSortKey, ProjectId, Provenance, SeasonId};
-use kameo_es::command_service::{CommandService, ExecuteExt};
+use kameo_es::command_service::CommandService;
 use kameo_es::event_handler::{
     EntityEventHandler, EventHandler, EventHandlerError, EventHandlerStreamBuilder, EventProcessor,
 };
@@ -91,7 +93,7 @@ pub fn load_default_costume_categories() -> Vec<String> {
 /// read-model state (avoids coupling to projector presence / lag).
 #[derive(Clone, Debug)]
 pub struct SeasonSeedingSaga {
-    cmd_service: CommandService,
+    commands: CommandBackend,
     repo: CostumeCategoryRepositoryImpl,
     seed: Vec<String>,
 }
@@ -103,16 +105,34 @@ impl SeasonSeedingSaga {
         seed: Vec<String>,
     ) -> Self {
         Self {
-            cmd_service,
+            commands: CommandBackend::sierra(cmd_service),
+            repo,
+            seed,
+        }
+    }
+
+    /// Build the saga over the PostgreSQL event store (ADR-044, issue #1147).
+    #[must_use]
+    pub fn new_postgres(
+        pool: PgPool,
+        repo: CostumeCategoryRepositoryImpl,
+        seed: Vec<String>,
+    ) -> Self {
+        Self {
+            commands: CommandBackend::postgres(pool),
             repo,
             seed,
         }
     }
 
     /// Idempotently seed one category per seed entry for `season_id`.
-    async fn seed_for_season(&self, season_id: SeasonId, project_id: ProjectId) -> Result<()> {
+    pub(crate) async fn seed_for_season(
+        &self,
+        season_id: SeasonId,
+        project_id: ProjectId,
+    ) -> Result<()> {
         seed_season(
-            &self.cmd_service,
+            &self.commands,
             &self.repo,
             &self.seed,
             season_id,
@@ -127,7 +147,7 @@ impl SeasonSeedingSaga {
 /// categories (the `count_for_season` guard), so replaying `SeasonCreated`
 /// never double-seeds.
 pub async fn seed_season<R>(
-    cmd_service: &CommandService,
+    commands: &CommandBackend,
     repo: &R,
     seed: &[String],
     season_id: SeasonId,
@@ -154,7 +174,7 @@ where
             order_key: LexicalSortKey::from_static(order_key),
         };
         let result = KameoEntityBridge::<CostumeCategoryAggregate>::execute(
-            cmd_service,
+            commands,
             id,
             KameoCommandBridge(cmd),
         )
@@ -260,4 +280,54 @@ pub async fn spawn_season_seeding_saga(
     // `CreateCostumeCategory` after the composition that owns it is gone. The
     // caller holds it and stops-and-joins it on teardown (PR #1060).
     Ok(handle)
+}
+
+/// PostgreSQL projector handler for the season-seeding saga (ADR-044, issue
+/// #1147). Reacts to `SeasonCreated` events in `event_store.es_events`.
+#[derive(Clone, Debug)]
+struct PgSeasonSeedingHandler {
+    saga: SeasonSeedingSaga,
+}
+
+#[async_trait::async_trait]
+impl crate::pg_projectors::PgEventHandler for PgSeasonSeedingHandler {
+    fn projector_name(&self) -> &'static str {
+        "pg_season_seeding_saga"
+    }
+
+    fn categories(&self) -> &'static [&'static str] {
+        &["season"]
+    }
+
+    async fn handle(
+        &self,
+        _tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        event: &breakdown_core::es::StoredEvent,
+    ) -> Result<(), sqlx::Error> {
+        let season_event: SeasonEvent = serde_json::from_slice(&event.payload)
+            .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
+        if let SeasonEvent::SeasonCreated { id, project_id, .. } = season_event {
+            self.saga
+                .seed_for_season(SeasonId(id), project_id)
+                .await
+                .map_err(|error| {
+                    sqlx::Error::Protocol(format!("season seeding failed: {error}"))
+                })?;
+        }
+        Ok(())
+    }
+}
+
+/// Spawn the season-seeding saga on the PostgreSQL event store.
+pub async fn spawn_season_seeding_saga_postgres(pool: PgPool) -> Result<supervisor::Supervisor> {
+    let seed = load_default_costume_categories();
+    let repo = CostumeCategoryRepositoryImpl::new(pool.clone());
+    let handler = PgSeasonSeedingHandler {
+        saga: SeasonSeedingSaga::new_postgres(pool.clone(), repo, seed),
+    };
+    crate::pg_projectors::spawn_supervised_handler(
+        pool,
+        std::sync::Arc::new(handler),
+        "pg_season_seeding_saga",
+    )
 }

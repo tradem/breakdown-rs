@@ -19,6 +19,7 @@ use kameo_es::event_handler::{EventHandlerError, EventProcessor};
 use kameo_es::{Entity, Event};
 use redis::Client as RedisClient;
 use sierradb_client::SierraAsyncClientExt;
+use sqlx::PgPool;
 
 use crate::photo::sagas::retry_transient;
 use crate::photo::storage::OpenDalPhotoStorage;
@@ -128,4 +129,51 @@ pub async fn spawn_photo_bytes_cleanup_saga(
     // which would stop the saga the moment it was started. The caller owns it and
     // is the only place that can stop *and join* it (issue #1066).
     Ok(handle)
+}
+
+/// PostgreSQL projector handler for the bytes-cleanup saga.
+struct PgPhotoBytesCleanupHandler {
+    saga: PhotoBytesCleanupSaga,
+}
+
+#[async_trait::async_trait]
+impl crate::pg_projectors::PgEventHandler for PgPhotoBytesCleanupHandler {
+    fn projector_name(&self) -> &'static str {
+        "pg_photo_bytes_cleanup_saga"
+    }
+
+    fn categories(&self) -> &'static [&'static str] {
+        &["photo"]
+    }
+
+    async fn handle(
+        &self,
+        _tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        event: &breakdown_core::es::StoredEvent,
+    ) -> Result<(), sqlx::Error> {
+        let kameo_event = crate::pg_projectors::to_kameo_event::<PhotoAggregate>(event)?;
+        let mut saga = self.saga.clone();
+        // Reuse the existing handler logic through the EntityEventHandler trait.
+        let id = crate::pg_projectors::entity_id_from_stream::<PhotoAggregate>(event)?;
+        <PhotoBytesCleanupSaga as kameo_es::event_handler::EntityEventHandler<
+            crate::event_store::kameo_bridge::KameoEntityBridge<PhotoAggregate>,
+            (),
+        >>::handle(&mut saga, &mut (), id, kameo_event)
+        .await
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))
+    }
+}
+
+/// Spawn the bytes-cleanup saga on the PostgreSQL event store.
+pub async fn spawn_photo_bytes_cleanup_saga_postgres(
+    pool: PgPool,
+    storage: OpenDalPhotoStorage,
+) -> Result<supervisor::Supervisor> {
+    let saga = PhotoBytesCleanupSaga::new(storage);
+    let handler = PgPhotoBytesCleanupHandler { saga };
+    crate::pg_projectors::spawn_supervised_handler(
+        pool,
+        Arc::new(handler),
+        "pg_photo_bytes_cleanup_saga",
+    )
 }

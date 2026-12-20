@@ -24,7 +24,6 @@
 
 mod fixtures;
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -39,10 +38,7 @@ use breakdown_core::membership::{
 };
 use breakdown_core::shared::{BlockId, ProjectId, SeasonId, UserId};
 use infra::event_store::{BlockCommandsImpl, MembershipCommandsImpl};
-use infra::projectors::{spawn_block_projector, spawn_membership_projector};
 use infra::queries::{BlockRepositoryImpl, MembershipRepositoryImpl};
-use kameo_es::command_service::CommandService;
-use redis::Client as RedisClient;
 use sqlx::PgPool;
 use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
@@ -205,84 +201,34 @@ async fn in_project(
         .map_err(|e| anyhow!(e.to_string()))
 }
 
-/// Spin up Postgres + SierraDB + the membership projector, and a SierraDB-backed
-/// `CommandService` (full command → SierraDB → projector → PG chain).
+/// Spin up one PostgreSQL container plus the membership and block
+/// PostgreSQL projectors (ADR-044, issue #1147).
 fn test_project_id() -> ProjectId {
     ProjectId::from_uuid(uuid::Uuid::now_v7())
 }
 
-async fn init_membership() -> Result<(
-    Projectors,
-    PgPool,
-    CommandService,
-    ContainerAsync<Postgres>,
-    ContainerAsync<fixtures::SierraDbImage>,
-)> {
+async fn init_membership() -> Result<(Projectors, PgPool, ContainerAsync<Postgres>)> {
     let (pool, pg_guard) = fixtures::spawn_postgres().await?;
-    let (sierra_client, _sierra_conn, sierra_guard) = fixtures::spawn_sierradb().await?;
-
-    // Each spawner returns the `Supervisor` of its loop as well as the actor, and
-    // that value is what keeps the loop alive — so it is handed to the case, not
-    // dropped here (issue #1066; the process-global registry it used to go into
-    // is gone).
     let projectors: Projectors = vec![
-        // The membership projector (subscribes to `membership-*` streams).
-        spawn_membership_projector(
-            pool.clone(),
-            Arc::clone(&sierra_client),
-            infra::projectors::ProjectorFlushConfig::test_profile(),
-        )
-        .await?
-        .into_supervisor(),
-        // The block projector feeds `projection_block.project_id`, the column the
-        // project-scoped audit gate joins on (issue #342).
-        spawn_block_projector(
-            pool.clone(),
-            Arc::clone(&sierra_client),
-            infra::projectors::ProjectorFlushConfig::test_profile(),
-        )
-        .await?
-        .into_supervisor(),
+        infra::pg_projectors::spawn_pg_membership_projector(pool.clone())?,
+        infra::pg_projectors::spawn_pg_block_projector(pool.clone())?,
     ];
-    // Let the subscription settle before appending events.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-
-    let cmd_service = CommandService::new(sierra_client.get_multiplexed_async_connection().await?);
-    Ok((projectors, pool, cmd_service, pg_guard, sierra_guard))
+    Ok((projectors, pool, pg_guard))
 }
 
 /// The projectors `init_membership` starts, owned by the caller for the case's
 /// duration (issue #1066).
 type Projectors = Vec<infra::projectors::supervisor::Supervisor>;
 
-/// EAPPEND a `MembershipEvent` to a SierraDB stream (CBOR payload), mirroring
-/// the audit projector round-trip helper.
+/// Append a `MembershipEvent` through the PostgreSQL event store.
 async fn eappend_membership(
-    client: &Arc<RedisClient>,
+    pool: &PgPool,
     stream_id: &str,
     event_name: &str,
     expected_version: &str,
     event: &MembershipEvent,
 ) -> Result<()> {
-    let mut payload = Vec::new();
-    ciborium::into_writer(event, &mut payload).map_err(|e| anyhow!("CBOR encode failed: {e}"))?;
-    let now_ms = jiff::Timestamp::now()
-        .as_millisecond()
-        .try_into()
-        .unwrap_or(0u64);
-    let mut conn = client.get_multiplexed_async_connection().await?;
-    let _resp: redis::Value = redis::cmd("EAPPEND")
-        .arg(stream_id)
-        .arg(event_name)
-        .arg("EXPECTED_VERSION")
-        .arg(expected_version)
-        .arg("PAYLOAD")
-        .arg(&payload)
-        .arg("TIMESTAMP")
-        .arg(now_ms.to_string().as_bytes())
-        .query_async(&mut conn)
-        .await
-        .map_err(|e| anyhow!("EAPPEND {event_name} failed: {e}"))?;
+    fixtures::pg_append_encoded(pool, stream_id, event_name, expected_version, event).await?;
     Ok(())
 }
 
@@ -292,8 +238,8 @@ async fn eappend_membership(
 /// projector → PG), then read back through `MembershipRepositoryImpl`.
 #[tokio::test]
 async fn command_invite_accept_round_trips_into_membership_projection() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init_membership().await?;
-    let membership = MembershipCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init_membership().await?;
+    let membership = MembershipCommandsImpl::new_postgres(pool.clone());
     let repo = MembershipRepositoryImpl::new(pool.clone());
 
     let block_id = BlockId::from_uuid(Uuid::now_v7());
@@ -368,8 +314,8 @@ async fn command_invite_accept_round_trips_into_membership_projection() -> Resul
 /// leave (the actor leaves themselves, not another member).
 #[tokio::test]
 async fn command_grant_remove_leave_round_trips_into_membership_projection() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init_membership().await?;
-    let membership = MembershipCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init_membership().await?;
+    let membership = MembershipCommandsImpl::new_postgres(pool.clone());
     let repo = MembershipRepositoryImpl::new(pool.clone());
 
     let block_id = BlockId::from_uuid(Uuid::now_v7());
@@ -471,15 +417,9 @@ async fn command_grant_remove_leave_round_trips_into_membership_projection() -> 
 #[tokio::test]
 async fn membership_projector_is_idempotent_under_redelivery() -> Result<()> {
     let (pool, _pg) = fixtures::spawn_postgres().await?;
-    let (redis_client, _sierra_conn, _sierra) = fixtures::spawn_sierradb().await?;
 
-    let _mp = spawn_membership_projector(
-        pool.clone(),
-        Arc::clone(&redis_client),
-        infra::projectors::ProjectorFlushConfig::test_profile(),
-    )
-    .await?;
-    let repo = MembershipRepositoryImpl::new(pool);
+    let _mp = infra::pg_projectors::spawn_pg_membership_projector(pool.clone())?;
+    let repo = MembershipRepositoryImpl::new(pool.clone());
 
     let block_id = Uuid::now_v7();
     let owner = UserId::from_sub("owner-a");
@@ -493,34 +433,20 @@ async fn membership_projector_is_idempotent_under_redelivery() -> Result<()> {
         role: Role::CostumeAssistant,
     };
 
-    eappend_membership(
-        &redis_client,
-        &stream_id,
-        "OwnerBootstrapped",
-        "EMPTY",
-        &bootstrap,
-    )
-    .await?;
+    eappend_membership(&pool, &stream_id, "OwnerBootstrapped", "EMPTY", &bootstrap).await?;
     let members = await_membership_count(&repo, BlockId::from_uuid(block_id), 1).await?;
     assert_eq!(members.len(), 1, "first bootstrap projected");
     assert_eq!(members[0].state, MembershipStateKind::Active);
 
     // Redelivery of the same logical event (fresh SierraDB append → new event.id).
-    eappend_membership(
-        &redis_client,
-        &stream_id,
-        "OwnerBootstrapped",
-        "0",
-        &bootstrap,
-    )
-    .await?;
+    eappend_membership(&pool, &stream_id, "OwnerBootstrapped", "0", &bootstrap).await?;
 
     let invite = MembershipEvent::MemberInvited {
         block_id: BlockId::from_uuid(block_id),
         user_id: invitee.clone(),
         role: Role::CostumeDesigner,
     };
-    eappend_membership(&redis_client, &stream_id, "MemberInvited", "1", &invite).await?;
+    eappend_membership(&pool, &stream_id, "MemberInvited", "1", &invite).await?;
 
     let members = await_membership_count(&repo, BlockId::from_uuid(block_id), 2).await?;
     assert_eq!(
@@ -555,9 +481,9 @@ async fn membership_projector_is_idempotent_under_redelivery() -> Result<()> {
 /// of a block that belongs to the queried project.
 #[tokio::test]
 async fn has_active_membership_in_project_scopes_the_audit_gate_by_project() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init_membership().await?;
-    let membership = MembershipCommandsImpl::new(cmd_svc.clone());
-    let blocks = BlockCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init_membership().await?;
+    let membership = MembershipCommandsImpl::new_postgres(pool.clone());
+    let blocks = BlockCommandsImpl::new_postgres(pool.clone());
     let repo = MembershipRepositoryImpl::new(pool.clone());
 
     let project_id = test_project_id();
@@ -788,9 +714,9 @@ async fn credential_role(repo: &MembershipRepositoryImpl, user_id: UserId) -> Re
 /// callers whose only active block lives in a *different* season.
 #[tokio::test]
 async fn report_archive_role_allowlist_round_trips_through_real_sql() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init_membership().await?;
-    let membership = MembershipCommandsImpl::new(cmd_svc.clone());
-    let blocks = BlockCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init_membership().await?;
+    let membership = MembershipCommandsImpl::new_postgres(pool.clone());
+    let blocks = BlockCommandsImpl::new_postgres(pool.clone());
     let repo = MembershipRepositoryImpl::new(pool.clone());
 
     let project_id = test_project_id();
@@ -960,9 +886,9 @@ async fn report_archive_role_allowlist_round_trips_through_real_sql() -> Result<
 /// tenant boundary.
 #[tokio::test]
 async fn piece_role_gate_families_round_trip_through_real_sql() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init_membership().await?;
-    let membership = MembershipCommandsImpl::new(cmd_svc.clone());
-    let blocks = BlockCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init_membership().await?;
+    let membership = MembershipCommandsImpl::new_postgres(pool.clone());
+    let blocks = BlockCommandsImpl::new_postgres(pool.clone());
     let repo = MembershipRepositoryImpl::new(pool.clone());
 
     let project_id = test_project_id();
@@ -1122,9 +1048,9 @@ async fn piece_role_gate_families_round_trip_through_real_sql() -> Result<()> {
 /// grants access while a removed member and a stranger are denied.
 #[tokio::test]
 async fn credential_role_allowlist_round_trips_through_real_sql() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init_membership().await?;
-    let membership = MembershipCommandsImpl::new(cmd_svc.clone());
-    let blocks = BlockCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init_membership().await?;
+    let membership = MembershipCommandsImpl::new_postgres(pool.clone());
+    let blocks = BlockCommandsImpl::new_postgres(pool.clone());
     let repo = MembershipRepositoryImpl::new(pool.clone());
 
     let project_id = test_project_id();
@@ -1243,9 +1169,9 @@ async fn ops_role(repo: &MembershipRepositoryImpl, user_id: UserId) -> Result<bo
 /// piece-dept role and a stranger are all denied.
 #[tokio::test]
 async fn ops_role_gate_round_trips_through_real_sql() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init_membership().await?;
-    let membership = MembershipCommandsImpl::new(cmd_svc.clone());
-    let blocks = BlockCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init_membership().await?;
+    let membership = MembershipCommandsImpl::new_postgres(pool.clone());
+    let blocks = BlockCommandsImpl::new_postgres(pool.clone());
     let repo = MembershipRepositoryImpl::new(pool.clone());
 
     let project_id = test_project_id();
@@ -1398,9 +1324,9 @@ async fn ops_role_gate_round_trips_through_real_sql() -> Result<()> {
 /// non-piece roles and memberships of a *foreign* project stay denied.
 #[tokio::test]
 async fn piece_role_in_project_allowlist_round_trips_through_real_sql() -> Result<()> {
-    let (_projectors, pool, cmd_svc, _pg, _sierra) = init_membership().await?;
-    let membership = MembershipCommandsImpl::new(cmd_svc.clone());
-    let blocks = BlockCommandsImpl::new(cmd_svc);
+    let (_projectors, pool, _pg) = init_membership().await?;
+    let membership = MembershipCommandsImpl::new_postgres(pool.clone());
+    let blocks = BlockCommandsImpl::new_postgres(pool.clone());
     let repo = MembershipRepositoryImpl::new(pool.clone());
 
     let project_id = test_project_id();
