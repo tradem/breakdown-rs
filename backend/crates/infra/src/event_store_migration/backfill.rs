@@ -16,12 +16,13 @@
 //!    CBOR payload → canonical JSON object bytes, CBOR metadata → the
 //!    `event_store.es_events.metadata` JSON value. A translation failure aborts
 //!    the run with the stream id and version — no event is skipped.
-//! 3. **Insert the events in causal order** — sorted by the SierraDB timestamp,
-//!    ties broken by stream id and stream version — into
-//!    `event_store.es_streams` / `event_store.es_events` with
-//!    `ON CONFLICT (event_id) DO NOTHING`, in **one** transaction. A second run
-//!    over an unchanged store inserts nothing, and a later run copies only the
-//!    events appended since (ADR-044's "final delta" in the freeze window).
+//! 3. **Insert the events in the source order** — per-stream version order
+//!    (a k-way merge), then the SierraDB timestamp, then the server-assigned
+//!    per-partition sequence; see [`order_events`] for what that does and does
+//!    not guarantee — into `event_store.es_streams` / `event_store.es_events`
+//!    with `ON CONFLICT (event_id) DO NOTHING`, in **one** transaction. A second
+//!    run over an unchanged store inserts nothing, and a later run copies only
+//!    the events appended since (ADR-044's "final delta" in the freeze window).
 //! 4. **Derive the uniqueness claims** from the realized domain events
 //!    (`SeasonCreated`, `BlockCreated`, `EpisodeCreated`,
 //!    `SceneShootPlanned`) with the canonical ADR-036 key builders — never from
@@ -176,6 +177,12 @@ struct PreparedEvent {
 /// it received then. An online pass over a moving source is a rehearsal; the
 /// runbook (§"Event Store Migration and Blue-Green Cutover (ADR-044)") makes the
 /// cleared-store single pass the cutover step.
+///
+/// The order the pass assigns is the best the source supports, not a claim of
+/// universal causal order: [`order_events`] documents exactly which order
+/// SierraDB records and which cross-partition cases it cannot, and `verify`'s
+/// "dependency order" check rejects a copy whose known cross-aggregate
+/// references ended up inverted.
 ///
 /// # Errors
 /// - the stream enumeration or any `ESCAN` fails,

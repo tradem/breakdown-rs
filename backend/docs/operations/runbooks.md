@@ -2023,8 +2023,8 @@ This section describes the SierraDB to PostgreSQL event-store migration
 
 | Subcommand | Effect |
 |---|---|
-| `backfill` | Scan every domain stream in SierraDB. Skip `reservation-*` streams. Insert the events into `event_store.es_streams` and `event_store.es_events` with `ON CONFLICT (event_id) DO NOTHING`, in causal order (per-stream version order, then SierraDB timestamp, then UUIDv7 event id). Derive `event_store.es_uniqueness_claims` from the realized `SeasonCreated`, `BlockCreated`, `EpisodeCreated` and `SceneShootPlanned` events. |
-| `verify` | Compare the two event stores stream by stream: event count, `stream_version`, `event_id`, event type, **payload content**, **metadata** and **`recorded_at`**. Compare the audit `event_key` sets of SierraDB, `event_store` and `projection_audit` (both sides normalized through the domain event type, the way the audit projector keys them). Compare the derived claims with the stored rows. Assert that every domain and audit projector caught up with the SierraDB partition tails. Assert that no `reservation-*` stream was copied. Compare the rows of each entity-owned `projection_*` table with the rows that the backfilled events imply. Exit with code `1` on any mismatch. |
+| `backfill` | Scan every domain stream in SierraDB. Skip `reservation-*` streams. Insert the events into `event_store.es_streams` and `event_store.es_events` with `ON CONFLICT (event_id) DO NOTHING`, in the order the source records (per-stream version order, then SierraDB timestamp, then the server-assigned per-partition sequence). Derive `event_store.es_uniqueness_claims` from the realized `SeasonCreated`, `BlockCreated`, `EpisodeCreated` and `SceneShootPlanned` events. |
+| `verify` | Compare the two event stores stream by stream: event count, `stream_version`, `event_id`, event type, **payload content**, **metadata** and **`recorded_at`**. Compare the audit `event_key` sets of SierraDB, `event_store` and `projection_audit` (both sides normalized through the domain event type, the way the audit projector keys them). Compare the derived claims with the stored rows. Assert that every domain and audit projector caught up with the SierraDB partition tails. Assert that no `reservation-*` stream was copied. Compare the rows of each entity-owned `projection_*` table with the rows that the backfilled events imply. Assert that every cross-aggregate reference holds a later `global_position` than its parent's create event. Exit with code `1` on any mismatch. |
 
 Both subcommands read SierraDB only. They never write to SierraDB and they never
 dual-write to both stores. Exactly one store is active at a time.
@@ -2121,7 +2121,7 @@ authoritative?" above). The rows are discarded in Phase 3 before the final pass.
    migrate_event_store verify
    ```
 
-3. Read the six check lines. Every line must read `[ok]`. Each mismatch line
+3. Read the seven check lines. Every line must read `[ok]`. Each mismatch line
    names the stream, the event, the claim, the projector or the table. Resolve
    every mismatch before you continue. In this phase the `projector catch-up`
    line still reflects Blue's live lag; the Phase 3 pass is the authoritative
@@ -2172,8 +2172,13 @@ stop the Blue API process, which is the only process that runs these producers.
    holds no `DELETE` or `TRUNCATE` privilege on `event_store.es_events` by
    design.
 5. Run the final backfill. With every writer stopped, the projectors are at the
-   source tail, so the stream enumeration is complete and the pass copies the
-   whole frozen source in causal order.
+   source tail, so the stream enumeration is complete. The pass copies the whole
+   frozen source in the order SierraDB records it: per-stream version order
+   first, then the event timestamp, then the server-assigned per-partition
+   append sequence (`partition_sequence`). SierraDB has no cross-partition
+   sequence, so two causally dependent appends in different partitions within
+   the same millisecond cannot be ordered from the source; step 6's
+   `dependency order` check refuses such an inverted copy before the cutover.
 
    ```bash
    migrate_event_store backfill
@@ -2187,9 +2192,11 @@ stop the Blue API process, which is the only process that runs these producers.
    migrate_event_store verify
    ```
 
-   The verifier must exit with code `0`, and all six checks must read `[ok]`.
-   The `projector catch-up` check proves that the enumeration was complete. Do
-   not switch the proxy when the verifier exits with code `1`.
+   The verifier must exit with code `0`, and all seven checks must read `[ok]`.
+   The `projector catch-up` check proves that the enumeration was complete; the
+   `dependency order` check proves that every known cross-aggregate reference
+   points forward in `global_position`. Do not switch the proxy when the
+   verifier exits with code `1`.
 7. Switch the HTTPS edge proxy to the release candidate.
 8. Start the candidate API process.
 9. Remove the write freeze on the proxy.
@@ -2242,6 +2249,14 @@ metadata against `es_events.metadata` and the SierraDB event timestamp against
 `es_events.recorded_at`. This covers the categories without an audit projector
 (`ai_config`, `project_membership`) as well.
 
+The `dependency order` check uses the domain's own foreign ids, not a causation
+log (the append path records none): an event whose payload names a parent
+aggregate present in the copy — `SceneCreated.episode_id`,
+`SceneShootPlanned.scene_id`/`shooting_day_id`, `OutfitCreated.character_id`,
+`OutfitBeatAdded.outfit_id`, `CharacterCreated.season_id`,
+`EpisodeCreated.block_id` and their peers — must hold a later `global_position`
+than that parent's create event.
+
 The `projector catch-up` check compares each domain and audit projector's
 `sierradb_event_checkpoints.sequence` with the SierraDB partition tail
 (`EPSEQ`) for every partition the server reports (`HELLO` → `num_partitions`).
@@ -2259,6 +2274,7 @@ enumeration from the read model may be incomplete.
 | `verify` reports `event-store streams: … payload content differs` / `metadata differs` / `recorded_at differs` | The stored row has the right identity but different content. | Run the cleared-store pass of Phase 3 again. |
 | `verify` reports `projector catch-up: projection X partition N … behind the source tail` | The projector has not consumed the whole SierraDB log, so the stream enumeration from the read model is incomplete. | Start the API and wait for the checkpoint to reach the tail. Stop the API again before the final pass. |
 | `verify` reports `projector catch-up: … no checkpoint row (source tail N)` | A partition holds events that a projector has not handled (a fresh or restored database, or a projector that never started). | Start the API so the projectors consume the log, then stop it again. |
+| `verify` reports `dependency order: … references <parent> <id> whose create event has global_position P, later than this event's global_position C` | The copy placed a child event before its parent's create event (a same-millisecond cross-partition tie, or an online pass that copied the child without the parent). | Run the cleared-store Phase 3 pass again from the frozen source. Do not switch the proxy. |
 | `verify` reports `projection row counts: projection_x: N row(s), but the event store implies M` | The read model and the event store disagree. A projector missed events, or a deleted entity is still present. | Check the projector dead letters (section 8). Re-run the projection after you clear the cause. |
 | `verify` reports `reservation streams excluded` | A `reservation-*` stream was copied into `event_store`. | Delete the `reservation-*` rows from `event_store` (`es_events` first). The claims table carries the derived state. |
 | `backfill` aborts with `CBOR byte string … has no JSON rendering` | An event payload carries binary data that is not a 16-byte UUID. | Stop the migration. The translation does not support the new field type. |

@@ -489,7 +489,7 @@ async fn backfill_is_idempotent_and_verify_detects_drift() -> Result<()> {
     assert_eq!(event_store_events, 7);
     assert_eq!(event_store_streams, 6);
 
-    // --- verify: all six checks pass -----------------------------------------
+    // --- verify: all seven checks pass ---------------------------------------
     let clean = verify(&mut migration_conn, &pool).await?;
     assert!(
         clean.is_clean(),
@@ -500,7 +500,12 @@ async fn backfill_is_idempotent_and_verify_detects_drift() -> Result<()> {
             .filter(|check| !check.passed())
             .collect::<Vec<_>>()
     );
-    assert_eq!(clean.checks.len(), 6);
+    assert_eq!(clean.checks.len(), 7);
+    assert!(
+        check(&clean, "dependency order").passed(),
+        "every cross-aggregate reference points forward: {:?}",
+        check(&clean, "dependency order").mismatches
+    );
     assert!(
         check(&clean, "projector catch-up").passed(),
         "every domain and audit projector is at the source tail: {:?}",
@@ -677,6 +682,39 @@ async fn backfill_is_idempotent_and_verify_detects_drift() -> Result<()> {
         }),
         "the mismatch names the partition and the missing row: {:?}",
         partition_check.mismatches
+    );
+
+    // --- drift 7: an inverted dependency (a child before its parent) ----------
+    // Purely a `global_position` change: the `dependency order` check reads
+    // `es_events` only, so the checkpoints the previous drifts touched do not
+    // matter.
+    let max_position: i64 =
+        sqlx::query_scalar("SELECT max(global_position) FROM event_store.es_events")
+            .fetch_one(&pool)
+            .await?;
+    let scene_stream = format!("scene-{}", seeded.scene_id);
+    let moved = sqlx::query(
+        "UPDATE event_store.es_events SET global_position = $1 \
+         WHERE stream_id = $2 AND event_type = 'SceneCreated'",
+    )
+    .bind(max_position + 1000)
+    .bind(&scene_stream)
+    .execute(&pool)
+    .await?
+    .rows_affected();
+    assert_eq!(moved, 1, "the SceneCreated row to move");
+    let after_inversion = verify(&mut migration_conn, &pool).await?;
+    let dependency_check = check(&after_inversion, "dependency order");
+    assert!(
+        !dependency_check.passed(),
+        "a child placed before its parent's create event must fail the check"
+    );
+    assert!(
+        dependency_check.mismatches.iter().any(|line| {
+            line.contains("ShootingDay") || line.contains("scene_shoot") || line.contains("scene")
+        }),
+        "the mismatch names the inverted reference: {:?}",
+        dependency_check.mismatches
     );
 
     // The checks keep their summaries in every failure report, so the operator

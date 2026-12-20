@@ -51,9 +51,11 @@ SUBCOMMANDS:
              stores and of projection_audit, compare the derived uniqueness
              claims with the stored rows, assert that every domain and audit
              projector caught up with the SierraDB partition tails, assert that
-             no reservation-* stream was copied, and compare the entity-owned
-             projection_* row counts with the rows the backfilled events imply.
-             Exit code 1 on any mismatch.
+             no reservation-* stream was copied, compare the entity-owned
+             projection_* row counts with the rows the backfilled events imply,
+             and assert that every cross-aggregate reference holds a later
+             global_position than its parent's create event. Exit code 1 on any
+             mismatch.
 
 ENVIRONMENT:
   DATABASE_URL               required. PostgreSQL DSN of the target database.

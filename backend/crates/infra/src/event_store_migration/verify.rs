@@ -4,7 +4,7 @@
 
 //! `migrate_event_store verify` — the parity verifier (ADR-044 §5, issue #1146).
 //!
-//! Six checks, all read-only:
+//! Seven checks, all read-only:
 //!
 //! 1. **event-store streams** — for every domain stream, SierraDB (`ESCAN`) and
 //!    `event_store.es_events` carry the same event count, the same
@@ -39,6 +39,11 @@
 //!    `SceneShoot` cascades included). The two membership tables are
 //!    deliberately **not** compared: they hold one row per membership/grant,
 //!    not one row per stream.
+//! 7. **dependency order** — every event whose payload names a parent aggregate
+//!    present in the copy holds a **later** `global_position` than the parent's
+//!    create event. SierraDB records no cross-partition total order, so this
+//!    check is what refuses an inverted history before the cutover instead of
+//!    letting a projector reconcile it silently.
 //!
 //! Any mismatch is reported with a bounded sample and makes
 //! [`VerifyReport::is_clean`] false; the CLI turns that into exit code `1`.
@@ -119,6 +124,7 @@ impl VerifyReport {
 
 /// One event row of `event_store.es_events`.
 struct PgEvent {
+    global_position: i64,
     event_id: Uuid,
     stream_id: String,
     stream_version: u64,
@@ -222,7 +228,7 @@ const ENTITY_RULES: [EntityRule; 13] = [
 /// Categories whose projection table is **not** one row per entity stream.
 const NOT_ROW_PER_STREAM: [&str; 2] = ["membership", "project_membership"];
 
-/// Runs all six checks against the live stores.
+/// Runs all seven checks against the live stores.
 ///
 /// # Errors
 /// Any infrastructure failure (a broken `ESCAN`, an unreadable `event_store`
@@ -272,6 +278,7 @@ pub async fn verify(
         check_projector_catch_up(connection, pool).await?,
         check_reservation_excluded(pool).await?,
         check_projection_rows(pool, &pg_events).await?,
+        check_dependency_order(&pg_events),
     ];
 
     Ok(VerifyReport { checks })
@@ -295,7 +302,8 @@ async fn load_streams(pool: &PgPool) -> Result<BTreeMap<String, PgStream>, sqlx:
 async fn load_pg_events(pool: &PgPool) -> Result<Vec<PgEvent>, sqlx::Error> {
     let rows = sqlx::query(
         r#"
-        SELECT event_id, stream_id, stream_version, category, event_type, payload, metadata, recorded_at
+        SELECT global_position, event_id, stream_id, stream_version, category, event_type,
+               payload, metadata, recorded_at
         FROM event_store.es_events
         ORDER BY global_position ASC
         "#,
@@ -311,6 +319,7 @@ async fn load_pg_events(pool: &PgPool) -> Result<Vec<PgEvent>, sqlx::Error> {
             ))))
         })?;
         events.push(PgEvent {
+            global_position: row.try_get("global_position")?,
             event_id: row.try_get("event_id")?,
             stream_id: row.try_get("stream_id")?,
             stream_version,
@@ -912,4 +921,128 @@ fn sample(entry: &str) -> String {
     }
     let head: String = entry.chars().take(MAX_CHARS).collect();
     format!("{head}…")
+}
+
+/// The aggregate a domain event depends on: the parent category and the parent
+/// aggregate id the payload names.
+///
+/// Only references a payload actually carries are returned — the source records
+/// no causation edges (`kameo_es`'s `caused_by` is never populated by the append
+/// path), so the dependency knowledge comes from the domain's own foreign ids.
+struct ParentRef {
+    category: &'static str,
+    id: String,
+}
+
+/// Extracts the parent aggregates one stored event references.
+///
+/// Returns an empty list for an event type without a known parent reference or
+/// a payload that does not carry the field; the check then has nothing to
+/// assert for that event.
+fn parent_refs(event: &PgEvent) -> Vec<ParentRef> {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&event.payload) else {
+        return Vec::new();
+    };
+    // Domain events serialize as an externally tagged enum: `{ "<EventType>": {...} }`.
+    let body = value.get(&event.event_type).unwrap_or(&value);
+    let mut refs = Vec::new();
+    let mut push = |category: &'static str, key: &str| {
+        if let Some(id) = body.get(key).and_then(serde_json::Value::as_str) {
+            refs.push(ParentRef {
+                category,
+                id: id.to_string(),
+            });
+        }
+    };
+    match (event.category.as_str(), event.event_type.as_str()) {
+        ("episode", "EpisodeCreated") => push("block", "block_id"),
+        ("shooting_day", "ShootingDayCreated") => push("episode", "episode_id"),
+        ("scene", "SceneCreated") => push("episode", "episode_id"),
+        ("scene", "CharacterAssigned") => push("character", "character_id"),
+        ("scene", "OutfitBeatAdded") => {
+            push("character", "character_id");
+            push("outfit", "outfit_id");
+        }
+        ("character", "CharacterCreated") => push("season", "season_id"),
+        ("piece", "PieceCreated") => push("season", "season_id"),
+        ("piece", "PieceCategorySet") => push("costume_category", "category_id"),
+        ("outfit", "OutfitCreated") => push("character", "character_id"),
+        ("outfit", "OutfitVariantCreated") => {
+            push("character", "character_id");
+            push("outfit", "source_outfit_id");
+        }
+        ("costume_category", "CostumeCategoryCreated") => push("season", "season_id"),
+        ("scene_shoot", "SceneShootPlanned") => {
+            push("scene", "scene_id");
+            push("shooting_day", "shooting_day_id");
+        }
+        _ => {}
+    }
+    refs
+}
+
+/// Check 7: every cross-aggregate reference points forward in `global_position`.
+///
+/// SierraDB offers no cross-partition total order (see
+/// [`crate::event_store_migration::backfill`]'s ordering docs), so the ordering
+/// the backfill derives is a best effort: per-stream version order, the event
+/// timestamp, and the per-partition append sequence. A frozen source cannot make
+/// a *same-millisecond cross-partition* pair causally ordered — the source has
+/// no order to preserve for it. What the verifier can do is refuse to call such
+/// a copy clean: for every event whose payload names a parent aggregate that is
+/// itself in `event_store`, the parent's create event must hold an **earlier**
+/// `global_position` than the referencing event. A mismatch rejects an
+/// inverted history before the cutover instead of letting the projectors
+/// reconcile it silently.
+fn check_dependency_order(pg_events: &[PgEvent]) -> CheckOutcome {
+    let mut create_positions: BTreeMap<(&'static str, String), i64> = BTreeMap::new();
+    for event in pg_events {
+        for rule in &ENTITY_RULES {
+            if rule.category != event.category
+                || !rule.create_event_types.contains(&event.event_type.as_str())
+            {
+                continue;
+            }
+            let Some(id) = entity_id(&event.stream_id, rule.category) else {
+                continue;
+            };
+            create_positions
+                .entry((rule.category, id.to_string()))
+                .or_insert(event.global_position);
+        }
+    }
+
+    let mut mismatches = Vec::new();
+    let mut compared = 0usize;
+    for event in pg_events {
+        for parent in parent_refs(event) {
+            let Some(&parent_position) =
+                create_positions.get(&(parent.category, parent.id.clone()))
+            else {
+                // The parent aggregate is not in the copy (a dangling reference,
+                // which the parity check would already report if a stream
+                // existed); nothing to compare.
+                continue;
+            };
+            compared += 1;
+            if parent_position > event.global_position {
+                mismatches.push(format!(
+                    "{} version {} ({}) references {} {} whose create event has \
+                     global_position {parent_position}, later than this event's \
+                     global_position {}",
+                    event.stream_id,
+                    event.stream_version,
+                    event.event_type,
+                    parent.category,
+                    parent.id,
+                    event.global_position
+                ));
+            }
+        }
+    }
+
+    let summary = format!(
+        "{compared} cross-aggregate reference(s) checked for parent-before-child global_position"
+    );
+    CheckOutcome::new("dependency order", summary, mismatches)
 }

@@ -14,12 +14,14 @@
 //!   parity (including payload, metadata and `recorded_at`), the audit
 //!   `event_key` sets derived from both representations, the uniqueness claims,
 //!   the projector catch-up the enumeration depends on, the `reservation-*`
-//!   exclusion, and the entity-owned `projection_*` row counts against what the
-//!   backfilled events imply.
+//!   exclusion, the entity-owned `projection_*` row counts against what the
+//!   backfilled events imply, and the parent-before-child `global_position` of
+//!   every cross-aggregate reference.
 //!
 //! **When the copy is authoritative (ADR-044 §5):** the stream id set comes from
 //! the read model (SierraDB 0.3.1 cannot list streams), so a pass is only a
-//! complete, causally ordered copy of the source when it runs over a
+//! complete, source-ordered copy (`backfill::order_events`) of the source when
+//! it runs over a
 //! **quiescent, fully projected** source: no writer running, every projector at
 //! the source tail (`verify`'s "projector catch-up" check), and the `event_store`
 //! schema freshly emptied (`es_events` is append-only — `UPDATE`/`DELETE` are
