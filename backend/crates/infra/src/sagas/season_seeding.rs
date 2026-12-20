@@ -319,14 +319,22 @@ impl crate::pg_projectors::PgEventHandler for PgSeasonSeedingHandler {
 }
 
 /// Spawn the season-seeding saga on the PostgreSQL event store.
-pub async fn spawn_season_seeding_saga_postgres(pool: PgPool) -> Result<supervisor::Supervisor> {
+///
+/// `runner_pool` serves the runner's batch transaction; `app_pool` serves the
+/// saga's nested category-count query and command dispatch. Keeping the pools
+/// separate prevents a one-connection application pool from stalling the
+/// runner while its handler needs a second connection.
+pub async fn spawn_season_seeding_saga_postgres(
+    runner_pool: PgPool,
+    app_pool: PgPool,
+) -> Result<supervisor::Supervisor> {
     let seed = load_default_costume_categories();
-    let repo = CostumeCategoryRepositoryImpl::new(pool.clone());
+    let repo = CostumeCategoryRepositoryImpl::new(app_pool.clone());
     let handler = PgSeasonSeedingHandler {
-        saga: SeasonSeedingSaga::new_postgres(pool.clone(), repo, seed),
+        saga: SeasonSeedingSaga::new_postgres(app_pool, repo, seed),
     };
     crate::pg_projectors::spawn_supervised_handler(
-        pool,
+        runner_pool,
         std::sync::Arc::new(handler),
         "pg_season_seeding_saga",
     )

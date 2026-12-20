@@ -172,10 +172,19 @@ async fn photo_upload_then_delete_round_trip() -> Result<()> {
     let _photo_projector = infra::pg_projectors::spawn_pg_photo_projector(pg_pool.clone())?;
 
     // Spawn photo sagas — held for the rest of the case, because dropping a
-    // `Supervisor` aborts its loop (issue #1066).
-    let _thumbnail_saga =
-        infra::photo::sagas::spawn_photo_thumbnail_saga_postgres(pg_pool.clone(), storage.clone())
-            .await?;
+    // `Supervisor` aborts its loop (issue #1066). The thumbnail saga gets a
+    // separate one-connection app pool plus the projector pool for its runner,
+    // proving nested state reads/commands do not stall the runner transaction.
+    let app_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pg_pool.connect_options()).clone())
+        .await?;
+    let _thumbnail_saga = infra::photo::sagas::spawn_photo_thumbnail_saga_postgres(
+        pg_pool.clone(),
+        app_pool,
+        storage.clone(),
+    )
+    .await?;
     let _bytes_cleanup_saga = infra::photo::sagas::spawn_photo_bytes_cleanup_saga_postgres(
         pg_pool.clone(),
         storage.clone(),

@@ -516,130 +516,252 @@ where
         self,
         runtime: &PgCommandRuntime,
     ) -> Result<CommandOutcome, CommandError> {
+        const MAX_ANY_RETRIES: usize = 16;
         let stream_id = stream_id_for(E::category(), &self.id);
         let metadata = self.metadata.unwrap_or_default();
-        let history = runtime
-            .store()
-            .read_stream(&stream_id)
-            .await
-            .map_err(CommandError::from_domain)?;
-
-        let mut entity = E::default();
-        for stored in &history {
-            let event: E::Event = serde_json::from_slice(&stored.payload).map_err(|error| {
-                CommandError::from_domain(DomainError::internal(format!(
-                    "pg command backend: decode stream {stream_id} event {}: {error}",
-                    stored.event_type
-                )))
-            })?;
-            Apply::apply(
-                &mut entity,
-                event,
-                Metadata {
-                    causation_command: None,
-                    causation_event: None,
-                    data: Some(stored.metadata.clone()),
-                },
-            );
-        }
-
-        let domain_version = AggregateVersion(u64::try_from(history.len()).unwrap_or(u64::MAX));
-        let causation_tracking = HashMap::new();
-        let kameo_metadata = Metadata {
-            causation_command: Some(Cow::Borrowed(C::command_name())),
-            causation_event: None,
-            data: Some(metadata.clone()),
-        };
-
-        let is_idempotent = Command::<C>::is_idempotent(
-            &entity,
-            &self.command,
-            Context {
-                metadata: &kameo_metadata,
-                causation_tracking: &causation_tracking,
-                time: Timestamp::now(),
-                executed_at: Instant::now(),
-            },
+        let protects_replayed_version = matches!(
+            self.expected,
+            ExpectedVersion::Any | ExpectedVersion::Exists
         );
-        if is_idempotent {
-            return Ok(CommandOutcome::Idempotent {
-                version: domain_version,
-            });
-        }
 
-        let events = Command::<C>::handle(
-            &entity,
-            self.command,
-            Context {
-                metadata: &kameo_metadata,
-                causation_tracking: &causation_tracking,
-                time: Timestamp::now(),
-                executed_at: Instant::now(),
-            },
-        )
-        .map_err(|error| CommandError::from_domain(error.into()))?;
+        for attempt in 0..=MAX_ANY_RETRIES {
+            let history = runtime
+                .store()
+                .read_stream(&stream_id)
+                .await
+                .map_err(CommandError::from_domain)?;
 
-        if events.is_empty() {
-            return Ok(CommandOutcome::Executed {
-                event_count: 0,
-                version: None,
-            });
-        }
-
-        let encoded: Result<Vec<(String, Vec<u8>)>, CommandError> = events
-            .iter()
-            .map(|event| {
-                let event_type = event.event_type().to_owned();
-                let payload = serde_json::to_vec(event).map_err(|error| {
+            let mut entity = E::default();
+            for stored in &history {
+                let event: E::Event = serde_json::from_slice(&stored.payload).map_err(|error| {
                     CommandError::from_domain(DomainError::internal(format!(
-                        "pg command backend: serialize event {event_type}: {error}"
+                        "pg command backend: decode stream {stream_id} event {}: {error}",
+                        stored.event_type
                     )))
                 })?;
-                Ok((event_type, payload))
-            })
-            .collect();
-        let encoded = encoded?;
-        let event_count = encoded.len();
-        let expected = to_core_expected_version(self.expected);
-        let request = crate::pg_event_store::AppendRequest {
-            stream_id: &stream_id,
-            category: E::category(),
-            expected,
-            events: &encoded,
-            metadata: &metadata,
-        };
-
-        let appended = if let Some(claim) = &self.claim {
-            runtime
-                .executor()
-                .append_with_uniqueness_claim(request, claim)
-                .await
-        } else if let Some(guard) = &self.day_guard {
-            match guard {
-                DayGuard::Execution(day_id) => {
-                    runtime
-                        .executor()
-                        .append_with_day_wrap_guard(request, *day_id)
-                        .await
-                }
-                DayGuard::Wrap(day_id) => {
-                    runtime
-                        .executor()
-                        .append_shooting_day_wrap(request, *day_id)
-                        .await
-                }
+                Apply::apply(
+                    &mut entity,
+                    event,
+                    Metadata {
+                        causation_command: None,
+                        causation_event: None,
+                        data: Some(stored.metadata.clone()),
+                    },
+                );
             }
-        } else {
-            runtime
-                .store()
-                .append_to_stream(&stream_id, E::category(), expected, &encoded, &metadata)
-                .await
-        }
-        .map_err(CommandError::from_domain)?;
 
-        Ok(CommandOutcome::Executed {
-            event_count,
-            version: Some(AggregateVersion(appended.new_version + 1)),
-        })
+            let domain_version = AggregateVersion(u64::try_from(history.len()).unwrap_or(u64::MAX));
+            validate_expected_version(self.expected, domain_version)?;
+
+            let causation_tracking = HashMap::new();
+            let kameo_metadata = Metadata {
+                causation_command: Some(Cow::Borrowed(C::command_name())),
+                causation_event: None,
+                data: Some(metadata.clone()),
+            };
+
+            let is_idempotent = Command::<C>::is_idempotent(
+                &entity,
+                &self.command,
+                Context {
+                    metadata: &kameo_metadata,
+                    causation_tracking: &causation_tracking,
+                    time: Timestamp::now(),
+                    executed_at: Instant::now(),
+                },
+            );
+            if is_idempotent {
+                return Ok(CommandOutcome::Idempotent {
+                    version: domain_version,
+                });
+            }
+
+            let events = Command::<C>::handle(
+                &entity,
+                self.command.clone(),
+                Context {
+                    metadata: &kameo_metadata,
+                    causation_tracking: &causation_tracking,
+                    time: Timestamp::now(),
+                    executed_at: Instant::now(),
+                },
+            )
+            .map_err(|error| CommandError::from_domain(error.into()))?;
+
+            if events.is_empty() {
+                return Ok(CommandOutcome::Executed {
+                    event_count: 0,
+                    version: None,
+                });
+            }
+
+            let encoded: Result<Vec<(String, Vec<u8>)>, CommandError> = events
+                .iter()
+                .map(|event| {
+                    let event_type = event.event_type().to_owned();
+                    let payload = serde_json::to_vec(event).map_err(|error| {
+                        CommandError::from_domain(DomainError::internal(format!(
+                            "pg command backend: serialize event {event_type}: {error}"
+                        )))
+                    })?;
+                    Ok((event_type, payload))
+                })
+                .collect();
+            let encoded = encoded?;
+            let event_count = encoded.len();
+            let expected = if protects_replayed_version {
+                replayed_expected_version(history.len())?
+            } else {
+                to_core_expected_version(self.expected)
+            };
+            let request = crate::pg_event_store::AppendRequest {
+                stream_id: &stream_id,
+                category: E::category(),
+                expected,
+                events: &encoded,
+                metadata: &metadata,
+            };
+
+            let appended = if let Some(claim) = &self.claim {
+                runtime
+                    .executor()
+                    .append_with_uniqueness_claim(request, claim)
+                    .await
+            } else if let Some(guard) = &self.day_guard {
+                match guard {
+                    DayGuard::Execution(day_id) => {
+                        runtime
+                            .executor()
+                            .append_with_day_wrap_guard(request, *day_id)
+                            .await
+                    }
+                    DayGuard::Wrap(day_id) => {
+                        runtime
+                            .executor()
+                            .append_shooting_day_wrap(request, *day_id)
+                            .await
+                    }
+                }
+            } else {
+                runtime
+                    .store()
+                    .append_to_stream(&stream_id, E::category(), expected, &encoded, &metadata)
+                    .await
+            };
+
+            match appended {
+                Ok(appended) => {
+                    return Ok(CommandOutcome::Executed {
+                        event_count,
+                        version: Some(AggregateVersion(appended.new_version + 1)),
+                    });
+                }
+                Err(DomainError::VersionConflict { .. })
+                    if protects_replayed_version && attempt < MAX_ANY_RETRIES => {}
+                Err(error) => return Err(CommandError::from_domain(error)),
+            }
+        }
+
+        Err(CommandError::from_domain(DomainError::conflict(
+            "pg command backend: replayed-version CAS retry budget exhausted",
+        )))
+    }
+}
+
+/// Validate the caller's `ExpectedVersion` against the replayed stream before
+/// idempotence/handling short-circuits (the append-time check remains the
+/// concurrent-change backstop).
+fn validate_expected_version(
+    expected: ExpectedVersion,
+    domain_version: AggregateVersion,
+) -> Result<(), CommandError> {
+    match expected {
+        ExpectedVersion::Empty if domain_version.0 > 0 => {
+            Err(CommandError::from_domain(DomainError::VersionConflict {
+                expected: AggregateVersion::INITIAL,
+                current: domain_version,
+            }))
+        }
+        ExpectedVersion::Exact(stream_version) => {
+            let expected_domain = AggregateVersion(stream_version.saturating_add(1));
+            if domain_version == expected_domain {
+                Ok(())
+            } else {
+                Err(CommandError::from_domain(DomainError::VersionConflict {
+                    expected: expected_domain,
+                    current: domain_version,
+                }))
+            }
+        }
+        ExpectedVersion::Empty | ExpectedVersion::Any | ExpectedVersion::Exists => Ok(()),
+    }
+}
+
+/// Use the replayed stream version as the append CAS precondition for `Any`
+/// commands (zero-based stream version; `Empty` for a fresh stream).
+fn replayed_expected_version(history_len: usize) -> Result<CoreExpectedVersion, CommandError> {
+    if history_len == 0 {
+        return Ok(CoreExpectedVersion::Empty);
+    }
+    let stream_version = u64::try_from(history_len.saturating_sub(1)).map_err(|_| {
+        CommandError::from_domain(DomainError::internal(
+            "pg command backend: replay history exceeds u64 stream version",
+        ))
+    })?;
+    Ok(CoreExpectedVersion::Exact(stream_version))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CommandError, replayed_expected_version, to_core_expected_version,
+        validate_expected_version,
+    };
+    use breakdown_core::error::DomainError;
+    use breakdown_core::es::ExpectedVersion as CoreExpectedVersion;
+    use breakdown_core::shared::AggregateVersion;
+    use sierradb_client::ExpectedVersion;
+
+    #[test]
+    fn expected_version_is_validated_before_handling() {
+        assert!(validate_expected_version(ExpectedVersion::Empty, AggregateVersion(0)).is_ok());
+        assert!(matches!(
+            validate_expected_version(ExpectedVersion::Empty, AggregateVersion(2))
+                .expect_err("non-empty stream rejects Empty"),
+            CommandError {
+                domain: DomainError::VersionConflict { .. },
+                ..
+            }
+        ));
+        assert!(validate_expected_version(ExpectedVersion::Exact(1), AggregateVersion(2)).is_ok());
+        assert!(matches!(
+            validate_expected_version(ExpectedVersion::Exact(1), AggregateVersion(3))
+                .expect_err("stale exact version rejects"),
+            CommandError {
+                domain: DomainError::VersionConflict { .. },
+                ..
+            }
+        ));
+        assert!(validate_expected_version(ExpectedVersion::Any, AggregateVersion(3)).is_ok());
+    }
+
+    #[test]
+    fn replayed_version_drives_any_cas_precondition() {
+        assert_eq!(
+            replayed_expected_version(0).expect("empty"),
+            CoreExpectedVersion::Empty
+        );
+        assert_eq!(
+            replayed_expected_version(1).expect("one event"),
+            CoreExpectedVersion::Exact(0)
+        );
+        assert_eq!(
+            replayed_expected_version(4).expect("four events"),
+            CoreExpectedVersion::Exact(3)
+        );
+        assert_eq!(
+            to_core_expected_version(ExpectedVersion::Any),
+            CoreExpectedVersion::Any
+        );
     }
 }

@@ -81,6 +81,46 @@ pub async fn pg_append_encoded<E: serde::Serialize>(
     pg_append_event(pool, stream_id, category, expected, event_type, event).await
 }
 
+/// Append a batch of JSON events atomically through `PgEventStore`.
+///
+/// Used by tests that need the projector runner to fetch several events in
+/// the same batch without a wake-up between appends.
+pub async fn pg_append_encoded_batch<E: serde::Serialize>(
+    pool: &sqlx::PgPool,
+    stream_id: &str,
+    expected: &str,
+    events: &[(&str, &E)],
+) -> anyhow::Result<i64> {
+    use breakdown_core::es::EventStore as _;
+    let category = stream_id
+        .split_once('-')
+        .map_or(stream_id, |(category, _)| category);
+    let expected =
+        if expected.eq_ignore_ascii_case("EMPTY") {
+            breakdown_core::es::ExpectedVersion::Empty
+        } else {
+            breakdown_core::es::ExpectedVersion::Exact(expected.parse::<u64>().map_err(
+                |error| anyhow::anyhow!("invalid expected version {expected:?}: {error}"),
+            )?)
+        };
+    let encoded = events
+        .iter()
+        .map(|(event_type, event)| Ok(((*event_type).to_owned(), serde_json::to_vec(event)?)))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let store = infra::pg_event_store::PgEventStore::new(pool.clone());
+    let appended = store
+        .append_to_stream(
+            stream_id,
+            category,
+            expected,
+            &encoded,
+            &breakdown_core::shared::EventMetadata::default(),
+        )
+        .await
+        .map_err(|error| anyhow::anyhow!("pg batch append failed: {error}"))?;
+    Ok(appended.last_global_position)
+}
+
 /// Append one JSON event with explicit audit metadata through `PgEventStore`.
 pub async fn pg_append_event_with_metadata<E: serde::Serialize>(
     pool: &sqlx::PgPool,

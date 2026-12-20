@@ -2183,10 +2183,10 @@ impl SceneShootCommandsImpl {
     }
 
     async fn ensure_day_open(&self, day_id: ShootingDayId) -> Result<(), DomainError> {
-        if self.commands.is_postgres() {
-            // The PostgreSQL append carries the authoritative day probe inside
-            // its own transaction (`append_with_day_wrap_guard`).
-            return Ok(());
+        if let Some(runtime) = self.commands.postgres_runtime() {
+            // Probe before local no-op / error returns: the append-time guard
+            // still protects every non-empty append in its own transaction.
+            return runtime.executor().ensure_day_open(day_id).await;
         }
         let result = KameoEntityBridge::<ShootingDayAggregate>::execute(
             &self.commands,

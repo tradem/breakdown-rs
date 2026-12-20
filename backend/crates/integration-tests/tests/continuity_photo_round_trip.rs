@@ -290,7 +290,6 @@ async fn continuity_photo_delete_on_zero_refcount() -> Result<()> {
 
     let storage = build_storage(&creds);
     let photo_commands = PhotoCommandsImpl::new_postgres(pool.clone());
-    let photo_repo = PhotoRepositoryImpl::new(pool.clone());
 
     let _scene_proj = infra::pg_projectors::spawn_pg_scene_projector(pool.clone())?;
     let _sd_proj = infra::pg_projectors::spawn_pg_shooting_day_projector(pool.clone())?;
@@ -301,9 +300,14 @@ async fn continuity_photo_delete_on_zero_refcount() -> Result<()> {
     tokio::time::sleep(Duration::from_millis(500)).await;
     // Both sagas are held for the rest of the case: dropping a `Supervisor`
     // aborts its loop (issue #1066).
+    let app_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await?;
     let _continuity_deletion_saga = infra::photo::sagas::spawn_continuity_deletion_saga_postgres(
         pool.clone(),
-        photo_repo.clone(),
+        app_pool.clone(),
+        infra::photo::repository::PhotoRepositoryImpl::new(app_pool),
     )
     .await?;
     let _bytes_cleanup_saga =

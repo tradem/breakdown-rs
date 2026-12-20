@@ -2055,12 +2055,14 @@ pass (Phase 3, step 4).
 
 ### Prerequisites
 
-1. Apply the PostgreSQL migrations. Start the Blue API once, or run it with the
+1. Pin Blue to the legacy store explicitly **before** its first startup: set
+   `EVENT_STORE_BACKEND=sierradb` on the Blue instance. Since ADR-044 Wave 4.2
+   (issue #1147) the default is `postgres`, so starting Blue unset would boot
+   the PostgreSQL projectors and sagas against the production database; Blue
+   must carry the explicit value and continues to write to SierraDB during
+   Phase 1.
+2. Apply the PostgreSQL migrations. Start the Blue API once, or run it with the
    migrator role, so that `event_store.*` exists.
-2. Pin Blue to the legacy store explicitly: set `EVENT_STORE_BACKEND=sierradb`
-   on the Blue instance. Since ADR-044 Wave 4.2 (issue #1147) the default is
-   `postgres`, so Blue must carry the explicit value; Blue continues to write
-   to SierraDB during Phase 1.
 3. Confirm that the `/v1/health` endpoint of Blue is green.
 
 ### Phase 1: Online rehearsal while Blue serves traffic

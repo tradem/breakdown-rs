@@ -268,15 +268,6 @@ async fn fk_violation_event_is_dead_lettered_and_projector_keeps_advancing() -> 
         detail: detail.clone(),
         version: AggregateVersion(2),
     };
-    eappend(
-        &pool,
-        &stream,
-        "PieceDetailAdded",
-        "0",
-        &encode_event(&detail_added)?,
-    )
-    .await?;
-
     // 3. Poison event: a `PieceDetailAdded` naming a piece that was never
     //    created, so the detail INSERT violates
     //    `projection_piece_detail_piece_id_fkey` (23503, permanent).
@@ -291,14 +282,6 @@ async fn fk_violation_event_is_dead_lettered_and_projector_keeps_advancing() -> 
         },
         version: AggregateVersion(3),
     };
-    eappend(
-        &pool,
-        &stream,
-        "PieceDetailAdded",
-        "1",
-        &encode_event(&poison)?,
-    )
-    .await?;
 
     // 4. Trailing event on the same stream — in-order delivery means it is
     //    only processed after the poison event was dead-lettered; proves the
@@ -308,12 +291,20 @@ async fn fk_violation_event_is_dead_lettered_and_projector_keeps_advancing() -> 
         notes: "after-poison".into(),
         version: AggregateVersion(4),
     };
-    eappend(
+
+    // The detail, poison and trailing events are appended in ONE transaction so
+    // the runner fetches them in the same batch (a polling wake-up after the
+    // detail alone would commit it before the poison event exists and weaken
+    // the pre-poison rollback assertion).
+    fixtures::pg_append_encoded_batch(
         &pool,
         &stream,
-        "PieceNotesUpdated",
-        "2",
-        &encode_event(&trailing)?,
+        "0",
+        &[
+            ("PieceDetailAdded", &detail_added),
+            ("PieceDetailAdded", &poison),
+            ("PieceNotesUpdated", &trailing),
+        ],
     )
     .await?;
     let (v4, notes) = await_piece_within(&pool, piece_id, 4, POISON_SETTLE).await?;

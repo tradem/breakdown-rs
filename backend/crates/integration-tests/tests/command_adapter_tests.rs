@@ -33,6 +33,8 @@ use breakdown_core::character::ports::{CharacterCommands, CharacterRepository};
 use breakdown_core::episode::commands::CreateEpisode;
 use breakdown_core::episode::ports::{EpisodeCommands, EpisodeRepository};
 use breakdown_core::error::DomainError;
+use breakdown_core::photo::commands::{NormalizeOriginal, UploadPhoto};
+use breakdown_core::photo::ports::PhotoCommands;
 use breakdown_core::piece::commands::{CreatePiece, SetPieceCategory};
 use breakdown_core::piece::events::PieceDetail;
 use breakdown_core::piece::ports::{PieceCommands, PieceRepository};
@@ -44,8 +46,8 @@ use breakdown_core::scene_shoot::ports::SceneShootCommands;
 use breakdown_core::season::commands::CreateSeason;
 use breakdown_core::season::ports::{SeasonCommands, SeasonRepository};
 use breakdown_core::shared::{
-    BlockId, CostumeCategoryId, EpisodeId, LexicalSortKey, ProjectId, SceneShootId, SeasonId,
-    ShootingDayId,
+    AggregateVersion, BlockId, CostumeCategoryId, EpisodeId, LexicalSortKey, PhotoId, ProjectId,
+    SceneShootId, SeasonId, ShootingDayId,
 };
 use breakdown_core::shooting_day::commands::{CreateShootingDay, WrapShootingDay};
 use breakdown_core::shooting_day::events::ShootingDaySource;
@@ -1038,6 +1040,176 @@ async fn scene_shoot_start_rejected_on_wrapped_day_write_side() -> Result<()> {
     assert!(
         matches!(err, DomainError::ShootingDayWrapped { .. }),
         "unexpected error: {err:?}"
+    );
+    Ok(())
+}
+
+/// Review finding (issue #1147): the day-open probe runs before local no-op
+/// returns, so repeating an already-started shoot on a wrapped day keeps
+/// `ShootingDayWrapped` instead of collapsing to a generic conflict.
+#[tokio::test]
+async fn scene_shoot_idempotent_start_on_wrapped_day_keeps_wrapped_code() -> Result<()> {
+    let (_projectors, pool, _pg) = init().await?;
+    let (_season_id, episode_id) = seed_season_and_episode(&pool).await;
+    let episode_id = EpisodeId(episode_id);
+
+    let scene_cmd = infra::event_store::SceneCommandsImpl::new_postgres(pool.clone());
+    let scene_id = Uuid::now_v7();
+    scene_cmd
+        .create(
+            test_user(),
+            CreateScene {
+                id: scene_id,
+                episode_id,
+                project_id: Some(ProjectId::new()),
+                details: SceneDetails {
+                    scene_score: None,
+                    synopsis_score: None,
+                    scene_number: Some(1),
+                    location: None,
+                    mood: None,
+                    is_schedule_set: false,
+                    summary: None,
+                    script_day: None,
+                },
+                source: SceneSource::Manual,
+            },
+        )
+        .await?;
+
+    let day_cmd = infra::event_store::ShootingDayCommandsImpl::new_postgres(pool.clone());
+    let day_id = ShootingDayId::new();
+    let (_, day_version) = day_cmd
+        .create(
+            test_user(),
+            CreateShootingDay {
+                id: day_id,
+                episode_id,
+                project_id: Some(ProjectId::new()),
+                label: Some("Day 1".into()),
+                order_key: LexicalSortKey::new("a")?,
+                date: None,
+                source: ShootingDaySource::Manual,
+            },
+        )
+        .await?;
+
+    let shoot_cmd = infra::event_store::SceneShootCommandsImpl::new_postgres(pool.clone());
+    let shoot_id = SceneShootId::new();
+    let (_, shoot_version) = shoot_cmd
+        .plan(
+            test_user(),
+            PlanSceneShoot {
+                id: shoot_id,
+                scene_id,
+                shooting_day_id: day_id,
+                project_id: Some(ProjectId::new()),
+                planned_order: LexicalSortKey::new("a")?,
+            },
+        )
+        .await?;
+
+    let start_dt = jiff::Timestamp::now();
+    let started_version = shoot_cmd
+        .start(
+            test_user(),
+            StartSceneShoot {
+                id: shoot_id,
+                shooting_day_id: day_id,
+                start_dt,
+                project_id: Some(ProjectId::new()),
+                version: shoot_version,
+            },
+        )
+        .await?;
+
+    day_cmd
+        .wrap(
+            test_user(),
+            WrapShootingDay {
+                id: day_id,
+                project_id: Some(ProjectId::new()),
+                version: day_version,
+            },
+        )
+        .await?;
+
+    let err = shoot_cmd
+        .start(
+            test_user(),
+            StartSceneShoot {
+                id: shoot_id,
+                shooting_day_id: day_id,
+                start_dt,
+                project_id: Some(ProjectId::new()),
+                version: started_version,
+            },
+        )
+        .await
+        .expect_err("repeated start on wrapped day must answer ShootingDayWrapped");
+    assert!(
+        matches!(err, DomainError::ShootingDayWrapped { .. }),
+        "unexpected error: {err:?}"
+    );
+    Ok(())
+}
+
+/// Review finding (issue #1147): the caller's `ExpectedVersion` is checked
+/// against the replayed stream before idempotent/empty handling, matching the
+/// SierraDB builder's `concurrency.version-mismatch`.
+#[tokio::test]
+async fn photo_normalize_original_stale_version_returns_version_conflict() -> Result<()> {
+    let (_projectors, pool, _pg) = init().await?;
+    let photo_cmd = infra::event_store::PhotoCommandsImpl::new_postgres(pool.clone());
+    let photo_id = PhotoId::new();
+
+    photo_cmd
+        .upload(
+            test_user(),
+            UploadPhoto {
+                id: photo_id,
+                content_type: "image/jpeg".into(),
+                size_bytes: 42,
+                binding: breakdown_core::photo::binding::PhotoBinding::Piece {
+                    piece_id: Uuid::now_v7(),
+                },
+                project_id: Some(ProjectId::new()),
+            },
+        )
+        .await?;
+
+    let ready_version = photo_cmd
+        .normalize_original(
+            test_user(),
+            NormalizeOriginal {
+                id: photo_id,
+                new_size: 40,
+                rotated: false,
+                project_id: Some(ProjectId::new()),
+                version: AggregateVersion(1),
+            },
+        )
+        .await?;
+
+    // A redelivery with a stale version must fail the caller precondition even
+    // though the aggregate would treat normalization of a Ready original as an
+    // empty idempotent batch.
+    let err = photo_cmd
+        .normalize_original(
+            test_user(),
+            NormalizeOriginal {
+                id: photo_id,
+                new_size: 40,
+                rotated: false,
+                project_id: Some(ProjectId::new()),
+                version: AggregateVersion(1),
+            },
+        )
+        .await
+        .expect_err("stale expected version must not be masked as an empty batch");
+    assert!(
+        matches!(err, DomainError::VersionConflict { .. }),
+        "expected VersionConflict (ready at {ready_version:?}), got {err:?}"
     );
     Ok(())
 }

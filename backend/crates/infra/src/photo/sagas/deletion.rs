@@ -95,6 +95,17 @@ impl PhotoDeletionSaga {
         }
         self.refcounts.remove(&photo_id);
 
+        self.dispatch_photo_delete(photo_id, project_id).await
+    }
+
+    /// Dispatch `DeletePhoto` once the saga has established that no reference
+    /// remains. Shared by the in-memory SierraDB path and the event-store
+    /// replay path used by the PostgreSQL runner.
+    async fn dispatch_photo_delete(
+        &self,
+        photo_id: Uuid,
+        project_id: Option<breakdown_core::shared::ProjectId>,
+    ) -> Result<(), anyhow::Error> {
         // Fetch the current version to dispatch delete with the correct
         // expected version. This read-model lookup is a concurrency guard
         // (ExpectedVersion::Exact for DeletePhoto), NOT audit-context
@@ -106,7 +117,7 @@ impl PhotoDeletionSaga {
             .await
             .ok()
         else {
-            // Photo not found in projections — skip.
+            // Photo not found in projections — already deleted or not there.
             return Ok(());
         };
         let version = photo_view.version;
@@ -299,8 +310,39 @@ pub async fn spawn_photo_deletion_saga(
 }
 
 /// PostgreSQL projector handler for the photo deletion saga.
+///
+/// Refcounts are recomputed from `event_store.es_events` inside the runner's
+/// transaction on every unlink instead of being stored in memory: a rolled
+/// back batch therefore cannot leave a mutated map behind, and resuming from a
+/// persistent checkpoint rebuilds the exact reference count from history.
 struct PgPhotoDeletionHandler {
-    saga: tokio::sync::Mutex<PhotoDeletionSaga>,
+    saga: PhotoDeletionSaga,
+}
+
+fn decode_photo_link_delta(
+    category: &str,
+    event_type: &str,
+    payload: &[u8],
+) -> Result<Option<(Uuid, i64)>, sqlx::Error> {
+    let (photo_id, delta) = match category {
+        "piece" => match serde_json::from_slice::<PieceEvent>(payload)
+            .map_err(|error| sqlx::Error::Decode(Box::new(error)))?
+        {
+            PieceEvent::PiecePhotoLinked { photo_id, .. } => (photo_id, 1),
+            PieceEvent::PiecePhotoUnlinked { photo_id, .. } => (photo_id, -1),
+            _ => return Ok(None),
+        },
+        "outfit" => match serde_json::from_slice::<OutfitEvent>(payload)
+            .map_err(|error| sqlx::Error::Decode(Box::new(error)))?
+        {
+            OutfitEvent::OutfitPhotoLinked { photo_id, .. } => (photo_id, 1),
+            OutfitEvent::OutfitPhotoUnlinked { photo_id, .. } => (photo_id, -1),
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    let _ = event_type;
+    Ok(Some((photo_id, delta)))
 }
 
 #[async_trait::async_trait]
@@ -315,43 +357,66 @@ impl crate::pg_projectors::PgEventHandler for PgPhotoDeletionHandler {
 
     async fn handle(
         &self,
-        _tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         event: &breakdown_core::es::StoredEvent,
     ) -> Result<(), sqlx::Error> {
-        let project_id = event.metadata.project_id;
-        let mut saga = self.saga.lock().await;
-        match event.category.as_str() {
-            "piece" => {
-                let piece_event: PieceEvent = serde_json::from_slice(&event.payload)
-                    .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
-                saga.handle_piece_event(piece_event, project_id)
-                    .await
-                    .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
-            }
-            "outfit" => {
-                let outfit_event: OutfitEvent = serde_json::from_slice(&event.payload)
-                    .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
-                saga.handle_outfit_event(outfit_event, project_id)
-                    .await
-                    .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
-            }
-            _ => {}
+        let photo_id = match event.category.as_str() {
+            "piece" => match serde_json::from_slice::<PieceEvent>(&event.payload)
+                .map_err(|error| sqlx::Error::Decode(Box::new(error)))?
+            {
+                PieceEvent::PiecePhotoLinked { .. } => return Ok(()),
+                PieceEvent::PiecePhotoUnlinked { photo_id, .. } => photo_id,
+                _ => return Ok(()),
+            },
+            "outfit" => match serde_json::from_slice::<OutfitEvent>(&event.payload)
+                .map_err(|error| sqlx::Error::Decode(Box::new(error)))?
+            {
+                OutfitEvent::OutfitPhotoLinked { .. } => return Ok(()),
+                OutfitEvent::OutfitPhotoUnlinked { photo_id, .. } => photo_id,
+                _ => return Ok(()),
+            },
+            _ => return Ok(()),
+        };
+
+        let refcount = super::replay_photo_refcount(
+            tx,
+            &["piece", "outfit"],
+            &[
+                "PiecePhotoLinked",
+                "PiecePhotoUnlinked",
+                "OutfitPhotoLinked",
+                "OutfitPhotoUnlinked",
+            ],
+            event.global_position,
+            photo_id,
+            decode_photo_link_delta,
+        )
+        .await?;
+
+        if refcount == 0 {
+            self.saga
+                .dispatch_photo_delete(photo_id, event.metadata.project_id)
+                .await
+                .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
         }
         Ok(())
     }
 }
 
 /// Spawn the photo deletion saga on the PostgreSQL event store.
+///
+/// `runner_pool` is reserved for the projector runner's batch transaction;
+/// `app_pool` serves the saga's nested repository reads and command dispatch,
+/// so a one-connection application pool cannot deadlock against the runner.
 pub async fn spawn_photo_deletion_saga_postgres(
-    pool: PgPool,
+    runner_pool: PgPool,
+    app_pool: PgPool,
     repo: PhotoRepositoryImpl,
 ) -> Result<supervisor::Supervisor> {
-    let saga = PhotoDeletionSaga::new_postgres(pool.clone(), repo);
-    let handler = PgPhotoDeletionHandler {
-        saga: tokio::sync::Mutex::new(saga),
-    };
+    let saga = PhotoDeletionSaga::new_postgres(app_pool, repo);
+    let handler = PgPhotoDeletionHandler { saga };
     crate::pg_projectors::spawn_supervised_handler(
-        pool,
+        runner_pool,
         Arc::new(handler),
         "pg_photo_deletion_saga",
     )

@@ -141,6 +141,12 @@ impl Stack {
         set_env("DATABASE_URL", &self.database_url);
         set_env("MIGRATOR_DATABASE_URL", &self.database_url);
         set_env("SIERRADB_URL", &self.sierradb_url);
+        // Regression (issue #1147 review): the active PostgreSQL backend must
+        // not read the inactive SierraDB TLS root certificate at boot.
+        set_env(
+            "SIERRADB_TLS_ROOT_CERT",
+            "/nonexistent/sierradb-root-ca.pem",
+        );
         set_env("VAULT_ADDR", &self.vault.address);
         set_env(
             "VAULT_APP_TOKEN_FILE",
@@ -208,7 +214,9 @@ async fn build_app_composes_the_real_backend_and_serves_the_router() {
         .get("entries")
         .and_then(serde_json::Value::as_object)
         .expect("the report carries per-dependency entries");
-    for dependency in ["postgres", "sierradb", "vault"] {
+    // Default backend is PostgreSQL: the inactive SierraDB health check is not
+    // registered (and its TLS certificate above is deliberately unreadable).
+    for dependency in ["postgres", "vault"] {
         assert!(
             entries.contains_key(dependency),
             "the composed registry must check {dependency}; got {entries:?}"

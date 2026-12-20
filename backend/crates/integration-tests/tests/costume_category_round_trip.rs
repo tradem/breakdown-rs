@@ -232,10 +232,17 @@ async fn season_created_seeds_exactly_five_categories_and_is_idempotent() -> Res
     let (pool, _pg) = crate::fixtures::spawn_postgres().await?;
 
     let _cat_ref = infra::pg_projectors::spawn_pg_costume_category_projector(pool.clone())?;
+    // One-connection application pool + separate runner pool: proves the saga
+    // runner transaction cannot deadlock the nested count/command work.
+    let app_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await?;
     // Spawn the saga BEFORE emitting SeasonCreated so it catches the event.
     // The returned `Supervisor` owns the reactor loop; keeping it alive for the
     // test body is what makes the loop run at all (a dropped one aborts).
-    let _season_seeding = infra::sagas::spawn_season_seeding_saga_postgres(pool.clone()).await?;
+    let _season_seeding =
+        infra::sagas::spawn_season_seeding_saga_postgres(pool.clone(), app_pool).await?;
 
     let repo = CostumeCategoryRepositoryImpl::new(pool.clone());
 

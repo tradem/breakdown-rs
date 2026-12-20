@@ -25,5 +25,8 @@ pub use storage::{
     MemoryReportArchiveStorage, OpenDalReportArchiveStorage, UnavailableReportArchiveStorage,
     VaultBackedReportArchiveStorage,
 };
-pub use triggers::{ScheduleConfig, spawn_schedule_ticker, spawn_wrap_archival_saga};
+pub use triggers::{
+    ScheduleConfig, spawn_schedule_ticker, spawn_wrap_archival_saga,
+    spawn_wrap_archival_saga_postgres,
+};
 pub use typst_renderer::TypstReportRenderer;

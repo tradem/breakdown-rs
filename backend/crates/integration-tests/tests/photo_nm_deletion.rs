@@ -136,14 +136,27 @@ async fn photo_nm_deletion_round_trip() -> Result<()> {
     // -----------------------------------------------------------------------
     // 4. Sagas (thumbnail, deletion, bytes-cleanup)
     // -----------------------------------------------------------------------
+    // One-connection application pool: the deletion saga's runner transaction
+    // gets the separate `pool`, its nested refcount/command work gets the
+    // one-connection pool (review finding: no runner/nested deadlock).
+    let app_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await?;
     // Held for the rest of the case: dropping a `Supervisor` aborts its loop
     // (issue #1066).
-    let _thumbnail_saga =
-        infra::photo::sagas::spawn_photo_thumbnail_saga_postgres(pool.clone(), storage.clone())
-            .await?;
-    let _deletion_saga =
-        infra::photo::sagas::spawn_photo_deletion_saga_postgres(pool.clone(), photo_repo.clone())
-            .await?;
+    let _thumbnail_saga = infra::photo::sagas::spawn_photo_thumbnail_saga_postgres(
+        pool.clone(),
+        app_pool.clone(),
+        storage.clone(),
+    )
+    .await?;
+    let deletion_saga = infra::photo::sagas::spawn_photo_deletion_saga_postgres(
+        pool.clone(),
+        app_pool.clone(),
+        PhotoRepositoryImpl::new(app_pool.clone()),
+    )
+    .await?;
     let _bytes_cleanup_saga =
         infra::photo::sagas::spawn_photo_bytes_cleanup_saga_postgres(pool.clone(), storage.clone())
             .await?;
@@ -284,6 +297,39 @@ async fn photo_nm_deletion_round_trip() -> Result<()> {
     // Wait for both links to appear in projection_piece_photo.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     await_photo_refcount(&pool, photo_id, 2, deadline).await?;
+
+    // Restart the deletion saga after both link events are checkpointed: its
+    // persistent checkpoint resumes after them, so the refcounts must be
+    // rebuilt from event history rather than an empty in-memory map.
+    let latest_ref_event: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(global_position), 0) FROM event_store.es_events \
+         WHERE category IN ('piece', 'outfit')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let checkpoint: Option<i64> = sqlx::query_scalar(
+            "SELECT last_global_position FROM event_store.es_checkpoints \
+             WHERE projector_name = 'pg_photo_deletion_saga'",
+        )
+        .fetch_optional(&pool)
+        .await?;
+        if checkpoint.unwrap_or(0) >= latest_ref_event {
+            break;
+        }
+        if tokio::time::Instant::now() > deadline {
+            anyhow::bail!("deletion saga did not checkpoint the link events");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    deletion_saga.stop_and_join().await;
+    let _deletion_saga = infra::photo::sagas::spawn_photo_deletion_saga_postgres(
+        pool.clone(),
+        app_pool.clone(),
+        PhotoRepositoryImpl::new(app_pool),
+    )
+    .await?;
 
     // -----------------------------------------------------------------------
     // 8. Unlink from piece A — refcount drops to 1, bytes should survive

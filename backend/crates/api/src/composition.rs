@@ -508,6 +508,40 @@ pub async fn build_app() -> Result<BootedApp> {
 // `Err` arms above are the paths that join, and they are the ones a caller can
 // observe.
 
+/// Build the SierraDB client from its environment configuration.
+///
+/// Called only when `EVENT_STORE_BACKEND=sierradb`: the PostgreSQL default must
+/// not read `SIERRADB_TLS_ROOT_CERT` or parse `SIERRADB_URL` during boot.
+fn build_sierra_redis_client() -> Result<Arc<RedisClient>> {
+    // SierraDB speaks RESP3 (ADR-015 / ADR-016). The dev compose exposes it on
+    // port 9090; connect with a RESP3-capable `redis::Client`. The URL is
+    // environment-driven (gitleaks-clean) — never hardcoded beyond the dev default.
+    let sierradb_url = env::var("SIERRADB_URL").unwrap_or_else(|_| {
+        warn!("SIERRADB_URL not set; using local dev default (RESP3, port 9090)");
+        "redis://127.0.0.1:9090/?protocol=resp3".into()
+    });
+    let root_cert = infra::tls::root_cert_from_env("SIERRADB_TLS_ROOT_CERT")
+        .map_err(|e| anyhow::anyhow!("Invalid SIERRADB_TLS_ROOT_CERT: {e}"))?;
+    match root_cert {
+        Some(pem_path) => {
+            let pem = std::fs::read(&pem_path).map_err(|e| {
+                anyhow::anyhow!(
+                    "Failed to read SIERRADB_TLS_ROOT_CERT {}: {e}",
+                    pem_path.display()
+                )
+            })?;
+            Ok(Arc::new(RedisClient::build_with_tls(
+                sierradb_url,
+                redis::TlsCertificates {
+                    client_tls: None,
+                    root_cert: Some(pem),
+                },
+            )?))
+        }
+        None => Ok(Arc::new(RedisClient::open(sierradb_url)?)),
+    }
+}
+
 async fn build_app_inner(
     owned: &mut Vec<infra::projectors::supervisor::Supervisor>,
     early_tasks: &mut Vec<infra::tasks::AbortOnDrop>,
@@ -516,13 +550,6 @@ async fn build_app_inner(
     let database_url = env::var("DATABASE_URL").unwrap_or_else(|_| {
         warn!("DATABASE_URL not set; using local dev default");
         "postgres://postgres:postgres@localhost:5432/breakdown".into()
-    });
-    // SierraDB speaks RESP3 (ADR-015 / ADR-016). The dev compose exposes it on
-    // port 9090; connect with a RESP3-capable `redis::Client`. The URL is
-    // environment-driven (gitleaks-clean) — never hardcoded beyond the dev default.
-    let sierradb_url = env::var("SIERRADB_URL").unwrap_or_else(|_| {
-        warn!("SIERRADB_URL not set; using local dev default (RESP3, port 9090)");
-        "redis://127.0.0.1:9090/?protocol=resp3".into()
     });
 
     // --- Event-store backend switch (ADR-044 §5, issue #1146/#1147) ---
@@ -669,43 +696,18 @@ async fn build_app_inner(
         "postgres pools connected"
     );
 
-    // SierraDB link (ADR-024): in production the API talks TLS to the stunnel
-    // sidecar (`rediss://stunnel:9091`). When SIERRADB_TLS_ROOT_CERT is set we
-    // pin the internal step-ca root via `build_with_tls`; otherwise the plain
-    // dev URL (`redis://…`) uses the plain client. The URL is
-    // environment-driven (gitleaks-clean) — never hardcoded beyond the dev
-    // default.
-    let redis_client: Arc<RedisClient> = {
-        let root_cert = infra::tls::root_cert_from_env("SIERRADB_TLS_ROOT_CERT")
-            .map_err(|e| anyhow::anyhow!("Invalid SIERRADB_TLS_ROOT_CERT: {e}"))?;
-        match root_cert {
-            Some(pem_path) => {
-                let pem = std::fs::read(&pem_path).map_err(|e| {
-                    anyhow::anyhow!(
-                        "Failed to read SIERRADB_TLS_ROOT_CERT {}: {e}",
-                        pem_path.display()
-                    )
-                })?;
-                Arc::new(RedisClient::build_with_tls(
-                    sierradb_url,
-                    redis::TlsCertificates {
-                        client_tls: None,
-                        root_cert: Some(pem),
-                    },
-                )?)
+    // SierraDB configuration and client construction run ONLY when the legacy
+    // backend is selected: the PostgreSQL default must not depend on the
+    // inactive backend's URL or TLS root certificate at boot.
+    let (cmd_service, redis_client): (Option<CommandService>, Option<Arc<RedisClient>>) =
+        match event_store_backend {
+            EventStoreBackend::SierraDb => {
+                let redis_client = build_sierra_redis_client()?;
+                let sierra_conn = redis_client.get_multiplexed_async_connection().await?;
+                (Some(CommandService::new(sierra_conn)), Some(redis_client))
             }
-            None => Arc::new(RedisClient::open(sierradb_url)?),
-        }
-    };
-    // SierraDB connection is opened ONLY when the legacy backend is selected;
-    // the PostgreSQL default never touches SIERRADB_URL during boot.
-    let cmd_service: Option<CommandService> = match event_store_backend {
-        EventStoreBackend::SierraDb => {
-            let sierra_conn = redis_client.get_multiplexed_async_connection().await?;
-            Some(CommandService::new(sierra_conn))
-        }
-        EventStoreBackend::Postgres => None,
-    };
+            EventStoreBackend::Postgres => (None, None),
+        };
 
     match event_store_backend {
         EventStoreBackend::Postgres => {
@@ -715,18 +717,26 @@ async fn build_app_inner(
             owned.extend(infra::pg_projectors::spawn_all_pg_audit_projectors(
                 projector_pool.clone(),
             )?);
-            owned.push(infra::sagas::spawn_season_seeding_saga_postgres(pool.clone()).await?);
+            owned.push(
+                infra::sagas::spawn_season_seeding_saga_postgres(
+                    projector_pool.clone(),
+                    pool.clone(),
+                )
+                .await?,
+            );
             info!("postgres projectors + season-seeding saga spawned");
         }
         EventStoreBackend::SierraDb => {
-            let Some(cmd_service) = cmd_service.as_ref() else {
-                anyhow::bail!("sierradb backend selected without a command service");
+            let (Some(cmd_service), Some(redis_client)) =
+                (cmd_service.as_ref(), redis_client.as_ref())
+            else {
+                anyhow::bail!("sierradb backend selected without command service or client");
             };
             // Start one PostgresProcessor per aggregate, each with its own checkpoint stream.
             owned.push(
                 infra::projectors::spawn_season_projector(
                     projector_pool.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                     infra::projectors::ProjectorFlushConfig::default(),
                 )
                 .await?
@@ -735,7 +745,7 @@ async fn build_app_inner(
             owned.push(
                 infra::projectors::spawn_block_projector(
                     projector_pool.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                     infra::projectors::ProjectorFlushConfig::default(),
                 )
                 .await?
@@ -744,7 +754,7 @@ async fn build_app_inner(
             owned.push(
                 infra::projectors::spawn_episode_projector(
                     projector_pool.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                     infra::projectors::ProjectorFlushConfig::default(),
                 )
                 .await?
@@ -753,7 +763,7 @@ async fn build_app_inner(
             owned.push(
                 infra::projectors::spawn_scene_projector(
                     projector_pool.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                     infra::projectors::ProjectorFlushConfig::default(),
                 )
                 .await?
@@ -762,7 +772,7 @@ async fn build_app_inner(
             owned.push(
                 infra::projectors::spawn_character_projector(
                     projector_pool.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                     infra::projectors::ProjectorFlushConfig::default(),
                 )
                 .await?
@@ -771,7 +781,7 @@ async fn build_app_inner(
             owned.push(
                 infra::projectors::spawn_piece_projector(
                     projector_pool.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                     infra::projectors::ProjectorFlushConfig::default(),
                 )
                 .await?
@@ -782,7 +792,7 @@ async fn build_app_inner(
             owned.push(
                 infra::projectors::spawn_outfit_projector(
                     projector_pool.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                     infra::projectors::ProjectorFlushConfig::default(),
                 )
                 .await?
@@ -791,7 +801,7 @@ async fn build_app_inner(
             owned.push(
                 infra::projectors::spawn_membership_projector(
                     projector_pool.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                     infra::projectors::ProjectorFlushConfig::default(),
                 )
                 .await?
@@ -804,7 +814,7 @@ async fn build_app_inner(
             owned.push(
                 infra::projectors::spawn_project_membership_projector(
                     projector_pool.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                     infra::projectors::ProjectorFlushConfig::default(),
                 )
                 .await?
@@ -817,7 +827,7 @@ async fn build_app_inner(
             let mut audit_handles = infra::projectors::AuditProjectorHandles::new();
             let audit_result = infra::projectors::spawn_all_audit_projectors(
                 projector_pool.clone(),
-                Arc::clone(&redis_client),
+                Arc::clone(redis_client),
                 infra::projectors::ProjectorFlushConfig::default(),
                 &mut audit_handles,
             )
@@ -827,7 +837,7 @@ async fn build_app_inner(
             owned.push(
                 infra::projectors::spawn_shooting_day_projector(
                     projector_pool.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                     infra::projectors::ProjectorFlushConfig::default(),
                 )
                 .await?
@@ -836,7 +846,7 @@ async fn build_app_inner(
             owned.push(
                 infra::projectors::spawn_costume_category_projector(
                     projector_pool.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                     infra::projectors::ProjectorFlushConfig::default(),
                 )
                 .await?
@@ -845,7 +855,7 @@ async fn build_app_inner(
             owned.push(
                 infra::projectors::spawn_settings_projector(
                     projector_pool.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                     infra::projectors::ProjectorFlushConfig::default(),
                 )
                 .await?
@@ -854,7 +864,7 @@ async fn build_app_inner(
             owned.push(
                 infra::projectors::spawn_ai_config_projector(
                     projector_pool.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                     infra::projectors::ProjectorFlushConfig::default(),
                 )
                 .await?
@@ -863,7 +873,7 @@ async fn build_app_inner(
             owned.push(
                 infra::projectors::spawn_scene_shoot_projector(
                     projector_pool.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                     infra::projectors::ProjectorFlushConfig::default(),
                 )
                 .await?
@@ -875,7 +885,7 @@ async fn build_app_inner(
             owned.push(
                 infra::projectors::spawn_reservation_projector(
                     projector_pool.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                     infra::projectors::ProjectorFlushConfig::default(),
                 )
                 .await?
@@ -892,7 +902,7 @@ async fn build_app_inner(
             owned.push(
                 infra::projectors::spawn_photo_projector(
                     projector_pool.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                     infra::projectors::ProjectorFlushConfig::default(),
                 )
                 .await?
@@ -903,7 +913,7 @@ async fn build_app_inner(
             // cannot detach the reactor, and `teardown` joins it (PR #1060).
             let season_seeding_saga = infra::sagas::spawn_season_seeding_saga(
                 projector_pool.clone(),
-                Arc::clone(&redis_client),
+                Arc::clone(redis_client),
                 cmd_service.clone(),
             )
             .await?;
@@ -986,6 +996,7 @@ async fn build_app_inner(
         EventStoreBackend::Postgres => {
             owned.push(
                 infra::photo::sagas::spawn_photo_thumbnail_saga_postgres(
+                    projector_pool.clone(),
                     pool.clone(),
                     photo_storage.clone(),
                 )
@@ -993,6 +1004,7 @@ async fn build_app_inner(
             );
             owned.push(
                 infra::photo::sagas::spawn_photo_deletion_saga_postgres(
+                    projector_pool.clone(),
                     pool.clone(),
                     photo_repo.clone(),
                 )
@@ -1000,13 +1012,14 @@ async fn build_app_inner(
             );
             owned.push(
                 infra::photo::sagas::spawn_photo_bytes_cleanup_saga_postgres(
-                    pool.clone(),
+                    projector_pool.clone(),
                     photo_storage.clone(),
                 )
                 .await?,
             );
             owned.push(
                 infra::photo::sagas::spawn_continuity_deletion_saga_postgres(
+                    projector_pool.clone(),
                     pool.clone(),
                     photo_repo.clone(),
                 )
@@ -1014,14 +1027,16 @@ async fn build_app_inner(
             );
         }
         EventStoreBackend::SierraDb => {
-            let Some(cmd_service) = cmd_service.as_ref() else {
-                anyhow::bail!("sierradb backend selected without a command service");
+            let (Some(cmd_service), Some(redis_client)) =
+                (cmd_service.as_ref(), redis_client.as_ref())
+            else {
+                anyhow::bail!("sierradb backend selected without command service or client");
             };
             owned.push(
                 infra::photo::sagas::spawn_photo_thumbnail_saga(
                     cmd_service.clone(),
                     photo_storage.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                 )
                 .await?,
             );
@@ -1029,14 +1044,14 @@ async fn build_app_inner(
                 infra::photo::sagas::spawn_photo_deletion_saga(
                     cmd_service.clone(),
                     photo_repo.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                 )
                 .await?,
             );
             owned.push(
                 infra::photo::sagas::spawn_photo_bytes_cleanup_saga(
                     photo_storage.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                 )
                 .await?,
             );
@@ -1044,7 +1059,7 @@ async fn build_app_inner(
                 infra::photo::sagas::spawn_continuity_deletion_saga(
                     cmd_service.clone(),
                     photo_repo.clone(),
-                    Arc::clone(&redis_client),
+                    Arc::clone(redis_client),
                 )
                 .await?,
             );
@@ -1227,16 +1242,28 @@ async fn build_app_inner(
         )
         .map(infra::tasks::AbortOnDrop::new),
     );
-    let wrap_archival_saga =
-        match spawn_wrap_archival_saga(report_archival_queue.clone(), Arc::clone(&redis_client))
+    let wrap_archival_spawn = match event_store_backend {
+        EventStoreBackend::Postgres => {
+            infra::reporting::spawn_wrap_archival_saga_postgres(
+                projector_pool.clone(),
+                report_archival_queue.clone(),
+            )
             .await
-        {
-            Ok(handle) => Some(handle),
-            Err(e) => {
-                warn!(error = %e, "failed to spawn wrap archival saga");
-                None
-            }
-        };
+        }
+        EventStoreBackend::SierraDb => {
+            let Some(redis_client) = redis_client.as_ref() else {
+                anyhow::bail!("sierradb backend selected without a client for wrap archival");
+            };
+            spawn_wrap_archival_saga(report_archival_queue.clone(), Arc::clone(redis_client)).await
+        }
+    };
+    let wrap_archival_saga = match wrap_archival_spawn {
+        Ok(handle) => Some(handle),
+        Err(e) => {
+            warn!(error = %e, "failed to spawn wrap archival saga");
+            None
+        }
+    };
     // Same rule as the audit group: adopted where it is created, so a later
     // `?` still stops-and-joins it instead of just dropping it.
     let wrap_archival_spawned = wrap_archival_saga.is_some();
@@ -1280,11 +1307,13 @@ async fn build_app_inner(
         Arc::new(crate::health::PostgresHealthCheck::new(
             infra::queries::PgDatabaseHealthCheck::new(pool.clone()),
         )),
-        Arc::new(crate::health::SierraDbHealthCheck::new(Arc::clone(
-            &redis_client,
-        ))),
         Arc::new(crate::health::VaultHealthCheck::new(vault_health_client)),
     ];
+    if let Some(redis_client) = redis_client.as_ref() {
+        health_checks.push(Arc::new(crate::health::SierraDbHealthCheck::new(
+            Arc::clone(redis_client),
+        )));
+    }
     if let Some(storage) = infra::ai::OpenDalAiPayloadStorage::from_env() {
         health_checks.push(Arc::new(crate::health::AiPayloadStorageHealthCheck::new(
             Arc::new(storage),

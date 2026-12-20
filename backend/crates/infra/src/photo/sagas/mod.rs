@@ -18,6 +18,8 @@ use std::time::Duration;
 use anyhow::Result;
 use breakdown_core::error::DomainError;
 use futures::Future;
+use sqlx::{Postgres, Row, Transaction};
+use uuid::Uuid;
 
 use crate::projectors::supervisor;
 
@@ -124,4 +126,54 @@ where
 pub fn is_transient(err: &anyhow::Error) -> bool {
     err.downcast_ref::<DomainError>()
         .is_some_and(|e| matches!(e, DomainError::ServiceUnavailable { .. }))
+}
+
+/// Recompute a photo's link refcount from the PostgreSQL event store inside the
+/// projector runner's transaction.
+///
+/// The PostgreSQL saga handlers must not keep mutable in-memory refcounts: a
+/// rolled-back batch would leave the map mutated, and a resumed checkpoint
+/// skips the earlier link events. Reading the authoritative event prefix up to
+/// the event being processed is both transaction-consistent and restart-safe.
+pub(crate) async fn replay_photo_refcount<F>(
+    tx: &mut Transaction<'_, Postgres>,
+    categories: &[&str],
+    event_types: &[&str],
+    up_to_global_position: i64,
+    photo_id: Uuid,
+    mut decode: F,
+) -> std::result::Result<u64, sqlx::Error>
+where
+    F: FnMut(&str, &str, &[u8]) -> std::result::Result<Option<(Uuid, i64)>, sqlx::Error>,
+{
+    let categories: Vec<String> = categories.iter().map(|c| (*c).to_owned()).collect();
+    let event_types: Vec<String> = event_types.iter().map(|e| (*e).to_owned()).collect();
+    let rows = sqlx::query(
+        r#"
+        SELECT category, event_type, payload
+        FROM event_store.es_events
+        WHERE category = ANY($1)
+          AND event_type = ANY($2)
+          AND global_position <= $3
+        ORDER BY global_position ASC
+        "#,
+    )
+    .bind(&categories)
+    .bind(&event_types)
+    .bind(up_to_global_position)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    let mut count: i64 = 0;
+    for row in rows {
+        let category: String = row.try_get("category")?;
+        let event_type: String = row.try_get("event_type")?;
+        let payload: Vec<u8> = row.try_get("payload")?;
+        if let Some((event_photo_id, delta)) = decode(&category, &event_type, &payload)?
+            && event_photo_id == photo_id
+        {
+            count = count.saturating_add(delta);
+        }
+    }
+    Ok(u64::try_from(count.max(0)).unwrap_or(0))
 }

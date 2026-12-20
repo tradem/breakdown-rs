@@ -648,14 +648,19 @@ impl crate::pg_projectors::PgEventHandler for PgPhotoThumbnailHandler {
 }
 
 /// Spawn the thumbnail saga on the PostgreSQL event store.
+///
+/// `runner_pool` serves the runner's batch transaction while `app_pool` serves
+/// the saga's nested photo-state reads and command dispatch, so a
+/// one-connection application pool cannot block against the runner.
 pub async fn spawn_photo_thumbnail_saga_postgres(
-    pool: PgPool,
+    runner_pool: PgPool,
+    app_pool: PgPool,
     storage: OpenDalPhotoStorage,
 ) -> Result<supervisor::Supervisor> {
-    let saga = PhotoThumbnailSaga::new_postgres(pool.clone(), storage);
+    let saga = PhotoThumbnailSaga::new_postgres(app_pool, storage);
     let handler = PgPhotoThumbnailHandler { saga };
     crate::pg_projectors::spawn_supervised_handler(
-        pool,
+        runner_pool,
         Arc::new(handler),
         "pg_photo_thumbnail_saga",
     )
