@@ -178,13 +178,13 @@ tasks:
     dir: '{{.ROOT_DIR}}/backend'
     deps: [require-cargo]
     cmds:
-      - "cargo test -p integration-tests --test ai_concurrency_shutdown --test ai_import_job_identity --test ai_import_mapping_reservation --test ai_import_queue_telemetry --test ai_payload_restart_recovery --test photo_gc_sweep --test photo_storage_tests --test projector_cross_projector_fks --test projector_scene_test --test repository_scene_test --test role_separation_tests --test scene_shoot_repository_tests --test smoke_costume_round_trip --test smoke_postgres_harness --test supervisor_budget_test -- --nocapture"
+      - "cargo test -p integration-tests --test ai_concurrency_shutdown --test ai_import_job_identity --test ai_import_mapping_reservation --test ai_import_queue_telemetry --test ai_payload_restart_recovery --test photo_gc_sweep --test photo_storage_tests --test projector_cross_projector_fks --test projector_scene_test --test repository_scene_test --test role_separation_tests --test scene_shoot_repository_tests --test smoke_costume_round_trip --test smoke_postgres_harness --test supervisor_budget_test --test pg_round_trip --test ai_import_applied_episodes_cancelled --test ai_script_apply_scene_scores --test ai_script_apply_shooting_days --test audit_projector_tests --test audit_cross_cutting_tests --test continuity_photo_round_trip --test photo_round_trip --test photo_nm_deletion --test membership_round_trip --test scene_shoot_idempotency_tests --test scene_shoot_round_trip --test shooting_day_round_trip --test costume_category_round_trip --test ai_payload_storage_round_trip --test projector_tests --test query_repository_tests --test command_adapter_tests -- --nocapture"
   integration-sierradb:
-    desc: "Run the SierraDB round-trip integration test group (sequential)"
+    desc: "Run the SierraDB rollback integration test group (sequential)"
     dir: '{{.ROOT_DIR}}/backend'
     deps: [require-cargo]
     cmds:
-      - "cargo test -p integration-tests --test sierradb_round_trip --test ai_import_applied_episodes_cancelled --test ai_script_apply_scene_scores --test ai_script_apply_shooting_days --test dev_reset_replay --test audit_projector_tests --test audit_cross_cutting_tests --test continuity_photo_round_trip --test photo_round_trip --test photo_nm_deletion --test membership_round_trip --test scene_shoot_idempotency_tests --test scene_shoot_round_trip --test shooting_day_round_trip --test costume_category_round_trip --test ai_payload_storage_round_trip --test projector_tests --test query_repository_tests --test command_adapter_tests -- --test-threads=1 --nocapture"
+      - "cargo test -p integration-tests --test dev_reset_replay --test reservation_streams_tests --test event_store_backfill_tests -- --test-threads=1 --nocapture"
   gdrive-contract:
     desc: "Run the GDrive archival provider contract test"
     dir: '{{.ROOT_DIR}}/backend'
