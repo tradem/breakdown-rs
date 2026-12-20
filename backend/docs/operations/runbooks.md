@@ -2023,7 +2023,7 @@ This section describes the SierraDB to PostgreSQL event-store migration
 
 | Subcommand | Effect |
 |---|---|
-| `backfill` | Scan every domain stream in SierraDB. Skip `reservation-*` streams. Insert the events into `event_store.es_streams` and `event_store.es_events` with `ON CONFLICT (event_id) DO NOTHING`, in the order the source records (per-stream version order, then SierraDB timestamp, then the server-assigned per-partition sequence). Derive `event_store.es_uniqueness_claims` from the realized `SeasonCreated`, `BlockCreated`, `EpisodeCreated` and `SceneShootPlanned` events. |
+| `backfill` | Scan every domain stream in SierraDB. Skip `reservation-*` streams. Insert the events into `event_store.es_streams` and `event_store.es_events` with `ON CONFLICT (event_id) DO NOTHING`, in the order the source records (within each partition the server-assigned `partition_sequence`, the partitions merged by the event timestamp). Derive `event_store.es_uniqueness_claims` from the realized `SeasonCreated`, `BlockCreated`, `EpisodeCreated` and `SceneShootPlanned` events. |
 | `verify` | Compare the two event stores stream by stream: event count, `stream_version`, `event_id`, event type, **payload content**, **metadata** and **`recorded_at`**. Compare the audit `event_key` sets of SierraDB, `event_store` and `projection_audit` (both sides normalized through the domain event type, the way the audit projector keys them). Compare the derived claims with the stored rows. Assert that every domain and audit projector caught up with the SierraDB partition tails. Assert that no `reservation-*` stream was copied. Compare the rows of each entity-owned `projection_*` table with the rows that the backfilled events imply. Assert that every cross-aggregate reference holds a later `global_position` than its parent's create event. Exit with code `1` on any mismatch. |
 
 Both subcommands read SierraDB only. They never write to SierraDB and they never
@@ -2173,12 +2173,14 @@ stop the Blue API process, which is the only process that runs these producers.
    design.
 5. Run the final backfill. With every writer stopped, the projectors are at the
    source tail, so the stream enumeration is complete. The pass copies the whole
-   frozen source in the order SierraDB records it: per-stream version order
-   first, then the event timestamp, then the server-assigned per-partition
-   append sequence (`partition_sequence`). SierraDB has no cross-partition
-   sequence, so two causally dependent appends in different partitions within
-   the same millisecond cannot be ordered from the source; step 6's
-   `dependency order` check refuses such an inverted copy before the cutover.
+   frozen source in the order SierraDB records it: within a partition the
+   server-assigned append sequence (`partition_sequence`) is the total order,
+   and the partitions are merged by the event timestamp. SierraDB has no
+   cross-partition sequence, so two causally dependent appends in different
+   partitions within the same millisecond cannot be ordered from the source;
+   step 6's `dependency order` check refuses such an inverted copy before the
+   cutover. A source whose partition sequences would reorder a stream's own
+   versions is refused by `backfill` itself.
 
    ```bash
    migrate_event_store backfill

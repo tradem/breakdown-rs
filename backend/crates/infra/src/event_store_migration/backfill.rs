@@ -16,10 +16,10 @@
 //!    CBOR payload → canonical JSON object bytes, CBOR metadata → the
 //!    `event_store.es_events.metadata` JSON value. A translation failure aborts
 //!    the run with the stream id and version — no event is skipped.
-//! 3. **Insert the events in the source order** — per-stream version order
-//!    (a k-way merge), then the SierraDB timestamp, then the server-assigned
-//!    per-partition sequence; see [`order_events`] for what that does and does
-//!    not guarantee — into `event_store.es_streams` / `event_store.es_events`
+//! 3. **Insert the events in the source order** — each partition in the
+//!    server's own `partition_sequence` order, the partitions merged by the
+//!    event timestamp; see [`order_events`] for what that does and does not
+//!    guarantee — into `event_store.es_streams` / `event_store.es_events`
 //!    with `ON CONFLICT (event_id) DO NOTHING`, in **one** transaction. A second
 //!    run over an unchanged store inserts nothing, and a later run copies only
 //!    the events appended since (ADR-044's "final delta" in the freeze window).
@@ -65,51 +65,57 @@ pub struct BackfillReport {
 }
 
 /// Orders the prepared events so the `global_position` sequence they receive
-/// follows the source order SierraDB actually offers.
+/// follows the source order SierraDB actually records.
 ///
-/// The source has no cross-partition sequence, so the order is built from what
-/// it does have, strongest first:
+/// Two levels, each authoritative where the source is:
 ///
-/// 1. **Per-stream version order is absolute.** Each stream is read in
-///    stream-version order (`ESCAN`) and the k-way merge only ever exposes the
-///    next event of one stream, so no tie-break can invert the history of a
-///    stream.
-/// 2. **Across streams: the client-supplied event timestamp**, which the append
-///    path stamps per command (`EMAPPEND`) from one process clock.
-/// 3. **Same-millisecond tie: `partition_id` then `partition_sequence`.** The
-///    sequence is SierraDB's own monotonic, gapless, per-partition append order
-///    — the total order of a partition regardless of which stream an event
-///    belongs to — so two events of the same partition that share a millisecond
-///    keep the order the server actually appended them in.
-/// 4. **The `event_id` only as the final deterministic tie-break**, never as an
-///    order claim: the production append path uses `EMAPPEND` without an
-///    `EVENT_ID`, so SierraDB mints the id (millisecond bits followed by random
-///    bits) and two ids of the same millisecond do not sort by creation order.
+/// 1. **Within a partition the server's own sequence is absolute.** SierraDB
+///    assigns every append a gapless `partition_sequence` — "the total ordering
+///    of events within a partition" regardless of which stream an event belongs
+///    to — so each partition's events are sorted by it. A stream lives in
+///    exactly one partition (`kameo_es` derives the partition key from the
+///    stream id), so this also preserves per-stream version order; a source that
+///    violates it is refused by [`ensure_stream_versions_ascend`] rather than
+///    copied out of order.
+/// 2. **Across partitions the client-supplied event timestamp** (one process
+///    clock stamps each append) merges the per-partition sequences, with
+///    `partition_id` and then the `event_id` as the deterministic tie-break. The
+///    `event_id` is *not* an order claim: the append path uses `EMAPPEND`
+///    without an `EVENT_ID`, so the server mints it (millisecond bits plus
+///    random bits).
 ///
 /// Residual limit, stated rather than papered over: two causally dependent
-/// appends in **different** partitions that share one millisecond have no source
-/// order to preserve (a per-partition sequence is not comparable across
-/// partitions, and the timestamp is equal), and neither does a pair whose
-/// timestamps were stamped in the wrong order by a clock jump. Within those
-/// cases the order is deterministic, nothing more.
+/// appends in **different** partitions that share one millisecond (or whose
+/// timestamps were stamped in the wrong order) have no source order to preserve
+/// — a per-partition sequence is not comparable across partitions, and a global
+/// comparator that preferred it over the timestamp would not be transitive. The
+/// order there is deterministic only; `verify`'s "dependency order" check is
+/// what rejects a copy in which a known cross-aggregate reference ended up
+/// inverted.
 fn order_events(events: Vec<PreparedEvent>) -> Vec<PreparedEvent> {
     use std::cmp::Reverse;
     use std::collections::{BTreeMap, BinaryHeap};
 
-    let mut by_stream: BTreeMap<String, Vec<PreparedEvent>> = BTreeMap::new();
+    // Partition → the events in the server's own total order for that partition.
+    let mut by_partition: BTreeMap<u16, Vec<PreparedEvent>> = BTreeMap::new();
     for event in events {
-        by_stream
-            .entry(event.stream_id.clone())
+        by_partition
+            .entry(event.partition_id)
             .or_default()
             .push(event);
     }
-    let mut streams = Vec::with_capacity(by_stream.len());
-    for (_, mut events) in by_stream {
-        events.sort_by_key(|event| event.stream_version);
-        streams.push(events.into_iter());
+    let mut partitions = Vec::with_capacity(by_partition.len());
+    for (_, mut events) in by_partition {
+        events.sort_by(|left, right| {
+            (left.partition_sequence, left.event_id)
+                .cmp(&(right.partition_sequence, right.event_id))
+        });
+        partitions.push(events.into_iter());
     }
 
-    let mut current: Vec<Option<PreparedEvent>> = streams.iter_mut().map(Iterator::next).collect();
+    let total: usize = partitions.iter().map(ExactSizeIterator::len).sum();
+    let mut current: Vec<Option<PreparedEvent>> =
+        partitions.iter_mut().map(Iterator::next).collect();
     let mut heap: BinaryHeap<Reverse<OrderKey>> = BinaryHeap::new();
     for (index, head) in current.iter().enumerate() {
         if let Some(event) = head {
@@ -117,14 +123,12 @@ fn order_events(events: Vec<PreparedEvent>) -> Vec<PreparedEvent> {
         }
     }
 
-    let total: usize = streams.iter().map(ExactSizeIterator::len).sum::<usize>()
-        + current.iter().flatten().count();
     let mut ordered: Vec<PreparedEvent> = Vec::with_capacity(total);
     while let Some(Reverse((_, _, _, _, index))) = heap.pop() {
         if let Some(event) = current[index].take() {
             ordered.push(event);
         }
-        if let Some(next) = streams[index].next() {
+        if let Some(next) = partitions[index].next() {
             heap.push(Reverse(heap_key(&next, index)));
             current[index] = Some(next);
         }
@@ -132,19 +136,42 @@ fn order_events(events: Vec<PreparedEvent>) -> Vec<PreparedEvent> {
     ordered
 }
 
-/// Heap key of one stream head: timestamp, the authoritative per-partition
-/// sequence, the deterministic event-id tie-break, and the stream slot.
+/// Heap key of one partition head: the cross-partition timestamp, then the
+/// deterministic tie-breaks (partition id, partition sequence, event id), then
+/// the partition slot.
 type OrderKey = (u64, u16, u64, Uuid, usize);
 
-/// Builds the [`OrderKey`] of one stream head.
-fn heap_key(event: &PreparedEvent, stream_index: usize) -> OrderKey {
+/// Builds the [`OrderKey`] of one partition head.
+fn heap_key(event: &PreparedEvent, partition_index: usize) -> OrderKey {
     (
         event.timestamp_millis,
         event.partition_id,
         event.partition_sequence,
         event.event_id,
-        stream_index,
+        partition_index,
     )
+}
+
+/// Refuses a source whose partition sequences would reorder a stream's own
+/// versions (a stream lives in exactly one partition, so its versions must
+/// ascend with the partition sequence). Such a history is reported instead of
+/// copied out of order.
+fn ensure_stream_versions_ascend(ordered: &[PreparedEvent]) -> anyhow::Result<()> {
+    let mut highest: std::collections::BTreeMap<&str, u64> = std::collections::BTreeMap::new();
+    for event in ordered {
+        let previous = highest.insert(event.stream_id.as_str(), event.stream_version);
+        if let Some(previous) = previous
+            && event.stream_version <= previous
+        {
+            anyhow::bail!(
+                "stream {} version {} would be inserted before version {previous} \
+                 (partition sequences reorder the stream)",
+                event.stream_id,
+                event.stream_version
+            );
+        }
+    }
+    Ok(())
 }
 
 /// One event ready for the `event_store` insert.
@@ -232,6 +259,7 @@ pub async fn backfill(
     }
 
     let prepared = order_events(prepared);
+    ensure_stream_versions_ascend(&prepared)?;
 
     let mut claims: Vec<UniquenessClaim> = Vec::new();
     for event in &prepared {
@@ -472,9 +500,11 @@ mod tests {
         let v2 = Uuid::now_v7();
         let other = Uuid::now_v7();
 
+        let mut block = event("block-b", 1, 150, other);
+        block.partition_id = 1;
         let ordered = order_events(vec![
             event("season-a", 2, 100, v2),
-            event("block-b", 1, 150, other),
+            block,
             event("season-a", 1, 200, v1),
         ]);
         assert_eq!(ordered[0].stream_id, "block-b");
@@ -486,6 +516,52 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![1, 2],
             "version 1 precedes version 2 of the same stream"
+        );
+    }
+
+    /// Within one partition the server's sequence wins over a clock reversal,
+    /// even across two streams: the events are emitted in the order SierraDB
+    /// appended them.
+    #[test]
+    fn a_same_partition_clock_reversal_cannot_override_the_partition_sequence() {
+        let mut first = event("season-a", 1, 5_000, Uuid::from_u128(2));
+        first.partition_id = 5;
+        first.partition_sequence = 10;
+        let mut second = event("block-b", 1, 1_000, Uuid::from_u128(1));
+        second.partition_id = 5;
+        second.partition_sequence = 11;
+
+        let ordered = order_events(vec![second, first]);
+        assert_eq!(ordered[0].stream_id, "season-a", "sequence 10 comes first");
+        assert_eq!(ordered[1].stream_id, "block-b", "sequence 11 follows");
+    }
+
+    /// A source whose sequences would reorder a stream's own versions is
+    /// refused instead of copied out of order (a stream must live in exactly
+    /// one partition; a timestamp that pulled version 2 ahead of version 1 is a
+    /// broken source).
+    #[test]
+    fn a_stream_reordered_across_partitions_is_refused() {
+        let mut version_1 = event("season-a", 1, 100, Uuid::from_u128(10));
+        version_1.partition_id = 0;
+        let mut version_2 = event("season-a", 2, 50, Uuid::from_u128(11));
+        version_2.partition_id = 1;
+
+        let ordered = order_events(vec![version_1, version_2]);
+        assert_eq!(
+            ordered
+                .iter()
+                .map(|event| event.stream_version)
+                .collect::<Vec<_>>(),
+            vec![2, 1],
+            "the timestamp pulled version 2 into partition order first"
+        );
+        let error = ensure_stream_versions_ascend(&ordered).expect_err("must be refused");
+        assert!(
+            error
+                .to_string()
+                .contains("version 1 would be inserted before version 2"),
+            "{error}"
         );
     }
 

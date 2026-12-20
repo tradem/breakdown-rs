@@ -955,26 +955,41 @@ fn parent_refs(event: &PgEvent) -> Vec<ParentRef> {
         }
     };
     match (event.category.as_str(), event.event_type.as_str()) {
+        ("block", "BlockCreated") => push("season", "season_id"),
         ("episode", "EpisodeCreated") => push("block", "block_id"),
         ("shooting_day", "ShootingDayCreated") => push("episode", "episode_id"),
         ("scene", "SceneCreated") => push("episode", "episode_id"),
-        ("scene", "CharacterAssigned") => push("character", "character_id"),
-        ("scene", "OutfitBeatAdded") => {
+        ("scene", "CharacterAssigned" | "CharacterRemoved") => push("character", "character_id"),
+        ("scene", "ShootingDayScheduled" | "ShootingDayUnscheduled") => {
+            push("shooting_day", "shooting_day_id");
+        }
+        ("scene", "OutfitBeatAdded" | "OutfitBeatUpdated") => {
             push("character", "character_id");
             push("outfit", "outfit_id");
         }
+        ("scene", "OutfitBeatRemoved" | "OutfitBeatsCleared") => push("character", "character_id"),
         ("character", "CharacterCreated") => push("season", "season_id"),
-        ("piece", "PieceCreated") => push("season", "season_id"),
+        ("piece", "PieceCreated") => {
+            push("season", "season_id");
+            push("costume_category", "category_id");
+        }
+        ("piece", "PieceAddedToSeason" | "PieceRemovedFromSeason") => push("season", "season_id"),
         ("piece", "PieceCategorySet") => push("costume_category", "category_id"),
+        ("piece", "PiecePhotoLinked" | "PiecePhotoUnlinked") => push("photo", "photo_id"),
         ("outfit", "OutfitCreated") => push("character", "character_id"),
         ("outfit", "OutfitVariantCreated") => {
             push("character", "character_id");
             push("outfit", "source_outfit_id");
         }
+        ("outfit", "OutfitPieceAdded" | "OutfitPieceRemoved") => push("piece", "piece_id"),
+        ("outfit", "OutfitPhotoLinked" | "OutfitPhotoUnlinked") => push("photo", "photo_id"),
         ("costume_category", "CostumeCategoryCreated") => push("season", "season_id"),
         ("scene_shoot", "SceneShootPlanned") => {
             push("scene", "scene_id");
             push("shooting_day", "shooting_day_id");
+        }
+        ("scene_shoot", "ContinuityPhotoLinked" | "ContinuityPhotoUnlinked") => {
+            push("photo", "photo_id");
         }
         _ => {}
     }
