@@ -70,8 +70,7 @@ use testcontainers_modules::postgres::Postgres as PostgresImage;
 use tower::ServiceExt;
 
 use test_support::containers::{
-    GarageCredentials, SierraDbImage, VaultFixture, spawn_garage, spawn_postgres_url,
-    spawn_sierradb_url, spawn_vault,
+    GarageCredentials, VaultFixture, spawn_garage, spawn_postgres_url, spawn_vault,
 };
 
 /// Per-document report prefix, so one failing run is actionable from the log
@@ -748,11 +747,9 @@ fn build_pdf(lines: &[&str]) -> Vec<u8> {
 /// Everything the composition needs, started as containers.
 struct Stack {
     database_url: String,
-    sierradb_url: String,
     vault: VaultFixture,
     garage: GarageCredentials,
     _postgres: ContainerAsync<PostgresImage>,
-    _sierradb: ContainerAsync<SierraDbImage>,
     _garage: ContainerAsync<test_support::containers::GarageImage>,
 }
 
@@ -761,18 +758,13 @@ impl Stack {
         let (database_url, postgres) = spawn_postgres_url()
             .await
             .expect("the Postgres container starts");
-        let (sierradb_url, sierradb) = spawn_sierradb_url()
-            .await
-            .expect("the SierraDB container starts and answers ESVER");
         let vault = spawn_vault().await.expect("the Vault container starts");
         let (garage, garage_guard) = spawn_garage().await.expect("the Garage container starts");
         Self {
             database_url,
-            sierradb_url,
             vault,
             garage,
             _postgres: postgres,
-            _sierradb: sierradb,
             _garage: garage_guard,
         }
     }
@@ -787,7 +779,6 @@ impl Stack {
     fn publish_environment(&self, double_base_url: Option<&str>) {
         set_env("DATABASE_URL", &self.database_url);
         set_env("MIGRATOR_DATABASE_URL", &self.database_url);
-        set_env("SIERRADB_URL", &self.sierradb_url);
         set_env("VAULT_ADDR", &self.vault.address);
         set_env(
             "VAULT_APP_TOKEN_FILE",

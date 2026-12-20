@@ -59,8 +59,7 @@ fn init_tracing() {
     let fmt_layer = tracing_subscriber::fmt::layer().with_test_writer();
     let _ = tracing_subscriber::registry()
         .with(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,kameo_es=debug,sierradb=debug".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .with(fmt_layer)
         .try_init();

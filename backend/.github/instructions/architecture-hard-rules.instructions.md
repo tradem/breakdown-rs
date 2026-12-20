@@ -44,7 +44,7 @@ Per-stream optimistic concurrency of the event store **cannot** enforce global
 not a defect. The failure mode observed in #404 arises one step later: an
 invariant was silently delegated to a projection unique constraint **without
 designing its failure path**. Consequence: the write path accepts the violating
-command with **2xx** (the event sits in SierraDB and permanently violates the
+command with **2xx** (the event sits in the event store and permanently violates the
 invariant), the event becomes unprocessable for the projector (permanent 23505),
 and — before the #37-minimal fix — panics the projector worker/coordinator.
 From the user's perspective this is silent data loss: the write succeeded, the
@@ -68,7 +68,7 @@ read model (dispo/soll-ist reports) never updates.
    with #404 + #37:** two layers — (a) the #404 savepoint-skip for the four
    authoritative uniqueness constraints (log-only warn, projection keeps the
    authoritative row, never reaches the retry budget), and (b) the generic
-   #37 dead-letter path in the kameo_es `PostgresProcessor` for every other
+   #37 dead-letter path in the PostgreSQL projector runner for every other
    permanent error (SQLSTATE class 23/22, event deserialization): after the
    5× retry budget the event is recorded durably in
    `projection_dead_letter` (migration `20260815000001`) and the projector
@@ -149,24 +149,18 @@ ai_import — job queues are a Postgres strength, not an ES deficiency),
 projector version guards (`WHERE version < $N` — standard at-least-once
 idempotency).
 
-**Reservation-stream layer (shipped, ADR-036 + issue #586):** the exact race
-window the doctrine still accepted — two commands passing the advisory
-pre-check before either projection row exists — is closed at the write
-boundary for the four invariants above: the command adapter claims a
-synthetic `reservation-*` SierraDB stream (`ExpectedVersion::Empty`) BEFORE
-the aggregate append; a competing claim fails the version condition in the
-event store (`WrongVer`) and answers the invariant's registered 409 with
-**no losing aggregate event** (the claim projector mirrors the lifecycle for
-observability/reaper candidate selection; the reaper releases crash orphans
-and consumes realized claims — always against the event store, never
-projections). Compensation policy: release inline ONLY on "rejected before
-any append" (`ExecuteError::Handle`) — never on unknown append state (version
-conflict ⇒ aggregate exists; database ⇒ undecidable) — that is the reaper's
-job, so projector lag can never cause a false release. The four
-savepoint-skips stay as last-line backstop. →
-`docs/architecture/adrs/ADR-036-es-native-reservation-streams-cross-aggregate-uniqueness.md`,
-runbooks "Reservation claim health (ADR-036)". Do not migrate NEW invariants
-without covering the same three layers.
+**Uniqueness-claim layer (ADR-036 + ADR-044):** the exact race window the
+doctrine still accepted — two commands passing the advisory pre-check before
+either projection row exists — is closed at the write boundary for the four
+invariants above: the command adapter inserts into
+`event_store.es_uniqueness_claims` inside the **same PostgreSQL transaction**
+as the aggregate event append; a competing claim answers the invariant's
+registered 409 with **no losing aggregate event**. PostgreSQL rolls an
+uncommitted claim back with its transaction, so there is no reaper and no
+compensation window. The four savepoint-skips stay as last-line backstop. →
+`docs/architecture/adrs/ADR-036-es-native-reservation-streams-cross-aggregate-uniqueness.md`
+and `docs/architecture/adrs/ADR-044-postgresql-event-store-and-query-ports.md`.
+Do not migrate NEW invariants without covering the same layers.
 
 ## No panics in production code (hard rule)
 

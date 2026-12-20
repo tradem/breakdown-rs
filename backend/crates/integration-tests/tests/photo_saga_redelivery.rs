@@ -41,11 +41,9 @@ use breakdown_core::shared::{
     AggregateVersion, EventMetadata, PhotoId, PhotoVariant, ProjectId, Provenance, VariantStatus,
 };
 use fixtures::{build_storage, spawn_garage, spawn_postgres};
-use infra::event_store::kameo_bridge::KameoEventBridge;
+use infra::event_store::{EntityEventHandler, Event, Metadata, StreamId};
 use infra::photo::repository::PhotoRepositoryImpl;
 use infra::photo::sagas::PhotoThumbnailSaga;
-use kameo_es::event_handler::EntityEventHandler;
-use kameo_es::{Event, Metadata, StreamId};
 use uuid::Uuid;
 
 fn test_user() -> breakdown_core::shared::UserId {
@@ -162,7 +160,7 @@ fn uploaded_event(
     size_bytes: u64,
     binding: PhotoBinding,
     project_id: Option<ProjectId>,
-) -> Event<KameoEventBridge<PhotoEvent>, EventMetadata> {
+) -> Event<PhotoEvent, EventMetadata> {
     Event {
         id: Uuid::now_v7(),
         partition_key: Uuid::now_v7(),
@@ -172,7 +170,7 @@ fn uploaded_event(
         stream_version: 0,
         stream_id: StreamId::new_from_parts(PhotoAggregate::category(), photo_id.to_string()),
         name: "PhotoUploaded".to_string(),
-        data: KameoEventBridge(PhotoEvent::PhotoUploaded {
+        data: (PhotoEvent::PhotoUploaded {
             id: photo_id,
             content_type: content_type.to_string(),
             size_bytes,

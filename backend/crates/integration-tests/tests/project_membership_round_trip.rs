@@ -629,27 +629,24 @@ async fn effective_role_resolves_block_first_then_the_seasons_project() -> Resul
 /// grant is refused by the aggregate and appends no event.
 #[tokio::test]
 async fn the_aggregate_refuses_a_non_costume_project_grant() -> Result<()> {
+    use breakdown_core::es::ExpectedVersion;
     use infra::pg_event_store::command_backend::BackendExecuteExt as _;
-    use sierradb_client::ExpectedVersion;
 
     let (_projectors, pool, _pg) = init_project_membership().await?;
     let project_id = ProjectId::from_uuid(Uuid::now_v7());
 
-    use infra::event_store::kameo_bridge::{KameoCommandBridge, KameoEntityBridge};
-
     let backend = infra::pg_event_store::CommandBackend::postgres(pool.clone());
-    let result =
-        KameoEntityBridge::<breakdown_core::project_membership::ProjectMembership>::execute(
-            &backend,
-            project_id.0,
-            KameoCommandBridge(GrantProjectRole {
-                project_id,
-                user_id: UserId::from_sub("would-be-ops"),
-                role: Role::OpsAdmin,
-            }),
-        )
-        .expected_version(ExpectedVersion::Any)
-        .await;
+    let result = breakdown_core::project_membership::ProjectMembership::execute(
+        &backend,
+        project_id.0,
+        GrantProjectRole {
+            project_id,
+            user_id: UserId::from_sub("would-be-ops"),
+            role: Role::OpsAdmin,
+        },
+    )
+    .expected_version(ExpectedVersion::Any)
+    .await;
     assert!(
         result.is_err(),
         "an ops_admin grant must be rejected by the aggregate"

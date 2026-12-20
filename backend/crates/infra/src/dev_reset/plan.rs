@@ -45,9 +45,8 @@ impl ResetLevel {
     }
 }
 
-/// The step of a level. `imports` is a single step; `business` is split because
-/// the event store can only be wiped from outside the process (SierraDB 0.3.1
-/// has no selective or wholesale delete command — the data volume must go).
+/// The step of a level. `imports` is a single step; `business` is split into
+/// export / wipe / replay / verify so a failed run can be resumed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResetPhase {
     /// The whole level in one run (`imports` only).
@@ -188,8 +187,8 @@ pub const BOOKKEEPING_TABLES: &[(&str, &str)] = &[
         "SELECT count(*) FROM projection_dead_letter",
     ),
     (
-        "sierradb_event_checkpoints",
-        "SELECT count(*) FROM sierradb_event_checkpoints",
+        "event_store.es_events",
+        "SELECT count(*) FROM event_store.es_events",
     ),
 ];
 
@@ -406,7 +405,7 @@ fn notes_for(level: ResetLevel) -> Vec<String> {
         ResetLevel::Business => vec![
             "the event store can only be wiped by removing its data volume: run \
              scripts/reset-dev-data.sh business, which stops the API, backs up, drops \
-             backend_sierradb_dev_data and drives the phases in order"
+             and drives the phases in order"
                 .to_string(),
             "keep-list streams (ai_config, settings, block membership, project-scoped membership) \
              are exported before the wipe and replayed verbatim afterwards, so the projectors \

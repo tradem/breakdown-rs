@@ -13,7 +13,7 @@
 //! invariant-violating events":
 //!
 //! 1. the duplicate is skipped (warn-logged exactly once), the checkpoint in
-//!    `sierradb_event_checkpoints` advances past it, and the projection keeps
+//!    the projector checkpoint advances past it, and the projection keeps
 //!    the authoritative (first) row;
 //! 2. follow-up events on the skipped stream are harmless by construction:
 //!    their handlers are `UPDATE ... WHERE id = $1` statements that affect
@@ -143,8 +143,7 @@ fn init_tracing() {
     let fmt_layer = tracing_subscriber::fmt::layer().with_test_writer();
     let _ = tracing_subscriber::registry()
         .with(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,kameo_es=debug,sierradb=debug".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .with(fmt_layer)
         .with(SkipWarnCollector)

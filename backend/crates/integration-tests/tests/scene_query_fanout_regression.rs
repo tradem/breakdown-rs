@@ -38,12 +38,10 @@ use breakdown_core::shared::{AggregateVersion, EpisodeId, EventMetadata, Shootin
 use breakdown_core::shooting_day::ports::ShootingDayRepository;
 use infra::db_time::sql_date;
 use infra::db_time::sql_ts;
-use infra::event_store::kameo_bridge::KameoEventBridge;
+use infra::event_store::{EntityEventHandler, Event, Metadata, StreamId};
 use infra::projectors::SceneProjector;
 use infra::queries::{SceneRepositoryImpl, ShootingDayRepositoryImpl};
 use jiff::Timestamp;
-use kameo_es::event_handler::EntityEventHandler;
-use kameo_es::{Event, Metadata, StreamId};
 use uuid::Uuid;
 
 /// Seed a `projection_shooting_day` parent row. The read queries JOIN it, so the
@@ -321,7 +319,7 @@ async fn aggregate_state_matches_query_result_for_same_event_stream() -> Result<
             stream_version: 1,
             stream_id: StreamId::new_from_parts(SceneAggregate::category(), scene_id),
             name: event.event_type().to_string(),
-            data: KameoEventBridge(event.clone()),
+            data: (event.clone()),
             metadata: Metadata::default(),
             timestamp: now,
         };

@@ -22,9 +22,9 @@
 //! ```
 //!
 //! SierraDB v0.3.1 has a single-node topology issue where `ESCAN` (used by
-//! `kameo_es`'s `EntityActor::resync_with_db`) returns `PartitionUnavailable`.
+//! the legacy event-store client) returned `PartitionUnavailable`.
 //! To work around this, we append events directly via `EAPPEND` (which goes
-//! through the write path) instead of using the `kameo_es` `CommandService`.
+//! through the write path) instead of using the legacy command service.
 //! The projector subscription picks up the event regardless of how it was
 //! written, so the full `SierraDB → projector → Postgres projection` chain
 //! is still exercised.

@@ -55,12 +55,9 @@ const FORBIDDEN_CORE_DEPS: &[&str] = &[
     "sqlx",
     "axum",
     "redis",
-    "sierradb-client",
     // ADR-044 Wave 2 (issues #1141/#1142): the domain vocabulary is
     // framework-free (`crates/core/src/es.rs`); the event-store / actor
     // framework stays behind the infra adapters.
-    "kameo",
-    "kameo_es",
     "tokio",
     "schemars",
     "reqwest",
@@ -114,20 +111,19 @@ fn core_cargo_toml_must_not_list_forbidden_dependencies() {
     );
 }
 
-/// ADR-044 Wave 2 (issue #1142): `crates/core` must stay free of the actor
-/// framework (`kameo`, `kameo_es`) and of every event-store / cache client
-/// (`sierradb-client`, `redis`). The domain owns its event-sourcing
-/// vocabulary in `crates/core/src/es.rs`; only the infra adapters may name the
-/// external frameworks.
+/// ADR-044: `crates/core` must stay free of external event-store / cache
+/// clients (`redis`, `sqlx`, `axum`). The domain owns its event-sourcing
+/// vocabulary in `crates/core/src/es.rs`; only the infra adapters may name
+/// the external frameworks.
 ///
 /// Layer 1 (this test) reads `crates/core/Cargo.toml` as text, so a
 /// dependency added to any section fails here before CI builds the crate; the
 /// `FORBIDDEN_CORE_DEPS` test above covers the broader hexagonal-incarnation
 /// rule.
-const ADR_044_FORBIDDEN_CORE_DEPS: &[&str] = &["kameo", "kameo_es", "sierradb-client", "redis"];
+const ADR_044_FORBIDDEN_CORE_DEPS: &[&str] = &["redis", "sqlx", "axum"];
 
 #[test]
-fn core_cargo_toml_must_not_depend_on_actor_framework_or_event_store() {
+fn core_cargo_toml_must_not_depend_on_event_store_or_http_clients() {
     let ws_root = workspace_root();
     let core_toml_path = std::path::Path::new(&ws_root).join(CORE_CARGO_TOML);
     let content = std::fs::read_to_string(&core_toml_path)
@@ -176,9 +172,6 @@ fn core_must_not_depend_on_infrastructure_crates() {
             "sqlx",
             "axum",
             "redis",
-            "sierradb_client",
-            "kameo",
-            "kameo_es",
             "breakdown_infra",
             "api",
             "schemars",

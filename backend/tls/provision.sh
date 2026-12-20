@@ -8,7 +8,7 @@
 #
 # Runs inside the `tls-provision` compose service (smallstep/step-ca image).
 # On boot it copies the step-ca root into the shared `tls_data` volume and
-# issues short-TTL leaf certificates (postgres, stunnel, caddy, vault) signed by the
+# issues short-TTL leaf certificates (postgres, caddy, vault) signed by the
 # internal CA; then it keeps re-issuing on a `TLS_RENEW_INTERVAL` loop so
 # certs rotate automatically (old certs stay valid for `TLS_CERT_TTL`, so
 # servers that load their cert at startup keep serving a trusted chain until
@@ -26,7 +26,7 @@ PROVISIONER="${PROVISIONER:-admin}"
 TLS_CERT_TTL="${TLS_CERT_TTL:-24h}"
 TLS_RENEW_INTERVAL="${TLS_RENEW_INTERVAL:-12h}"
 PASSWORD_FILE="/run/secrets/step-ca-password"
-# Docker-internal mesh certs; world-readable so the postgres/stunnel images
+# Docker-internal mesh certs; world-readable so the postgres images
 # (non-root users) can read them without chown gymnastics. The files live on
 # the encrypted tls_data volume (ADR-023) and are short-TTL.
 CERT_MODE=644
@@ -79,7 +79,7 @@ issue() {
     #  - postgres:16-alpine runs ssl as uid/gid 70 and refuses group/world
     #    access; root-owned 0640 with group postgres satisfies its check
     #    ("u=rw,g=r … if owned by root").
-    #  - stunnel/caddy run as root in their containers: 0600.
+    #  - caddy runs as root in its container: 0600.
     case "${subject}" in
         postgres) chown 0:70 "/tls/${subject}.key" && chmod 640 "/tls/${subject}.key" ;;
         vault)    chown 100:1000 "/tls/${subject}.key" && chmod 640 "/tls/${subject}.key" ;;
@@ -87,10 +87,9 @@ issue() {
     esac
 }
 
-# Issue once so dependent services can start (postgres/stunnel/caddy/vault gate on
+# Issue once so dependent services can start (postgres/caddy/vault gate on
 # `tls-provision` becoming healthy, which checks these files exist).
 issue postgres
-issue stunnel
 issue caddy
 issue vault
 
@@ -98,7 +97,6 @@ while true; do
     echo "Sleeping ${TLS_RENEW_INTERVAL} before re-issuing certificates..."
     sleep "${TLS_RENEW_INTERVAL}"
     issue postgres
-    issue stunnel
-    issue caddy
+        issue caddy
     issue vault
 done

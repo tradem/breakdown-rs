@@ -68,15 +68,13 @@ use breakdown_core::shared::{
 };
 use breakdown_core::shooting_day::events::{ShootingDayEvent, ShootingDaySource};
 use infra::db_time::sql_ts;
-use infra::event_store::kameo_bridge::KameoEventBridge;
+use infra::event_store::{EntityEventHandler, Event};
 use infra::projectors::{
     BlockProjector, CharacterProjector, CostumeCategoryProjector, EpisodeProjector,
     PROJECTOR_VERSION, PieceProjector, SceneProjector, SceneShootProjector, SeasonProjector,
     ShootingDayProjector,
 };
 use jiff::Timestamp;
-use kameo_es::Event;
-use kameo_es::event_handler::EntityEventHandler;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -530,7 +528,7 @@ fn pre_migration_timestamps_round_trip_byte_identically() {
         );
 
         // Write side, CBOR: the event store's actual payload format
-        // (`ciborium`, see kameo_es) carries the same string, and a decode of
+        // (`ciborium`) carries the same string, and a decode of
         // those bytes reproduces the instant exactly.
         let mut payload = Vec::new();
         ciborium::into_writer(&event, &mut payload).expect("event encodes to CBOR");
@@ -613,7 +611,7 @@ fn pre_migration_dates_round_trip_byte_identically() {
 // binary still consumes the captured fixtures and stamps projector_version
 // ─────────────────────────────────────────────────────────────────────────
 
-fn event_of<E, M>(fixture: &EventFixture) -> Event<KameoEventBridge<E>, M>
+fn event_of<E, M>(fixture: &EventFixture) -> Event<E, M>
 where
     E: serde::de::DeserializeOwned,
     M: serde::de::DeserializeOwned,
@@ -628,10 +626,10 @@ where
         transaction_id: Uuid::now_v7(),
         partition_sequence: fixture.stream_version,
         stream_version: fixture.stream_version,
-        stream_id: kameo_es::StreamId::new(format!("fixture-{}", fixture.aggregate_id)),
+        stream_id: infra::event_store::StreamId::new(format!("fixture-{}", fixture.aggregate_id)),
         name: "captured-fixture".to_string(),
-        data: KameoEventBridge(data),
-        metadata: kameo_es::Metadata {
+        data,
+        metadata: infra::event_store::Metadata {
             causation_command: None,
             causation_event: None,
             data: Some(metadata),

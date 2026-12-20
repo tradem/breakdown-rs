@@ -6,29 +6,18 @@
 // Co-authored-by: glm-5.2 (neuralwatt)
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::event_store::kameo_bridge::{KameoCommandBridge, KameoEntityBridge, KameoEventBridge};
 use crate::pg_event_store::CommandBackend;
 use crate::pg_event_store::command_backend::BackendExecuteExt as _;
 use anyhow::Result;
-use breakdown_core::outfit::aggregate::OutfitAggregate;
+use breakdown_core::es::ExpectedVersion;
 use breakdown_core::outfit::events::OutfitEvent;
 use breakdown_core::photo::aggregate::PhotoAggregate;
 use breakdown_core::photo::commands::DeletePhoto;
 use breakdown_core::photo::ports::PhotoRepository;
-use breakdown_core::piece::aggregate::PieceAggregate;
 use breakdown_core::piece::events::PieceEvent;
 use breakdown_core::shared::{EventMetadata, PhotoId, Provenance};
-use kameo_es::command_service::CommandService;
-use kameo_es::event_handler::EventHandlerStreamBuilder;
-use kameo_es::event_handler::{EntityEventHandler, EventHandler};
-use kameo_es::event_handler::{EventHandlerError, EventProcessor};
-use kameo_es::{Entity, Event};
-use redis::Client as RedisClient;
-use sierradb_client::ExpectedVersion;
-use sierradb_client::SierraAsyncClientExt;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -54,48 +43,16 @@ use crate::projectors::supervisor;
 pub struct PhotoDeletionSaga {
     commands: CommandBackend,
     repo: PhotoRepositoryImpl,
-    /// In-memory photo-link refcounts keyed by `PhotoId`.
-    /// Incremented on link events, decremented on unlink events.
-    refcounts: HashMap<Uuid, u64>,
 }
 
 impl PhotoDeletionSaga {
-    pub fn new(cmd_service: CommandService, repo: PhotoRepositoryImpl) -> Self {
-        Self {
-            commands: CommandBackend::sierra(cmd_service),
-            repo,
-            refcounts: HashMap::new(),
-        }
-    }
-
-    /// Build the saga over the PostgreSQL event store (ADR-044, issue #1147).
+    /// Build the saga over the PostgreSQL event store (ADR-044).
     #[must_use]
     pub fn new_postgres(pool: PgPool, repo: PhotoRepositoryImpl) -> Self {
         Self {
             commands: CommandBackend::postgres(pool),
             repo,
-            refcounts: HashMap::new(),
         }
-    }
-
-    fn on_link(&mut self, photo_id: Uuid) {
-        *self.refcounts.entry(photo_id).or_insert(0) += 1;
-    }
-
-    async fn on_unlink(
-        &mut self,
-        photo_id: Uuid,
-        project_id: Option<breakdown_core::shared::ProjectId>,
-    ) -> Result<(), anyhow::Error> {
-        let entry = self.refcounts.entry(photo_id).or_insert(0);
-        *entry = entry.saturating_sub(1);
-
-        if *entry != 0 {
-            return Ok(());
-        }
-        self.refcounts.remove(&photo_id);
-
-        self.dispatch_photo_delete(photo_id, project_id).await
     }
 
     /// Dispatch `DeletePhoto` once the saga has established that no reference
@@ -128,14 +85,14 @@ impl PhotoDeletionSaga {
         let stream_version = crate::event_store::domain_to_stream(version).ok_or_else(|| {
             anyhow::anyhow!("photo {photo_id} has version 0 — cannot determine stream version")
         })?;
-        let result = KameoEntityBridge::<PhotoAggregate>::execute(
+        let result = PhotoAggregate::execute(
             &self.commands,
             photo_id,
-            KameoCommandBridge(DeletePhoto {
+            DeletePhoto {
                 id: photo_id,
                 project_id,
                 version,
-            }),
+            },
         )
         .expected_version(ExpectedVersion::Exact(stream_version))
         .metadata(EventMetadata {
@@ -147,166 +104,6 @@ impl PhotoDeletionSaga {
         map_version_only(result).map_err(|e| anyhow::anyhow!("{e}"))?;
         Ok(())
     }
-}
-
-impl EventHandler<()> for PhotoDeletionSaga {
-    type Error = anyhow::Error;
-}
-
-impl PhotoDeletionSaga {
-    async fn handle_piece_event(
-        &mut self,
-        event: PieceEvent,
-        project_id: Option<breakdown_core::shared::ProjectId>,
-    ) -> Result<(), anyhow::Error> {
-        match event {
-            PieceEvent::PiecePhotoLinked { photo_id, .. } => self.on_link(photo_id),
-            PieceEvent::PiecePhotoUnlinked { photo_id, .. } => {
-                self.on_unlink(photo_id, project_id).await?;
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    async fn handle_outfit_event(
-        &mut self,
-        event: OutfitEvent,
-        project_id: Option<breakdown_core::shared::ProjectId>,
-    ) -> Result<(), anyhow::Error> {
-        match event {
-            OutfitEvent::OutfitPhotoLinked { photo_id, .. } => self.on_link(photo_id),
-            OutfitEvent::OutfitPhotoUnlinked { photo_id, .. } => {
-                self.on_unlink(photo_id, project_id).await?;
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-}
-
-impl EntityEventHandler<KameoEntityBridge<PieceAggregate>, ()> for PhotoDeletionSaga {
-    async fn handle(
-        &mut self,
-        _ctx: &mut (),
-        _id: Uuid,
-        event: Event<KameoEventBridge<PieceEvent>, EventMetadata>,
-    ) -> Result<(), anyhow::Error> {
-        let project_id = event.metadata.data.as_ref().and_then(|m| m.project_id);
-        self.handle_piece_event(event.data.0, project_id).await
-    }
-}
-
-impl EntityEventHandler<KameoEntityBridge<OutfitAggregate>, ()> for PhotoDeletionSaga {
-    async fn handle(
-        &mut self,
-        _ctx: &mut (),
-        _id: Uuid,
-        event: Event<KameoEventBridge<OutfitEvent>, EventMetadata>,
-    ) -> Result<(), anyhow::Error> {
-        let project_id = event.metadata.data.as_ref().and_then(|m| m.project_id);
-        self.handle_outfit_event(event.data.0, project_id).await
-    }
-}
-
-impl
-    EventProcessor<
-        (
-            KameoEntityBridge<PieceAggregate>,
-            KameoEntityBridge<OutfitAggregate>,
-        ),
-        PhotoDeletionSaga,
-    > for PhotoDeletionSaga
-{
-    type Context = ();
-    type Error = anyhow::Error;
-
-    async fn start_from(&self) -> Result<HashMap<u16, u64>, Self::Error> {
-        Ok(HashMap::new())
-    }
-
-    async fn process_event(
-        &mut self,
-        event: Event,
-    ) -> Result<(), EventHandlerError<Self::Error, <Self as EventHandler<()>>::Error>> {
-        if event.stream_id.category() == KameoEntityBridge::<PieceAggregate>::category() {
-            let id = event
-                .entity_id::<KameoEntityBridge<PieceAggregate>>()
-                .map_err(|_| {
-                    EventHandlerError::ParseID(event.stream_id.cardinal_id().to_string())
-                })?;
-            let event = event
-                .as_entity::<KameoEntityBridge<PieceAggregate>>()
-                .map_err(|(event, err)| EventHandlerError::DeserializeEvent {
-                    entity: KameoEntityBridge::<PieceAggregate>::category(),
-                    event: event.name,
-                    err,
-                })?;
-            return EntityEventHandler::<KameoEntityBridge<PieceAggregate>, ()>::handle(
-                self,
-                &mut (),
-                id,
-                event,
-            )
-            .await
-            .map_err(EventHandlerError::Handler);
-        }
-        if event.stream_id.category() == KameoEntityBridge::<OutfitAggregate>::category() {
-            let id = event
-                .entity_id::<KameoEntityBridge<OutfitAggregate>>()
-                .map_err(|_| {
-                    EventHandlerError::ParseID(event.stream_id.cardinal_id().to_string())
-                })?;
-            let event = event
-                .as_entity::<KameoEntityBridge<OutfitAggregate>>()
-                .map_err(|(event, err)| EventHandlerError::DeserializeEvent {
-                    entity: KameoEntityBridge::<OutfitAggregate>::category(),
-                    event: event.name,
-                    err,
-                })?;
-            return EntityEventHandler::<KameoEntityBridge<OutfitAggregate>, ()>::handle(
-                self,
-                &mut (),
-                id,
-                event,
-            )
-            .await
-            .map_err(EventHandlerError::Handler);
-        }
-        Ok(())
-    }
-}
-
-/// Spawn the deletion saga subscription loop (supervised, background).
-///
-/// Subscribes to the `piece` and `outfit` streams and processes unlink events.
-pub async fn spawn_photo_deletion_saga(
-    cmd_service: CommandService,
-    repo: PhotoRepositoryImpl,
-    redis_client: Arc<RedisClient>,
-) -> Result<supervisor::Supervisor> {
-    let saga = PhotoDeletionSaga::new(cmd_service, repo);
-    let handle = supervisor::run_with_restart("photo_deletion_saga", move || {
-        let mut saga = saga.clone();
-        let client = Arc::clone(&redis_client);
-        async move {
-            let mut manager = client.subscription_manager().await?;
-            let mut stream = <(
-                KameoEntityBridge<PieceAggregate>,
-                KameoEntityBridge<OutfitAggregate>,
-            )>::event_handler_stream(&mut manager, &mut saga)
-            .await?;
-            stream
-                .run(&mut saga)
-                .await
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            Ok::<_, anyhow::Error>(())
-        }
-    })?;
-    // Returned, never dropped in place: dropping a `Supervisor` aborts its loop,
-    // which would stop the saga the moment it was started. The caller owns it and
-    // is the only place that can stop *and join* it (issue #1066).
-    Ok(handle)
 }
 
 /// PostgreSQL projector handler for the photo deletion saga.

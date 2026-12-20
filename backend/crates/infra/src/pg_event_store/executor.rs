@@ -13,7 +13,7 @@
 //!   A competing claim waits on the primary-key lock, then either sees its own
 //!   `aggregate_id` (idempotent holder retry) or receives the invariant's
 //!   registered 409 problem code — with **zero** events appended. The
-//!   reservation key builders in [`crate::reservations::event`] are reused
+//!   canonical key builders in [`crate::pg_event_store::uniqueness`] are used
 //!   unchanged, so the key format stays identical to the SierraDB claims.
 //! - **Shooting-day wrap finality** (`WrapFinalityGate` / Write Skew): the
 //!   per-day advisory lock is taken inside the transaction with a 5-second
@@ -41,7 +41,7 @@ use uuid::Uuid;
 use crate::event_store::lock_key;
 use crate::pg_event_store::store::{AppendRequest, append_in_tx, begin, commit, sql_error};
 use crate::pg_event_store::stream_id_for;
-use crate::reservations::event::ReservationKind;
+use crate::pg_event_store::uniqueness::ReservationKind;
 
 /// Shooting-day category name used for the `shooting_day-{id}` stream id.
 const SHOOTING_DAY_CATEGORY: &str = "shooting_day";
@@ -60,7 +60,7 @@ const DAY_LOCK_TIMEOUT: &str = "SET LOCAL lock_timeout = '5s'";
 /// A cross-aggregate uniqueness claim to insert atomically with the append.
 ///
 /// `claim_key` must come from the canonical builders in
-/// [`crate::reservations::event`] (`season_number_key`,
+/// [`crate::pg_event_store::uniqueness`] (`season_number_key`,
 /// `block_number_key`, `episode_number_key`, `scene_shoot_pair_key`) — the
 /// key format is shared with the SierraDB-era reservation stream ids and must
 /// not change.

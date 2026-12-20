@@ -7,12 +7,10 @@
 
 //! Episode projection handler: `EpisodeEvent` -> `projection_episode`.
 
-use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
+use crate::event_store::{EntityEventHandler, Event, EventHandler};
 use breakdown_core::episode::aggregate::EpisodeAggregate;
 use breakdown_core::episode::events::EpisodeEvent;
 use breakdown_core::shared::EventMetadata;
-use kameo_es::Event;
-use kameo_es::event_handler::{EntityEventHandler, EventHandler};
 use sqlx::{Acquire, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -27,18 +25,16 @@ impl EventHandler<Transaction<'_, Postgres>> for EpisodeProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<KameoEntityBridge<EpisodeAggregate>, Transaction<'a, Postgres>>
-    for EpisodeProjector
-{
+impl<'a> EntityEventHandler<EpisodeAggregate, Transaction<'a, Postgres>> for EpisodeProjector {
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: Uuid,
-        event: Event<KameoEventBridge<EpisodeEvent>, EventMetadata>,
+        event: Event<EpisodeEvent, EventMetadata>,
     ) -> Result<(), Self::Error> {
         let updated_at = event.timestamp;
 
-        match event.data.0 {
+        match event.data {
             // Issue #770 (dev data reset): the delete removes the projection
             // row. Child tables hang off it with `ON DELETE CASCADE`, so a
             // single statement cleans the aggregate's own read-model surface;

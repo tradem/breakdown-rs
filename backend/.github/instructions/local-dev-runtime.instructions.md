@@ -15,14 +15,13 @@ applyTo:
 
 # Local Dev Runtime
 
-v1 ships a **Postgres-only** dev compose. SierraDB is not included; the live `command → SierraDB → projector → PG` round-trip is deferred to the `sierradb-runtime-and-round-trip` follow-up change.
+The dev compose is **PostgreSQL-only** (ADR-044): projections and the `event_store` schema share one database.
 
 ### Prerequisites
-- Docker (or a compatible container runtime) for the dev database **and** the SierraDB event store.
+- Docker (or a compatible container runtime) for the dev database.
 
-### Start the dev runtime (both tiers)
-The dev compose starts the full two-tier stack from ADR-015 / ADR-016:
-Postgres (read model / projections) **and** SierraDB (event store, RESP3).
+### Start the dev runtime
+The dev compose starts the single PostgreSQL service (projections + event store, ADR-044).
 From the `backend/` directory run:
 
 ```bash
@@ -34,21 +33,15 @@ This starts:
   An init script (``task dev:postgres-init-roles``) runs on first boot to
   create two least-privilege roles: `breakdown_migrator` (DDL, schema owner)
   and `breakdown_app` (DML only).
-- **SierraDB** on `localhost:9090` (RESP3) — pinned to `tqwewe/sierradb:0.3.1`.
 
 ### Apply migrations and run the API (full boot sequence)
 1. Start both tiers (above).
-2. Apply Postgres projection migrations + boot the API, pointing at both tiers:
+2. Apply Postgres migrations + boot the API:
 
 ```bash
 DATABASE_URL=postgres://postgres:postgres@localhost:5432/breakdown \
-SIERRADB_URL=redis://127.0.0.1:9090/?protocol=resp3 \
 cargo run --bin api
 ```
-
-Reservation-claim machinery (ADR-036) needs no extra env for local dev: the
-`reservation` projector and the reaper spawn with their defaults
-(`RESERVATION_REAPER_ENABLED=true`, TTL 600 s, interval 300 s).
 
 The composition root (`crates/api/src/composition.rs`, issue #1045) uses a **three-pool
 Postgres architecture**:
@@ -58,7 +51,7 @@ Postgres architecture**:
    (REVOKE UPDATE/DELETE on `projection_audit` from `breakdown_app`).
 3. The migrator pool is dropped; two long-lived DML pools (`DATABASE_URL`) remain
    (issue #900 M3): the **app pool** (`DATABASE_MAX_CONNECTIONS`, default 20) serves
-   the request path, the AI-import workers and the reservation reaper, while the
+   the request path and the AI-import workers, while the
    **projector pool** (`PROJECTOR_DATABASE_MAX_CONNECTIONS`, default 20) serves only
    the read-model writers (projectors + the season-seeding reactor), so an
    AI-import apply never queues behind its own projection backlog. Both carry their
@@ -68,7 +61,6 @@ Postgres architecture**:
 
 ```bash
 DATABASE_URL=postgres://postgres:postgres@localhost:5432/breakdown \
-SIERRADB_URL=redis://127.0.0.1:9090/?protocol=resp3 \
 cargo run --bin api
 ```
 
@@ -105,22 +97,20 @@ cargo run --bin api
 In dev mode (single role, `DATABASE_URL` only), both pools use the same
 connection — the audit REVOKE is skipped gracefully.
 
-The composition root then opens a RESP3 connection to SierraDB, builds a live
-`CommandService` (write path), and spawns the four `PostgresProcessor`
-projectors that subscribe to SierraDB and update the Postgres projections.
+The composition root composes `PgEventStore` as the sole write path and spawns
+the `PgProjectorRunner` loops that consume `event_store.es_events` and update the
+Postgres projections.
 
 ### Environment variables used by the API binary
 - `DATABASE_URL` – Postgres app-role connection string (DML only). Default: `postgres://postgres:postgres@localhost:5432/breakdown`. In production, connect as `breakdown_app` (least-privilege).
 - `MIGRATOR_DATABASE_URL` – Postgres migrator-role connection string (DDL, schema owner). Used only during boot migration, then dropped. Falls back to `DATABASE_URL` when unset or empty (single-role dev mode). In production, connect as `breakdown_migrator`.
-- `DATABASE_MAX_CONNECTIONS` – size of the long-lived **app pool** (default `20`): HTTP handlers, AI-import workers (incl. the apply), GC schedulers, the reservation reaper (issue #900 M3).
+- `DATABASE_MAX_CONNECTIONS` – size of the long-lived **app pool** (default `20`): HTTP handlers, AI-import workers (incl. the apply), GC schedulers (issue #900 M3).
 - `PROJECTOR_DATABASE_MAX_CONNECTIONS` – size of the **projector pool** (default `20`), used only by the read-model consumers (29 projectors + the season-seeding reactor). Must stay ≥ 20 (the single pool it replaced), and both pools together must stay below Postgres' `max_connections`. `0` keeps the pre-M3 topology (projectors share the app pool) for the pending #900 A/B measurement.
-- `SIERRADB_URL` – SierraDB RESP3 connection string (default: `redis://127.0.0.1:9090/?protocol=resp3`). SierraDB speaks RESP3 only — keep `?protocol=resp3` (ADR-016). In production this is `rediss://stunnel:9091/?protocol=resp3` (TLS via the stunnel sidecar, ADR-024).
-- `SIERRADB_TLS_ROOT_CERT` – optional PEM path of the pinned root CA for the SierraDB link (the internal step-ca root in production). When set, the redis client is built with `Client::build_with_tls` and the URL must use `rediss://`.
 - `VAULT_ADDR` – base URL of the secrets vault (ADR-027). Default `http://127.0.0.1:8200` (the dev overlay URL); production uses `https://vault:8200` (internal DNS, ADR-024). The `VaultClient` is built lazily: endpoints that need a credential return `503` until the Vault is reachable.
 - `VAULT_APP_TOKEN_FILE` – path to a least-privilege Vault app token file (`breakdown-app` policy, 24 h). The dev overlay (`task dev:enable-dev-vault` + `docker-compose.dev.vault.yml`, issue #468) writes it under `.vault-dev/app-token/app.token` (git-ignored).
 - `VAULT_TLS_ROOT_CERT` – optional PEM path of the pinned root CA for an `https://` `VAULT_ADDR` (the internal step-ca root in production).
 - `BIND_ADDR` – HTTP bind address (default: `0.0.0.0:3000`)
-- `REQUIRE_IN_TRANSIT_TLS` – startup gate (default off). When `true`/`1`, the composition root refuses a production config whose `DATABASE_URL`/`MIGRATOR_DATABASE_URL` lack `sslmode=verify-full` + `sslrootcert`, whose `SIERRADB_URL` is not `rediss://`, whose `S3_ENDPOINT`/`REPORT_BACKUP_*_ENDPOINT`/`AI_PAYLOAD_S3_ENDPOINT` are not `https://`, or whose `AI_PAYLOAD_S3_ENDPOINT` uses `https://` without `AI_PAYLOAD_S3_TLS_ROOT_CERT` set (ADR-024). Set by `docker-compose.prod.yml`; never inferred from `OIDC_ISS` because the local IdP overlay must keep working against plaintext dev URLs.
+- `REQUIRE_IN_TRANSIT_TLS` – startup gate (default off). When `true`/`1`, the composition root refuses a production config whose `DATABASE_URL`/`MIGRATOR_DATABASE_URL` lack `sslmode=verify-full` + `sslrootcert`, whose `S3_ENDPOINT`/`REPORT_BACKUP_*_ENDPOINT`/`AI_PAYLOAD_S3_ENDPOINT` are not `https://`, or whose `AI_PAYLOAD_S3_ENDPOINT` uses `https://` without `AI_PAYLOAD_S3_TLS_ROOT_CERT` set (ADR-024). Set by `docker-compose.prod.yml`; never inferred from `OIDC_ISS` because the local IdP overlay must keep working against plaintext dev URLs.
 - OpenAPI/Swagger UI is served at `http://localhost:3000/swagger-ui`
 
 #### OIDC / authorization (added by `add-oidc-auth-and-membership`)
@@ -287,7 +277,7 @@ The script:
 4. Verifies the Garage + Vault ports are reachable from the host.
 5. Writes `.env.dev-ai.local` (git-ignored via `.env.*.local`, chmod 600) with
    the full host-run env: `AI_IMPORT_ENABLED=1`, the `AI_PAYLOAD_S3_*` trio,
-   the merged `VAULT_ADDR`/`VAULT_APP_TOKEN_FILE`, and DB/SierraDB URLs — the
+   the merged `VAULT_ADDR`/`VAULT_APP_TOKEN_FILE`, and the database URL — the
    #181 fail-closed startup gate is *not* weakened; the one-liner simply
    satisfies it durably.
 
@@ -347,8 +337,7 @@ task dev:reset -- verify                   # post-conditions + projector health
 `REQUIRE_IN_TRANSIT_TLS=true` and a remote docker daemon. **`imports` needs the
 API running** (the running projectors apply the delete events); only the
 `business` flow refuses a running API, because its projectors must not write
-while the store is replaced. Level `business` needs the SierraDB volume dropped
-because SierraDB 0.3.1 has no delete command at all; the keep-list (`ai_config`,
+while the store is wiped through SQL. The keep-list (`ai_config`,
 `settings`, `membership`) is exported before the drop and replayed afterwards,
 and Vault is never touched.
 

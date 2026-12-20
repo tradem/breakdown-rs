@@ -23,8 +23,6 @@ use breakdown_core::shooting_day::ports::ArchivalCandidateQueries;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::db_time::sql_ts;
-
 /// PostgreSQL adapter for the AI-import applied-episode summary (#864).
 #[derive(Clone, Debug)]
 pub struct PgAppliedEpisodeSummaryQuery {
@@ -165,58 +163,6 @@ impl PhotoReferenceCountQuery for PgPhotoReferenceCountQuery {
         .await
         .map_err(|e| DomainError::internal(e.to_string()))?;
         Ok(count.unwrap_or(0))
-    }
-}
-
-/// Candidate-selection query for the ADR-036 reservation reaper.
-///
-/// Returns `(reservation_key, aggregate_id)` rows in claim order. A candidate
-/// is only a hint: the reaper resolves it against the authoritative event store
-/// (`ReservationStore::last_state`), never against the projection.
-#[async_trait]
-pub trait ReservationCandidateQuery: Send + Sync {
-    /// Reserved claims older than `cutoff`, oldest first, bounded to `limit`.
-    async fn list_reserved_candidates(
-        &self,
-        cutoff: jiff::Timestamp,
-        limit: i64,
-    ) -> Result<Vec<(String, Uuid)>, DomainError>;
-}
-
-/// PostgreSQL adapter for reservation-reaper candidate selection.
-#[derive(Clone, Debug)]
-pub struct PgReservationCandidateQuery {
-    pool: PgPool,
-}
-
-impl PgReservationCandidateQuery {
-    pub fn new(pool: PgPool) -> Self {
-        Self { pool }
-    }
-}
-
-#[async_trait]
-impl ReservationCandidateQuery for PgReservationCandidateQuery {
-    async fn list_reserved_candidates(
-        &self,
-        cutoff: jiff::Timestamp,
-        limit: i64,
-    ) -> Result<Vec<(String, Uuid)>, DomainError> {
-        sqlx::query_as::<_, (String, Uuid)>(
-            r#"
-            SELECT reservation_key, aggregate_id
-            FROM projection_number_reservation
-            WHERE state = 'reserved'
-                AND reserved_at < $1
-            ORDER BY reserved_at
-            LIMIT $2
-            "#,
-        )
-        .bind(sql_ts(cutoff))
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| DomainError::internal(e.to_string()))
     }
 }
 

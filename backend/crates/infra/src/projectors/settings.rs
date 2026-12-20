@@ -4,12 +4,10 @@
 // Co-authored-by: deepseek-v4-flash (opencode-go)
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
+use crate::event_store::{EntityEventHandler, Event, EventHandler};
 use breakdown_core::settings::aggregate::SettingsAggregate;
 use breakdown_core::settings::events::SettingsEvent;
 use breakdown_core::shared::EventMetadata;
-use kameo_es::Event;
-use kameo_es::event_handler::{EntityEventHandler, EventHandler};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -22,14 +20,12 @@ impl EventHandler<Transaction<'_, Postgres>> for SettingsProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<KameoEntityBridge<SettingsAggregate>, Transaction<'a, Postgres>>
-    for SettingsProjector
-{
+impl<'a> EntityEventHandler<SettingsAggregate, Transaction<'a, Postgres>> for SettingsProjector {
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: Uuid,
-        event: Event<KameoEventBridge<SettingsEvent>, EventMetadata>,
+        event: Event<SettingsEvent, EventMetadata>,
     ) -> Result<(), Self::Error> {
         let updated_at = event.timestamp;
         // The binding owner is the authenticated principal that dispatched the
@@ -43,7 +39,7 @@ impl<'a> EntityEventHandler<KameoEntityBridge<SettingsAggregate>, Transaction<'a
             .as_ref()
             .and_then(|m| m.actor.as_ref())
             .map(|user| user.as_str().to_owned());
-        match event.data.0 {
+        match event.data {
             SettingsEvent::CredentialBound {
                 id,
                 provider,

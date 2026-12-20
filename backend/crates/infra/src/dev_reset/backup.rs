@@ -16,7 +16,6 @@
 //!   pricing.json           ai_model_pricing rows (exported, never deleted)
 //!   imports.json           AI import jobs + mapping rows (level imports)
 //!   postgres.dump          pg_dump of the whole database (written by the script)
-//!   sierradb-data.tgz      event-store volume tarball (written by the script)
 //! ```
 //!
 //! The `business` wipe refuses to run when a backup was requested and the
@@ -58,7 +57,7 @@ pub struct BackupManifest {
     pub reset_rows: i64,
     /// Files this process wrote (relative to the backup directory).
     pub files: Vec<String>,
-    /// `postgres.dump` / `sierradb-data.tgz` are produced by the wrapper script;
+    /// `postgres.dump` is produced by the wrapper script;
     /// this records whether they are expected for this run.
     pub external_artifacts: Vec<String>,
 }

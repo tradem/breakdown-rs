@@ -25,7 +25,7 @@
 //! # Infra – Infrastruktur-Implementierungen
 //!
 //! Enthält:
-//! - **EventStore**-Integration (Postgres via `kameo_es`)
+//! - **EventStore** (PostgreSQL-native, ADR-044)
 //! - **Projectors** (Read-Model-Updater)
 //! - **sqlx**-Queries für Projection-Tabellen
 //!
@@ -48,15 +48,12 @@ pub mod db_time;
 // Issue #770: dev-only data reset (maintenance binary, never an HTTP route).
 pub mod dev_reset;
 pub mod event_store;
-// ADR-044 (issue #1146): SierraDB -> PostgreSQL event-store backfill + verifier.
-pub mod event_store_migration;
 pub mod pg_event_store;
 pub mod pg_projectors;
 pub mod photo;
 pub mod projectors;
 pub mod queries;
 pub mod reporting;
-pub mod reservations;
 // Issue #925: the one retry/classification core the provider call sites (and the
 // projector supervisor, and the photo/report retry paths) share. Crate-internal
 // on purpose — this is transport plumbing, not a port; `core` stays untouched.

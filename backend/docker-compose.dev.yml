@@ -2,14 +2,8 @@
 # Copyright (C) 2024-2026 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4-flash (opencode-go)
 
-# Developer runtime for the full two-tier stack (ADR-015 / ADR-016):
-#   * Postgres  — CQRS projections (read model)
-#   * SierraDB  — event store over RESP3 (write model)
-#
-# SierraDB is pinned to `tqwewe/sierradb:0.3.1` (the upstream image; see ADR-016
-# for the image-path decision and the pinned-tag rationale). It speaks RESP3 on
-# port 9090 — connect with a RESP3-capable redis client, e.g.
-#   redis://127.0.0.1:9090   (SIERRADB_URL)
+# Developer runtime for the PostgreSQL-native stack (ADR-044):
+#   * Postgres  — CQRS projections (read model) AND event store (`event_store` schema)
 #
 # Production-grade runtime (volumes, backups, monitoring, OpenTelemetry hooks)
 # lives in `docker-compose.prod.yml`; this file is the minimal dev surface.
@@ -30,37 +24,6 @@ services:
       - ./scripts/postgres-init-roles.sql:/docker-entrypoint-initdb.d/01-postgres-init-roles.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
-
-  sierradb:
-    image: tqwewe/sierradb:0.3.1
-    # SierraDB stores events under --dir; persist them across container restarts.
-    command: ["--dir", "/app/data"]
-    environment:
-      # Append-latency knob (ADR-016 §6, issue #901). The store always fsyncs
-      # before it acks — this is NOT a durability setting. It only shortens the
-      # idle sync-poll backoff (default = 10 x sync.interval_ms = 50 ms), which a
-      # chatty sequential client otherwise pays per append: measured p50
-      # 49.97 ms -> 9.12 ms, sustained 639 -> 790 appends/s.
-      # Upstream validator is inverted: the value must be STRICTLY BELOW
-      # sync.interval_ms (default 5 ms), so 4 is the lowest accepted value.
-      # Keep in agreement with docker-compose.prod.yml and ADR-016 §6.
-      "SIERRA_SYNC.IDLE_INTERVAL_MS": "4"
-    ports:
-      - "9090:9090"
-    volumes:
-      - sierradb_dev_data:/app/data
-    healthcheck:
-      # The image ships no redis-cli/perl; the probe sends a RESP3 PING over
-      # raw TCP. SierraDB answers +PONG to a raw PING. (issue #156: the
-      # historical redis-cli check never worked — the binary is absent from
-      # tqwewe/sierradb:0.3.1.) The probe MUST launch bash explicitly:
-      # /dev/tcp and `read -u` are bashisms and the image's /bin/sh is dash,
-      # so a CMD-SHELL healthcheck would exit 1 forever and every
-      # `service_healthy` dependent would never start.
-      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9090 || exit 1; printf '*1\\r\\n$$4\\r\\nPING\\r\\n' >&3 || exit 1; IFS= read -r -t 2 -u 3 reply || exit 1; case \"$$reply\" in *PONG*) exit 0;; *) exit 1;; esac"]
       interval: 5s
       timeout: 3s
       retries: 5
@@ -114,7 +77,6 @@ services:
       - garage_config:/config
 volumes:
   postgres_dev_data:
-  sierradb_dev_data:
   garage_dev_data:
   # Rendered Garage TOML (ADR-019): written by the garage-config one-shot,
   # mounted read-only into the garage container.

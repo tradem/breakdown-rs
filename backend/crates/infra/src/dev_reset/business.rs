@@ -5,20 +5,14 @@
 
 //! Level `business` — full business-data reset, configuration preserved.
 //!
-//! The level runs in the [`ResetPhase`]s the wrapper script drives, because the
-//! one thing this process cannot do is empty the event store: SierraDB 0.3.1
-//! has no delete command of any kind (`FLUSHALL`, `FLUSHDB`, `KEYS`, `SCAN`,
-//! `EDELETE` all answer `-INVALIDARG unknown command`), so the data volume has
-//! to go. `scripts/reset-dev-data.sh business` therefore does:
+//! The level runs in the [`ResetPhase`]s:
 //!
 //! ```text
 //! 1. reset-dev-data --level business --phase export   (API stopped)
-//! 2. docker compose stop sierradb && docker volume rm backend_sierradb_dev_data
-//!    docker compose up -d sierradb
-//! 3. reset-dev-data --level business --phase wipe     (event store must be empty)
-//! 4. reset-dev-data --level business --phase replay
-//! 5. start the API, wait for health
-//! 6. reset-dev-data --level business --phase verify
+//! 2. reset-dev-data --level business --phase wipe
+//! 3. reset-dev-data --level business --phase replay
+//! 4. start the API, wait for health
+//! 5. reset-dev-data --level business --phase verify
 //! ```
 //!
 //! What survives: the keep-list streams (`ai_config`, `settings`,
@@ -52,7 +46,7 @@ pub const KEEP_LIST_FILE: &str = "keep-list.json";
 pub const PRICING_FILE: &str = "pricing.json";
 
 /// Extra artifacts the wrapper script writes when backups are enabled.
-pub const SCRIPT_ARTIFACTS: &[&str] = &["postgres.dump", "sierradb-data.tgz"];
+pub const SCRIPT_ARTIFACTS: &[&str] = &["postgres.dump"];
 
 /// `report_ops.report_job` references the shooting-day projection with
 /// `ON DELETE RESTRICT`, so it must go before any projection category.
@@ -98,7 +92,10 @@ const OPERATIONAL_DELETES: &[&str] = &[
     "DELETE FROM projection_photo_gc_run",
     "DELETE FROM projection_audit",
     "DELETE FROM projection_dead_letter",
-    "DELETE FROM sierradb_event_checkpoints",
+    "DELETE FROM event_store.es_checkpoints",
+    "DELETE FROM event_store.es_uniqueness_claims",
+    "DELETE FROM event_store.es_events",
+    "DELETE FROM event_store.es_streams",
 ];
 
 /// Category delete order for the wipe: children first, then the keep
@@ -115,7 +112,6 @@ const WIPE_ORDER: &[AggregateCategory] = &[
     AggregateCategory::Outfit,
     AggregateCategory::Piece,
     AggregateCategory::CostumeCategory,
-    AggregateCategory::Reservation,
     AggregateCategory::ProjectMembership,
     AggregateCategory::Membership,
     AggregateCategory::Settings,
@@ -134,9 +130,8 @@ pub async fn execute(
         ResetPhase::Replay => replay_phase(context, plan, options).await,
         ResetPhase::Verify => verify_phase(context, plan, options).await,
         ResetPhase::All => bail!(
-            "level `business` cannot run in one phase: the event store can only be emptied by \
-             removing its data volume. Run `scripts/reset-dev-data.sh business`, which drives \
-             --phase export / wipe / replay / verify around the volume drop"
+            "level `business` must run as explicit phases: --phase export, then wipe, then \
+             replay, then verify (after the API is started again)"
         ),
     }
 }
@@ -208,7 +203,6 @@ async fn export_phase(
 
     let export = events::export_keep_list(
         &context.pool,
-        &mut context.connection,
         &context.database_target,
         options.allow_empty_keep_list,
     )
@@ -280,11 +274,9 @@ async fn export_phase(
                 .to_string(),
         );
     }
-    report.lines.push(
-        "next: stop the API, take the database/volume backup, drop the sierradb volume, then \
-         run --phase wipe"
-            .to_string(),
-    );
+    report
+        .lines
+        .push("next: stop the API, take the database backup, then run --phase wipe".to_string());
     Ok(report)
 }
 
@@ -299,7 +291,9 @@ async fn wipe_phase(
         headline: headline(plan),
         ..ResetReport::default()
     };
-    let export: KeepListExport = backup::read_json(&options.backup_dir, KEEP_LIST_FILE)
+    // The keep-list export must exist before the wipe can proceed: a wipe
+    // without an export would destroy the configuration.
+    let _export: KeepListExport = backup::read_json(&options.backup_dir, KEEP_LIST_FILE)
         .with_context(|| {
             format!(
                 "read {} — phase wipe needs the keep-list export from phase export",
@@ -307,14 +301,6 @@ async fn wipe_phase(
             )
         })?;
     report.backup_path = Some(options.backup_dir.clone());
-
-    // A store that still holds keep events must abort the wipe — and an export
-    // without events must not switch that assertion off (issue #810).
-    if let Err(error) = require_empty_event_store(context, &export, &mut report).await {
-        report.failures.push(format!("{error:#}"));
-        report.failures.push(recovery_hint(options));
-        return Ok(report);
-    }
 
     // 0. AI payload objects first and strictly: their handles exist only in the
     //    job rows, so a purge that cannot run must stop the wipe before those
@@ -397,7 +383,7 @@ async fn replay_phase(
         ));
     }
 
-    let appended = match events::replay_keep_list(&mut context.connection, &export).await {
+    let appended = match events::replay_keep_list(&context.pool, &export).await {
         Ok(appended) => appended,
         Err(error) => {
             report.failures.push(format!("{error:#}"));
@@ -427,7 +413,7 @@ async fn replay_phase(
     // …and every stream is re-read, so a partial append is caught as well
     // (`verify` keeps the same check as a backstop).
     for stream in &export.streams {
-        match events::read_stream(&mut context.connection, &stream.stream_id).await {
+        match events::read_stream(&context.pool, &stream.stream_id).await {
             Ok(replayed) if replayed.len() == stream.events.len() => {}
             Ok(replayed) => {
                 needs_recovery = true;
@@ -528,8 +514,7 @@ async fn verify_phase(
         Err(error) => report.failures.push(format!(
             "no {} in the backup directory ({error}): the replay did not record what it appended, \
              so this export cannot be verified against the restore it produced — re-run --phase \
-             replay against a FRESHLY recreated event store (drop the SierraDB volume first: \
-             `docker volume rm backend_sierradb_dev_data`), because replaying into a store that \
+             replay against an EMPTY event store (re-run --phase wipe first), because replaying into a store that \
              already holds the keep streams fails strict versioning",
             options
                 .backup_dir
@@ -538,7 +523,7 @@ async fn verify_phase(
         )),
     }
     for stream in &export.streams {
-        let replayed = events::read_stream(&mut context.connection, &stream.stream_id).await?;
+        let replayed = events::read_stream(&context.pool, &stream.stream_id).await?;
         // Exact equality, not "<": a stream carrying MORE events than the export
         // means the store was not empty when the replay ran, and a configuration
         // projector would apply events the export never authorised (issue #770
@@ -596,7 +581,7 @@ async fn verify_phase(
 
     let checkpoints = super::count(
         &context.pool,
-        "SELECT count(*) FROM sierradb_event_checkpoints",
+        "SELECT count(*) FROM event_store.es_checkpoints",
     )
     .await?;
     report.lines.push(format!(
@@ -613,61 +598,6 @@ async fn verify_phase(
 }
 
 /// The wipe must never run against a store that still holds events.
-///
-async fn require_empty_event_store(
-    context: &mut Context,
-    export: &KeepListExport,
-    report: &mut ResetReport,
-) -> Result<()> {
-    // Probe every stream the export names **and** every keep stream the
-    // projections currently resolve to: an export with no events must not
-    // switch this assertion off (issue #810) — the projections still name the
-    // streams, and a non-empty one means the export is stale or lossy.
-    let mut probes: Vec<String> = export
-        .streams
-        .iter()
-        .map(|stream| stream.stream_id.clone())
-        .collect();
-    for stream in events::current_keep_streams(&context.pool).await? {
-        if !probes.contains(&stream) {
-            probes.push(stream);
-        }
-    }
-    if probes.is_empty() {
-        report.lines.push(
-            "no keep stream to probe: the keep projections are empty and the export carries no \
-             stream, so the event store holds no configuration to lose"
-                .to_string(),
-        );
-        return Ok(());
-    }
-    let mut remaining = Vec::new();
-    for probe in &probes {
-        let events = events::read_stream(&mut context.connection, probe).await?;
-        if !events.is_empty() {
-            remaining.push(format!("{probe} has {}", events.len()));
-        }
-    }
-    if remaining.is_empty() {
-        return Ok(());
-    }
-    if export.event_count() == 0 {
-        bail!(
-            "refusing to wipe: the keep-list export carries 0 events but the event store still \
-             holds keep events ({}). The export is stale or lossy — re-run --phase export before \
-             wiping",
-            remaining.join(", ")
-        );
-    }
-    bail!(
-        "refusing to wipe: the event store still holds events ({}). SierraDB cannot delete events — \
-         remove the volume first (`docker compose -f docker-compose.dev.yml stop sierradb && docker \
-         volume rm backend_sierradb_dev_data && docker compose -f docker-compose.dev.yml up -d \
-         sierradb`), or run scripts/reset-dev-data.sh business",
-        remaining.join(", ")
-    )
-}
-
 /// Per-category keep-list event counts (issue #810).
 ///
 /// The plan can only count rows; an operator deciding whether to drop the volume
@@ -703,11 +633,10 @@ fn recovery_hint(options: &ResetOptions) -> String {
     // would re-export on top of the backup directory, and the export refuses that
     // when the projections are empty (issue #810 review). The command carries
     // `--env dev` and the env sourcing — without them the binary refuses to run
-    // (the guard needs DATABASE_URL/SIERRADB_URL and the dev acknowledgement).
+    // (the guard needs DATABASE_URL and the dev acknowledgement).
     format!(
-        "recovery: the keep-list is in {} — recreate the empty event store (docker compose -f \
-         docker-compose.dev.yml stop sierradb && docker volume rm backend_sierradb_dev_data && \
-         docker compose -f docker-compose.dev.yml up -d sierradb), then replay it from backend/: \
+        "recovery: the keep-list is in {} — clear the event store with `--phase wipe` first, \
+         then replay it from backend/: \
          `(set -a; . ./.env.local; set +a; cargo run --quiet -p api --bin reset-dev-data -- \
          --level business --phase replay --env dev --yes --backup-dir {})`",
         options.backup_dir.join(KEEP_LIST_FILE).display(),
@@ -860,7 +789,7 @@ mod tests {
             level: ResetLevel::Business,
             phase: ResetPhase::Replay,
             database_target: "localhost/breakdown".to_string(),
-            event_store_target: "127.0.0.1:9090".to_string(),
+            event_store_target: "localhost/breakdown".to_string(),
             keep: vec![
                 CategoryCount {
                     category: AggregateCategory::AiConfig,
@@ -922,10 +851,9 @@ mod tests {
             "{hint}"
         );
         assert!(hint.contains("--phase replay"), "{hint}");
-        assert!(hint.contains("docker volume rm"), "{hint}");
+        assert!(hint.contains("--phase wipe"), "{hint}");
         // The printed command must actually run: the binary refuses without the
-        // dev acknowledgement and the guard needs DATABASE_URL/SIERRADB_URL
-        // (issue #810 review).
+        // dev acknowledgement and the guard needs DATABASE_URL (issue #810 review).
         assert!(hint.contains("--env dev"), "{hint}");
         assert!(hint.contains(".env.local"), "{hint}");
         // A `business` re-run would export over the backup directory, which the
@@ -1008,7 +936,7 @@ mod tests {
         assert!(
             OPERATIONAL_DELETES
                 .iter()
-                .any(|statement| statement.contains("sierradb_event_checkpoints"))
+                .any(|statement| statement.contains("event_store.es_checkpoints"))
         );
         for statement in OPERATIONAL_DELETES {
             assert!(

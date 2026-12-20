@@ -7,14 +7,14 @@
 // Co-authored-by: longcat-2.0 (opencode-go)
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::event_store::kameo_bridge::{KameoCommandBridge, KameoEntityBridge, KameoEventBridge};
+use crate::event_store::{EntityEventHandler, Event, EventHandler};
 use crate::pg_event_store::command_backend::BackendExecuteExt as _;
 use crate::pg_event_store::{CommandBackend, CommandError, CommandOutcome};
 use anyhow::Result;
 use breakdown_core::es::Aggregate;
+use breakdown_core::es::ExpectedVersion;
 use breakdown_core::photo::aggregate::PhotoAggregate;
 use breakdown_core::photo::commands::{GenerateVariant, MarkVariantFailed, NormalizeOriginal};
 use breakdown_core::photo::events::PhotoEvent;
@@ -22,15 +22,6 @@ use breakdown_core::photo::ports::PhotoStorage;
 use breakdown_core::shared::{
     AggregateVersion, EventMetadata, PhotoId, PhotoVariant, ProjectId, Provenance, VariantStatus,
 };
-use kameo_es::command_service::CommandService;
-use kameo_es::event_handler::EventHandlerStreamBuilder;
-use kameo_es::event_handler::{EntityEventHandler, EventHandler};
-use kameo_es::event_handler::{EventHandlerError, EventProcessor};
-use kameo_es::{Entity, Event, StreamId};
-use redis::Client as RedisClient;
-use sierradb_client::AsyncCommands;
-use sierradb_client::ExpectedVersion;
-use sierradb_client::SierraAsyncClientExt;
 use sqlx::PgPool;
 use tracing::warn;
 
@@ -57,14 +48,7 @@ pub struct PhotoThumbnailSaga {
 }
 
 impl PhotoThumbnailSaga {
-    pub fn new(cmd_service: CommandService, storage: OpenDalPhotoStorage) -> Self {
-        Self {
-            commands: CommandBackend::sierra(cmd_service),
-            storage,
-        }
-    }
-
-    /// Build the saga over the PostgreSQL event store (ADR-044, issue #1147).
+    /// Build the saga over the PostgreSQL event store (ADR-044).
     #[must_use]
     pub fn new_postgres(pool: PgPool, storage: OpenDalPhotoStorage) -> Self {
         Self {
@@ -78,31 +62,28 @@ impl EventHandler<()> for PhotoThumbnailSaga {
     type Error = anyhow::Error;
 }
 
-impl PhotoThumbnailSaga {
-    async fn handle_photo_event(
-        &self,
-        event: Event<KameoEventBridge<PhotoEvent>, EventMetadata>,
-    ) -> Result<(), anyhow::Error> {
-        if let PhotoEvent::PhotoUploaded { id, .. } = event.data.0 {
-            // CQRS boundary: audit context must come from the event data
-            // (populated at the API edge), never from a read-model projection.
-            // Missing metadata yields None — same tolerant best-effort path as
-            // the old projection-based resolution.
-            let project_id = event.metadata.data.as_ref().and_then(|m| m.project_id);
-            self.process_upload_with_recovery(id, project_id).await?;
-        }
-        Ok(())
-    }
-}
-
-impl EntityEventHandler<KameoEntityBridge<PhotoAggregate>, ()> for PhotoThumbnailSaga {
+impl EntityEventHandler<PhotoAggregate, ()> for PhotoThumbnailSaga {
     async fn handle(
         &mut self,
         _ctx: &mut (),
         _id: PhotoId,
-        event: Event<KameoEventBridge<PhotoEvent>, EventMetadata>,
+        event: Event<PhotoEvent, EventMetadata>,
     ) -> Result<(), Self::Error> {
-        self.handle_photo_event(event).await
+        let project_id = event.metadata.data.as_ref().and_then(|m| m.project_id);
+        self.handle_photo_event(event.data, project_id).await
+    }
+}
+
+impl PhotoThumbnailSaga {
+    async fn handle_photo_event(
+        &self,
+        event: PhotoEvent,
+        project_id: Option<ProjectId>,
+    ) -> Result<(), anyhow::Error> {
+        if let PhotoEvent::PhotoUploaded { id, .. } = event {
+            self.process_upload_with_recovery(id, project_id).await?;
+        }
+        Ok(())
     }
 }
 
@@ -129,47 +110,20 @@ impl PhotoThumbnailSaga {
     /// yields the default (empty) aggregate state, which no caller treats as
     /// complete.
     async fn current_photo_state(&self, id: PhotoId) -> Result<PhotoAggregate> {
-        let stream_id =
-            StreamId::new_from_parts(KameoEntityBridge::<PhotoAggregate>::category(), id)
-                .to_string();
+        use breakdown_core::es::EventStore as _;
+        let stream_id = crate::pg_event_store::stream_id_for(PhotoAggregate::category(), id);
         let mut state = PhotoAggregate::default();
-        match &self.commands {
-            CommandBackend::Postgres(runtime) => {
-                use breakdown_core::es::EventStore as _;
-                let history = runtime
-                    .store()
-                    .read_stream(&stream_id)
-                    .await
-                    .map_err(|e| anyhow::anyhow!("read photo stream {stream_id}: {e}"))?;
-                for stored in &history {
-                    let photo_event: PhotoEvent =
-                        serde_json::from_slice(&stored.payload).map_err(|e| {
-                            anyhow::anyhow!("deserialize photo stream {stream_id}: {e}")
-                        })?;
-                    state.apply(&photo_event, &stored.metadata);
-                }
-            }
-            CommandBackend::Sierra(cmd_service) => {
-                let mut conn = cmd_service.conn();
-                let mut from_version = 0u64;
-                loop {
-                    let batch: sierradb_client::EventBatch = conn
-                        .escan(&stream_id, from_version, None, Some(1_000))
-                        .await
-                        .map_err(|e| anyhow::anyhow!("escan photo stream {stream_id}: {e}"))?;
-                    for event in &batch.events {
-                        let photo_event: PhotoEvent =
-                            ciborium::from_reader(event.payload.as_slice()).map_err(|e| {
-                                anyhow::anyhow!("deserialize photo stream {stream_id}: {e}")
-                            })?;
-                        state.apply(&photo_event, &EventMetadata::default());
-                        from_version = event.stream_version + 1;
-                    }
-                    if !batch.has_more {
-                        break;
-                    }
-                }
-            }
+        let history = self
+            .commands
+            .postgres_runtime()
+            .store()
+            .read_stream(&stream_id)
+            .await
+            .map_err(|e| anyhow::anyhow!("read photo stream {stream_id}: {e}"))?;
+        for stored in &history {
+            let photo_event: PhotoEvent = serde_json::from_slice(&stored.payload)
+                .map_err(|e| anyhow::anyhow!("deserialize photo stream {stream_id}: {e}"))?;
+            state.apply(&photo_event, &stored.metadata);
         }
         Ok(state)
     }
@@ -199,16 +153,16 @@ impl PhotoThumbnailSaga {
         let mut expected = version;
         for variant in [PhotoVariant::Thumb, PhotoVariant::Medium] {
             let fail_id = id;
-            let result = KameoEntityBridge::<PhotoAggregate>::execute(
+            let result = PhotoAggregate::execute(
                 &self.commands,
                 fail_id,
-                KameoCommandBridge(MarkVariantFailed {
+                MarkVariantFailed {
                     id,
                     variant,
                     error: error.to_owned(),
                     project_id,
                     version: expected,
-                }),
+                },
             )
             .expected_version(ExpectedVersion::Any)
             .metadata(EventMetadata {
@@ -353,18 +307,14 @@ impl PhotoThumbnailSaga {
             project_id,
             version: AggregateVersion::INITIAL,
         };
-        let result = KameoEntityBridge::<PhotoAggregate>::execute(
-            &self.commands,
-            norm_id,
-            KameoCommandBridge(norm_cmd),
-        )
-        .expected_version(ExpectedVersion::Any)
-        .metadata(EventMetadata {
-            actor: None,
-            provenance: Provenance::Saga("PhotoThumbnailSaga".to_string()),
-            project_id,
-        })
-        .await;
+        let result = PhotoAggregate::execute(&self.commands, norm_id, norm_cmd)
+            .expected_version(ExpectedVersion::Any)
+            .metadata(EventMetadata {
+                actor: None,
+                provenance: Provenance::Saga("PhotoThumbnailSaga".to_string()),
+                project_id,
+            })
+            .await;
         Self::map_saga_execute(result)?;
 
         // Dispatch the Thumb variant generation command. Idempotent at the
@@ -377,18 +327,14 @@ impl PhotoThumbnailSaga {
             project_id,
             version: AggregateVersion::INITIAL,
         };
-        let result = KameoEntityBridge::<PhotoAggregate>::execute(
-            &self.commands,
-            thumb_id,
-            KameoCommandBridge(thumb_cmd),
-        )
-        .expected_version(ExpectedVersion::Any)
-        .metadata(EventMetadata {
-            actor: None,
-            provenance: Provenance::Saga("PhotoThumbnailSaga".to_string()),
-            project_id,
-        })
-        .await;
+        let result = PhotoAggregate::execute(&self.commands, thumb_id, thumb_cmd)
+            .expected_version(ExpectedVersion::Any)
+            .metadata(EventMetadata {
+                actor: None,
+                provenance: Provenance::Saga("PhotoThumbnailSaga".to_string()),
+                project_id,
+            })
+            .await;
         Self::map_saga_execute(result)?;
 
         // Dispatch the Medium variant generation command. Idempotent at the
@@ -401,18 +347,14 @@ impl PhotoThumbnailSaga {
             project_id,
             version: AggregateVersion::INITIAL,
         };
-        let result = KameoEntityBridge::<PhotoAggregate>::execute(
-            &self.commands,
-            med_id,
-            KameoCommandBridge(med_cmd),
-        )
-        .expected_version(ExpectedVersion::Any)
-        .metadata(EventMetadata {
-            actor: None,
-            provenance: Provenance::Saga("PhotoThumbnailSaga".to_string()),
-            project_id,
-        })
-        .await;
+        let result = PhotoAggregate::execute(&self.commands, med_id, med_cmd)
+            .expected_version(ExpectedVersion::Any)
+            .metadata(EventMetadata {
+                actor: None,
+                provenance: Provenance::Saga("PhotoThumbnailSaga".to_string()),
+                project_id,
+            })
+            .await;
         Self::map_saga_execute(result)?;
 
         Ok(())
@@ -497,76 +439,6 @@ impl PhotoThumbnailSaga {
     }
 }
 
-impl EventProcessor<(KameoEntityBridge<PhotoAggregate>,), PhotoThumbnailSaga>
-    for PhotoThumbnailSaga
-{
-    type Context = ();
-    type Error = anyhow::Error;
-
-    async fn start_from(&self) -> Result<HashMap<u16, u64>, Self::Error> {
-        Ok(HashMap::new())
-    }
-
-    async fn process_event(
-        &mut self,
-        event: Event,
-    ) -> Result<(), EventHandlerError<Self::Error, <Self as EventHandler<()>>::Error>> {
-        if event.stream_id.category() != KameoEntityBridge::<PhotoAggregate>::category() {
-            return Ok(());
-        }
-        let id = event
-            .entity_id::<KameoEntityBridge<PhotoAggregate>>()
-            .map_err(|_| EventHandlerError::ParseID(event.stream_id.cardinal_id().to_string()))?;
-        let event = event
-            .as_entity::<KameoEntityBridge<PhotoAggregate>>()
-            .map_err(|(event, err)| EventHandlerError::DeserializeEvent {
-                entity: KameoEntityBridge::<PhotoAggregate>::category(),
-                event: event.name,
-                err,
-            })?;
-        EntityEventHandler::<KameoEntityBridge<PhotoAggregate>, ()>::handle(
-            self,
-            &mut (),
-            id,
-            event,
-        )
-        .await
-        .map_err(EventHandlerError::Handler)
-    }
-}
-
-/// Spawn the thumbnail saga subscription loop (supervised, background).
-///
-/// Subscribes to the `photo` stream and processes `PhotoUploaded` events.
-pub async fn spawn_photo_thumbnail_saga(
-    cmd_service: CommandService,
-    storage: OpenDalPhotoStorage,
-    redis_client: Arc<RedisClient>,
-) -> Result<supervisor::Supervisor> {
-    let saga = PhotoThumbnailSaga::new(cmd_service, storage);
-    let handle = supervisor::run_with_restart("photo_thumbnail_saga", move || {
-        let mut saga = saga.clone();
-        let client = Arc::clone(&redis_client);
-        async move {
-            let mut manager = client.subscription_manager().await?;
-            let mut stream = <(KameoEntityBridge<PhotoAggregate>,)>::event_handler_stream(
-                &mut manager,
-                &mut saga,
-            )
-            .await?;
-            stream
-                .run(&mut saga)
-                .await
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            Ok::<_, anyhow::Error>(())
-        }
-    })?;
-    // Returned, never dropped in place: dropping a `Supervisor` aborts its loop,
-    // which would stop the saga the moment it was started. The caller owns it and
-    // is the only place that can stop *and join* it (issue #1066).
-    Ok(handle)
-}
-
 /// Whether a variant of a photo aggregate state is already `Ready`.
 fn variant_ready(state: &PhotoAggregate, kind: PhotoVariant) -> bool {
     state
@@ -639,9 +511,10 @@ impl crate::pg_projectors::PgEventHandler for PgPhotoThumbnailHandler {
         _tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         event: &breakdown_core::es::StoredEvent,
     ) -> Result<(), sqlx::Error> {
-        let kameo_event = crate::pg_projectors::to_kameo_event::<PhotoAggregate>(event)?;
+        let photo_event: PhotoEvent = serde_json::from_slice(&event.payload)
+            .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
         self.saga
-            .handle_photo_event(kameo_event)
+            .handle_photo_event(photo_event, event.metadata.project_id)
             .await
             .map_err(|error| sqlx::Error::Protocol(error.to_string()))
     }

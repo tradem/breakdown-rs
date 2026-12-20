@@ -23,11 +23,10 @@
 //!   [`imports::DELETE_ORDER`]).
 //! * [`ResetLevel::Business`] — the sledgehammer: export the keep-list
 //!   (`ai_config`, `settings`, `membership`) verbatim, wipe every business
-//!   projection, the operational bookkeeping and the business buckets, and
-//!   replay the keep-list. The event store itself can only be wiped from
-//!   outside the process (SierraDB 0.3.1 has no delete command), so the
-//!   `business` level is split into the [`ResetPhase`]s that
-//!   `scripts/reset-dev-data.sh` drives around the volume drop.
+//!   projection, the event store, the operational bookkeeping and the business
+//!   buckets, and replay the keep-list. The `business` level is split into the
+//!   [`ResetPhase`]s (export / wipe / replay / verify) so a failed run can be
+//!   resumed.
 //!
 //! ## Schema before the plan
 //!
@@ -70,9 +69,8 @@ pub mod plan;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+use crate::pg_event_store::CommandBackend;
 use anyhow::{Context as _, Result, bail};
-use kameo_es::command_service::CommandService;
-use redis::aio::MultiplexedConnection;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 
@@ -108,8 +106,7 @@ pub struct ResetOptions {
 /// The connected resources a reset run works with.
 pub struct Context {
     pub pool: PgPool,
-    pub connection: MultiplexedConnection,
-    pub command_service: CommandService,
+    pub commands: CommandBackend,
     pub database_target: String,
     pub event_store_target: String,
 }
@@ -183,16 +180,13 @@ pub async fn run(options: ResetOptions) -> Result<ResetReport> {
     let schema_line = schema_note(&applied_migrations);
 
     let database_target = environment.target_label();
-    let event_store_target = event_store_label(&environment.sierradb_url);
+    let event_store_target = database_target.clone();
 
     let pool = PgPoolOptions::new()
         .max_connections(4)
         .connect(&environment.database_url)
         .await
         .with_context(|| format!("connect PostgreSQL at {database_target}"))?;
-    // The plan is PostgreSQL-only on purpose: `--dry-run` must work with
-    // SierraDB stopped (issue #770 review), so the event store is connected
-    // only after the dry-run return.
     let plan = ResetPlan::build(
         &pool,
         options.level,
@@ -216,9 +210,7 @@ pub async fn run(options: ResetOptions) -> Result<ResetReport> {
         report.lines.extend(schema_line);
         report.lines.push(plan.render());
         if plan.level == ResetLevel::Business {
-            report
-                .lines
-                .extend(probe_keep_events(&pool, &plan, &environment).await);
+            report.lines.extend(probe_keep_events(&pool, &plan).await);
         }
         report.lines.push(match plan.imports_scope {
             // No total-reset-row count here: `imports` deletes *some* of those
@@ -251,18 +243,10 @@ pub async fn run(options: ResetOptions) -> Result<ResetReport> {
         }
     }
 
-    let client = redis::Client::open(environment.sierradb_url.clone())
-        .with_context(|| format!("open SierraDB client at {event_store_target}"))?;
-    let connection = client
-        .get_multiplexed_async_connection()
-        .await
-        .with_context(|| format!("connect SierraDB at {event_store_target}"))?;
-    let command_service = CommandService::new(connection.clone());
-
+    let commands = CommandBackend::postgres(pool.clone());
     let mut context = Context {
         pool,
-        connection,
-        command_service,
+        commands,
         database_target,
         event_store_target,
     };
@@ -364,53 +348,21 @@ fn schema_note(applied: &[String]) -> Option<String> {
     ))
 }
 
-/// Best-effort keep-event probe for `--dry-run` (issue #810).
+/// Keep-event probe for `--dry-run` (issue #810).
 ///
-/// The plan itself stays PostgreSQL-only on purpose (`--dry-run` must work with
-/// SierraDB stopped), so the event counts are an add-on: when the store answers,
-/// the operator sees `ai_config: 0 event(s)` **before** anything is dropped;
-/// when it does not, the report says so instead of silently omitting the check.
-async fn probe_keep_events(
-    pool: &PgPool,
-    plan: &ResetPlan,
-    environment: &DevEnvironment,
-) -> Vec<String> {
-    async fn probe(
-        pool: &PgPool,
-        plan: &ResetPlan,
-        environment: &DevEnvironment,
-    ) -> Result<events::KeepListExport> {
-        let client = redis::Client::open(environment.sierradb_url.clone())?;
-        let mut connection = client.get_multiplexed_async_connection().await?;
+/// A dry run must not fail; a failure is reported in the report instead of
+/// silently omitting the event counts.
+async fn probe_keep_events(pool: &PgPool, plan: &ResetPlan) -> Vec<String> {
+    async fn probe(pool: &PgPool, plan: &ResetPlan) -> Result<events::KeepListExport> {
         // `allow_empty = true`: a dry run must not fail, it must *show* the zero.
-        events::export_keep_list(pool, &mut connection, &plan.database_target, true).await
+        events::export_keep_list(pool, &plan.database_target, true).await
     }
-    match probe(pool, plan, environment).await {
+    match probe(pool, plan).await {
         Ok(export) => business::keep_event_summary(plan, &export),
         Err(error) => vec![format!(
-            "keep-list event counts unavailable ({error:#}) — start sierradb (`docker compose -f \
-             docker-compose.dev.yml up -d sierradb`) and re-run the dry run to see them before \
-             the volume drop"
+            "keep-list event counts unavailable ({error:#}) — connect the database and re-run \
+             the dry run to see them before the wipe"
         )],
-    }
-}
-
-/// `host:port` of the event store, credentials never included.
-fn event_store_label(url: &str) -> String {
-    let host = guard::url_host(url).unwrap_or_else(|| "?".to_string());
-    let port = url
-        .split_once("://")
-        .and_then(|(_, rest)| rest.split(['/', '?']).next())
-        .and_then(|authority| {
-            authority
-                .rsplit_once('@')
-                .map_or(Some(authority), |(_, h)| Some(h))
-        })
-        .and_then(|host_port| host_port.rsplit_once(':'))
-        .map(|(_, port)| port.to_string());
-    match port {
-        Some(port) => format!("{host}:{port}"),
-        None => host,
     }
 }
 
@@ -453,20 +405,6 @@ mod tests {
         assert!(note.contains("… (+4 older)"), "{note}");
         assert!(note.contains("20261110000011_m11"), "{note}");
         assert!(!note.contains("20261110000003_m3,"), "{note}");
-    }
-
-    #[test]
-    fn event_store_label_hides_credentials_and_keeps_the_port() {
-        assert_eq!(
-            event_store_label("redis://127.0.0.1:9090/?protocol=resp3"),
-            "127.0.0.1:9090"
-        );
-        assert_eq!(
-            event_store_label("rediss://user:secret@localhost:9091/"),
-            "localhost:9091"
-        );
-        assert_eq!(event_store_label("redis://localhost/"), "localhost");
-        assert_eq!(event_store_label("nonsense"), "?");
     }
 
     #[test]

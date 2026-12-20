@@ -18,18 +18,16 @@
 
 //! Integration tests for the startup in-transit TLS gate
 //! (ADR-024 / issue #156): production connection strings must carry
-//! `sslmode=verify-full` + a pinned `sslrootcert`, `SIERRADB_URL` must be
-//! `rediss://`, the S3 endpoints must be `https://`, and the AI payload
+//! `sslmode=verify-full` + a pinned `sslrootcert`, the S3 endpoints must be
+//! `https://`, and the AI payload
 //! endpoint (issue #201) must be `https://` with a pinned root cert.
 
-use api::composition::EventStoreBackend;
 use api::tls_config::TlsConfig;
 
-fn cfg(db: &str, migrator: Option<&str>, sierra: &str, s3: &str) -> TlsConfig {
+fn cfg(db: &str, migrator: Option<&str>, s3: &str) -> TlsConfig {
     TlsConfig {
         database_url: Some(db.into()),
         migrator_database_url: migrator.map(str::to_string),
-        sierradb_url: Some(sierra.into()),
         s3_endpoint: Some(s3.into()),
         vault_addr: Some("https://vault:8200".into()),
         vault_app_token_file: Some("/run/secrets-vault/app.token".into()),
@@ -42,7 +40,6 @@ fn valid() -> TlsConfig {
     let mut c = cfg(
         "postgres://app:secret@postgres:5432/breakdown?sslmode=verify-full&sslrootcert=/certs/root_ca.crt",
         None,
-        "rediss://stunnel:9091/?protocol=resp3",
         "https://caddy:9443",
     );
     c.ai_payload_s3_endpoint = Some("https://caddy:9443".into());
@@ -60,7 +57,6 @@ fn plaintext_database_url_is_rejected() {
     let c = cfg(
         "postgres://app:secret@postgres:5432/breakdown",
         None,
-        "rediss://stunnel:9091/?protocol=resp3",
         "https://caddy:9443",
     );
     let v = c.violations();
@@ -80,7 +76,6 @@ fn sslmode_prefer_is_rejected() {
     let c = cfg(
         "postgres://app:secret@postgres:5432/breakdown?sslmode=prefer&sslrootcert=/certs/root_ca.crt",
         None,
-        "rediss://stunnel:9091/?protocol=resp3",
         "https://caddy:9443",
     );
     assert!(c.violations().iter().any(|v| v.contains("sslmode")));
@@ -91,7 +86,6 @@ fn missing_pinned_root_is_rejected() {
     let c = cfg(
         "postgres://app:secret@postgres:5432/breakdown?sslmode=verify-full",
         None,
-        "rediss://stunnel:9091/?protocol=resp3",
         "https://caddy:9443",
     );
     assert!(c.violations().iter().any(|v| v.contains("sslrootcert")));
@@ -114,7 +108,6 @@ fn migrator_url_is_checked_independently() {
     let c = cfg(
         "postgres://app:secret@postgres:5432/breakdown?sslmode=verify-full&sslrootcert=/certs/root_ca.crt",
         Some("postgres://migrator:secret@postgres:5432/breakdown"),
-        "rediss://stunnel:9091/?protocol=resp3",
         "https://caddy:9443",
     );
     let v = c.violations();
@@ -132,38 +125,9 @@ fn migrator_falling_back_to_database_url_is_fine() {
         Some(
             "postgres://app:secret@postgres:5432/breakdown?sslmode=verify-full&sslrootcert=/certs/root_ca.crt",
         ),
-        "rediss://stunnel:9091/?protocol=resp3",
         "https://caddy:9443",
     );
     assert_eq!(c.violations(), Vec::<String>::new());
-}
-
-/// Review finding (issue #1147): backend-aware TLS validation must ignore the
-/// inactive SierraDB URL on PostgreSQL and enforce it on the SierraDB rollback.
-#[test]
-fn postgres_backend_ignores_invalid_sierradb_url() {
-    let mut c = valid();
-    c.sierradb_url = Some("http://sierradb:9090/?protocol=resp3".into());
-    assert!(
-        c.validate_for(EventStoreBackend::Postgres).is_ok(),
-        "PostgreSQL boot must not validate the inactive SierraDB URL"
-    );
-    let err = c
-        .validate_for(EventStoreBackend::SierraDb)
-        .expect_err("SierraDB backend must still reject a non-rediss URL");
-    assert!(err.contains("SIERRADB_URL"), "got: {err}");
-}
-
-#[test]
-fn plaintext_sierradb_url_is_rejected() {
-    let c = cfg(
-        "postgres://app:secret@postgres:5432/breakdown?sslmode=verify-full&sslrootcert=/certs/root_ca.crt",
-        None,
-        "redis://sierradb:9090/?protocol=resp3",
-        "https://caddy:9443",
-    );
-    let v = c.violations();
-    assert!(v.iter().any(|v| v.contains("rediss")), "got: {v:?}");
 }
 
 #[test]
@@ -171,7 +135,6 @@ fn plaintext_s3_endpoint_is_rejected() {
     let c = cfg(
         "postgres://app:secret@postgres:5432/breakdown?sslmode=verify-full&sslrootcert=/certs/root_ca.crt",
         None,
-        "rediss://stunnel:9091/?protocol=resp3",
         "http://garage:3900",
     );
     let v = c.violations();

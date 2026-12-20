@@ -63,15 +63,11 @@ pub enum AggregateCategory {
     Outfit,
     CostumeCategory,
     Photo,
-    /// ADR-036 reservation streams (`reservation-*`): bookkeeping, never
-    /// business truth. Reset with the business data; the level-`imports`
-    /// delete path releases individual claims instead of wiping them.
-    Reservation,
 }
 
 impl AggregateCategory {
     /// Every category, in plan order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 15] = [
         Self::AiConfig,
         Self::Settings,
         Self::Membership,
@@ -87,7 +83,6 @@ impl AggregateCategory {
         Self::Outfit,
         Self::CostumeCategory,
         Self::Photo,
-        Self::Reservation,
     ];
 
     /// The category string the aggregate declares in its `Entity` impl.
@@ -108,7 +103,6 @@ impl AggregateCategory {
             Self::Outfit => "outfit",
             Self::CostumeCategory => "costume_category",
             Self::Photo => "photo",
-            Self::Reservation => "reservation",
         }
     }
 
@@ -132,8 +126,7 @@ impl AggregateCategory {
             | Self::Piece
             | Self::Outfit
             | Self::CostumeCategory
-            | Self::Photo
-            | Self::Reservation => AggregateClass::Reset,
+            | Self::Photo => AggregateClass::Reset,
         }
     }
 
@@ -155,7 +148,6 @@ impl AggregateCategory {
             Self::Outfit => "projection_outfit",
             Self::CostumeCategory => "projection_costume_category",
             Self::Photo => "projection_photo",
-            Self::Reservation => "projection_number_reservation",
         }
     }
 
@@ -182,7 +174,6 @@ impl AggregateCategory {
             Self::Outfit => "SELECT count(*) FROM projection_outfit",
             Self::CostumeCategory => "SELECT count(*) FROM projection_costume_category",
             Self::Photo => "SELECT count(*) FROM projection_photo",
-            Self::Reservation => "SELECT count(*) FROM projection_number_reservation",
         }
     }
 
@@ -208,7 +199,6 @@ impl AggregateCategory {
             Self::Outfit => "DELETE FROM projection_outfit",
             Self::CostumeCategory => "DELETE FROM projection_costume_category",
             Self::Photo => "DELETE FROM projection_photo",
-            Self::Reservation => "DELETE FROM projection_number_reservation",
         }
     }
 
@@ -270,7 +260,6 @@ mod tests {
             <OutfitAggregate as Aggregate>::category(),
             <CostumeCategoryAggregate as Aggregate>::category(),
             <PhotoAggregate as Aggregate>::category(),
-            crate::reservations::event::RESERVATION_CATEGORY,
         ];
         let registered: Vec<&str> = AggregateCategory::ALL.iter().map(|c| c.as_str()).collect();
         assert_eq!(declared.len(), registered.len());

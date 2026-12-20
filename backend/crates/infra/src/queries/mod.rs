@@ -11,7 +11,6 @@ mod block;
 mod character;
 mod costume_category;
 mod episode;
-pub(crate) mod event_store_migration;
 mod internal_queries;
 mod mapping;
 mod membership;
@@ -35,7 +34,7 @@ pub use costume_category::CostumeCategoryRepositoryImpl;
 pub use episode::EpisodeRepositoryImpl;
 pub use internal_queries::{
     PgAppliedEpisodeSummaryQuery, PgArchivalCandidateQueries, PgDatabaseHealthCheck,
-    PgPhotoReferenceCountQuery, PgReservationCandidateQuery, ReservationCandidateQuery,
+    PgPhotoReferenceCountQuery,
 };
 pub(crate) use mapping::{find_mapping, list_mappings_by_preview, map_mapping, map_sqlx_error};
 pub use membership::MembershipRepositoryImpl;

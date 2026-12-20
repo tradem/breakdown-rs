@@ -51,7 +51,7 @@ const PROJECTION_DEADLINE: Duration = Duration::from_secs(15);
 const POLL_INTERVAL: Duration = Duration::from_millis(150);
 
 /// CBOR-encode + EAPPEND an event into SierraDB (same encoding path the
-/// kameo_es PostgresProcessor reads).
+/// the projector reads).
 async fn eappend_event<T: serde::Serialize>(
     pool: &sqlx::PgPool,
     stream_id: &str,

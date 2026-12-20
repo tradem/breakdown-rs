@@ -2,110 +2,44 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-//! Unified command execution over the two event-store backends (ADR-044
-//! Wave 4.2, issue #1147).
+//! Command execution over the PostgreSQL event store (ADR-044).
 //!
-//! The command adapters in [`crate::event_store::command_adapters`] were
-//! written against the `kameo_es` `CommandService`. This module adds a
-//! backend switch with the same call-site ergonomics:
-//!
-//! ```ignore
-//! let result = KameoEntityBridge::<SceneAggregate>::execute(
-//!     &self.commands,
-//!     id,
-//!     KameoCommandBridge(cmd),
-//! )
-//! .expected_version(ExpectedVersion::Exact(stream_version))
-//! .metadata(metadata)
-//! .await;
-//! ```
-//!
-//! [`BackendExecuteExt`] provides the `execute` entry point for a
-//! [`CommandBackend`]. The returned [`BackendExecute`] builder mirrors the
-//! `kameo_es` builder surface (`expected_version`, `metadata`) and additionally
-//! accepts the PostgreSQL transaction guards (`uniqueness_claim`,
-//! `day_wrap_guard`, `shooting_day_wrap`). On the SierraDB backend those
-//! guards are ignored because the adapters already take the legacy
-//! lock/reservation before the append (the legacy path stays intact during the
-//! soak window).
-//!
-//! The PostgreSQL backend runs the whole command in one place: it reads the
-//! stream, replays the aggregate through [`kameo_es::Apply`], checks
-//! `is_idempotent`, calls `handle`, serializes the emitted events as the
-//! canonical JSON wire form (ADR-044 §1) and appends them — optionally behind
+//! The `*CommandsImpl` adapters dispatch commands through [`CommandBackend`]
+//! using the framework-free `core::es` traits ([`Aggregate`],
+//! [`CommandName`], [`HandleCommand`]). One execution replays the stream,
+//! validates the `ExpectedVersion` precondition, checks the state-based
+//! idempotency hook, calls the aggregate handler, serializes the emitted
+//! events as the canonical JSON wire form and appends them — optionally behind
 //! the atomic uniqueness claim or shooting-day wrap guard of
 //! [`PgAggregateExecutor`].
 
-use std::borrow::Cow;
-use std::collections::HashMap;
 use std::fmt;
 use std::future::IntoFuture;
-use std::time::Instant;
 
 use breakdown_core::error::DomainError;
-use breakdown_core::es::{EventStore as _, ExpectedVersion as CoreExpectedVersion};
+use breakdown_core::es::{
+    Aggregate, AppendResult, CommandName, EventStore as _, ExpectedVersion, HandleCommand,
+    StoredEvent,
+};
 use breakdown_core::shared::{AggregateVersion, EventMetadata, ShootingDayId};
 use futures::FutureExt;
 use futures::future::BoxFuture;
-use jiff::Timestamp;
-use kameo_es::command_service::{CommandService, ExecuteResult};
-use kameo_es::error::ExecuteError;
-use kameo_es::{Apply, Command, CommandName, Context, Entity, EventType, Metadata};
-use sierradb_client::{CurrentVersion, ExpectedVersion};
 use sqlx::PgPool;
 
 use crate::pg_event_store::{PgAggregateExecutor, PgEventStore, UniquenessClaim, stream_id_for};
 
 /// Error surface of a backend command execution.
-///
-/// Wraps the [`DomainError`] the API maps to an HTTP problem and keeps the
-/// SierraDB compensation signal (`rejected_before_append`) that the ADR-036
-/// reservation path needs: only a command rejected by the aggregate *before*
-/// any append may release its claim inline.
 #[derive(Debug)]
 pub struct CommandError {
     /// The error to propagate to the caller.
     pub domain: DomainError,
-    /// True only when the aggregate rejected the command before any append
-    /// (the old `ExecuteError::Handle` case).
-    pub rejected_before_append: bool,
 }
 
 impl CommandError {
-    /// Build a PostgreSQL-side failure (never eligible for claim release).
+    /// Build a command failure from a domain error.
     #[must_use]
     pub fn from_domain(domain: DomainError) -> Self {
-        Self {
-            domain,
-            rejected_before_append: false,
-        }
-    }
-
-    /// Convert a SierraDB execution error.
-    #[must_use]
-    pub fn from_sierra<E>(error: ExecuteError<E>) -> Self
-    where
-        E: Into<DomainError> + fmt::Debug,
-    {
-        match error {
-            ExecuteError::Handle(handle) => Self {
-                domain: handle.into(),
-                rejected_before_append: true,
-            },
-            ExecuteError::IncorrectExpectedVersion {
-                current, expected, ..
-            } => Self {
-                domain: DomainError::VersionConflict {
-                    expected: expected_domain_version(expected),
-                    current: current_domain_version(current),
-                },
-                rejected_before_append: false,
-            },
-            other => Self {
-                domain: DomainError::conflict(format!("{other:?}")),
-                rejected_before_append: false,
-            },
-        }
+        Self { domain }
     }
 
     /// Consume the wrapper and return the domain error.
@@ -148,84 +82,6 @@ pub enum CommandOutcome {
     },
 }
 
-/// Convert the SierraDB builder's `ExpectedVersion` into the framework-free one.
-#[must_use]
-pub fn to_core_expected_version(expected: ExpectedVersion) -> CoreExpectedVersion {
-    match expected {
-        ExpectedVersion::Empty => CoreExpectedVersion::Empty,
-        ExpectedVersion::Exact(version) => CoreExpectedVersion::Exact(version),
-        // `Exists` and `Any` both mean "no precondition" for the PostgreSQL
-        // store; the adapters only use Any/Empty/Exact today.
-        ExpectedVersion::Any | ExpectedVersion::Exists => CoreExpectedVersion::Any,
-    }
-}
-
-/// Map a SierraDB `CurrentVersion` to the canonical domain version.
-#[must_use]
-pub fn current_domain_version(current: CurrentVersion) -> AggregateVersion {
-    match current {
-        CurrentVersion::Current(version) => AggregateVersion(version + 1),
-        CurrentVersion::Empty => AggregateVersion(0),
-    }
-}
-
-/// Map a SierraDB `ExpectedVersion` to the canonical domain version (error
-/// reporting only).
-#[must_use]
-pub fn expected_domain_version(expected: ExpectedVersion) -> AggregateVersion {
-    match expected {
-        ExpectedVersion::Exact(version) => AggregateVersion(version),
-        ExpectedVersion::Empty | ExpectedVersion::Any | ExpectedVersion::Exists => {
-            AggregateVersion::INITIAL
-        }
-    }
-}
-
-/// Convert a successful SierraDB execution into a [`CommandOutcome`].
-pub fn map_sierra_outcome<E>(outcome: ExecuteResult<E>) -> Result<CommandOutcome, CommandError>
-where
-    E: Entity + Apply,
-{
-    match outcome {
-        ExecuteResult::Executed(events) => {
-            if events.is_empty() {
-                Ok(CommandOutcome::Executed {
-                    event_count: 0,
-                    version: None,
-                })
-            } else {
-                let last_stream_version = events
-                    .last()
-                    .map(|event| event.stream_version)
-                    .ok_or_else(|| CommandError::from_domain(DomainError::conflict("empty")))?;
-                Ok(CommandOutcome::Executed {
-                    event_count: events.len(),
-                    version: Some(AggregateVersion(last_stream_version + 1)),
-                })
-            }
-        }
-        ExecuteResult::Idempotent { current_version } => Ok(CommandOutcome::Idempotent {
-            version: current_domain_version(current_version),
-        }),
-        ExecuteResult::PendingTransaction { .. } => Err(CommandError::from_domain(
-            DomainError::conflict("pending transaction not supported"),
-        )),
-    }
-}
-
-/// Which event store one command adapter instance talks to.
-///
-/// Exactly one backend is active per process (ADR-044 §5 — no active-active
-/// dual writes). `Sierra` is the rollback/soak path, `Postgres` is the
-/// ADR-044 default.
-#[derive(Clone, Debug)]
-pub enum CommandBackend {
-    /// SierraDB through the `kameo_es` command service (rollback path).
-    Sierra(CommandService),
-    /// PostgreSQL-native event store (`event_store` schema).
-    Postgres(PgCommandRuntime),
-}
-
 /// The PostgreSQL command runtime: event store plus guarded executor.
 #[derive(Clone, Debug)]
 pub struct PgCommandRuntime {
@@ -264,50 +120,31 @@ impl PgCommandRuntime {
     }
 }
 
-impl CommandBackend {
-    /// Wrap a legacy `kameo_es` command service.
-    #[must_use]
-    pub fn sierra(cmd_service: CommandService) -> Self {
-        Self::Sierra(cmd_service)
-    }
+/// The single command backend (PostgreSQL event store, ADR-044).
+#[derive(Clone, Debug)]
+pub struct CommandBackend {
+    runtime: PgCommandRuntime,
+}
 
-    /// Build the PostgreSQL runtime over `pool`.
+impl CommandBackend {
+    /// Build the runtime over `pool`.
     #[must_use]
     pub fn postgres(pool: PgPool) -> Self {
-        Self::Postgres(PgCommandRuntime::new(pool))
-    }
-
-    /// Whether this backend is the PostgreSQL one.
-    #[must_use]
-    pub fn is_postgres(&self) -> bool {
-        matches!(self, Self::Postgres(_))
-    }
-
-    /// Borrow the PostgreSQL runtime, if this is the PostgreSQL backend.
-    #[must_use]
-    pub fn postgres_runtime(&self) -> Option<&PgCommandRuntime> {
-        match self {
-            Self::Postgres(runtime) => Some(runtime),
-            Self::Sierra(_) => None,
+        Self {
+            runtime: PgCommandRuntime::new(pool),
         }
     }
 
-    /// Borrow the legacy command service, if this is the SierraDB backend.
+    /// Borrow the PostgreSQL runtime.
     #[must_use]
-    pub fn sierra_service(&self) -> Option<&CommandService> {
-        match self {
-            Self::Sierra(service) => Some(service),
-            Self::Postgres(_) => None,
-        }
+    pub fn postgres_runtime(&self) -> &PgCommandRuntime {
+        &self.runtime
     }
 }
 
 impl fmt::Display for CommandBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Sierra(_) => f.write_str("sierradb"),
-            Self::Postgres(_) => f.write_str("postgres"),
-        }
+        f.write_str("postgres")
     }
 }
 
@@ -318,25 +155,22 @@ enum DayGuard {
 }
 
 /// Builder returned by [`BackendExecuteExt::execute`].
-///
-/// Mirrors the subset of the `kameo_es::command_service::Execute` builder the
-/// adapters use, plus the PostgreSQL transaction guards.
-pub struct BackendExecute<'a, E, C>
+pub struct BackendExecute<'a, A, C>
 where
-    E: Entity,
+    A: Aggregate,
 {
     backend: &'a CommandBackend,
-    id: E::ID,
+    id: A::Id,
     command: C,
     expected: ExpectedVersion,
-    metadata: Option<E::Metadata>,
+    metadata: Option<EventMetadata>,
     claim: Option<UniquenessClaim>,
     day_guard: Option<DayGuard>,
 }
 
-impl<E, C> BackendExecute<'_, E, C>
+impl<A, C> BackendExecute<'_, A, C>
 where
-    E: Entity,
+    A: Aggregate,
 {
     /// Optimistic-concurrency precondition.
     #[must_use]
@@ -347,13 +181,12 @@ where
 
     /// Persisted audit metadata (`EventMetadata` for the domain entities).
     #[must_use]
-    pub fn metadata(mut self, metadata: E::Metadata) -> Self {
+    pub fn metadata(mut self, metadata: EventMetadata) -> Self {
         self.metadata = Some(metadata);
         self
     }
 
-    /// Insert a cross-aggregate uniqueness claim in the append transaction
-    /// (PostgreSQL backend only; ignored by the SierraDB rollback path).
+    /// Insert a cross-aggregate uniqueness claim in the append transaction.
     #[must_use]
     pub fn uniqueness_claim(mut self, claim: UniquenessClaim) -> Self {
         self.claim = Some(claim);
@@ -361,7 +194,7 @@ where
     }
 
     /// Guard a `SceneShoot` execution append against a wrapped/deleted day
-    /// inside the append transaction (PostgreSQL backend only).
+    /// inside the append transaction.
     #[must_use]
     pub fn day_wrap_guard(mut self, day_id: ShootingDayId) -> Self {
         self.day_guard = Some(DayGuard::Execution(day_id));
@@ -369,7 +202,7 @@ where
     }
 
     /// Take the per-day advisory lock for a `WrapShootingDay` append inside
-    /// the append transaction (PostgreSQL backend only).
+    /// the append transaction.
     #[must_use]
     pub fn shooting_day_wrap(mut self, day_id: ShootingDayId) -> Self {
         self.day_guard = Some(DayGuard::Wrap(day_id));
@@ -379,34 +212,24 @@ where
 
 /// Extension trait providing the `execute` entry point for a
 /// [`CommandBackend`].
-///
-/// Implemented for every `kameo_es::Entity` so the adapter call sites can keep
-/// the `KameoEntityBridge::<A>::execute(&self.commands, id, command)` shape.
-pub trait BackendExecuteExt<'a, E, C, T>: Sized
+pub trait BackendExecuteExt<'a, A, C, T>: Sized
 where
-    E: Entity + Command<C>,
+    A: Aggregate + HandleCommand<C>,
     C: CommandName,
 {
     /// Start building a command execution against `backend`.
-    fn execute(backend: T, id: E::ID, command: C) -> BackendExecute<'a, E, C>;
+    fn execute(backend: T, id: A::Id, command: C) -> BackendExecute<'a, A, C>;
 }
 
-impl<'a, E, C> BackendExecuteExt<'a, E, C, &'a CommandBackend> for E
+impl<'a, A, C> BackendExecuteExt<'a, A, C, &'a CommandBackend> for A
 where
-    E: Entity<Metadata = EventMetadata>
-        + Command<C>
-        + Apply
-        + Clone
-        + Default
-        + Send
-        + Sync
-        + 'static,
-    E::ID: fmt::Debug,
-    E::Event: Clone,
-    E::Error: Into<DomainError> + Send + Sync + 'static,
+    A: Aggregate + HandleCommand<C> + Send + Sync + 'static,
+    A::Id: fmt::Display + fmt::Debug + Send + Sync + 'static,
+    A::Event: Send + Sync + 'static,
+    <A as HandleCommand<C>>::Error: Into<DomainError> + Send + Sync + 'static,
     C: CommandName + fmt::Debug + Clone + Send + Sync + 'static,
 {
-    fn execute(backend: &'a CommandBackend, id: E::ID, command: C) -> BackendExecute<'a, E, C> {
+    fn execute(backend: &'a CommandBackend, id: A::Id, command: C) -> BackendExecute<'a, A, C> {
         BackendExecute {
             backend,
             id,
@@ -419,19 +242,12 @@ where
     }
 }
 
-impl<E, C> IntoFuture for BackendExecute<'_, E, C>
+impl<A, C> IntoFuture for BackendExecute<'_, A, C>
 where
-    E: Entity<Metadata = EventMetadata>
-        + Command<C>
-        + Apply
-        + Clone
-        + Default
-        + Send
-        + Sync
-        + 'static,
-    E::ID: fmt::Debug,
-    E::Event: Clone,
-    E::Error: Into<DomainError> + Send + Sync + 'static,
+    A: Aggregate + HandleCommand<C> + Send + Sync + 'static,
+    A::Id: fmt::Display + fmt::Debug + Send + Sync + 'static,
+    A::Event: Send + Sync + 'static,
+    <A as HandleCommand<C>>::Error: Into<DomainError> + Send + Sync + 'static,
     C: CommandName + fmt::Debug + Clone + Send + Sync + 'static,
 {
     type Output = Result<CommandOutcome, CommandError>;
@@ -446,7 +262,7 @@ where
         let claim = self.claim;
         let day_guard = self.day_guard;
         async move {
-            let inner = BackendExecuteOwned::<E, C> {
+            let inner = BackendExecuteOwned::<A, C> {
                 id,
                 command,
                 expected,
@@ -461,68 +277,29 @@ where
 }
 
 /// Owned form of the builder fields so the future can be `'static`.
-struct BackendExecuteOwned<E: Entity, C> {
-    id: E::ID,
+struct BackendExecuteOwned<A: Aggregate, C> {
+    id: A::Id,
     command: C,
     expected: ExpectedVersion,
-    metadata: Option<E::Metadata>,
+    metadata: Option<EventMetadata>,
     claim: Option<UniquenessClaim>,
     day_guard: Option<DayGuard>,
 }
 
-impl<E, C> BackendExecuteOwned<E, C>
+impl<A, C> BackendExecuteOwned<A, C>
 where
-    E: Entity<Metadata = EventMetadata>
-        + Command<C>
-        + Apply
-        + Clone
-        + Default
-        + Send
-        + Sync
-        + 'static,
-    E::ID: fmt::Debug,
-    E::Event: Clone,
-    E::Error: Into<DomainError> + Send + Sync + 'static,
+    A: Aggregate + HandleCommand<C> + Send + Sync + 'static,
+    A::Id: fmt::Display + fmt::Debug + Send + Sync + 'static,
+    A::Event: Send + Sync + 'static,
+    <A as HandleCommand<C>>::Error: Into<DomainError> + Send + Sync + 'static,
     C: CommandName + fmt::Debug + Clone + Send + Sync + 'static,
 {
     async fn run(self, backend: &CommandBackend) -> Result<CommandOutcome, CommandError> {
-        match backend {
-            CommandBackend::Sierra(cmd_service) => self.run_sierra(cmd_service).await,
-            CommandBackend::Postgres(runtime) => self.run_postgres(runtime).await,
-        }
-    }
-
-    async fn run_sierra(
-        self,
-        cmd_service: &CommandService,
-    ) -> Result<CommandOutcome, CommandError> {
-        let builder =
-            <E as kameo_es::command_service::ExecuteExt<'_, E, C, &CommandService>>::execute(
-                cmd_service,
-                self.id,
-                self.command,
-            );
-        let mut builder = builder.expected_version(self.expected);
-        if let Some(metadata) = self.metadata {
-            builder = builder.metadata(metadata);
-        }
-        match builder.await {
-            Ok(outcome) => map_sierra_outcome::<E>(outcome),
-            Err(error) => Err(CommandError::from_sierra(error)),
-        }
-    }
-
-    async fn run_postgres(
-        self,
-        runtime: &PgCommandRuntime,
-    ) -> Result<CommandOutcome, CommandError> {
         const MAX_ANY_RETRIES: usize = 16;
-        let stream_id = stream_id_for(E::category(), &self.id);
+        let runtime = backend.postgres_runtime();
+        let stream_id = stream_id_for(A::category(), &self.id);
         let metadata = self.metadata.unwrap_or_default();
-        let protects_replayed_version = matches!(
-            self.expected,
-            ExpectedVersion::Any | ExpectedVersion::Exists
-        );
+        let protects_replayed_version = matches!(self.expected, ExpectedVersion::Any);
 
         for attempt in 0..=MAX_ANY_RETRIES {
             let history = runtime
@@ -530,63 +307,25 @@ where
                 .read_stream(&stream_id)
                 .await
                 .map_err(CommandError::from_domain)?;
+            let domain_version = replay_domain_version(&history)?;
 
-            let mut entity = E::default();
+            let mut entity = A::default();
             for stored in &history {
-                let event: E::Event = serde_json::from_slice(&stored.payload).map_err(|error| {
-                    CommandError::from_domain(DomainError::internal(format!(
-                        "pg command backend: decode stream {stream_id} event {}: {error}",
-                        stored.event_type
-                    )))
-                })?;
-                Apply::apply(
-                    &mut entity,
-                    event,
-                    Metadata {
-                        causation_command: None,
-                        causation_event: None,
-                        data: Some(stored.metadata.clone()),
-                    },
-                );
+                let event: A::Event = decode_event::<A::Event>(stored)?;
+                A::apply(&mut entity, &event, &stored.metadata);
             }
 
-            let domain_version = AggregateVersion(u64::try_from(history.len()).unwrap_or(u64::MAX));
             validate_expected_version(self.expected, domain_version)?;
 
-            let causation_tracking = HashMap::new();
-            let kameo_metadata = Metadata {
-                causation_command: Some(Cow::Borrowed(C::command_name())),
-                causation_event: None,
-                data: Some(metadata.clone()),
-            };
-
-            let is_idempotent = Command::<C>::is_idempotent(
-                &entity,
-                &self.command,
-                Context {
-                    metadata: &kameo_metadata,
-                    causation_tracking: &causation_tracking,
-                    time: Timestamp::now(),
-                    executed_at: Instant::now(),
-                },
-            );
-            if is_idempotent {
+            if A::is_idempotent_with_metadata(&entity, &self.command, domain_version.0, &metadata) {
                 return Ok(CommandOutcome::Idempotent {
                     version: domain_version,
                 });
             }
 
-            let events = Command::<C>::handle(
-                &entity,
-                self.command.clone(),
-                Context {
-                    metadata: &kameo_metadata,
-                    causation_tracking: &causation_tracking,
-                    time: Timestamp::now(),
-                    executed_at: Instant::now(),
-                },
-            )
-            .map_err(|error| CommandError::from_domain(error.into()))?;
+            let events =
+                A::handle_with_metadata(&entity, self.command.clone(), domain_version.0, &metadata)
+                    .map_err(|error| CommandError::from_domain(error.into()))?;
 
             if events.is_empty() {
                 return Ok(CommandOutcome::Executed {
@@ -598,7 +337,7 @@ where
             let encoded: Result<Vec<(String, Vec<u8>)>, CommandError> = events
                 .iter()
                 .map(|event| {
-                    let event_type = event.event_type().to_owned();
+                    let event_type = breakdown_core::es::DomainEvent::event_type(event).to_owned();
                     let payload = serde_json::to_vec(event).map_err(|error| {
                         CommandError::from_domain(DomainError::internal(format!(
                             "pg command backend: serialize event {event_type}: {error}"
@@ -612,11 +351,11 @@ where
             let expected = if protects_replayed_version {
                 replayed_expected_version(history.len())?
             } else {
-                to_core_expected_version(self.expected)
+                self.expected
             };
             let request = crate::pg_event_store::AppendRequest {
                 stream_id: &stream_id,
-                category: E::category(),
+                category: A::category(),
                 expected,
                 events: &encoded,
                 metadata: &metadata,
@@ -645,17 +384,12 @@ where
             } else {
                 runtime
                     .store()
-                    .append_to_stream(&stream_id, E::category(), expected, &encoded, &metadata)
+                    .append_to_stream(&stream_id, A::category(), expected, &encoded, &metadata)
                     .await
             };
 
             match appended {
-                Ok(appended) => {
-                    return Ok(CommandOutcome::Executed {
-                        event_count,
-                        version: Some(AggregateVersion(appended.new_version + 1)),
-                    });
-                }
+                Ok(appended) => return Ok(executed_outcome(event_count, appended)),
                 Err(DomainError::VersionConflict { .. })
                     if protects_replayed_version && attempt < MAX_ANY_RETRIES => {}
                 Err(error) => return Err(CommandError::from_domain(error)),
@@ -665,6 +399,35 @@ where
         Err(CommandError::from_domain(DomainError::conflict(
             "pg command backend: replayed-version CAS retry budget exhausted",
         )))
+    }
+}
+
+/// Rebuild the canonical domain version from the number of stored events.
+fn replay_domain_version(history: &[StoredEvent]) -> Result<AggregateVersion, CommandError> {
+    u64::try_from(history.len())
+        .map(AggregateVersion)
+        .map_err(|_| {
+            CommandError::from_domain(DomainError::internal(
+                "pg command backend: replay history exceeds u64 domain version",
+            ))
+        })
+}
+
+/// Decode one stored event payload.
+fn decode_event<E: serde::de::DeserializeOwned>(stored: &StoredEvent) -> Result<E, CommandError> {
+    serde_json::from_slice(&stored.payload).map_err(|error| {
+        CommandError::from_domain(DomainError::internal(format!(
+            "pg command backend: decode stream {} event {}: {error}",
+            stored.stream_id, stored.event_type
+        )))
+    })
+}
+
+/// Build the outcome of a successful append.
+fn executed_outcome(event_count: usize, appended: AppendResult) -> CommandOutcome {
+    CommandOutcome::Executed {
+        event_count,
+        version: Some(AggregateVersion(appended.new_version + 1)),
     }
 }
 
@@ -693,34 +456,30 @@ fn validate_expected_version(
                 }))
             }
         }
-        ExpectedVersion::Empty | ExpectedVersion::Any | ExpectedVersion::Exists => Ok(()),
+        ExpectedVersion::Empty | ExpectedVersion::Any => Ok(()),
     }
 }
 
 /// Use the replayed stream version as the append CAS precondition for `Any`
 /// commands (zero-based stream version; `Empty` for a fresh stream).
-fn replayed_expected_version(history_len: usize) -> Result<CoreExpectedVersion, CommandError> {
+fn replayed_expected_version(history_len: usize) -> Result<ExpectedVersion, CommandError> {
     if history_len == 0 {
-        return Ok(CoreExpectedVersion::Empty);
+        return Ok(ExpectedVersion::Empty);
     }
     let stream_version = u64::try_from(history_len.saturating_sub(1)).map_err(|_| {
         CommandError::from_domain(DomainError::internal(
             "pg command backend: replay history exceeds u64 stream version",
         ))
     })?;
-    Ok(CoreExpectedVersion::Exact(stream_version))
+    Ok(ExpectedVersion::Exact(stream_version))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CommandError, replayed_expected_version, to_core_expected_version,
-        validate_expected_version,
-    };
+    use super::{CommandError, replayed_expected_version, validate_expected_version};
     use breakdown_core::error::DomainError;
-    use breakdown_core::es::ExpectedVersion as CoreExpectedVersion;
+    use breakdown_core::es::ExpectedVersion;
     use breakdown_core::shared::AggregateVersion;
-    use sierradb_client::ExpectedVersion;
 
     #[test]
     fn expected_version_is_validated_before_handling() {
@@ -730,7 +489,6 @@ mod tests {
                 .expect_err("non-empty stream rejects Empty"),
             CommandError {
                 domain: DomainError::VersionConflict { .. },
-                ..
             }
         ));
         assert!(validate_expected_version(ExpectedVersion::Exact(1), AggregateVersion(2)).is_ok());
@@ -739,7 +497,6 @@ mod tests {
                 .expect_err("stale exact version rejects"),
             CommandError {
                 domain: DomainError::VersionConflict { .. },
-                ..
             }
         ));
         assert!(validate_expected_version(ExpectedVersion::Any, AggregateVersion(3)).is_ok());
@@ -749,19 +506,15 @@ mod tests {
     fn replayed_version_drives_any_cas_precondition() {
         assert_eq!(
             replayed_expected_version(0).expect("empty"),
-            CoreExpectedVersion::Empty
+            ExpectedVersion::Empty
         );
         assert_eq!(
             replayed_expected_version(1).expect("one event"),
-            CoreExpectedVersion::Exact(0)
+            ExpectedVersion::Exact(0)
         );
         assert_eq!(
             replayed_expected_version(4).expect("four events"),
-            CoreExpectedVersion::Exact(3)
-        );
-        assert_eq!(
-            to_core_expected_version(ExpectedVersion::Any),
-            CoreExpectedVersion::Any
+            ExpectedVersion::Exact(3)
         );
     }
 }

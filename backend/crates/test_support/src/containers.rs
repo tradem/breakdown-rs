@@ -14,12 +14,12 @@
 //! containers, so the fixtures moved here — the documented home for helpers
 //! shared across test binaries — and `fixtures.rs` re-exports them unchanged.
 //!
-//! **Feature-gated (`containers`).** The module pulls `testcontainers`, `sqlx`,
-//! `redis` and `infra`; gating it keeps `test_support`'s default build as cheap
-//! as it was for the unit-test users (`crates/core` dev-depends on this crate).
+//! **Feature-gated (`containers`).** The module pulls `testcontainers`, `sqlx`
+//! and `infra`; gating it keeps `test_support`'s default build as cheap as it
+//! was for the unit-test users (`crates/core` dev-depends on this crate).
 //!
-//! Provides ephemeral container helpers (`spawn_postgres`, `spawn_sierradb`,
-//! `spawn_garage`, `spawn_vault`) and fixture structs (`TestApp`, `TestScene`,
+//! Provides ephemeral container helpers (`spawn_postgres`, `spawn_garage`,
+//! `spawn_vault`) and fixture structs (`TestApp`, `TestScene`,
 //! `VaultFixture`) mirroring the former `infra::testing` API, so that Tier-1 to
 //! Tier-4 tests can spin up real infrastructure deterministically.
 //!
@@ -37,7 +37,6 @@
 
 use std::collections::HashMap;
 use std::env;
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -48,7 +47,6 @@ use breakdown_core::scene::ports::{SceneCommands, SceneRepository};
 use breakdown_core::shared::PhotoId;
 use infra::photo::repository::PhotoRepositoryImpl;
 use infra::photo::storage::OpenDalPhotoStorage;
-use redis::Client as RedisClient;
 use sqlx::PgPool;
 use testcontainers::core::{ContainerPort, ExecCommand, Mount, WaitFor};
 use testcontainers::runners::AsyncRunner;
@@ -56,7 +54,6 @@ use testcontainers::{ContainerAsync, ContainerRequest, Image, ImageExt, ReuseDir
 use testcontainers_modules::hashicorp_vault::HashicorpVault;
 use testcontainers_modules::postgres::Postgres as PostgresImage;
 
-use kameo_es::command_service::CommandService;
 use tempfile::NamedTempFile;
 
 // ---------------------------------------------------------------------------
@@ -147,117 +144,6 @@ pub fn build_postgres_container_request() -> ContainerRequest<PostgresImage> {
     // max_connections to the server command instead of setting an env var.
     base.with_cmd(["-c", "fsync=off", "-c", "max_connections=600"])
         .with_startup_timeout(Duration::from_secs(120))
-}
-
-// ---------------------------------------------------------------------------
-// SierraDB
-// ---------------------------------------------------------------------------
-
-/// SierraDB container image (tqwewe/sierradb:0.3.1, ADR-016).
-pub const SIERRADB_IMAGE_TAG: &str = "0.3.1";
-
-#[derive(Debug, Default, Clone, Copy)]
-pub struct SierraDbImage;
-
-impl Image for SierraDbImage {
-    fn name(&self) -> &'static str {
-        "tqwewe/sierradb"
-    }
-    fn tag(&self) -> &str {
-        SIERRADB_IMAGE_TAG
-    }
-
-    fn ready_conditions(&self) -> Vec<WaitFor> {
-        vec![WaitFor::message_on_either_std(
-            "ready to receive connections",
-        )]
-    }
-
-    fn expose_ports(&self) -> &[ContainerPort] {
-        static PORTS: [ContainerPort; 1] = [ContainerPort::Tcp(9090)];
-        &PORTS
-    }
-
-    fn env_vars(
-        &self,
-    ) -> impl IntoIterator<
-        Item = (
-            impl Into<std::borrow::Cow<'_, str>>,
-            impl Into<std::borrow::Cow<'_, str>>,
-        ),
-    > {
-        HashMap::from([
-            ("SIERRADB_NETWORK__CLUSTER_ENABLED", "false"),
-            // Mirror the dev/prod compose runtime (ADR-016 §6, issue #901): the
-            // idle sync poll defaults to 50 ms, which a sequential append pays in
-            // full. Nested keys use a literal dot; the value must stay strictly
-            // below `sync.interval_ms` (5 ms) because of the upstream validator.
-            ("SIERRA_SYNC.IDLE_INTERVAL_MS", "4"),
-        ])
-    }
-}
-
-/// Starts an ephemeral SierraDB container, waits until it answers `ESVER`, and
-/// returns its RESP3 URL + guard — the shape a consumer that opens its own
-/// connection needs (the `api::composition::build_app` seam, issue #1045).
-pub async fn spawn_sierradb_url() -> Result<(String, ContainerAsync<SierraDbImage>)> {
-    let request = build_sierradb_container_request();
-    let container = request.start().await?;
-
-    let host = container.get_host().await?;
-    let port = container.get_host_port_ipv4(9090).await?;
-    let url = format!("redis://{host}:{port}/0?protocol=resp3");
-
-    let client = RedisClient::open(url.as_str())?;
-
-    // Retry loop: SierraDB may need a few hundred milliseconds to fully initialise.
-    let mut last_err = None;
-    for _ in 0..60 {
-        match client.get_multiplexed_async_connection().await {
-            Ok(mut conn) => {
-                match redis::cmd("ESVER")
-                    .arg("__sierradb_probe__")
-                    .query_async::<Option<u64>>(&mut conn)
-                    .await
-                {
-                    Ok(_) => return Ok((url, container)),
-                    Err(err) => last_err = Some(err),
-                }
-            }
-            Err(err) => last_err = Some(err),
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-
-    Err(anyhow!(
-        "SierraDB did not become ready: {}",
-        last_err.map_or_else(|| "unknown".into(), |e| e.to_string())
-    ))
-}
-
-/// Starts an ephemeral SierraDB container and returns the client + multiplexed
-/// connection + guard.
-pub async fn spawn_sierradb() -> Result<(
-    Arc<RedisClient>,
-    redis::aio::MultiplexedConnection,
-    ContainerAsync<SierraDbImage>,
-)> {
-    let (url, container) = spawn_sierradb_url().await?;
-    let client = Arc::new(RedisClient::open(url.as_str())?);
-    let conn = client.get_multiplexed_async_connection().await?;
-    Ok((client, conn, container))
-}
-
-fn build_sierradb_container_request() -> ContainerRequest<SierraDbImage> {
-    let image = SierraDbImage;
-    let base = if env::var("TESTCONTAINERS_REUSE")
-        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-    {
-        image.with_reuse(ReuseDirective::Always)
-    } else {
-        image.into()
-    };
-    base.with_startup_timeout(Duration::from_secs(120))
 }
 
 // ---------------------------------------------------------------------------
@@ -534,36 +420,28 @@ pub async fn await_photo(
     }
 }
 
-/// Pre-configured harness: Postgres + SierraDB + Redis client.
+/// Pre-configured harness: Postgres container (ADR-044 sole event store).
 pub struct TestApp {
     pub pool: PgPool,
-    pub sierra_client: Arc<RedisClient>,
     pg_guard: Option<ContainerAsync<PostgresImage>>,
-    sierra_guard: Option<ContainerAsync<SierraDbImage>>,
 }
 
 impl TestApp {
-    /// Start Postgres + SierraDB containers and return a ready-to-use fixture.
+    /// Start the Postgres container and return a ready-to-use fixture.
     pub async fn new() -> Result<Self> {
         let (pool, pg_guard) = spawn_postgres().await?;
-        let (sierra_client, _conn, sierra_guard) = spawn_sierradb().await?;
-
         Ok(Self {
             pool,
-            sierra_client,
             pg_guard: Some(pg_guard),
-            sierra_guard: Some(sierra_guard),
         })
     }
 }
 
-/// Full test fixture: Postgres + SierraDB + command service + scene adapter.
+/// Full test fixture: Postgres + command adapter + scene warehouse adapter.
 pub struct TestScene {
-    pub cmd_service: CommandService,
     pub scene_commands: infra::event_store::SceneCommandsImpl,
     pub pool: PgPool,
     pub scene_repo: infra::queries::SceneRepositoryImpl,
-    _sierra_guard: SierraConnGuard,
     _pg_guard: ContainerAsync<PostgresImage>,
 }
 
@@ -574,29 +452,16 @@ pub fn test_user() -> breakdown_core::shared::UserId {
 
 impl TestScene {
     /// Build a `TestScene` from a pre-built [`TestApp`].
-    /// The passed-in `app.pool` is cloned so the caller retains it for spawning projectors.
-    pub async fn new(mut app: TestApp) -> Result<Self> {
+    pub fn new(mut app: TestApp) -> Result<Self> {
         let pool_clone = app.pool.clone();
-        let conn_for_cmd_service = app.sierra_client.get_multiplexed_async_connection().await?;
-        let conn_guard = SierraConnGuard {
-            conn: conn_for_cmd_service,
-            _container: app
-                .sierra_guard
-                .take()
-                .ok_or_else(|| anyhow!("sierradb guard lost"))?,
-        };
-
-        let cmd_service = CommandService::new(conn_guard.conn.clone());
-
-        let scene_commands = infra::event_store::SceneCommandsImpl::new(cmd_service.clone());
+        let scene_commands =
+            infra::event_store::SceneCommandsImpl::new_postgres(pool_clone.clone());
         let scene_repo = infra::queries::SceneRepositoryImpl::new(pool_clone.clone());
 
         Ok(Self {
-            cmd_service,
             scene_commands,
             pool: pool_clone,
             scene_repo,
-            _sierra_guard: conn_guard,
             _pg_guard: app
                 .pg_guard
                 .take()
@@ -630,12 +495,6 @@ impl TestScene {
         use SceneRepository;
         self.scene_repo.find_by_id(scene_id).await
     }
-}
-
-/// Holds a SierraDB RESP3 connection alongside the CommandService.
-pub struct SierraConnGuard {
-    pub conn: redis::aio::MultiplexedConnection,
-    _container: ContainerAsync<SierraDbImage>,
 }
 
 /// Ephemeral Vault fixture configured for the production `VaultClient` API.

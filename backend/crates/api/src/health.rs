@@ -237,48 +237,6 @@ impl HealthCheck for PostgresHealthCheck {
     }
 }
 
-/// SierraDB (event store) reachability check: a RESP3 `PING`.
-pub struct SierraDbHealthCheck {
-    client: Arc<redis::Client>,
-}
-
-impl SierraDbHealthCheck {
-    pub fn new(client: Arc<redis::Client>) -> Self {
-        Self { client }
-    }
-}
-
-#[async_trait]
-impl HealthCheck for SierraDbHealthCheck {
-    fn name(&self) -> &'static str {
-        "sierradb"
-    }
-
-    fn tags(&self) -> &'static [&'static str] {
-        &["ready"]
-    }
-
-    async fn check(&self) -> HealthCheckOutcome {
-        let mut conn = match self.client.get_multiplexed_async_connection().await {
-            Ok(conn) => conn,
-            Err(error) => {
-                tracing::warn!(%error, "sierradb health check could not connect");
-                return HealthCheckOutcome::unhealthy("SierraDB connection failed");
-            }
-        };
-        match redis::cmd("PING")
-            .query_async::<redis::Value>(&mut conn)
-            .await
-        {
-            Ok(_) => HealthCheckOutcome::healthy(),
-            Err(error) => {
-                tracing::warn!(%error, "sierradb health check PING failed");
-                HealthCheckOutcome::unhealthy("SierraDB did not answer PING")
-            }
-        }
-    }
-}
-
 /// Vault reachability **and** app-token validity check (issue #637).
 ///
 /// The distinction matters: a reachable Vault that rejects our token is
