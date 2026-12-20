@@ -31,8 +31,17 @@ pub(crate) const SEASON_NUMBER_CONSTRAINT: &str = "idx_projection_season_project
 pub(crate) const BLOCK_NUMBER_CONSTRAINT: &str = "idx_projection_block_project_number";
 pub(crate) const EPISODE_NUMBER_CONSTRAINT: &str = "idx_projection_episode_project_number";
 
-/// Returns `true` if `err` is a Postgres unique-violation (SQLSTATE 23505) on
-/// the named constraint — the signature of a *permanent* invariant violation.
+/// The four authoritative projection constraints backing the ADR-036
+/// cross-aggregate uniqueness invariants.
+pub(crate) const AUTHORITATIVE_CONSTRAINTS: [&str; 4] = [
+    SCENE_SHOOT_PAIR_CONSTRAINT,
+    SEASON_NUMBER_CONSTRAINT,
+    BLOCK_NUMBER_CONSTRAINT,
+    EPISODE_NUMBER_CONSTRAINT,
+];
+
+/// Returns `true` when `err` is a Postgres unique-violation (SQLSTATE 23505)
+/// on the named constraint — the signature of a *permanent* invariant violation.
 /// Both conditions must hold: a matching constraint name alone (e.g. on a
 /// 23502 not-null or 23503 FK violation carrying a constraint name) must NOT
 /// classify as an invariant violation.
@@ -40,6 +49,18 @@ pub(crate) fn is_unique_violation_on(err: &sqlx::Error, constraint: &str) -> boo
     err.as_database_error().is_some_and(|db| {
         db.code().as_deref() == Some("23505") && db.constraint() == Some(constraint)
     })
+}
+
+/// Returns `true` when `err` is a 23505 unique violation on any of the four
+/// authoritative ADR-036 constraints.
+///
+/// The PostgreSQL projector runner (`pg_projectors`) uses this classifier for
+/// its `#404` savepoint-skip path: such an event is acknowledged (skipped)
+/// instead of dead-lettered.
+pub(crate) fn is_authoritative_invariant_violation(err: &sqlx::Error) -> bool {
+    AUTHORITATIVE_CONSTRAINTS
+        .iter()
+        .any(|constraint| is_unique_violation_on(err, constraint))
 }
 
 #[cfg(test)]
@@ -149,5 +170,25 @@ mod tests {
             &sqlx::Error::RowNotFound,
             "uq_projection_scene_shoot_pair"
         ));
+    }
+
+    /// Every authoritative ADR-036 constraint name classifies as a `#404`
+    /// invariant violation; a 23505 on an unrelated constraint does not.
+    #[test]
+    fn classifies_every_authoritative_constraint() {
+        use super::{AUTHORITATIVE_CONSTRAINTS, is_authoritative_invariant_violation};
+
+        for constraint in AUTHORITATIVE_CONSTRAINTS {
+            assert!(is_authoritative_invariant_violation(&unique_violation(
+                Some(constraint)
+            )));
+        }
+        assert!(!is_authoritative_invariant_violation(&unique_violation(
+            Some("some_other_unique_constraint")
+        )));
+        assert!(!is_authoritative_invariant_violation(&db_error(
+            "23502",
+            Some("uq_projection_scene_shoot_pair")
+        )));
     }
 }

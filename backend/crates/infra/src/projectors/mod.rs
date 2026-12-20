@@ -20,7 +20,7 @@ mod costume_category;
 mod episode;
 mod handle;
 pub mod health;
-mod invariant_skip;
+pub(crate) mod invariant_skip;
 mod membership;
 mod outfit;
 mod piece;

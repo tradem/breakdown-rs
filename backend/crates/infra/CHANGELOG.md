@@ -17,6 +17,34 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.106.0] - Unreleased
+### Added (issue #1145, ADR-044 Wave 3.3)
+
+- **`pg_projectors`: PostgreSQL-native projector runner with `global_position`
+  ordering, `LISTEN/NOTIFY` wake-ups, `#404` savepoint-skip and `#37`
+  dead-lettering.** `PgProjectorRunner` locks one
+  `event_store.es_checkpoints` row per projector (`FOR UPDATE`), fetches
+  `event_store.es_events` for the handler's categories in strict
+  `global_position` order, and runs each event inside `SAVEPOINT sp_event`.
+  A 23505 on one of the four authoritative ADR-036 projection constraints rolls
+  back the savepoint, logs a `warn!` and skips the event without a dead-letter
+  row; any other permanent error (SQLSTATE `22*`/`23*` or a `Decode` payload
+  failure) is retried up to 5 times, then recorded in `projection_dead_letter`
+  (fixed `partition_id = 0`, `sequence = global_position`) and logged at
+  `error!` with the `#37` marker while the checkpoint advances. Transient
+  errors roll the batch back immediately (no in-batch retry) and propagate to
+  the supervisor. `run` subscribes a `PgListener` to `es_events` with a polling
+  fallback (`2 s` production default, `TEST_POLL_INTERVAL` 50 ms); a
+  one-connection pool disables the listener, and shutdown drains are bounded to
+  the events pending when shutdown was observed before `run` returns `Ok(())`.
+  `with_batch_size` rejects limits below 1.
+  `ProjectorHealthRepository::event_store_checkpoint_progress` reads the
+  PostgreSQL cursors. `PgEventStore` appends now hold
+  `APPEND_ORDER_LOCK_KEY` from position allocation through commit so a
+  projector checkpoint cannot skip a still-uncommitted lower
+  `global_position`. Existing `kameo_es::PostgresProcessor` projectors and
+  compositions stay unchanged.
+
 ## [0.105.0] - Unreleased
 ### Added (issue #1144, ADR-044)
 

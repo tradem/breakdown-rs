@@ -49,6 +49,7 @@ pub mod db_time;
 pub mod dev_reset;
 pub mod event_store;
 pub mod pg_event_store;
+pub mod pg_projectors;
 pub mod photo;
 pub mod projectors;
 pub mod queries;

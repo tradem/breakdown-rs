@@ -34,6 +34,25 @@ generated notes are never used.
 
 ### Added
 
+- **PostgreSQL projector runner (issue #1145, ADR-044 Wave 3.3).**
+  `infra::pg_projectors::PgProjectorRunner` reads `event_store.es_events` in
+  strict `global_position` order behind an `event_store.es_checkpoints` row
+  lock, wakes on `pg_notify('es_events')` with a polling fallback, and preserves
+  `#404` savepoint-skip and `#37` dead-letter behavior (retry budget 5,
+  `projection_dead_letter` + checkpoint advance in the same transaction) plus
+  `ProjectorHealthRepository::event_store_checkpoint_progress` for the
+  PostgreSQL cursors. `run` drains pending batches bounded to the events
+  pending when shutdown was observed before returning on `ShutdownSignal`, and
+  disables the listener on a one-connection pool so the polling fallback still
+  projects. Transient handler errors roll the batch back immediately without
+  consuming the permanent-error retry budget. `PgEventStore` appends hold a
+  global transaction advisory lock (`APPEND_ORDER_LOCK_KEY`) from position
+  allocation through commit so a projector cursor cannot advance past a
+  still-uncommitted lower `global_position`. Existing
+  `kameo_es::PostgresProcessor` projectors are untouched (Wave 4 owns the
+  cutover). Versions: `core` 0.97.0 (none), `infra` 0.105.0 → 0.106.0 (MINOR),
+  `api` 0.78.6 → 0.78.7 (PATCH).
+
 - **PostgreSQL event store write engine (issue #1144, ADR-044 Wave 3.2).**
   `infra::pg_event_store::PgEventStore` implements `breakdown_core::es::EventStore`
   on the `event_store` schema: single-transaction append with stream row
@@ -45,7 +64,10 @@ generated notes are never used.
   (`pg_advisory_xact_lock` on the shared `lock_key` derivation + authoritative
   `ShootingDayWrapped` stream probe inside the append transaction). Deterministic
   two-transaction integration tests cover Lost Update, all four uniqueness keys,
-  Write Skew and a 20-event atomic batch. `composition.rs` still uses SierraDB.
+  Write Skew and a 20-event atomic batch. Every append also holds
+  `APPEND_ORDER_LOCK_KEY` (`pg_advisory_xact_lock`) through commit so
+  `global_position` allocation and visibility order match across streams
+  (issue #1145 review). `composition.rs` still uses SierraDB.
   Versions: `core` 0.97.0 (none), `infra` 0.104.0 → 0.105.0 (MINOR), `api`
   0.78.5 → 0.78.6 (PATCH).
 
