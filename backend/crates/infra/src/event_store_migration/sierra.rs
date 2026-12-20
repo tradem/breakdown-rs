@@ -37,6 +37,13 @@ pub struct SierraEvent {
     pub event_name: String,
     pub event_id: Uuid,
     pub stream_version: u64,
+    /// Server-assigned partition of the stream (derived from the stream id).
+    pub partition_id: u16,
+    /// Server-assigned monotonic, gapless append sequence **within**
+    /// `partition_id`. SierraDB documents it as the total order of a partition,
+    /// regardless of which stream an event belongs to, so it is the
+    /// source-authoritative order wherever it applies.
+    pub partition_sequence: u64,
     pub timestamp_millis: u64,
     /// CBOR payload bytes.
     pub payload: Vec<u8>,
@@ -83,6 +90,8 @@ pub async fn read_stream(
                 event_name: event.event_name,
                 event_id: event.event_id,
                 stream_version: event.stream_version,
+                partition_id: event.partition_id,
+                partition_sequence: event.partition_sequence,
                 timestamp_millis,
                 payload: event.payload,
                 metadata: event.metadata,
@@ -97,6 +106,26 @@ pub async fn read_stream(
         }
     }
 }
+
+/// The number of partitions the SierraDB server was started with (`HELLO`
+/// reports `num_partitions`).
+///
+/// This is the independent partition set the catch-up gate iterates: checkpoint
+/// rows alone cannot name a partition whose events no projector has handled yet.
+///
+/// # Errors
+/// Any SierraDB error.
+pub async fn num_partitions(connection: &mut MultiplexedConnection) -> anyhow::Result<u16> {
+    connection
+        .hello(HELLO_PROTOCOL_VERSION)
+        .await
+        .map_err(SierraError::from)
+        .map(|hello| hello.num_partitions)
+        .map_err(|error| anyhow!("HELLO: {error}"))
+}
+
+/// Protocol version the pinned SierraDB 0.3.1 server expects (`HELLO 3`).
+const HELLO_PROTOCOL_VERSION: u32 = 3;
 
 /// The last event sequence of one SierraDB partition (`EPSEQ`), or `None` when
 /// the partition holds no event.

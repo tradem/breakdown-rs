@@ -645,6 +645,40 @@ async fn backfill_is_idempotent_and_verify_detects_drift() -> Result<()> {
         catch_up_check.mismatches
     );
 
+    // --- drift 6: a partition no projector has any checkpoint row for ---------
+    // The catch-up gate iterates the server's own partition set (`HELLO` →
+    // `num_partitions`, `EPSEQ` per partition), not the union of checkpoint rows,
+    // so a partition whose rows are gone is still compared and reported.
+    let (gone_partition,): (i16,) = sqlx::query_as(
+        "SELECT partition_id FROM sierradb_event_checkpoints ORDER BY partition_id LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let deleted_checkpoints =
+        sqlx::query("DELETE FROM sierradb_event_checkpoints WHERE partition_id = $1")
+            .bind(gone_partition)
+            .execute(&pool)
+            .await?
+            .rows_affected();
+    assert!(
+        deleted_checkpoints >= 1,
+        "the partition had checkpoint rows to remove"
+    );
+    let after_partition_delete = verify(&mut migration_conn, &pool).await?;
+    let partition_check = check(&after_partition_delete, "projector catch-up");
+    assert!(
+        !partition_check.passed(),
+        "a partition with source events and no checkpoint row must fail the gate"
+    );
+    assert!(
+        partition_check.mismatches.iter().any(|line| {
+            line.contains(&format!("partition {gone_partition}"))
+                && line.contains("no checkpoint row")
+        }),
+        "the mismatch names the partition and the missing row: {:?}",
+        partition_check.mismatches
+    );
+
     // The checks keep their summaries in every failure report, so the operator
     // sees what was compared next to what failed.
     let summaries: String = after_claim_delete

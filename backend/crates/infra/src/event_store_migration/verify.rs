@@ -26,9 +26,10 @@
 //!    create/plan events in `event_store.es_events` equal the rows of
 //!    `event_store.es_uniqueness_claims` (exact key, kind and aggregate id).
 //! 4. **projector catch-up** — every domain and audit projector's checkpoint in
-//!    `sierradb_event_checkpoints` reached the SierraDB partition tail (`EPSEQ`).
-//!    The stream enumeration reads the read model, so a lagging projector means
-//!    the enumeration is incomplete: this check is the gate that makes the
+//!    `sierradb_event_checkpoints` reached the SierraDB partition tail (`EPSEQ`)
+//!    for every partition the server reports (`HELLO` → `num_partitions`). The
+//!    stream enumeration reads the read model, so a lagging projector means the
+//!    enumeration is incomplete: this check is the gate that makes the
 //!    projection-derived id set a complete source id set.
 //! 5. **reservation streams excluded** — no `reservation-*` stream or event
 //!    was copied into `event_store`.
@@ -51,8 +52,8 @@ use uuid::Uuid;
 
 use crate::db_time::PgRowTimeExt as _;
 use crate::event_store_migration::sierra::{
-    SierraEvent, audit_event_key, entity_id, metadata_json, partition_tail, payload_json,
-    read_stream, recorded_at,
+    SierraEvent, audit_event_key, entity_id, metadata_json, num_partitions, partition_tail,
+    payload_json, read_stream, recorded_at,
 };
 use crate::event_store_migration::{
     AUDITED_CATEGORIES, PayloadSource, audit_payload_value, claim_from_event,
@@ -268,7 +269,7 @@ pub async fn verify(
         check_stream_parity(&stream_ids, &sierra_events, &pg_streams, &pg_events)?,
         check_audit_event_keys(pool, &sierra_events, &pg_events).await?,
         check_uniqueness_claims(pool, &pg_events).await?,
-        check_projector_catch_up(connection, pool, &sierra_events).await?,
+        check_projector_catch_up(connection, pool).await?,
         check_reservation_excluded(pool).await?,
         check_projection_rows(pool, &pg_events).await?,
     ];
@@ -549,66 +550,74 @@ fn audit_key_from_pg(event: &PgEvent, category: &str) -> anyhow::Result<String> 
 /// partition's current tail, so "caught up on that partition" is
 /// `sequence >= tail`.
 ///
-/// # Known limit
-/// The partition set comes from the checkpoint rows themselves (SierraDB has no
-/// partition listing). A source partition **no** projector has ever handled
-/// is not compared; a database where no projector ever ran is reported as long
-/// as SierraDB holds domain events.
+/// The partition set is the server's own (`HELLO` reports `num_partitions`), not
+/// the union of the checkpoint rows: a partition no projector has handled yet
+/// has no row, and deriving the set from rows would skip exactly the case this
+/// check exists for. Every partition that holds an event must have a checkpoint
+/// at or beyond its tail for every required projection.
 async fn check_projector_catch_up(
     connection: &mut MultiplexedConnection,
     pool: &PgPool,
-    sierra_events: &BTreeMap<String, Vec<SierraEvent>>,
 ) -> anyhow::Result<CheckOutcome> {
     let checkpoints = projection_checkpoints(pool)
         .await
         .context("read sierradb_event_checkpoints")?;
 
-    let mut partitions: BTreeSet<i16> = BTreeSet::new();
-    let mut by_projection: BTreeMap<(String, i16), i64> = BTreeMap::new();
+    let mut by_projection: BTreeMap<(String, u16), i64> = BTreeMap::new();
     for (projection_id, partition_id, sequence) in checkpoints {
-        partitions.insert(partition_id);
-        by_projection.insert((projection_id, partition_id), sequence);
-    }
-
-    let required = required_projection_ids();
-    let source_events: usize = sierra_events.values().map(Vec::len).sum();
-    let mut mismatches = Vec::new();
-    if source_events > 0 && partitions.is_empty() {
-        mismatches.push(format!(
-            "SierraDB holds {source_events} domain event(s) but no projector checkpoint exists — \
-             start the API so the projectors catch up before the final pass"
-        ));
-    }
-
-    let mut compared = 0usize;
-    for partition_id in &partitions {
-        let partition = u16::try_from(*partition_id).with_context(|| {
+        let partition = u16::try_from(partition_id).with_context(|| {
             format!("sierradb_event_checkpoints holds partition id {partition_id}")
         })?;
+        by_projection.insert((projection_id, partition), sequence);
+    }
+
+    let num_partitions = num_partitions(connection).await?;
+    let mut tails: Vec<(u16, u64)> = Vec::new();
+    for partition in 0..num_partitions {
         // `None` = the partition holds no event at all; nothing to catch up to.
-        let Some(tail) = partition_tail(connection, partition).await? else {
-            continue;
-        };
-        for projection_id in &required {
-            compared += 1;
-            match by_projection.get(&(projection_id.clone(), *partition_id)) {
-                Some(sequence) if u64::try_from(*sequence).is_ok_and(|s| s >= tail) => {}
-                Some(sequence) => mismatches.push(format!(
-                    "projection {projection_id} partition {partition}: checkpoint sequence \
-                     {sequence} is behind the source tail {tail}"
-                )),
-                None => mismatches.push(format!(
-                    "projection {projection_id} partition {partition}: no checkpoint row \
-                     (source tail {tail})"
-                )),
-            }
+        if let Some(tail) = partition_tail(connection, partition).await? {
+            tails.push((partition, tail));
         }
     }
 
+    let required = required_projection_ids();
+    let mut mismatches = Vec::new();
+    let mut compared = 0usize;
+    let mut lagging = 0usize;
+    for (partition, tail) in &tails {
+        for projection_id in &required {
+            compared += 1;
+            let state = match by_projection.get(&(projection_id.clone(), *partition)) {
+                Some(sequence) if u64::try_from(*sequence).is_ok_and(|s| s >= *tail) => Ok(()),
+                Some(sequence) => Err(format!(
+                    "projection {projection_id} partition {partition}: checkpoint sequence \
+                     {sequence} is behind the source tail {tail}"
+                )),
+                None => Err(format!(
+                    "projection {projection_id} partition {partition}: no checkpoint row \
+                     (source tail {tail})"
+                )),
+            };
+            if let Err(line) = state {
+                lagging += 1;
+                if mismatches.len() < SAMPLE_LIMIT {
+                    mismatches.push(line);
+                }
+            }
+        }
+    }
+    if lagging > mismatches.len() {
+        mismatches.push(format!(
+            "… and {} more lagging (projection, partition) pair(s)",
+            lagging - mismatches.len()
+        ));
+    }
+
     let summary = format!(
-        "{compared} checkpoint(s) of {} required projection(s) compared with the SierraDB \
-         partition tails",
-        required.len()
+        "{compared} checkpoint(s) of {} required projection(s) compared with {num_partitions} \
+         SierraDB partition(s) ({} holding events)",
+        required.len(),
+        tails.len()
     );
     Ok(CheckOutcome::new("projector catch-up", summary, mismatches))
 }

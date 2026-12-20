@@ -64,21 +64,33 @@ pub struct BackfillReport {
 }
 
 /// Orders the prepared events so the `global_position` sequence they receive
-/// follows causal order.
+/// follows the source order SierraDB actually offers.
 ///
-/// Two rules, in this order:
+/// The source has no cross-partition sequence, so the order is built from what
+/// it does have, strongest first:
 ///
-/// 1. **Per-stream version order is absolute.** Each stream's events are read in
-///    stream-version order (`ESCAN`), and a k-way merge only ever exposes the
-///    next event of one stream, so no wall-clock anomaly can invert the history
-///    of a stream.
-/// 2. **Across streams the SierraDB timestamp orders, and a same-millisecond tie
-///    breaks on the `event_id`.** Event ids are UUIDv7 (AGENTS.md §3): their high
-///    bits are the creation time, so the id order reproduces creation order for
-///    events minted in the same millisecond. A stream-id tie-break would not —
-///    `stream_id` starts with the category, so `block-…` always sorts before
-///    `season-…`, and a `BlockCreated` sharing a millisecond with its
-///    `SeasonCreated` would get the earlier `global_position`.
+/// 1. **Per-stream version order is absolute.** Each stream is read in
+///    stream-version order (`ESCAN`) and the k-way merge only ever exposes the
+///    next event of one stream, so no tie-break can invert the history of a
+///    stream.
+/// 2. **Across streams: the client-supplied event timestamp**, which the append
+///    path stamps per command (`EMAPPEND`) from one process clock.
+/// 3. **Same-millisecond tie: `partition_id` then `partition_sequence`.** The
+///    sequence is SierraDB's own monotonic, gapless, per-partition append order
+///    — the total order of a partition regardless of which stream an event
+///    belongs to — so two events of the same partition that share a millisecond
+///    keep the order the server actually appended them in.
+/// 4. **The `event_id` only as the final deterministic tie-break**, never as an
+///    order claim: the production append path uses `EMAPPEND` without an
+///    `EVENT_ID`, so SierraDB mints the id (millisecond bits followed by random
+///    bits) and two ids of the same millisecond do not sort by creation order.
+///
+/// Residual limit, stated rather than papered over: two causally dependent
+/// appends in **different** partitions that share one millisecond have no source
+/// order to preserve (a per-partition sequence is not comparable across
+/// partitions, and the timestamp is equal), and neither does a pair whose
+/// timestamps were stamped in the wrong order by a clock jump. Within those
+/// cases the order is deterministic, nothing more.
 fn order_events(events: Vec<PreparedEvent>) -> Vec<PreparedEvent> {
     use std::cmp::Reverse;
     use std::collections::{BTreeMap, BinaryHeap};
@@ -97,26 +109,41 @@ fn order_events(events: Vec<PreparedEvent>) -> Vec<PreparedEvent> {
     }
 
     let mut current: Vec<Option<PreparedEvent>> = streams.iter_mut().map(Iterator::next).collect();
-    let mut heap: BinaryHeap<Reverse<(u64, Uuid, usize)>> = BinaryHeap::new();
+    let mut heap: BinaryHeap<Reverse<OrderKey>> = BinaryHeap::new();
     for (index, head) in current.iter().enumerate() {
         if let Some(event) = head {
-            heap.push(Reverse((event.timestamp_millis, event.event_id, index)));
+            heap.push(Reverse(heap_key(event, index)));
         }
     }
 
     let total: usize = streams.iter().map(ExactSizeIterator::len).sum::<usize>()
         + current.iter().flatten().count();
     let mut ordered: Vec<PreparedEvent> = Vec::with_capacity(total);
-    while let Some(Reverse((_, _, index))) = heap.pop() {
+    while let Some(Reverse((_, _, _, _, index))) = heap.pop() {
         if let Some(event) = current[index].take() {
             ordered.push(event);
         }
         if let Some(next) = streams[index].next() {
-            heap.push(Reverse((next.timestamp_millis, next.event_id, index)));
+            heap.push(Reverse(heap_key(&next, index)));
             current[index] = Some(next);
         }
     }
     ordered
+}
+
+/// Heap key of one stream head: timestamp, the authoritative per-partition
+/// sequence, the deterministic event-id tie-break, and the stream slot.
+type OrderKey = (u64, u16, u64, Uuid, usize);
+
+/// Builds the [`OrderKey`] of one stream head.
+fn heap_key(event: &PreparedEvent, stream_index: usize) -> OrderKey {
+    (
+        event.timestamp_millis,
+        event.partition_id,
+        event.partition_sequence,
+        event.event_id,
+        stream_index,
+    )
 }
 
 /// One event ready for the `event_store` insert.
@@ -126,6 +153,8 @@ struct PreparedEvent {
     event_type: String,
     event_id: Uuid,
     stream_version: u64,
+    partition_id: u16,
+    partition_sequence: u64,
     timestamp_millis: u64,
     payload: Vec<u8>,
     metadata: serde_json::Value,
@@ -345,6 +374,8 @@ fn prepare_event(
         event_type: event.event_name.clone(),
         event_id: event.event_id,
         stream_version: event.stream_version,
+        partition_id: event.partition_id,
+        partition_sequence: event.partition_sequence,
         timestamp_millis: event.timestamp_millis,
         payload: payload_json(&event.payload)?,
         metadata,
@@ -368,31 +399,61 @@ mod tests {
             event_type: "SeasonRenamed".to_string(),
             event_id,
             stream_version: version,
+            partition_id: 0,
+            partition_sequence: version,
             timestamp_millis,
             payload: Vec::new(),
             metadata: serde_json::Value::Null,
         }
     }
 
-    /// A same-millisecond `SeasonCreated` and `BlockCreated` must keep creation
-    /// order. The stream-id tie-break the first version used inverted them,
-    /// because `stream_id` starts with the category (`"block-" < "season-"`).
+    /// Two events of the same partition that share a millisecond keep the order
+    /// the server appended them in (`partition_sequence`), even when the
+    /// SierraDB-minted event ids sort the other way round — the production
+    /// append path uses `EMAPPEND` without `EVENT_ID`, so the id is millisecond
+    /// bits plus random bits and carries no within-millisecond order. The
+    /// stream-id tie-break the first version used inverted them as well, because
+    /// `stream_id` starts with the category.
     #[test]
-    fn same_millisecond_ties_break_on_the_event_id_not_on_the_stream_name() {
-        let earlier = Uuid::now_v7();
-        let later = Uuid::now_v7();
-        assert!(earlier < later, "UUIDv7 ids are time-ordered");
+    fn a_same_millisecond_tie_follows_the_partition_sequence_not_the_event_id() {
+        let parent_id = Uuid::from_u128(0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff);
+        let child_id = Uuid::from_u128(1);
+        assert!(
+            child_id < parent_id,
+            "the ids sort opposite to the append order"
+        );
         assert!(
             "block-x" < "season-x",
             "the old stream-id tie-break would have put the block first"
         );
 
-        let ordered = order_events(vec![
-            event("block-b", 1, 1_000, later),
-            event("season-a", 1, 1_000, earlier),
-        ]);
+        let mut parent = event("season-a", 1, 1_000, parent_id);
+        parent.partition_id = 7;
+        parent.partition_sequence = 40;
+        let mut child = event("block-b", 1, 1_000, child_id);
+        child.partition_id = 7;
+        child.partition_sequence = 41;
+
+        let ordered = order_events(vec![child, parent]);
         assert_eq!(ordered[0].stream_id, "season-a");
         assert_eq!(ordered[1].stream_id, "block-b");
+    }
+
+    /// Across partitions the sequence is not comparable: the timestamp orders,
+    /// and a same-millisecond cross-partition tie falls back to the partition id
+    /// and then the event id, deterministically.
+    #[test]
+    fn cross_partition_ties_are_deterministic() {
+        let mut first = event("season-a", 1, 1_000, Uuid::from_u128(1));
+        first.partition_id = 3;
+        first.partition_sequence = 900;
+        let mut second = event("block-b", 1, 1_000, Uuid::from_u128(2));
+        second.partition_id = 9;
+        second.partition_sequence = 5;
+
+        let ordered = order_events(vec![second, first]);
+        assert_eq!(ordered[0].partition_id, 3);
+        assert_eq!(ordered[1].partition_id, 9);
     }
 
     /// A stream's own history keeps its version order even when a clock anomaly

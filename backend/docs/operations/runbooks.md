@@ -2244,8 +2244,11 @@ metadata against `es_events.metadata` and the SierraDB event timestamp against
 
 The `projector catch-up` check compares each domain and audit projector's
 `sierradb_event_checkpoints.sequence` with the SierraDB partition tail
-(`EPSEQ`). A lagging or missing checkpoint means the stream enumeration from the
-read model may be incomplete.
+(`EPSEQ`) for every partition the server reports (`HELLO` → `num_partitions`).
+The partition set is the server's own, not the union of the checkpoint rows, so
+a partition no projector has handled yet is compared too and reported as a
+missing checkpoint. A lagging or missing checkpoint means the stream
+enumeration from the read model may be incomplete.
 
 ### Troubleshooting
 
@@ -2255,7 +2258,7 @@ read model may be incomplete.
 | `verify` reports `audit event_key: … only on the left/right` | `projection_audit` lags, or a payload translation changed the value set. | Check the projector checkpoint (section 8). Run `backfill` again. |
 | `verify` reports `event-store streams: … payload content differs` / `metadata differs` / `recorded_at differs` | The stored row has the right identity but different content. | Run the cleared-store pass of Phase 3 again. |
 | `verify` reports `projector catch-up: projection X partition N … behind the source tail` | The projector has not consumed the whole SierraDB log, so the stream enumeration from the read model is incomplete. | Start the API and wait for the checkpoint to reach the tail. Stop the API again before the final pass. |
-| `verify` reports `projector catch-up: … no projector checkpoint exists` | No projector ever ran against this database (a fresh or restored database). | Start the API so the projectors consume the log, then stop it again. |
+| `verify` reports `projector catch-up: … no checkpoint row (source tail N)` | A partition holds events that a projector has not handled (a fresh or restored database, or a projector that never started). | Start the API so the projectors consume the log, then stop it again. |
 | `verify` reports `projection row counts: projection_x: N row(s), but the event store implies M` | The read model and the event store disagree. A projector missed events, or a deleted entity is still present. | Check the projector dead letters (section 8). Re-run the projection after you clear the cause. |
 | `verify` reports `reservation streams excluded` | A `reservation-*` stream was copied into `event_store`. | Delete the `reservation-*` rows from `event_store` (`es_events` first). The claims table carries the derived state. |
 | `backfill` aborts with `CBOR byte string … has no JSON rendering` | An event payload carries binary data that is not a 16-byte UUID. | Stop the migration. The translation does not support the new field type. |
