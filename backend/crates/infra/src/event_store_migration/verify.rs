@@ -123,6 +123,7 @@ impl VerifyReport {
 }
 
 /// One event row of `event_store.es_events`.
+#[derive(Clone)]
 struct PgEvent {
     global_position: i64,
     event_id: Uuid,
@@ -1060,4 +1061,237 @@ fn check_dependency_order(pg_events: &[PgEvent]) -> CheckOutcome {
         "{compared} cross-aggregate reference(s) checked for parent-before-child global_position"
     );
     CheckOutcome::new("dependency order", summary, mismatches)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pg_event(
+        global_position: i64,
+        stream_id: &str,
+        category: &str,
+        event_type: &str,
+        payload: &serde_json::Value,
+    ) -> PgEvent {
+        PgEvent {
+            global_position,
+            event_id: Uuid::now_v7(),
+            stream_id: stream_id.to_string(),
+            stream_version: 1,
+            category: category.to_string(),
+            event_type: event_type.to_string(),
+            payload: serde_json::to_vec(payload).expect("payload JSON"),
+            metadata: serde_json::Value::Null,
+            recorded_at: jiff::Timestamp::from_second(0).expect("epoch"),
+        }
+    }
+
+    /// One row of the cross-aggregate reference matrix: the child event with
+    /// the payload field that names the parent, the parent's category and the
+    /// parent's create event type.
+    struct ReferenceRow {
+        category: &'static str,
+        event_type: &'static str,
+        field: &'static str,
+        parent_category: &'static str,
+        parent_create: &'static str,
+    }
+
+    /// Every reference [`parent_refs`] knows about, so the matrix cannot drift
+    /// from the match arms.
+    const REFERENCE_MATRIX: &[ReferenceRow] = &[
+        ReferenceRow {
+            category: "block",
+            event_type: "BlockCreated",
+            field: "season_id",
+            parent_category: "season",
+            parent_create: "SeasonCreated",
+        },
+        ReferenceRow {
+            category: "episode",
+            event_type: "EpisodeCreated",
+            field: "block_id",
+            parent_category: "block",
+            parent_create: "BlockCreated",
+        },
+        ReferenceRow {
+            category: "shooting_day",
+            event_type: "ShootingDayCreated",
+            field: "episode_id",
+            parent_category: "episode",
+            parent_create: "EpisodeCreated",
+        },
+        ReferenceRow {
+            category: "scene",
+            event_type: "SceneCreated",
+            field: "episode_id",
+            parent_category: "episode",
+            parent_create: "EpisodeCreated",
+        },
+        ReferenceRow {
+            category: "scene",
+            event_type: "CharacterAssigned",
+            field: "character_id",
+            parent_category: "character",
+            parent_create: "CharacterCreated",
+        },
+        ReferenceRow {
+            category: "scene",
+            event_type: "CharacterRemoved",
+            field: "character_id",
+            parent_category: "character",
+            parent_create: "CharacterCreated",
+        },
+        ReferenceRow {
+            category: "scene",
+            event_type: "ShootingDayScheduled",
+            field: "shooting_day_id",
+            parent_category: "shooting_day",
+            parent_create: "ShootingDayCreated",
+        },
+        ReferenceRow {
+            category: "scene",
+            event_type: "ShootingDayUnscheduled",
+            field: "shooting_day_id",
+            parent_category: "shooting_day",
+            parent_create: "ShootingDayCreated",
+        },
+        ReferenceRow {
+            category: "scene",
+            event_type: "OutfitBeatAdded",
+            field: "outfit_id",
+            parent_category: "outfit",
+            parent_create: "OutfitCreated",
+        },
+        ReferenceRow {
+            category: "scene",
+            event_type: "OutfitBeatRemoved",
+            field: "character_id",
+            parent_category: "character",
+            parent_create: "CharacterCreated",
+        },
+        ReferenceRow {
+            category: "character",
+            event_type: "CharacterCreated",
+            field: "season_id",
+            parent_category: "season",
+            parent_create: "SeasonCreated",
+        },
+        ReferenceRow {
+            category: "piece",
+            event_type: "PieceAddedToSeason",
+            field: "season_id",
+            parent_category: "season",
+            parent_create: "SeasonCreated",
+        },
+        ReferenceRow {
+            category: "piece",
+            event_type: "PiecePhotoLinked",
+            field: "photo_id",
+            parent_category: "photo",
+            parent_create: "PhotoUploaded",
+        },
+        ReferenceRow {
+            category: "outfit",
+            event_type: "OutfitCreated",
+            field: "character_id",
+            parent_category: "character",
+            parent_create: "CharacterCreated",
+        },
+        ReferenceRow {
+            category: "outfit",
+            event_type: "OutfitPieceAdded",
+            field: "piece_id",
+            parent_category: "piece",
+            parent_create: "PieceCreated",
+        },
+        ReferenceRow {
+            category: "outfit",
+            event_type: "OutfitPhotoLinked",
+            field: "photo_id",
+            parent_category: "photo",
+            parent_create: "PhotoUploaded",
+        },
+        ReferenceRow {
+            category: "costume_category",
+            event_type: "CostumeCategoryCreated",
+            field: "season_id",
+            parent_category: "season",
+            parent_create: "SeasonCreated",
+        },
+        ReferenceRow {
+            category: "scene_shoot",
+            event_type: "SceneShootPlanned",
+            field: "scene_id",
+            parent_category: "scene",
+            parent_create: "SceneCreated",
+        },
+        ReferenceRow {
+            category: "scene_shoot",
+            event_type: "ContinuityPhotoLinked",
+            field: "photo_id",
+            parent_category: "photo",
+            parent_create: "PhotoUploaded",
+        },
+    ];
+
+    /// The matrix is the invariant: for every known reference a parent create
+    /// event that lands **after** the referencing event must be reported, and
+    /// the forward order must pass.
+    #[test]
+    fn every_known_reference_is_reported_when_it_is_inverted() {
+        let parent_id = Uuid::now_v7();
+        for row in REFERENCE_MATRIX {
+            let parent_payload = serde_json::json!({ row.parent_create: { "id": parent_id } });
+            let parent = pg_event(
+                20,
+                &format!("{}-{parent_id}", row.parent_category),
+                row.parent_category,
+                row.parent_create,
+                &parent_payload,
+            );
+            let child_payload = serde_json::json!({ row.event_type: { row.field: parent_id } });
+            let child = pg_event(
+                10,
+                &format!("{}-{}", row.category, Uuid::now_v7()),
+                row.category,
+                row.event_type,
+                &child_payload,
+            );
+
+            let inverted = check_dependency_order(&[parent, child.clone()]);
+            assert!(
+                !inverted.passed(),
+                "{}/{} referencing {} must fail when the parent create event is later",
+                row.category,
+                row.event_type,
+                row.parent_category
+            );
+            assert!(
+                inverted
+                    .mismatches
+                    .iter()
+                    .any(|line| line.contains(row.event_type)),
+                "the mismatch names the referencing event: {:?}",
+                inverted.mismatches
+            );
+
+            let earlier_parent = pg_event(
+                5,
+                &format!("{}-{parent_id}", row.parent_category),
+                row.parent_category,
+                row.parent_create,
+                &parent_payload,
+            );
+            let forward = check_dependency_order(&[child, earlier_parent]);
+            assert!(
+                forward.passed(),
+                "{}/{} must pass in parent-before-child order: {:?}",
+                row.category,
+                row.event_type,
+                forward.mismatches
+            );
+        }
+    }
 }

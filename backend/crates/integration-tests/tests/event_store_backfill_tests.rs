@@ -684,38 +684,84 @@ async fn backfill_is_idempotent_and_verify_detects_drift() -> Result<()> {
         partition_check.mismatches
     );
 
-    // --- drift 7: an inverted dependency (a child before its parent) ----------
-    // Purely a `global_position` change: the `dependency order` check reads
-    // `es_events` only, so the checkpoints the previous drifts touched do not
-    // matter.
+    // --- drift 7: inverted dependencies, one row per seeded reference --------
+    // A matrix over every cross-aggregate edge the fixture holds, so the check
+    // is proven on the real pipeline for each reference kind, not on one
+    // example: move the parent's create event behind its dependent child and
+    // assert `dependency order` reports that child. Purely a `global_position`
+    // change — the check reads `es_events` only, so the checkpoints the earlier
+    // drifts touched do not matter.
+    let edges = [
+        ("season", "SeasonCreated", "block", "BlockCreated"),
+        ("block", "BlockCreated", "episode", "EpisodeCreated"),
+        ("episode", "EpisodeCreated", "scene", "SceneCreated"),
+        (
+            "episode",
+            "EpisodeCreated",
+            "shooting_day",
+            "ShootingDayCreated",
+        ),
+        ("scene", "SceneCreated", "scene_shoot", "SceneShootPlanned"),
+        (
+            "shooting_day",
+            "ShootingDayCreated",
+            "scene_shoot",
+            "SceneShootPlanned",
+        ),
+    ];
     let max_position: i64 =
         sqlx::query_scalar("SELECT max(global_position) FROM event_store.es_events")
             .fetch_one(&pool)
             .await?;
-    let scene_stream = format!("scene-{}", seeded.scene_id);
-    let moved = sqlx::query(
-        "UPDATE event_store.es_events SET global_position = $1 \
-         WHERE stream_id = $2 AND event_type = 'SceneCreated'",
-    )
-    .bind(max_position + 1000)
-    .bind(&scene_stream)
-    .execute(&pool)
-    .await?
-    .rows_affected();
-    assert_eq!(moved, 1, "the SceneCreated row to move");
-    let after_inversion = verify(&mut migration_conn, &pool).await?;
-    let dependency_check = check(&after_inversion, "dependency order");
-    assert!(
-        !dependency_check.passed(),
-        "a child placed before its parent's create event must fail the check"
-    );
-    assert!(
-        dependency_check.mismatches.iter().any(|line| {
-            line.contains("ShootingDay") || line.contains("scene_shoot") || line.contains("scene")
-        }),
-        "the mismatch names the inverted reference: {:?}",
-        dependency_check.mismatches
-    );
+    for (parent_category, parent_event, child_category, child_event) in edges {
+        let original_position: Option<i64> = sqlx::query_scalar(
+            "SELECT global_position FROM event_store.es_events \
+             WHERE category = $1 AND event_type = $2",
+        )
+        .bind(parent_category)
+        .bind(parent_event)
+        .fetch_optional(&pool)
+        .await?;
+        let original_position = original_position.unwrap_or_else(|| {
+            panic!("the fixture holds one {parent_category}/{parent_event} create event")
+        });
+        sqlx::query(
+            "UPDATE event_store.es_events SET global_position = $1 \
+             WHERE category = $2 AND event_type = $3",
+        )
+        .bind(max_position + 1000)
+        .bind(parent_category)
+        .bind(parent_event)
+        .execute(&pool)
+        .await?;
+
+        let after_inversion = verify(&mut migration_conn, &pool).await?;
+        let dependency_check = check(&after_inversion, "dependency order");
+        assert!(
+            !dependency_check.passed(),
+            "{child_category}/{child_event} placed before {parent_category}/{parent_event} \
+             must fail the check"
+        );
+        assert!(
+            dependency_check
+                .mismatches
+                .iter()
+                .any(|line| line.contains(child_event) && line.contains(parent_category)),
+            "the mismatch names the child event and the parent aggregate: {:?}",
+            dependency_check.mismatches
+        );
+
+        // Put the parent create event back before the next matrix row.
+        sqlx::query(
+            "UPDATE event_store.es_events SET global_position = $1 \
+             WHERE category = $2 AND event_type = $3",
+        )
+        .bind(original_position)
+        .bind(parent_category)
+        .bind(parent_event)
+        .execute(&pool)
+        .await?;
+    }
 
     // The checks keep their summaries in every failure report, so the operator
     // sees what was compared next to what failed.
