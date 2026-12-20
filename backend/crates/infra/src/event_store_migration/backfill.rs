@@ -63,6 +63,62 @@ pub struct BackfillReport {
     pub claims_already_present: u64,
 }
 
+/// Orders the prepared events so the `global_position` sequence they receive
+/// follows causal order.
+///
+/// Two rules, in this order:
+///
+/// 1. **Per-stream version order is absolute.** Each stream's events are read in
+///    stream-version order (`ESCAN`), and a k-way merge only ever exposes the
+///    next event of one stream, so no wall-clock anomaly can invert the history
+///    of a stream.
+/// 2. **Across streams the SierraDB timestamp orders, and a same-millisecond tie
+///    breaks on the `event_id`.** Event ids are UUIDv7 (AGENTS.md §3): their high
+///    bits are the creation time, so the id order reproduces creation order for
+///    events minted in the same millisecond. A stream-id tie-break would not —
+///    `stream_id` starts with the category, so `block-…` always sorts before
+///    `season-…`, and a `BlockCreated` sharing a millisecond with its
+///    `SeasonCreated` would get the earlier `global_position`.
+fn order_events(events: Vec<PreparedEvent>) -> Vec<PreparedEvent> {
+    use std::cmp::Reverse;
+    use std::collections::{BTreeMap, BinaryHeap};
+
+    let mut by_stream: BTreeMap<String, Vec<PreparedEvent>> = BTreeMap::new();
+    for event in events {
+        by_stream
+            .entry(event.stream_id.clone())
+            .or_default()
+            .push(event);
+    }
+    let mut streams = Vec::with_capacity(by_stream.len());
+    for (_, mut events) in by_stream {
+        events.sort_by_key(|event| event.stream_version);
+        streams.push(events.into_iter());
+    }
+
+    let mut current: Vec<Option<PreparedEvent>> = streams.iter_mut().map(Iterator::next).collect();
+    let mut heap: BinaryHeap<Reverse<(u64, Uuid, usize)>> = BinaryHeap::new();
+    for (index, head) in current.iter().enumerate() {
+        if let Some(event) = head {
+            heap.push(Reverse((event.timestamp_millis, event.event_id, index)));
+        }
+    }
+
+    let total: usize = streams.iter().map(ExactSizeIterator::len).sum::<usize>()
+        + current.iter().flatten().count();
+    let mut ordered: Vec<PreparedEvent> = Vec::with_capacity(total);
+    while let Some(Reverse((_, _, index))) = heap.pop() {
+        if let Some(event) = current[index].take() {
+            ordered.push(event);
+        }
+        if let Some(next) = streams[index].next() {
+            heap.push(Reverse((next.timestamp_millis, next.event_id, index)));
+            current[index] = Some(next);
+        }
+    }
+    ordered
+}
+
 /// One event ready for the `event_store` insert.
 struct PreparedEvent {
     stream_id: String,
@@ -80,6 +136,17 @@ struct PreparedEvent {
 /// Idempotent: re-running over an unchanged source inserts nothing (the
 /// `event_id` conflict target is the event identity, ADR-004), and a later run
 /// copies only the events appended since the previous one.
+///
+/// **A pass is only an authoritative copy of the source when it runs over a
+/// quiescent, fully projected source** — no writer running, every projector at
+/// the source tail (`verify`'s "projector catch-up" check), and an emptied
+/// `event_store` schema. The stream ids come from the read model, so a stream
+/// whose projection had not caught up yet is invisible to this pass, and the
+/// append-only `es_events` (`UPDATE`/`DELETE` are revoked from the runtime role)
+/// means an event copied by an earlier, racing pass keeps the `global_position`
+/// it received then. An online pass over a moving source is a rehearsal; the
+/// runbook (§"Event Store Migration and Blue-Green Cutover (ADR-044)") makes the
+/// cleared-store single pass the cutover step.
 ///
 /// # Errors
 /// - the stream enumeration or any `ESCAN` fails,
@@ -128,18 +195,7 @@ pub async fn backfill(
         }
     }
 
-    // Causal insert order: the SierraDB timestamp orders the streams the way
-    // the writers created them, so the `global_position` sequence a projector
-    // consumes never places a child event before its parent (for example a
-    // `SceneShootPlanned` before its `SceneCreated`). Ties break on the stream
-    // id and the stream version, which makes the order deterministic.
-    prepared.sort_by(|left, right| {
-        (left.timestamp_millis, &left.stream_id, left.stream_version).cmp(&(
-            right.timestamp_millis,
-            &right.stream_id,
-            right.stream_version,
-        ))
-    });
+    let prepared = order_events(prepared);
 
     let mut claims: Vec<UniquenessClaim> = Vec::new();
     for event in &prepared {
@@ -294,4 +350,99 @@ fn prepare_event(
         metadata,
     };
     Ok(prepared)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(
+        stream_id: &str,
+        version: u64,
+        timestamp_millis: u64,
+        event_id: Uuid,
+    ) -> PreparedEvent {
+        PreparedEvent {
+            stream_id: stream_id.to_string(),
+            category: "season",
+            event_type: "SeasonRenamed".to_string(),
+            event_id,
+            stream_version: version,
+            timestamp_millis,
+            payload: Vec::new(),
+            metadata: serde_json::Value::Null,
+        }
+    }
+
+    /// A same-millisecond `SeasonCreated` and `BlockCreated` must keep creation
+    /// order. The stream-id tie-break the first version used inverted them,
+    /// because `stream_id` starts with the category (`"block-" < "season-"`).
+    #[test]
+    fn same_millisecond_ties_break_on_the_event_id_not_on_the_stream_name() {
+        let earlier = Uuid::now_v7();
+        let later = Uuid::now_v7();
+        assert!(earlier < later, "UUIDv7 ids are time-ordered");
+        assert!(
+            "block-x" < "season-x",
+            "the old stream-id tie-break would have put the block first"
+        );
+
+        let ordered = order_events(vec![
+            event("block-b", 1, 1_000, later),
+            event("season-a", 1, 1_000, earlier),
+        ]);
+        assert_eq!(ordered[0].stream_id, "season-a");
+        assert_eq!(ordered[1].stream_id, "block-b");
+    }
+
+    /// A stream's own history keeps its version order even when a clock anomaly
+    /// stamped the later version earlier: the merge only ever exposes the next
+    /// version of a stream.
+    #[test]
+    fn stream_version_order_survives_an_earlier_wall_clock_stamp() {
+        let v1 = Uuid::now_v7();
+        let v2 = Uuid::now_v7();
+        let other = Uuid::now_v7();
+
+        let ordered = order_events(vec![
+            event("season-a", 2, 100, v2),
+            event("block-b", 1, 150, other),
+            event("season-a", 1, 200, v1),
+        ]);
+        assert_eq!(ordered[0].stream_id, "block-b");
+        assert_eq!(
+            ordered
+                .iter()
+                .filter(|event| event.stream_id == "season-a")
+                .map(|event| event.stream_version)
+                .collect::<Vec<_>>(),
+            vec![1, 2],
+            "version 1 precedes version 2 of the same stream"
+        );
+    }
+
+    #[test]
+    fn ordering_is_deterministic_and_lossless() {
+        let events: Vec<PreparedEvent> = (0..6u64)
+            .map(|index| {
+                event(
+                    if index % 2 == 0 {
+                        "season-a"
+                    } else {
+                        "block-b"
+                    },
+                    index / 2 + 1,
+                    1_000 + index % 3,
+                    Uuid::now_v7(),
+                )
+            })
+            .collect();
+        let count = events.len();
+        let ordered = order_events(events);
+        assert_eq!(ordered.len(), count);
+        let mut ids: Vec<Uuid> = ordered.iter().map(|event| event.event_id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), count, "every event is emitted once");
+    }
 }

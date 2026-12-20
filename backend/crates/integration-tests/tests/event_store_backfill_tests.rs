@@ -49,9 +49,12 @@ use infra::event_store_migration::sierra::read_stream;
 use infra::event_store_migration::{BackfillReport, CheckOutcome, VerifyReport, backfill, verify};
 use infra::projectors::supervisor::Supervisor;
 use infra::projectors::{
-    AuditCategory, AuditProjectorHandles, ProjectorFlushConfig, spawn_block_projector,
-    spawn_episode_projector, spawn_scene_projector, spawn_scene_shoot_projector,
-    spawn_season_projector, spawn_shooting_day_projector, spawn_single_audit_projector,
+    AuditProjectorHandles, ProjectorFlushConfig, spawn_ai_config_projector,
+    spawn_all_audit_projectors, spawn_block_projector, spawn_character_projector,
+    spawn_costume_category_projector, spawn_episode_projector, spawn_membership_projector,
+    spawn_outfit_projector, spawn_photo_projector, spawn_piece_projector,
+    spawn_project_membership_projector, spawn_scene_projector, spawn_scene_shoot_projector,
+    spawn_season_projector, spawn_settings_projector, spawn_shooting_day_projector,
 };
 use infra::reservations::event::ReservationEvent;
 use redis::aio::MultiplexedConnection;
@@ -331,6 +334,10 @@ async fn await_row_count(
 
 /// Spawns the legacy projectors for the seeded categories plus their audit
 /// projectors, and returns the supervisors for teardown.
+/// Spawns the same projector set a production boot runs: every domain
+/// projector plus every audit projector. `verify`'s `projector catch-up` gate
+/// requires all of them at the source tail (`required_projection_ids`: 15
+/// entity + 13 audit projections), so a subset would not be a faithful harness.
 async fn spawn_projectors(pool: &PgPool, client: &Arc<redis::Client>) -> Result<Vec<Supervisor>> {
     let config = ProjectorFlushConfig::test_profile();
     let mut supervisors = vec![
@@ -346,31 +353,42 @@ async fn spawn_projectors(pool: &PgPool, client: &Arc<redis::Client>) -> Result<
         spawn_scene_projector(pool.clone(), Arc::clone(client), config)
             .await?
             .into_supervisor(),
+        spawn_character_projector(pool.clone(), Arc::clone(client), config)
+            .await?
+            .into_supervisor(),
+        spawn_piece_projector(pool.clone(), Arc::clone(client), config)
+            .await?
+            .into_supervisor(),
+        spawn_outfit_projector(pool.clone(), Arc::clone(client), config)
+            .await?
+            .into_supervisor(),
+        spawn_costume_category_projector(pool.clone(), Arc::clone(client), config)
+            .await?
+            .into_supervisor(),
         spawn_shooting_day_projector(pool.clone(), Arc::clone(client), config)
             .await?
             .into_supervisor(),
         spawn_scene_shoot_projector(pool.clone(), Arc::clone(client), config)
             .await?
             .into_supervisor(),
+        spawn_membership_projector(pool.clone(), Arc::clone(client), config)
+            .await?
+            .into_supervisor(),
+        spawn_project_membership_projector(pool.clone(), Arc::clone(client), config)
+            .await?
+            .into_supervisor(),
+        spawn_settings_projector(pool.clone(), Arc::clone(client), config)
+            .await?
+            .into_supervisor(),
+        spawn_ai_config_projector(pool.clone(), Arc::clone(client), config)
+            .await?
+            .into_supervisor(),
+        spawn_photo_projector(pool.clone(), Arc::clone(client), config)
+            .await?
+            .into_supervisor(),
     ];
     let mut audit = AuditProjectorHandles::new();
-    for category in [
-        AuditCategory::Season,
-        AuditCategory::Block,
-        AuditCategory::Episode,
-        AuditCategory::Scene,
-        AuditCategory::ShootingDay,
-        AuditCategory::SceneShoot,
-    ] {
-        spawn_single_audit_projector(
-            category,
-            &mut audit,
-            pool.clone(),
-            Arc::clone(client),
-            config,
-        )
-        .await?;
-    }
+    spawn_all_audit_projectors(pool.clone(), Arc::clone(client), config, &mut audit).await?;
     supervisors.append(&mut audit.into_supervisors());
     Ok(supervisors)
 }
@@ -471,7 +489,7 @@ async fn backfill_is_idempotent_and_verify_detects_drift() -> Result<()> {
     assert_eq!(event_store_events, 7);
     assert_eq!(event_store_streams, 6);
 
-    // --- verify: all five checks pass ----------------------------------------
+    // --- verify: all six checks pass -----------------------------------------
     let clean = verify(&mut migration_conn, &pool).await?;
     assert!(
         clean.is_clean(),
@@ -482,7 +500,12 @@ async fn backfill_is_idempotent_and_verify_detects_drift() -> Result<()> {
             .filter(|check| !check.passed())
             .collect::<Vec<_>>()
     );
-    assert_eq!(clean.checks.len(), 5);
+    assert_eq!(clean.checks.len(), 6);
+    assert!(
+        check(&clean, "projector catch-up").passed(),
+        "every domain and audit projector is at the source tail: {:?}",
+        check(&clean, "projector catch-up").mismatches
+    );
     assert!(
         check(&clean, "audit event_key")
             .summary
@@ -552,6 +575,74 @@ async fn backfill_is_idempotent_and_verify_detects_drift() -> Result<()> {
     assert!(
         !check(&after_claim_delete, "uniqueness claims").passed(),
         "a missing claim row must be detected"
+    );
+
+    // --- drift 4: a mutated payload (content, not identity) -------------------
+    // `ai_config` and `project_membership` have no audit projector, so check 1 is
+    // the only place their content is compared. A season event is mutated here to
+    // keep the fixture small: same event id, version and type, different content.
+    let mutated_event_id: Uuid = sqlx::query_scalar(
+        "SELECT event_id FROM event_store.es_events WHERE stream_id = $1 AND event_type = $2",
+    )
+    .bind(format!("block-{}", seeded.block_id))
+    .bind("BlockCreated")
+    .fetch_one(&pool)
+    .await?;
+    let original_payload: Vec<u8> =
+        sqlx::query_scalar("SELECT payload FROM event_store.es_events WHERE event_id = $1")
+            .bind(mutated_event_id)
+            .fetch_one(&pool)
+            .await?;
+    let mut mutated: serde_json::Value = serde_json::from_slice(&original_payload)?;
+    mutated["BlockCreated"]["number"] = serde_json::json!(4242);
+    let mutated_payload = serde_json::to_vec(&mutated)?;
+    let updated = sqlx::query("UPDATE event_store.es_events SET payload = $1 WHERE event_id = $2")
+        .bind(&mutated_payload)
+        .bind(mutated_event_id)
+        .execute(&pool)
+        .await?
+        .rows_affected();
+    assert_eq!(updated, 1, "one payload row to mutate");
+    let after_payload_mutation = verify(&mut migration_conn, &pool).await?;
+    let content_check = check(&after_payload_mutation, "event-store streams");
+    assert!(
+        !content_check.passed(),
+        "a changed payload with the same event id must fail the content comparison"
+    );
+    assert!(
+        content_check
+            .mismatches
+            .iter()
+            .any(|line| line.contains("payload content differs")),
+        "the mismatch names the content difference: {:?}",
+        content_check.mismatches
+    );
+
+    // --- drift 5: a lagging projector (incomplete enumeration source) ---------
+    let lagged = sqlx::query(
+        "UPDATE sierradb_event_checkpoints SET sequence = sequence - 1 \
+         WHERE projection_id = 'audit:scene'",
+    )
+    .execute(&pool)
+    .await?
+    .rows_affected();
+    assert!(
+        lagged >= 1,
+        "the audit:scene projector holds a checkpoint row"
+    );
+    let after_lag = verify(&mut migration_conn, &pool).await?;
+    let catch_up_check = check(&after_lag, "projector catch-up");
+    assert!(
+        !catch_up_check.passed(),
+        "a projector behind the source tail must fail the catch-up gate"
+    );
+    assert!(
+        catch_up_check
+            .mismatches
+            .iter()
+            .any(|line| line.contains("audit:scene") && line.contains("behind the source tail")),
+        "the mismatch names the lagging projection: {:?}",
+        catch_up_check.mismatches
     );
 
     // The checks keep their summaries in every failure report, so the operator

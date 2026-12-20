@@ -46,22 +46,26 @@ SUBCOMMANDS:
              EpisodeCreated and SceneShootPlanned events. Idempotent: re-running
              over an unchanged store inserts nothing. reservation-* bookkeeping
              streams are never copied.
-  verify     Compare SierraDB and event_store per stream, compare the audit
-             event_key sets of both stores and of projection_audit, compare the
-             derived uniqueness claims with the stored rows, assert that no
-             reservation-* stream was copied, and compare the entity-owned
+  verify     Compare SierraDB and event_store per stream (identity, payload,
+             metadata, recorded_at), compare the audit event_key sets of both
+             stores and of projection_audit, compare the derived uniqueness
+             claims with the stored rows, assert that every domain and audit
+             projector caught up with the SierraDB partition tails, assert that
+             no reservation-* stream was copied, and compare the entity-owned
              projection_* row counts with the rows the backfilled events imply.
              Exit code 1 on any mismatch.
 
 ENVIRONMENT:
-  DATABASE_URL               PostgreSQL DSN (default: the dev DSN)
-  SIERRADB_URL               SierraDB RESP3 DSN (default: the dev DSN)
-  SIERRADB_TLS_ROOT_CERT     PEM root certificate to pin when SierraDB is reached
-                             through the TLS sidecar (rediss://…)
+  DATABASE_URL               required. PostgreSQL DSN of the target database.
+  SIERRADB_URL               required. SierraDB RESP3 DSN of the source store.
+  SIERRADB_TLS_ROOT_CERT     optional. PEM root certificate to pin when SierraDB
+                             is reached through the TLS sidecar (rediss://…).
 
-The tool never writes to SierraDB, so `backfill` is safe to run while Blue serves
-traffic on it. Apply the PostgreSQL migrations first (booting the API once does
-that). See the runbook for the four Blue-Green phases and the rollback boundary.
+The tool never writes to SierraDB, but it reads stream ids from the read model, so
+a pass is a complete copy only when no writer is running and every projector has
+caught up (`verify` checks that). Apply the PostgreSQL migrations first (booting
+the API once does that). See the runbook for the four Blue-Green phases, the
+cleared-store final pass and the rollback boundary.
 ";
 
 /// Which subcommand was requested.

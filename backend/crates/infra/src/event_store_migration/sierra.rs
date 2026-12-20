@@ -98,6 +98,27 @@ pub async fn read_stream(
     }
 }
 
+/// The last event sequence of one SierraDB partition (`EPSEQ`), or `None` when
+/// the partition holds no event.
+///
+/// Sequences are 0-based and `sierradb_event_checkpoints.sequence` stores the
+/// sequence of the last event a projector **handled**, so a projector is caught
+/// up on a partition exactly when its checkpoint is `>=` this tail (the
+/// `kameo_es` live transition compares the same two numbers).
+///
+/// # Errors
+/// Any SierraDB error.
+pub async fn partition_tail(
+    connection: &mut MultiplexedConnection,
+    partition_id: u16,
+) -> anyhow::Result<Option<u64>> {
+    connection
+        .epseq_by_id(partition_id)
+        .await
+        .map_err(SierraError::from)
+        .map_err(|error| anyhow!("EPSEQ {partition_id}: {error}"))
+}
+
 /// Converts a SierraDB CBOR payload into the JSON object bytes the PostgreSQL
 /// event store persists.
 ///

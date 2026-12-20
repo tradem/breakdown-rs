@@ -4,24 +4,35 @@
 
 //! `migrate_event_store verify` — the parity verifier (ADR-044 §5, issue #1146).
 //!
-//! Five checks, all read-only:
+//! Six checks, all read-only:
 //!
 //! 1. **event-store streams** — for every domain stream, SierraDB (`ESCAN`) and
 //!    `event_store.es_events` carry the same event count, the same
-//!    `stream_version` sequence, the same `event_id` per version and the same
-//!    event type per version, and `event_store.es_streams.current_version`
-//!    matches the highest stored version.
+//!    `stream_version` sequence, the same `event_id` per version, the same event
+//!    type per version, the **same payload content** (the translated CBOR vs the
+//!    stored bytes), the **same metadata** and the **same `recorded_at`**, and
+//!    `event_store.es_streams.current_version` matches the highest stored
+//!    version. Every category is compared event by event — including the ones
+//!    the audit check does not cover (`ai_config`, `project_membership`).
 //! 2. **audit event_key** — the `projection_audit.event_key` sets derived from
 //!    the SierraDB CBOR payloads, derived from the `event_store` JSON payloads,
 //!    and stored in the live `projection_audit` table are equal per audited
-//!    category. The key embeds the re-serialized payload, so this is a
-//!    checksum over the CBOR → JSON translation *and* over the read model.
+//!    category. Both sides are decoded into the category's domain event type
+//!    and re-serialized ([`crate::event_store_migration::audit_payload_value`]),
+//!    exactly what the audit projector keys, so the key is a checksum over the
+//!    payload value set *and* over the read model, with `serde` defaults for
+//!    historical payloads applied on both sides alike.
 //! 3. **uniqueness claims** — the ADR-036 claims derived from the realized
 //!    create/plan events in `event_store.es_events` equal the rows of
 //!    `event_store.es_uniqueness_claims` (exact key, kind and aggregate id).
-//! 4. **reservation streams excluded** — no `reservation-*` stream or event
+//! 4. **projector catch-up** — every domain and audit projector's checkpoint in
+//!    `sierradb_event_checkpoints` reached the SierraDB partition tail (`EPSEQ`).
+//!    The stream enumeration reads the read model, so a lagging projector means
+//!    the enumeration is incomplete: this check is the gate that makes the
+//!    projection-derived id set a complete source id set.
+//! 5. **reservation streams excluded** — no `reservation-*` stream or event
 //!    was copied into `event_store`.
-//! 5. **projection row counts** — each entity-owned `projection_*` table holds
+//! 6. **projection row counts** — each entity-owned `projection_*` table holds
 //!    exactly the rows the backfilled events imply (one live entity per stream
 //!    that carries its create event and no delete event; the spelled-out
 //!    `SceneShoot` cascades included). The two membership tables are
@@ -38,12 +49,18 @@ use redis::aio::MultiplexedConnection;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::db_time::PgRowTimeExt as _;
 use crate::event_store_migration::sierra::{
-    SierraEvent, audit_event_key, entity_id, payload_value, read_stream,
+    SierraEvent, audit_event_key, entity_id, metadata_json, partition_tail, payload_json,
+    read_stream, recorded_at,
 };
-use crate::event_store_migration::{AUDITED_CATEGORIES, claim_from_event};
+use crate::event_store_migration::{
+    AUDITED_CATEGORIES, PayloadSource, audit_payload_value, claim_from_event,
+    required_projection_ids,
+};
 use crate::queries::event_store_migration::{
-    DOMAIN_CATEGORIES, audit_event_keys, domain_stream_ids, projection_row_count,
+    DOMAIN_CATEGORIES, audit_event_keys, domain_stream_ids, projection_checkpoints,
+    projection_row_count,
 };
 
 /// How many offending keys/ids a mismatch line names before it truncates.
@@ -107,6 +124,8 @@ struct PgEvent {
     category: String,
     event_type: String,
     payload: Vec<u8>,
+    metadata: serde_json::Value,
+    recorded_at: jiff::Timestamp,
 }
 
 /// One row of `event_store.es_streams`.
@@ -202,7 +221,7 @@ const ENTITY_RULES: [EntityRule; 13] = [
 /// Categories whose projection table is **not** one row per entity stream.
 const NOT_ROW_PER_STREAM: [&str; 2] = ["membership", "project_membership"];
 
-/// Runs all five checks against the live stores.
+/// Runs all six checks against the live stores.
 ///
 /// # Errors
 /// Any infrastructure failure (a broken `ESCAN`, an unreadable `event_store`
@@ -246,9 +265,10 @@ pub async fn verify(
     }
 
     let checks = vec![
-        check_stream_parity(&stream_ids, &sierra_events, &pg_streams, &pg_events),
+        check_stream_parity(&stream_ids, &sierra_events, &pg_streams, &pg_events)?,
         check_audit_event_keys(pool, &sierra_events, &pg_events).await?,
         check_uniqueness_claims(pool, &pg_events).await?,
+        check_projector_catch_up(connection, pool, &sierra_events).await?,
         check_reservation_excluded(pool).await?,
         check_projection_rows(pool, &pg_events).await?,
     ];
@@ -274,7 +294,7 @@ async fn load_streams(pool: &PgPool) -> Result<BTreeMap<String, PgStream>, sqlx:
 async fn load_pg_events(pool: &PgPool) -> Result<Vec<PgEvent>, sqlx::Error> {
     let rows = sqlx::query(
         r#"
-        SELECT event_id, stream_id, stream_version, category, event_type, payload
+        SELECT event_id, stream_id, stream_version, category, event_type, payload, metadata, recorded_at
         FROM event_store.es_events
         ORDER BY global_position ASC
         "#,
@@ -296,18 +316,21 @@ async fn load_pg_events(pool: &PgPool) -> Result<Vec<PgEvent>, sqlx::Error> {
             category: row.try_get("category")?,
             event_type: row.try_get("event_type")?,
             payload: row.try_get("payload")?,
+            metadata: row.try_get("metadata")?,
+            recorded_at: row.get_ts("recorded_at")?,
         });
     }
     Ok(events)
 }
 
-/// Check 1: per-stream event parity between SierraDB and `event_store`.
+/// Check 1: per-stream event parity between SierraDB and `event_store` —
+/// identity *and* content (payload bytes, metadata, `recorded_at`).
 fn check_stream_parity(
     stream_ids: &BTreeSet<String>,
     sierra_events: &BTreeMap<String, Vec<SierraEvent>>,
     pg_streams: &BTreeMap<String, PgStream>,
     pg_events: &[PgEvent],
-) -> CheckOutcome {
+) -> anyhow::Result<CheckOutcome> {
     let mut pg_by_stream: BTreeMap<&str, Vec<&PgEvent>> = BTreeMap::new();
     for event in pg_events {
         if event.stream_id.starts_with(RESERVATION_PREFIX) {
@@ -353,6 +376,37 @@ fn check_stream_parity(
                     pg_event.event_id,
                     pg_event.event_type
                 ));
+                continue;
+            }
+            // Same event: the content the projectors replay must be identical.
+            let translated = payload_json(&sierra_event.payload).with_context(|| {
+                format!(
+                    "translate payload of {} version {}",
+                    sierra_event.stream_id, sierra_event.stream_version
+                )
+            })?;
+            if translated != pg_event.payload {
+                mismatches.push(format!(
+                    "{stream_id}: version {} payload content differs\
+                     (SierraDB CBOR translates to {} byte(s), event_store holds {} byte(s))",
+                    sierra_event.stream_version,
+                    translated.len(),
+                    pg_event.payload.len()
+                ));
+            }
+            if metadata_json(&sierra_event.metadata)? != pg_event.metadata {
+                mismatches.push(format!(
+                    "{stream_id}: version {} metadata differs",
+                    sierra_event.stream_version
+                ));
+            }
+            if recorded_at(sierra_event.timestamp_millis)? != pg_event.recorded_at {
+                mismatches.push(format!(
+                    "{stream_id}: version {} recorded_at differs (SierraDB {}, event_store {})",
+                    sierra_event.stream_version,
+                    recorded_at(sierra_event.timestamp_millis)?,
+                    pg_event.recorded_at
+                ));
             }
         }
 
@@ -383,8 +437,14 @@ fn check_stream_parity(
         }
     }
 
-    let summary = format!("{compared} domain stream(s) compared event by event");
-    CheckOutcome::new("event-store streams", summary, mismatches)
+    let summary = format!(
+        "{compared} domain stream(s) compared event by event (identity, payload, metadata, recorded_at)"
+    );
+    Ok(CheckOutcome::new(
+        "event-store streams",
+        summary,
+        mismatches,
+    ))
 }
 
 /// Check 2: `projection_audit.event_key` parity across all three sources.
@@ -449,12 +509,13 @@ fn audit_key_from_sierra(
     let entity = entity_id(stream_id, category).ok_or_else(|| {
         anyhow::anyhow!("stream id {stream_id} does not carry the {category} prefix")
     })?;
-    let value = payload_value(&event.payload).with_context(|| {
-        format!(
-            "decode {} version {}",
-            event.stream_id, event.stream_version
-        )
-    })?;
+    let value =
+        audit_payload_value(category, PayloadSource::Cbor(&event.payload)).with_context(|| {
+            format!(
+                "decode {} version {}",
+                event.stream_id, event.stream_version
+            )
+        })?;
     Ok(audit_event_key(category, entity, &event.event_name, &value))
 }
 
@@ -467,13 +528,89 @@ fn audit_key_from_pg(event: &PgEvent, category: &str) -> anyhow::Result<String> 
             event.stream_id
         )
     })?;
-    let value: serde_json::Value = serde_json::from_slice(&event.payload).with_context(|| {
-        format!(
-            "decode payload of {} version {}",
-            event.stream_id, event.stream_version
-        )
-    })?;
+    let value =
+        audit_payload_value(category, PayloadSource::Json(&event.payload)).with_context(|| {
+            format!(
+                "decode payload of {} version {}",
+                event.stream_id, event.stream_version
+            )
+        })?;
     Ok(audit_event_key(category, entity, &event.event_type, &value))
+}
+
+/// Check 4: every domain and audit projector consumed the whole source log.
+///
+/// The stream ids are enumerated from the read model, so a projector that lags
+/// behind the source means the enumeration is incomplete — the backfill would
+/// copy a set of streams that is missing the ones its projection has not seen
+/// yet, and the parity checks cannot notice because they enumerate the same
+/// way. `sierradb_event_checkpoints.sequence` is the 0-based partition sequence
+/// of the last event a projector handled, and `EPSEQ <partition>` is the
+/// partition's current tail, so "caught up on that partition" is
+/// `sequence >= tail`.
+///
+/// # Known limit
+/// The partition set comes from the checkpoint rows themselves (SierraDB has no
+/// partition listing). A source partition **no** projector has ever handled
+/// is not compared; a database where no projector ever ran is reported as long
+/// as SierraDB holds domain events.
+async fn check_projector_catch_up(
+    connection: &mut MultiplexedConnection,
+    pool: &PgPool,
+    sierra_events: &BTreeMap<String, Vec<SierraEvent>>,
+) -> anyhow::Result<CheckOutcome> {
+    let checkpoints = projection_checkpoints(pool)
+        .await
+        .context("read sierradb_event_checkpoints")?;
+
+    let mut partitions: BTreeSet<i16> = BTreeSet::new();
+    let mut by_projection: BTreeMap<(String, i16), i64> = BTreeMap::new();
+    for (projection_id, partition_id, sequence) in checkpoints {
+        partitions.insert(partition_id);
+        by_projection.insert((projection_id, partition_id), sequence);
+    }
+
+    let required = required_projection_ids();
+    let source_events: usize = sierra_events.values().map(Vec::len).sum();
+    let mut mismatches = Vec::new();
+    if source_events > 0 && partitions.is_empty() {
+        mismatches.push(format!(
+            "SierraDB holds {source_events} domain event(s) but no projector checkpoint exists — \
+             start the API so the projectors catch up before the final pass"
+        ));
+    }
+
+    let mut compared = 0usize;
+    for partition_id in &partitions {
+        let partition = u16::try_from(*partition_id).with_context(|| {
+            format!("sierradb_event_checkpoints holds partition id {partition_id}")
+        })?;
+        // `None` = the partition holds no event at all; nothing to catch up to.
+        let Some(tail) = partition_tail(connection, partition).await? else {
+            continue;
+        };
+        for projection_id in &required {
+            compared += 1;
+            match by_projection.get(&(projection_id.clone(), *partition_id)) {
+                Some(sequence) if u64::try_from(*sequence).is_ok_and(|s| s >= tail) => {}
+                Some(sequence) => mismatches.push(format!(
+                    "projection {projection_id} partition {partition}: checkpoint sequence \
+                     {sequence} is behind the source tail {tail}"
+                )),
+                None => mismatches.push(format!(
+                    "projection {projection_id} partition {partition}: no checkpoint row \
+                     (source tail {tail})"
+                )),
+            }
+        }
+    }
+
+    let summary = format!(
+        "{compared} checkpoint(s) of {} required projection(s) compared with the SierraDB \
+         partition tails",
+        required.len()
+    );
+    Ok(CheckOutcome::new("projector catch-up", summary, mismatches))
 }
 
 /// Check 3: the derived ADR-036 claims equal the stored claim rows.

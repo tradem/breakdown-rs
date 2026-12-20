@@ -245,3 +245,19 @@ pub async fn audit_event_keys(
         .fetch_all(pool)
         .await
 }
+
+/// The legacy projector checkpoints: `(projection_id, partition_id, sequence)`
+/// from `sierradb_event_checkpoints`.
+///
+/// `sequence` is the 0-based SierraDB partition sequence of the last event the
+/// projector handled, so a projector is caught up on a partition when it
+/// reaches the partition tail (`EPSEQ`). Used by `verify`'s catch-up gate.
+pub async fn projection_checkpoints(pool: &PgPool) -> Result<Vec<(String, i16, i64)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT projection_id, partition_id, sequence \
+         FROM sierradb_event_checkpoints \
+         ORDER BY projection_id, partition_id",
+    )
+    .fetch_all(pool)
+    .await
+}
