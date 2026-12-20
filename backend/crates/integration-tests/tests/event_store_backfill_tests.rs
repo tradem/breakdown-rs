@@ -332,6 +332,61 @@ async fn await_row_count(
     }
 }
 
+/// Waits until every required projector checkpoint reached the SierraDB
+/// partition tails — the same gate `verify`'s `projector catch-up` check
+/// asserts. The projectors flush their checkpoints on their own timer
+/// (`ProjectorFlushConfig::test_profile`: 500 ms), so the projection rows being
+/// visible does not mean the checkpoint rows are written yet; without this wait
+/// the first `verify` would race the flush.
+async fn await_projector_catch_up(
+    pool: &PgPool,
+    conn: &mut MultiplexedConnection,
+    deadline: Duration,
+) -> Result<()> {
+    let started = Instant::now();
+    let required = infra::event_store_migration::required_projection_ids();
+    loop {
+        let mut tails: Vec<(u16, u64)> = Vec::new();
+        let partitions = infra::event_store_migration::sierra::num_partitions(conn).await?;
+        for partition in 0..partitions {
+            if let Some(tail) =
+                infra::event_store_migration::sierra::partition_tail(conn, partition).await?
+            {
+                tails.push((partition, tail));
+            }
+        }
+
+        let rows: Vec<(String, i16, i64)> = sqlx::query_as(
+            "SELECT projection_id, partition_id, sequence FROM sierradb_event_checkpoints",
+        )
+        .fetch_all(pool)
+        .await?;
+        let mut latest = std::collections::BTreeMap::new();
+        for (projection_id, partition_id, sequence) in rows {
+            latest.insert((projection_id, partition_id), sequence);
+        }
+
+        let caught_up = tails.iter().all(|(partition, tail)| {
+            let partition = i16::try_from(*partition).unwrap_or(i16::MAX);
+            required.iter().all(|projection| {
+                latest
+                    .get(&(projection.clone(), partition))
+                    .and_then(|sequence| u64::try_from(*sequence).ok())
+                    .is_some_and(|sequence| sequence >= *tail)
+            })
+        });
+        if caught_up {
+            return Ok(());
+        }
+        if started.elapsed() > deadline {
+            bail!(
+                "projector checkpoints did not reach the {partitions} partition tails within {deadline:?}"
+            );
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// Spawns the legacy projectors for the seeded categories plus their audit
 /// projectors, and returns the supervisors for teardown.
 /// Spawns the same projector set a production boot runs: every domain
@@ -440,6 +495,10 @@ async fn backfill_is_idempotent_and_verify_detects_drift() -> Result<()> {
         let expected = if what == "projection_audit" { 7 } else { 1 };
         await_row_count(&pool, what, sql, expected).await?;
     }
+
+    // The checkpoints lag the projection rows by one flush timer; wait for them
+    // before the first `verify` so the catch-up gate is not racing the timer.
+    await_projector_catch_up(&pool, &mut conn, PROJECTION_DEADLINE).await?;
 
     // --- backfill (first run) ------------------------------------------------
     let mut migration_conn = conn.clone();

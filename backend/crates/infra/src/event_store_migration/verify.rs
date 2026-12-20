@@ -17,11 +17,14 @@
 //! 2. **audit event_key** — the `projection_audit.event_key` sets derived from
 //!    the SierraDB CBOR payloads, derived from the `event_store` JSON payloads,
 //!    and stored in the live `projection_audit` table are equal per audited
-//!    category. Both sides are decoded into the category's domain event type
-//!    and re-serialized ([`crate::event_store_migration::audit_payload_value`]),
-//!    exactly what the audit projector keys, so the key is a checksum over the
-//!    payload value set *and* over the read model, with `serde` defaults for
-//!    historical payloads applied on both sides alike.
+//!    category. All three sides — the SierraDB CBOR, the `event_store` JSON and
+//!    the stored `projection_audit.event_key` payload — are decoded into the
+//!    category's domain event type and re-serialized
+//!    ([`crate::event_store_migration::audit_payload_value`]), exactly what the
+//!    audit projector keys, so the key is a checksum over the payload value set
+//!    *and* over the read model, with `serde` defaults for historical payloads
+//!    applied on every side alike. A category whose stored rows collapse onto
+//!    fewer distinct keys than there are rows (duplicates) is reported too.
 //! 3. **uniqueness claims** — the ADR-036 claims derived from the realized
 //!    create/plan events in `event_store.es_events` equal the rows of
 //!    `event_store.es_uniqueness_claims` (exact key, kind and aggregate id).
@@ -481,11 +484,30 @@ async fn check_audit_event_keys(
         for event in pg_events.iter().filter(|event| event.category == category) {
             store_keys.insert(audit_key_from_pg(event, category)?);
         }
-        let live_keys: BTreeSet<String> = audit_event_keys(pool, category)
+        // The live rows are normalized through the same domain event type as the
+        // copied keys: an audit row written by an earlier projector build keeps
+        // its old key (the writer uses ON CONFLICT DO NOTHING and the runtime
+        // role can neither update nor delete the row), so a historical
+        // `SceneCreated` key legitimately lacks the fields `serde` fills in
+        // today. Normalizing both sides is what keeps such a row comparable.
+        let live_raw = audit_event_keys(pool, category)
             .await
-            .context("read projection_audit.event_key")?
-            .into_iter()
-            .collect();
+            .context("read projection_audit.event_key")?;
+        let live_rows = live_raw.len();
+        let mut live_keys: BTreeSet<String> = BTreeSet::new();
+        for key in &live_raw {
+            live_keys.insert(
+                normalize_live_audit_key(category, key)
+                    .with_context(|| format!("normalize projection_audit.event_key {key}"))?,
+            );
+        }
+        if live_keys.len() != live_rows {
+            mismatches.push(format!(
+                "{category}: {live_rows} projection_audit row(s) normalize to only {} key(s) — \
+                 duplicate audit rows for one event",
+                live_keys.len()
+            ));
+        }
 
         compared_keys += store_keys.len();
         report_set_diff(
@@ -630,6 +652,26 @@ async fn check_projector_catch_up(
         tails.len()
     );
     Ok(CheckOutcome::new("projector catch-up", summary, mismatches))
+}
+
+/// Normalizes one stored `projection_audit.event_key`
+/// (`{entity_type}:{entity_id}:{event_type}:{payload}`) through the category's
+/// domain event type, the same way [`audit_key_from_pg`] normalizes a copied
+/// payload.
+///
+/// Keeps the stored `entity_type` / `entity_id` / `event_type` parts verbatim
+/// and replaces only the payload with its normalized rendering. The payload is
+/// the fourth field, so the split is on the first three colons (`splitn(4,
+/// ':')`) — a payload may itself contain colons.
+fn normalize_live_audit_key(category: &str, key: &str) -> anyhow::Result<String> {
+    let mut parts = key.splitn(4, ':');
+    let (Some(entity_type), Some(entity_id), Some(event_type), Some(payload)) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        anyhow::bail!("event_key does not have four ':'-separated parts");
+    };
+    let value = audit_payload_value(category, PayloadSource::Json(payload.as_bytes()))?;
+    Ok(audit_event_key(entity_type, entity_id, event_type, &value))
 }
 
 /// Check 3: the derived ADR-036 claims equal the stored claim rows.
@@ -1235,6 +1277,57 @@ mod tests {
             parent_create: "PhotoUploaded",
         },
     ];
+
+    /// A live `projection_audit.event_key` written by an earlier projector
+    /// build lacks the fields a current `serde` serialization adds; normalizing
+    /// it through the domain event type makes it equal to the key derived from
+    /// the copied payload.
+    #[test]
+    fn a_stored_audit_key_is_normalized_through_the_domain_event_type() {
+        // Historical SceneCreated payload: no `source`, no `scene_score` /
+        // `synopsis_score`, exactly what an old projector serialized.
+        let stored_payload = serde_json::json!({
+            "SceneCreated": {
+                "id": Uuid::now_v7(),
+                "episode_id": Uuid::now_v7(),
+                "details": { "scene_number": 1, "is_schedule_set": false },
+                "assigned_characters": [],
+                "version": 0
+            }
+        });
+        let stored_key = format!("scene:entity-id:SceneCreated:{stored_payload}");
+        let normalized =
+            normalize_live_audit_key("scene", &stored_key).expect("normalize a stored key");
+        assert!(
+            normalized.contains("\"source\":\"Manual\""),
+            "the normalized key carries the serde default: {normalized}"
+        );
+        assert!(
+            normalized.contains("\"scene_score\":null"),
+            "the normalized key carries the score default: {normalized}"
+        );
+        assert!(
+            normalized.starts_with("scene:entity-id:SceneCreated:"),
+            "the stored identity parts are kept verbatim: {normalized}"
+        );
+
+        let event = pg_event(
+            1,
+            "scene-entity-id",
+            "scene",
+            "SceneCreated",
+            &stored_payload,
+        );
+        assert_eq!(
+            normalized,
+            audit_key_from_pg(&event, "scene").expect("derive the copied key"),
+            "the live key and the copied key normalize to the same value"
+        );
+
+        let error = normalize_live_audit_key("scene", "not-a-key")
+            .expect_err("a key without four parts is refused");
+        assert!(error.to_string().contains("four"), "{error}");
+    }
 
     /// The matrix is the invariant: for every known reference a parent create
     /// event that lands **after** the referencing event must be reported, and
