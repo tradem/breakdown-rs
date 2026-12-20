@@ -22,6 +22,7 @@
 //! `rediss://`, the S3 endpoints must be `https://`, and the AI payload
 //! endpoint (issue #201) must be `https://` with a pinned root cert.
 
+use api::composition::EventStoreBackend;
 use api::tls_config::TlsConfig;
 
 fn cfg(db: &str, migrator: Option<&str>, sierra: &str, s3: &str) -> TlsConfig {
@@ -135,6 +136,22 @@ fn migrator_falling_back_to_database_url_is_fine() {
         "https://caddy:9443",
     );
     assert_eq!(c.violations(), Vec::<String>::new());
+}
+
+/// Review finding (issue #1147): backend-aware TLS validation must ignore the
+/// inactive SierraDB URL on PostgreSQL and enforce it on the SierraDB rollback.
+#[test]
+fn postgres_backend_ignores_invalid_sierradb_url() {
+    let mut c = valid();
+    c.sierradb_url = Some("http://sierradb:9090/?protocol=resp3".into());
+    assert!(
+        c.validate_for(EventStoreBackend::Postgres).is_ok(),
+        "PostgreSQL boot must not validate the inactive SierraDB URL"
+    );
+    let err = c
+        .validate_for(EventStoreBackend::SierraDb)
+        .expect_err("SierraDB backend must still reject a non-rediss URL");
+    assert!(err.contains("SIERRADB_URL"), "got: {err}");
 }
 
 #[test]

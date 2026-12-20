@@ -187,6 +187,29 @@ fn parse_projector_pool_max_connections(raw: Option<&str>) -> u32 {
     )
 }
 
+/// Reject PostgreSQL pool topologies where a saga runner and its nested work
+/// must share a one-connection pool.
+///
+/// `PROJECTOR_DATABASE_MAX_CONNECTIONS=0` shares the app pool. With
+/// `DATABASE_MAX_CONNECTIONS=1` the runner transaction holds the only
+/// connection while the saga handler blocks acquiring a second one for its
+/// nested repository/command work. Other sizes (or a separate projector pool)
+/// are valid.
+fn validate_pool_topology(
+    backend: EventStoreBackend,
+    app_pool_max: u32,
+    projector_pool_max: u32,
+) -> Result<()> {
+    if backend == EventStoreBackend::Postgres && projector_pool_max == 0 && app_pool_max < 2 {
+        anyhow::bail!(
+            "PROJECTOR_DATABASE_MAX_CONNECTIONS=0 shares the app pool; PostgreSQL sagas need \
+             a runner connection plus a nested-work connection (set DATABASE_MAX_CONNECTIONS>=2 \
+             or use a separate projector pool)"
+        );
+    }
+    Ok(())
+}
+
 /// Which event store the process boots against (ADR-044 §5, issue #1147).
 ///
 /// Read once at startup from `EVENT_STORE_BACKEND`; an unknown value fails the
@@ -577,7 +600,7 @@ async fn build_app_inner(
         .is_ok_and(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes"));
     if require_in_transit_tls {
         crate::tls_config::TlsConfig::from_env()
-            .validate()
+            .validate_for(event_store_backend)
             .map_err(anyhow::Error::msg)?;
         info!("in-transit TLS configuration validated (REQUIRE_IN_TRANSIT_TLS=true)");
     }
@@ -670,6 +693,7 @@ async fn build_app_inner(
             .as_deref(),
     );
 
+    validate_pool_topology(event_store_backend, app_pool_max, projector_pool_max)?;
     let pool = connect_pg_pool(&database_url, PoolRole::App, app_pool_max).await?;
     // `0` keeps the pre-M3 topology (read-model writers share the app pool). It
     // exists so the still-pending #900 attribution can A/B this lever on one
@@ -1877,8 +1901,9 @@ mod shutdown_tests {
 #[cfg(test)]
 mod pool_tests {
     use super::{
-        DEFAULT_APP_POOL_MAX_CONNECTIONS, DEFAULT_PROJECTOR_POOL_MAX_CONNECTIONS, PoolRole,
-        parse_max_connections, parse_projector_pool_max_connections,
+        DEFAULT_APP_POOL_MAX_CONNECTIONS, DEFAULT_PROJECTOR_POOL_MAX_CONNECTIONS,
+        EventStoreBackend, PoolRole, parse_max_connections, parse_projector_pool_max_connections,
+        validate_pool_topology,
     };
 
     /// Unset knobs keep the documented defaults — the split is on by default.
@@ -1941,6 +1966,21 @@ mod pool_tests {
         assert_eq!(parse_projector_pool_max_connections(Some("20")), 20);
         assert_eq!(parse_projector_pool_max_connections(Some("30")), 30);
         assert_eq!(parse_projector_pool_max_connections(Some(" 24 ")), 24);
+    }
+
+    /// Regression (issue #1147 review): PostgreSQL must reject the shared
+    /// one-connection topology (`PROJECTOR_DATABASE_MAX_CONNECTIONS=0` +
+    /// `DATABASE_MAX_CONNECTIONS=1`) while keeping separate pools and the
+    /// legacy SierraDB layout valid.
+    #[test]
+    fn postgres_rejects_shared_single_connection_pool_topology() {
+        assert!(
+            validate_pool_topology(EventStoreBackend::Postgres, 1, 0).is_err(),
+            "a shared one-connection pool deadlocks the PostgreSQL saga runner"
+        );
+        assert!(validate_pool_topology(EventStoreBackend::Postgres, 2, 0).is_ok());
+        assert!(validate_pool_topology(EventStoreBackend::Postgres, 1, 20).is_ok());
+        assert!(validate_pool_topology(EventStoreBackend::SierraDb, 1, 0).is_ok());
     }
 
     /// The two pools must be distinguishable in `pg_stat_activity`, otherwise an

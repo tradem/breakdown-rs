@@ -33,6 +33,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::composition::EventStoreBackend;
+
 /// Connection strings and endpoints the production startup must validate.
 #[derive(Debug, Clone, Default)]
 pub struct TlsConfig {
@@ -65,8 +67,15 @@ impl TlsConfig {
         }
     }
 
-    /// Run every rule; returns the list of violations (empty = valid).
+    /// Run every rule for the legacy SierraDB backend shape; returns the list
+    /// of violations (empty = valid).
     pub fn violations(&self) -> Vec<String> {
+        self.violations_for(EventStoreBackend::SierraDb)
+    }
+
+    /// Run every rule for the selected event-store backend; returns the list
+    /// of violations (empty = valid).
+    pub fn violations_for(&self, backend: EventStoreBackend) -> Vec<String> {
         let mut out = Vec::new();
 
         // Postgres links: `sslmode=verify-full` AND a pinned root are both
@@ -84,8 +93,11 @@ impl TlsConfig {
             out.extend(postgres_violations("MIGRATOR_DATABASE_URL", m));
         }
 
-        // Event-store link: TLS scheme `rediss://` (stunnel sidecar).
-        if let Some(url) = self.sierradb_url.as_deref()
+        // Event-store link: TLS scheme `rediss://` (stunnel sidecar), checked
+        // only when SierraDB is the active backend — PostgreSQL boot must not
+        // depend on the inactive backend's URL.
+        if backend == EventStoreBackend::SierraDb
+            && let Some(url) = self.sierradb_url.as_deref()
             && !url.starts_with("rediss://")
         {
             out.push(format!(
@@ -161,9 +173,14 @@ impl TlsConfig {
         out
     }
 
-    /// Convenience: `Ok(())` when valid, `Err` with all violations otherwise.
+    /// Run all rules for the legacy SierraDB backend shape.
     pub fn validate(&self) -> Result<(), String> {
-        let violations = self.violations();
+        self.validate_for(EventStoreBackend::SierraDb)
+    }
+
+    /// Run all rules for the selected event-store backend.
+    pub fn validate_for(&self, backend: EventStoreBackend) -> Result<(), String> {
+        let violations = self.violations_for(backend);
         if violations.is_empty() {
             Ok(())
         } else {
