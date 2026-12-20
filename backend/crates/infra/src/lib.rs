@@ -48,6 +48,8 @@ pub mod db_time;
 // Issue #770: dev-only data reset (maintenance binary, never an HTTP route).
 pub mod dev_reset;
 pub mod event_store;
+// ADR-044 (issue #1146): SierraDB -> PostgreSQL event-store backfill + verifier.
+pub mod event_store_migration;
 pub mod pg_event_store;
 pub mod pg_projectors;
 pub mod photo;

@@ -187,6 +187,64 @@ fn parse_projector_pool_max_connections(raw: Option<&str>) -> u32 {
     )
 }
 
+/// Which event store the process boots against (ADR-044 §5, issue #1146).
+///
+/// Read once at startup from `EVENT_STORE_BACKEND`; an unknown value fails the
+/// boot instead of silently falling back. The default is [`Self::SierraDb`] in
+/// this wave — switching the default (and with it the write path) is ADR-044
+/// Wave 4.2 (issue #1147). Until then selecting `postgres` is accepted and
+/// logged, and the composition still serves SierraDB, so the Green instance of
+/// the Blue-Green cutover can already carry the switch in its configuration.
+///
+/// No active-active dual write exists: exactly one backend is composed per
+/// process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventStoreBackend {
+    /// SierraDB via the `kameo_es` bridge (the current default).
+    SierraDb,
+    /// The PostgreSQL-native event store (`event_store` schema, ADR-044).
+    Postgres,
+}
+
+impl EventStoreBackend {
+    /// Environment variable that selects the backend.
+    pub const ENV_VAR: &'static str = "EVENT_STORE_BACKEND";
+    /// The backend this wave boots when the variable is unset.
+    pub const DEFAULT: Self = Self::SierraDb;
+
+    /// Canonical lower-case name (the value the variable carries).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SierraDb => "sierradb",
+            Self::Postgres => "postgres",
+        }
+    }
+
+    /// Parses the switch. `None` (variable unset) yields [`Self::DEFAULT`]; any
+    /// unrecognised value is an error — a typo must fail the boot instead of
+    /// silently running one backend while the operator believes the other.
+    pub fn parse(raw: Option<&str>) -> Result<Self> {
+        let Some(raw) = raw else {
+            return Ok(Self::DEFAULT);
+        };
+        match raw.trim() {
+            "sierradb" => Ok(Self::SierraDb),
+            "postgres" => Ok(Self::Postgres),
+            other => Err(anyhow::anyhow!(
+                "invalid {} value {other:?}: expected \"sierradb\" or \"postgres\"",
+                Self::ENV_VAR
+            )),
+        }
+    }
+
+    /// Reads [`Self::ENV_VAR`] once at startup.
+    pub fn from_env() -> Result<Self> {
+        let raw = env::var(Self::ENV_VAR).ok();
+        Self::parse(raw.as_deref())
+    }
+}
+
 /// Connect one long-lived DML pool, carrying its role as `application_name`.
 async fn connect_pg_pool(
     database_url: &str,
@@ -240,6 +298,8 @@ async fn connect_pg_pool(
 pub struct BootedApp {
     app: Router,
     app_state: AppState<ProductionPorts>,
+    /// Backend the boot selected from `EVENT_STORE_BACKEND` (ADR-044 §5).
+    event_store_backend: EventStoreBackend,
     /// Projector (and projector-like saga) loops, kept typed so teardown can
     /// stop **and join** them after the AI workers. Dropping one aborts it —
     /// the join path is [`teardown`], which both `serve` and `shutdown` use.
@@ -320,6 +380,12 @@ impl BootedApp {
     #[must_use]
     pub fn state(&self) -> &AppState<ProductionPorts> {
         &self.app_state
+    }
+
+    /// The event-store backend this boot selected from `EVENT_STORE_BACKEND`.
+    #[must_use]
+    pub fn event_store_backend(&self) -> EventStoreBackend {
+        self.event_store_backend
     }
 
     /// Serve until SIGTERM/Ctrl-C, then shut the AI import workers down in the
@@ -460,6 +526,26 @@ async fn build_app_inner(
         warn!("SIERRADB_URL not set; using local dev default (RESP3, port 9090)");
         "redis://127.0.0.1:9090/?protocol=resp3".into()
     });
+
+    // --- Event-store backend switch (ADR-044 §5, issue #1146) ---
+    //
+    // Parsed once, here, before any supervisor or pool starts: a typo must fail
+    // the boot, never run one store while the operator believes the other.
+    // Switching the default (and the write path) to `postgres` is ADR-044 Wave
+    // 4.2 (issue #1147), so this wave composes SierraDB either way and says so.
+    let event_store_backend = EventStoreBackend::from_env()?;
+    match event_store_backend {
+        EventStoreBackend::SierraDb => info!(
+            backend = event_store_backend.as_str(),
+            "event store backend selected"
+        ),
+        EventStoreBackend::Postgres => warn!(
+            backend = event_store_backend.as_str(),
+            "EVENT_STORE_BACKEND=postgres accepted, but the write path still composes SierraDB \
+             until ADR-044 Wave 4.2 (issue #1147) switches the command adapters over — this boot \
+             continues on SierraDB"
+        ),
+    }
 
     // --- In-transit TLS gate (ADR-024 / issue #156) ---
     //
@@ -1413,6 +1499,7 @@ async fn build_app_inner(
     Ok(BootedApp {
         app,
         app_state,
+        event_store_backend,
         // Filled by `build_app` from the `owned` vector every spawner feeds, so
         // a failure anywhere above still leaves them to its error path.
         supervisors: Vec::new(),
@@ -1768,5 +1855,54 @@ mod pool_tests {
             PoolRole::App.application_name(),
             PoolRole::Projector.application_name()
         );
+    }
+}
+
+#[cfg(test)]
+mod event_store_backend_tests {
+    use super::EventStoreBackend;
+
+    /// Unset keeps the documented default: SierraDB until ADR-044 Wave 4.2
+    /// (issue #1147) flips it.
+    #[test]
+    fn unset_switch_defaults_to_sierradb() {
+        assert_eq!(
+            EventStoreBackend::parse(None).expect("unset is valid"),
+            EventStoreBackend::SierraDb
+        );
+        assert_eq!(EventStoreBackend::DEFAULT, EventStoreBackend::SierraDb);
+        assert_eq!(EventStoreBackend::DEFAULT.as_str(), "sierradb");
+    }
+
+    /// Both documented values parse, surrounding whitespace included.
+    #[test]
+    fn documented_values_parse() {
+        assert_eq!(
+            EventStoreBackend::parse(Some("sierradb")).expect("sierradb is valid"),
+            EventStoreBackend::SierraDb
+        );
+        assert_eq!(
+            EventStoreBackend::parse(Some("postgres")).expect("postgres is valid"),
+            EventStoreBackend::Postgres
+        );
+        assert_eq!(
+            EventStoreBackend::parse(Some("  postgres\n")).expect("trimmed value is valid"),
+            EventStoreBackend::Postgres
+        );
+        assert_eq!(EventStoreBackend::Postgres.as_str(), "postgres");
+    }
+
+    /// A typo must fail the boot instead of silently running one backend while
+    /// the operator believes the other (issue #1146).
+    #[test]
+    fn unknown_values_fail_startup() {
+        for raw in ["", "pg", "Postgres", "sierra", "postgresql"] {
+            let error = EventStoreBackend::parse(Some(raw))
+                .expect_err("an unknown backend value must be rejected");
+            assert!(
+                error.to_string().contains("EVENT_STORE_BACKEND"),
+                "the error must name the variable, got: {error}"
+            );
+        }
     }
 }

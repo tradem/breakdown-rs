@@ -18,6 +18,22 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.79.0] - Unreleased
+### Added (issue #1146, ADR-044 Wave 4.1)
+
+- **Event-store backend switch and migration CLI.** `composition::EventStoreBackend`
+  parses `EVENT_STORE_BACKEND=sierradb|postgres` once at startup (default
+  `sierradb` in this wave) and fails the boot on any other value. Selecting
+  `postgres` is accepted and logged; the write path still composes SierraDB
+  until ADR-044 Wave 4.2 (issue #1147). `BootedApp::event_store_backend` reports
+  the parsed selection. New binary `migrate_event_store` with the `backfill` and
+  `verify` subcommands; `verify` exits with code `1` on any mismatch. No HTTP
+  route, status code, problem code or OpenAPI property changes.
+
+### Changed
+
+- Dependency pins: `infra` 0.106.0 → 0.107.0.
+
 ## [0.78.7] - Unreleased
 ### Changed (issue #1145, ADR-044)
 
