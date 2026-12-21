@@ -71,12 +71,6 @@ jobs:
       # `UPDATE_OPENAPI=1 cargo test -p api --test contract openapi_drift`.
       - run: task -x rust:openapi-drift
         working-directory: .
-      # The patched kameo_es crate is not a workspace member, so its tests are run
-      # explicitly here: the ack tracker (issue #165 ack semantics) and the lib
-      # unit tests, which include the process-wide append counters that an AI
-      # apply reads for its own attribution (issue #900 M2).
-      - run: task -x rust:test-kameo-es
-        working-directory: .
 
   clippy:
     name: Clippy

@@ -8,10 +8,8 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
-import socket
 import stat
 import sys
-import threading
 import unittest
 from pathlib import Path
 
@@ -126,34 +124,6 @@ class BackendContainerDevtoolTest(unittest.TestCase):
         self.assertIn("CREATE ROLE breakdown_migrator", data["stdin"])
         self.assertIn("GRANT USAGE ON SCHEMA public TO breakdown_app;", data["stdin"])
 
-    def test_sierradb_healthcheck_pong_and_failure(self) -> None:
-        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        server.bind(("127.0.0.1", 0))
-        port = server.getsockname()[1]
-        server.listen(1)
-
-        def serve():
-            conn, _ = server.accept()
-            with conn:
-                conn.recv(64)
-                conn.sendall(b"+PONG\r\n")
-
-        thread = threading.Thread(target=serve, daemon=True)
-        thread.start()
-        try:
-            result = self._devtool(
-                "sierradb-healthcheck",
-                env={"SIERRADB_HEALTH_PORT": str(port)},
-            )
-            self.assertEqual(result.returncode, 0)
-        finally:
-            server.close()
-            thread.join(timeout=2)
-        result = self._devtool(
-            "sierradb-healthcheck", env={"SIERRADB_HEALTH_PORT": "1"}
-        )
-        self.assertEqual(result.returncode, 1)
-
     def test_mem_watch_report_and_argument_errors(self) -> None:
         run_dir = self.repo.root / "api-mem-run"
         run_dir.mkdir()
@@ -209,30 +179,15 @@ class BackendContainerDevtoolTest(unittest.TestCase):
             any(e["args"][:2] == ["token", "revoke"] for e in entries)
         )
 
-    def test_sierradb_healthcheck_launches_bash_explicitly(self) -> None:
-        """The /dev/tcp probe needs bash — the image's /bin/sh is dash.
-
-        Regression guard for the script-migration commit: /dev/tcp and
-        `read -u` are bashisms, and CMD-SHELL runs /bin/sh (dash in
-        tqwewe/sierradb:0.3.1), so the probe would exit 1 forever and every
-        `service_healthy` dependent (the prod API) would never start.
-        """
+    def test_compose_has_no_legacy_sierradb_or_stunnel_services(self) -> None:
+        """SierraDB and the stunnel sidecar were removed in ADR-044 Wave 5.1."""
         backend = Path(__file__).resolve().parents[3] / "backend"
         for name in ("docker-compose.dev.yml", "docker-compose.prod.yml"):
             with self.subTest(compose=name):
-                text = (backend / name).read_text(encoding="utf-8")
-                tcp_lines = [
-                    ln for ln in text.splitlines()
-                    if "/dev/tcp/127.0.0.1/9090" in ln
-                ]
-                self.assertTrue(tcp_lines, f"{name}: no SierraDB /dev/tcp healthcheck")
-                for line in tcp_lines:
-                    self.assertIn(
-                        '"bash", "-c"',
-                        line,
-                        f"{name}: healthcheck must launch bash explicitly",
-                    )
-                    self.assertNotIn("CMD-SHELL", line)
+                text = (backend / name).read_text(encoding="utf-8").lower()
+                self.assertNotIn("sierradb", text)
+                self.assertNotIn("stunnel", text)
+                self.assertNotIn("/dev/tcp/127.0.0.1/9090", text)
 
 
 if __name__ == "__main__":

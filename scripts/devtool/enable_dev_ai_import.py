@@ -157,7 +157,6 @@ class EnableDevAiImportRunner:
                 "up",
                 "-d",
                 "postgres",
-                "sierradb",
                 "garage-config",
                 "garage",
                 "vault",

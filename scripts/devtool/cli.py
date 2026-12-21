@@ -24,7 +24,6 @@ from . import (
     publish_release,
     regen_client,
     release_small,
-    sierradb_healthcheck,
     vault_bootstrap,
     verify_signatures,
     flutter_aot,
@@ -75,7 +74,6 @@ Commands
   enable-dev-ai-import [--run]   Boot/provision Garage+Vault and write .env.dev-ai.local
   garage-config [--output PATH]  Render the Garage TOML config (ADR-019/#156)
   postgres-init-roles            Dev Postgres role/schema bootstrap
-  sierradb-healthcheck           Probe SierraDB RESP3 PING over TCP
   vault-bootstrap                Idempotent Vault first-boot/repair bootstrap
   mem-watch [OPTIONS]            Backend memory profiler / --report CSV evaluator
   check-authz-gates              Flutter AUTHZ-GATE review helper
@@ -200,8 +198,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return garage_config.run(rest, repo_root)
     if command in ("postgres-init-roles", "postgres_init_roles"):
         return postgres_init_roles.run(rest, repo_root)
-    if command in ("sierradb-healthcheck", "sierradb_healthcheck"):
-        return sierradb_healthcheck.run(rest, repo_root)
     if command in ("vault-bootstrap", "vault_bootstrap"):
         return vault_bootstrap.run(rest, repo_root)
     if command in ("mem-watch", "mem_watch"):

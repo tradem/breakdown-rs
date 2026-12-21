@@ -284,9 +284,18 @@ async fn command_invite_accept_round_trips_into_membership_projection() -> Resul
         )
         .await?;
 
-    // Wait for the projection to reflect both active members.
+    // Wait for the projection to reflect both active members. The count can
+    // reach two while the invitee is still projected as Pending (the invite
+    // row lands before the acceptance event), so wait for the state too.
     let members = await_membership_count(&repo, block_id, 2).await?;
     assert_eq!(members.len(), 2, "both members projected");
+    await_member_state(
+        &repo,
+        block_id,
+        invitee.clone(),
+        MembershipStateKind::Active,
+    )
+    .await?;
 
     // Owner: active, costume_assistant.
     let owner_view = repo

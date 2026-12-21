@@ -145,7 +145,7 @@ class EnableDevAiImportTest(unittest.TestCase):
                 "-f", "docker-compose.dev.yml",
                 "-f", "docker-compose.dev.ai.yml",
                 "-f", "docker-compose.dev.vault.yml",
-                "up", "-d", "postgres", "sierradb", "garage-config", "garage", "vault",
+                "up", "-d", "postgres", "garage-config", "garage", "vault",
             ],
         )
         self.assertIn(
