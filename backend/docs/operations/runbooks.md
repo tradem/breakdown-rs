@@ -2002,6 +2002,12 @@ AI_VISION_REQUIRED_PROVIDERS=ovhcloud AI_VISION_ADVISORY_PROVIDERS=scaleway \
 
 ## 19. Event Store Migration and Blue-Green Cutover (ADR-044)
 
+> **Historical (since 2026-12-21, issue #1148).** ADR-044's contract step removed
+> SierraDB, the `migrate_event_store` CLI and the `EVENT_STORE_BACKEND` switch;
+> `PgEventStore` is the single production write path. This procedure is kept as
+> the record of how the cutover was specified and **cannot be executed** any
+> more. For any future store change, write a new runbook section beside this one.
+
 This section describes the SierraDB to PostgreSQL event-store migration
 (ADR-044 §5). The tool is `migrate_event_store`. It has two subcommands:
 

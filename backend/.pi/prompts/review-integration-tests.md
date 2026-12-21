@@ -3,6 +3,12 @@
 
 # Handoff: Integration Tests Überprüfung
 
+> **Historisch (PR #134, 2026).** Der Auftrag ist erledigt und die SierraDB ist mit
+> ADR-044 (Contract, issue #1148) entfernt: `tqwewe/sierradb:0.3.1`, die
+> `sierradb`-Service-Container und `docker-compose`-Einträge gibt es nicht mehr.
+> Tier-4-Tests brauchen nur noch **einen** PostgreSQL-Container. Aktuelle Wahrheit:
+> `backend/AGENTS.md` §4 und `.github/instructions/integration-tests.instructions.md`.
+
 ## Kontext
 
 PR #134 hat die Test-Migration abgeschlossen. Dabei wurden die Integration Tests in `crates/integration-tests/` repariert:
