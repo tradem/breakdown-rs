@@ -289,7 +289,7 @@ async fn command_invite_accept_round_trips_into_membership_projection() -> Resul
     // row lands before the acceptance event), so wait for the state too.
     let members = await_membership_count(&repo, block_id, 2).await?;
     assert_eq!(members.len(), 2, "both members projected");
-    await_member_state(
+    let invitee_view = await_member_state(
         &repo,
         block_id,
         invitee.clone(),
@@ -307,10 +307,6 @@ async fn command_invite_accept_round_trips_into_membership_projection() -> Resul
     assert_eq!(owner_view.state, MembershipStateKind::Active);
 
     // Invitee: active, costume_designer (role carried from the invitation).
-    let invitee_view = repo
-        .find(block_id, invitee.clone())
-        .await?
-        .expect("invitee must be projected");
     assert_eq!(invitee_view.user_id, invitee);
     assert_eq!(invitee_view.role, Role::CostumeDesigner);
     assert_eq!(invitee_view.state, MembershipStateKind::Active);

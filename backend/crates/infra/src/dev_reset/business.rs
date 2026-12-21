@@ -270,7 +270,7 @@ async fn export_phase(
     if !options.backup {
         report.lines.push(
             "--no-backup: only the keep-list and pricing exports exist; there is no database \
-             dump and no event-store volume tarball for this run"
+             dump for this run"
                 .to_string(),
         );
     }
@@ -597,10 +597,9 @@ async fn verify_phase(
     Ok(report)
 }
 
-/// The wipe must never run against a store that still holds events.
 /// Per-category keep-list event counts (issue #810).
 ///
-/// The plan can only count rows; an operator deciding whether to drop the volume
+/// The plan can only count rows; an operator deciding whether to run the wipe
 /// also has to see `ai_config: 0 events`, which is exactly the state that lost
 /// the configuration on 2026-11-03.
 pub fn keep_event_summary(plan: &ResetPlan, export: &KeepListExport) -> Vec<String> {
@@ -629,8 +628,8 @@ pub fn keep_event_summary(plan: &ResetPlan, export: &KeepListExport) -> Vec<Stri
 
 /// The exact recovery command for a replay that did not restore the keep-list.
 fn recovery_hint(options: &ResetOptions) -> String {
-    // Deliberately no `scripts/reset-dev-data.sh business` alternative: a re-run
-    // would re-export on top of the backup directory, and the export refuses that
+    // Deliberately no `devtool reset business` alternative: a re-run would
+    // re-export on top of the backup directory, and the export refuses that
     // when the projections are empty (issue #810 review). The command carries
     // `--env dev` and the env sourcing — without them the binary refuses to run
     // (the guard needs DATABASE_URL and the dev acknowledgement).

@@ -356,7 +356,6 @@ class EnableDevAiImportRunner:
             f"AI_PAYLOAD_S3_SECRET_KEY={self.secret_key}\n"
             "AI_PAYLOAD_S3_BUCKET=ai-import-payloads\n"
             "DATABASE_URL=postgres://postgres:postgres@localhost:5432/breakdown\n"
-            "SIERRADB_URL=redis://127.0.0.1:9090/?protocol=resp3\n"
             "# Dev Vault (issue #468) — merged from task dev:enable-dev-vault.\n"
             f"VAULT_ADDR={self._modify_env_value(vault_env_path, 'VAULT_ADDR')}\n"
             f"VAULT_APP_TOKEN_FILE={self._modify_env_value(vault_env_path, 'VAULT_APP_TOKEN_FILE')}\n"

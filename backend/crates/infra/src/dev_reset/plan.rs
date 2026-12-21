@@ -403,9 +403,9 @@ fn notes_for(level: ResetLevel) -> Vec<String> {
                 .to_string(),
         ],
         ResetLevel::Business => vec![
-            "the event store can only be wiped by removing its data volume: run \
-             scripts/reset-dev-data.sh business, which stops the API, backs up, drops \
-             and drives the phases in order"
+            "the PostgreSQL event store (event_store.es_*) is wiped in the same database as the \
+             projections: run devtool reset business (task dev:reset -- business), which stops \
+             the API, backs up and drives the phases in order"
                 .to_string(),
             "keep-list streams (ai_config, settings, block membership, project-scoped membership) \
              are exported before the wipe and replayed verbatim afterwards, so the projectors \
@@ -417,9 +417,9 @@ fn notes_for(level: ResetLevel) -> Vec<String> {
             "Vault is never touched: the settings → Vault credential bindings stay resolvable"
                 .to_string(),
             "an export whose keep projections hold rows but whose streams carry no events is \
-             refused before the volume goes (--allow-empty-keep-list overrides it, issue #810)"
+             refused before the wipe (--allow-empty-keep-list overrides it, issue #810)"
                 .to_string(),
-            "the wrapper restores the keep-list automatically when a step after the volume drop \
+            "the wrapper restores the keep-list automatically when a step after the wipe starts \
              fails, and the replay asserts what it appended (replay-report.json, issue #810)"
                 .to_string(),
         ],
@@ -537,9 +537,9 @@ mod tests {
     }
 
     #[test]
-    fn business_notes_point_at_the_volume_reset() {
+    fn business_notes_point_at_the_wrapper() {
         let notes = notes_for(ResetLevel::Business).join("\n");
-        assert!(notes.contains("scripts/reset-dev-data.sh"));
+        assert!(notes.contains("devtool reset business"));
         assert!(notes.contains("ai_model_pricing"));
         assert!(notes.contains("Vault"));
         // Issue #810: the plan names the two guards that make an empty keep-list

@@ -979,14 +979,14 @@ The tooling is a maintenance **binary**, never an HTTP route:
 
 - `crates/api/src/bin/reset-dev-data.rs` — CLI (parse, render, exit code)
 - `crates/infra/src/dev_reset/` — the engine (plan, guards, export/replay)
-- `scripts/devtool/reset.py` (`task dev:reset --`) — wrapper that owns the container/volume steps
+- `scripts/devtool/reset.py` (`task dev:reset --`) — wrapper that starts Postgres, takes the pg_dump backup and checks the API post-conditions
 
 ### Levels
 
 | Level | What it does | Keeps |
 |---|---|---|
 | `imports` | Deletes the AI job rows (dedup blocker), purges the payload objects, removes the aggregates the imports created **through real domain commands** (children first: `scene_shoot` → `scene` → `shooting_day` → `outfit` → `piece` → `character` → `episode`) | all other business aggregates, `ai_config`, `settings`, `membership`, Vault |
-| `business` | Exports the keep-list streams verbatim, wipes every business projection + the operational bookkeeping + the business buckets, then replays the keep-list | `ai_config`, `settings`, `membership` (replayed), `ai_model_pricing`, Vault |
+| `business` | Exports the keep-list streams verbatim, wipes every business projection + the PostgreSQL event store + the operational bookkeeping + the business buckets, then replays the keep-list | `ai_config`, `settings`, `membership` (replayed), `ai_model_pricing`, Vault |
 
 ### Plan first (always)
 
@@ -1049,16 +1049,12 @@ but that aggregate stays in the read model and the run exits non-zero with
 
 ### Level `business` (full business reset, configuration preserved)
 
-SierraDB 0.3.1 has **no** delete command (`FLUSHALL`, `FLUSHDB`, `KEYS`, `SCAN`,
-`EDELETE` all answer `-INVALIDARG unknown command`), so a selective "delete the
-business streams, keep the configuration" is impossible at the store level. The
-event store is emptied by dropping its data volume, and the configuration is
-exported → wiped → replayed around that:
+The PostgreSQL event store (`event_store.es_*`) lives in the same database as
+the projections, so the configuration is exported → wiped → replayed:
 
 ```bash
 # 1. stop the API (the script refuses to run while /v1/health answers)
-task dev:reset -- business        # export → pg_dump + volume tarball
-                                            # → drop volume → wipe → replay
+task dev:reset -- business        # export → pg_dump → wipe → replay
 # 2. start the API again
 set -a; . ./.env.local; set +a; cargo run -p api
 # 3. assert the post-conditions (fails unless the API is reachable and the
@@ -1073,27 +1069,15 @@ The script's phases map onto the binary one-to-one:
 |---|---|
 | export keep-list + pricing + manifest | `reset-dev-data --level business --phase export --env dev` |
 | database backup | `docker compose -f docker-compose.dev.yml exec -T postgres pg_dump -U postgres breakdown` |
-| event-store backup | `docker run --rm -v <volume>:/data:ro -v <backup>:/backup alpine:3.20 tar czf /backup/sierradb-data.tgz -C /data .` |
-| empty the event store | `docker compose stop sierradb && docker volume rm <volume> && docker compose up -d sierradb` |
-| wipe read model + buckets | `reset-dev-data --level business --phase wipe --env dev` |
+| wipe projections, event store + buckets | `reset-dev-data --level business --phase wipe --env dev` |
 | replay keep-list | `reset-dev-data --level business --phase replay --env dev` (asserts the count and writes `replay-report.json`) |
 | verify | `reset-dev-data --level business --phase verify --env dev` |
 
-`--skip-volume-reset` re-runs the wipe/replay half without dropping the volume
-(e.g. after a failed wipe).
-
-Two details the script handles for you, both learned the hard way:
-
-- **A stopped container still references its volume.** `docker compose stop
-  sierradb` is not enough — Docker refuses to remove a volume that *any*
-  container references, so the script removes the stopped container
-  (`docker compose rm -f sierradb`) before `docker volume rm`, and reports the
-  referencing containers if one is left.
-- **The replay needs a genuinely empty store.** SierraDB runs in strict
-  versioning mode and rejects `EXPECTED_VERSION any` (`-INVALIDARG`), so every
-  replayed event is appended with an explicit expected version (`EMPTY` for the
-  first event of a stream, `EXACT(n-1)` afterwards). Replaying into a store that
-  still holds events therefore fails loudly instead of duplicating history.
+**The replay needs a genuinely empty store.** Every replayed event is appended
+with an explicit expected version (`EMPTY` for the first event of a stream,
+`EXACT(n-1)` afterwards). Replaying into a store that still holds events
+therefore fails loudly instead of duplicating history; the wrapper re-runs the
+wipe phase before its automatic restore.
 
 `--skip-payload-purge` continues when the AI payload objects cannot be purged.
 Without it a failed purge **aborts** the run before the job rows are deleted:
@@ -1109,7 +1093,7 @@ independent defects combined; all four guards that close them are below.
 
 - **An export may not be empty while the projections hold rows.** When a keep
   category (`ai_config`, `settings`, `membership`) holds projection rows but its
-  streams carry **no** events, the export aborts *before* anything is dropped:
+  streams carry **no** events, the export aborts *before* anything is wiped:
   that combination is only explainable by an already-emptied event store, and
   replaying it would append nothing. The check runs **per category** — an
   eventless `ai_config` next to a non-empty `settings` is refused just as well.
@@ -1122,11 +1106,10 @@ independent defects combined; all four guards that close them are below.
   too, so a re-run would export `0 events` straight over the only remaining copy
   of the configuration; the export refuses that and asks the operator to move the
   file aside (or pass `--allow-empty-keep-list`).
-- **The pre-drop output names the event counts, not just the row counts.**
-  `plan --level business` (best effort — it still works with SierraDB stopped),
-  the export phase, and the wrapper (which re-reads `<backup>/keep-list.json`
-  right before the volume goes) print `keep ai_config … 0 event(s)` plus a
-  `WARNING` line when every count is zero.
+- **The pre-wipe output names the event counts, not just the row counts.**
+  `plan --level business`, the export phase, and the wrapper (which re-reads
+  `<backup>/keep-list.json` right before the wipe) print `keep ai_config … 0
+  event(s)` plus a `WARNING` line when every count is zero.
 - **The replay asserts its own result.** `--phase replay` compares what it
   appended against the export, re-reads every keep stream, and writes
   `<backup>/replay-report.json` (per stream `expected`/`appended`, the totals,
@@ -1136,34 +1119,35 @@ independent defects combined; all four guards that close them are below.
 - **`verify` compares against that receipt.** A missing, stale (belonging to a
   different export) or short `replay-report.json` fails the run, so a *later*
   post-loss export can no longer pass as the original one.
-- **The wrapper restores the keep-list itself.** From the volume drop until the
-  replay succeeded, any non-zero exit — including **SIGTERM/SIGHUP** (`kill`, a CI
-  timeout, a closed terminal; the script turns them into exit 143/129 so the EXIT
-  trap actually sees a failure) — triggers one automatic restore: the volume is
-  recreated, the keep-list is replayed again, and the script still exits non-zero
-  telling the operator the reset did **not** complete. An empty event store is
-  never a state `task dev:reset -- business` leaves behind silently.
+- **The wrapper restores the keep-list itself.** From the start of the wipe
+  until the replay succeeded, any non-zero exit — including **SIGTERM/SIGHUP**
+  (`kill`, a CI timeout, a closed terminal; the script turns them into exit
+  143/129 so the EXIT trap actually sees a failure) — triggers one automatic
+  restore: the wipe phase runs again and the keep-list is replayed again, and
+  the script still exits non-zero telling the operator the reset did **not**
+  complete. An empty event store is never a state `task dev:reset -- business`
+  leaves behind silently.
 
 #### Manual fallback: replay `<backup>/keep-list.json` by hand
 
-If the automatic restore itself fails (no docker, a stuck volume, a missing
-backup directory), the wrapper prints the exact recovery commands. They are:
+If the automatic restore itself fails (database unavailable, a missing backup
+directory), the wrapper prints the exact recovery commands. They are:
 
 ```bash
 cd backend
-set -a; . ./.env.local; set +a    # DATABASE_URL / SIERRADB_URL — the guard refuses without them
-docker compose -f docker-compose.dev.yml stop sierradb
-docker volume rm backend_sierradb_dev_data      # or: docker volume ls | grep sierradb
-docker compose -f docker-compose.dev.yml up -d sierradb
+set -a; . ./.env.local; set +a    # DATABASE_URL — the guard refuses without it
+cargo run --quiet -p api --bin reset-dev-data -- \
+  --level business --phase wipe --env dev --yes \
+  --backup-dir backups/reset-<timestamp> --skip-payload-purge
 cargo run --quiet -p api --bin reset-dev-data -- \
   --level business --phase replay --env dev --yes \
   --backup-dir backups/reset-<timestamp>        # holds keep-list.json
 ```
 
-The replay needs a **genuinely fresh** store (strict versioning rejects a stream
-that already has events), so drop the volume again if a partial replay already
-appended something. Starting the API afterwards rebuilds the keep projections
-from the replayed events, and
+The wipe clears `event_store.es_*` and the projections; the replay then needs a
+**genuinely fresh** store (strict versioning rejects a stream that already has
+events). Starting the API afterwards rebuilds the keep projections from the
+replayed events, and
 `task dev:reset -- verify --backup-dir backups/reset-<timestamp>`
 asserts the post-conditions — including the comparison against the recorded
 `replay-report.json`.

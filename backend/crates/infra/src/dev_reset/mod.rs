@@ -99,7 +99,7 @@ pub struct ResetOptions {
     pub confirmation: Option<String>,
     /// `--allow-empty-keep-list`: export a keep-list that carries **no** events.
     /// Only legitimate when the configuration is meant to be gone — without it
-    /// an empty export aborts before the volume drop (issue #810).
+    /// an empty export aborts before the wipe (issue #810).
     pub allow_empty_keep_list: bool,
 }
 

@@ -13,7 +13,7 @@
 //! 1. the operator must acknowledge the mode explicitly (`--env dev`),
 //! 2. `APP_ENV`, when set, must say `development`/`dev`,
 //! 3. `REQUIRE_IN_TRANSIT_TLS=true` (the production TLS gate, ADR-024) refuses,
-//! 4. `DATABASE_URL`, `SIERRADB_URL` and — when set — `MIGRATOR_DATABASE_URL`
+//! 4. `DATABASE_URL` and — when set — `MIGRATOR_DATABASE_URL`
 //!    must resolve to a loopback host.
 //!
 //! Every layer is a pure function over a [`DevEnvironment`] so the whole matrix

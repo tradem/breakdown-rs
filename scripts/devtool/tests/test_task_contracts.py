@@ -309,7 +309,6 @@ class TaskContractTest(unittest.TestCase):
     def _reset_env(self) -> dict[str, str]:
         return {
             "DATABASE_URL": "postgres://postgres@127.0.0.1:5432/breakdown",
-            "SIERRADB_URL": "sierradb://127.0.0.1:9090",
             "RESET_DEV_DATA_BIN": str(self.repo.bin_dir / "reset-dev-data"),
         }
 

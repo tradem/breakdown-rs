@@ -192,6 +192,7 @@ class EnableDevAiImportTest(unittest.TestCase):
             content,
         )
         self.assertIn("S3_BUCKET=costume-photos", content)
+        self.assertNotIn("SIERRADB_URL", content)
         self.assertEqual(stat.S_IMODE(self.env_file.stat().st_mode), 0o600)
         gcli_calls = [
             c["args"] for c in docker_calls
