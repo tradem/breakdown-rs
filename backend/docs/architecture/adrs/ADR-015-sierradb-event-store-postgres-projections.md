@@ -1,10 +1,11 @@
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
 <!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
 <!-- Co-authored-by: gemini-4-neon (google) -->
+<!-- Co-authored-by: deepseek-v4.1-flash (opencode-go) -->
 
 # ADR-015: SierraDB event store + PostgreSQL projections (CQRS split)
 
-**Status**: Superseded by [ADR-044](./ADR-044-postgresql-event-store-and-query-ports.md) (takes effect on contract completion)
+**Status**: Superseded by [ADR-044](./ADR-044-postgresql-event-store-and-query-ports.md) (in force since the contract completed, 2026-12-21, issue #1148)
 **Date**: 2026-06-23
 **Superseded**: 2026-12-17 by ADR-044
 **Author**: Tobias Rademacher (@tradem)

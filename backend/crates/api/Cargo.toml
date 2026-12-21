@@ -125,10 +125,11 @@ testcontainers-modules = { version = "0.15", features = [
 # Version pinned to the 0.23 line, whose `Writer`/`run_and_exit` API this
 # runner is written against.
 cucumber = "0.23"
-# Issue #1045 (4a): the shared ephemeral container fixtures (Postgres, SierraDB,
-# Garage, Vault). Defined in `test_support` because `integration-tests` owns them
+# Issue #1045 (4a): the shared ephemeral container fixtures (Postgres, Garage,
+# Vault). Defined in `test_support` because `integration-tests` owns them
 # historically and this crate may not depend on it (AGENTS.md §4) — the
-# composition case and the AI-import acceptance harness both need the same four.
+# composition case and the AI-import acceptance harness both need the same three.
+# (The SierraDB fixture left with ADR-044's contract step, issue #1148.)
 test_support = { path = "../test_support", version = "0.3.0", features = [
     "containers",
 ] }
