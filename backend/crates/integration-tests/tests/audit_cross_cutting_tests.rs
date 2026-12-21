@@ -23,9 +23,9 @@
 //! exercising the generalized audit projector for **non-membership**
 //! aggregate categories.
 //!
-//! **Stability note**: `kameo_es::CommandService` uses SierraDB v0.3.1's
+//! **Stability note**: the retired event-store client used legacy wire
 //! `ESCAN` command which is unstable on CI runners. All tests therefore use
-//! direct `EAPPEND` (like `sierradb_round_trip.rs` and `audit_projector_tests.rs`)
+//! direct `PgEventStore` appends (like `pg_round_trip.rs` and `audit_projector_tests.rs`)
 //! to avoid the ESCAN-related race condition ("Conflict: command service stopped").
 //!
 //! All tests in this file share a single Postgres + SierraDB container pair
@@ -82,7 +82,6 @@ use breakdown_core::shared::{
 };
 use infra::queries::AuditRepositoryImpl;
 use serde::Serialize;
-use sierradb_client as _;
 use sqlx::PgPool;
 use testcontainers::ContainerAsync;
 use uuid::Uuid;

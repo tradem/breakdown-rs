@@ -16,26 +16,17 @@
 //! are no-ops. Service jobs enforce season-scoped authorization internally
 //! (configured destination); they are NOT a public authz bypass.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
 use anyhow::Result;
 use breakdown_core::reporting::{
     ArchivalTrigger, EnqueueArchivalRequest, ReportArchivalQueue, ReportKind, ReportLocale,
     SnapshotIdentity, TEMPLATE_VERSION,
 };
-use breakdown_core::shared::{EventMetadata, ShootingDayId};
-use breakdown_core::shooting_day::aggregate::ShootingDayAggregate;
+use breakdown_core::shared::ShootingDayId;
 use breakdown_core::shooting_day::events::ShootingDayEvent;
 use breakdown_core::shooting_day::ports::ArchivalCandidateQueries;
-use kameo_es::event_handler::{
-    EntityEventHandler, EventHandler, EventHandlerError, EventHandlerStreamBuilder, EventProcessor,
-};
-use kameo_es::{Entity, Event};
-use redis::Client as RedisClient;
-use sierradb_client::SierraAsyncClientExt;
 use sqlx::PgPool;
 use tracing::{info, warn};
 
@@ -179,110 +170,10 @@ async fn run_schedule_once(
 // ShootingDayWrapped reaction (saga-style, no aggregate mutation)
 // ---------------------------------------------------------------------------
 
-/// Projector reaction: on `ShootingDayWrapped`, enqueue archival jobs.
-///
-/// Dispatches no SierraDB command, mutates no aggregate, emits no domain event.
-/// Mirrors the `SeasonSeedingSaga` EventProcessor pattern.
-#[derive(Clone, Debug)]
-pub struct ReportArchivalOnWrapSaga {
-    queue: PgReportArchivalQueue,
-}
-
-impl ReportArchivalOnWrapSaga {
-    pub fn new(queue: PgReportArchivalQueue) -> Self {
-        Self { queue }
-    }
-}
-
-impl EventHandler<()> for ReportArchivalOnWrapSaga {
-    type Error = anyhow::Error;
-}
-
-impl EntityEventHandler<KameoEntityBridge<ShootingDayAggregate>, ()> for ReportArchivalOnWrapSaga {
-    async fn handle(
-        &mut self,
-        _ctx: &mut (),
-        _id: ShootingDayId,
-        event: Event<KameoEventBridge<ShootingDayEvent>, EventMetadata>,
-    ) -> Result<(), Self::Error> {
-        if let ShootingDayEvent::ShootingDayWrapped { id, .. } = event.data.0 {
-            let created = enqueue_for_day(&self.queue, id, ArchivalTrigger::Wrapped).await?;
-            info!(
-                day = %id.0,
-                created,
-                "ShootingDayWrapped enqueued report archival jobs"
-            );
-        }
-        Ok(())
-    }
-}
-
-impl EventProcessor<(KameoEntityBridge<ShootingDayAggregate>,), ReportArchivalOnWrapSaga>
-    for ReportArchivalOnWrapSaga
-{
-    type Context = ();
-    type Error = anyhow::Error;
-
-    async fn start_from(&self) -> Result<HashMap<u16, u64>, Self::Error> {
-        // Start from the beginning; enqueue is idempotent via dedup key.
-        Ok(HashMap::new())
-    }
-
-    async fn process_event(
-        &mut self,
-        event: Event,
-    ) -> Result<(), EventHandlerError<Self::Error, <Self as EventHandler<()>>::Error>> {
-        if event.stream_id.category() != KameoEntityBridge::<ShootingDayAggregate>::category() {
-            return Ok(());
-        }
-        let id = event
-            .entity_id::<KameoEntityBridge<ShootingDayAggregate>>()
-            .map_err(|_| EventHandlerError::ParseID(event.stream_id.cardinal_id().to_string()))?;
-        let event = event
-            .as_entity::<KameoEntityBridge<ShootingDayAggregate>>()
-            .map_err(|(event, err)| EventHandlerError::DeserializeEvent {
-                entity: KameoEntityBridge::<ShootingDayAggregate>::category(),
-                event: event.name,
-                err,
-            })?;
-        EntityEventHandler::<KameoEntityBridge<ShootingDayAggregate>, ()>::handle(
-            self,
-            &mut (),
-            id,
-            event,
-        )
-        .await
-        .map_err(EventHandlerError::Handler)
-    }
-}
-
-/// Spawn the wrap-reaction saga against SierraDB (supervised, background).
-pub async fn spawn_wrap_archival_saga(
-    queue: PgReportArchivalQueue,
-    redis_client: Arc<RedisClient>,
-) -> Result<supervisor::Supervisor> {
-    let saga = ReportArchivalOnWrapSaga::new(queue);
-    let redis_client_inner = Arc::clone(&redis_client);
-    let handle = supervisor::run_with_restart("report_archival_on_wrap", move || {
-        let mut saga = saga.clone();
-        let client = Arc::clone(&redis_client_inner);
-        async move {
-            let mut manager = client.subscription_manager().await?;
-            let mut stream = <(KameoEntityBridge<ShootingDayAggregate>,)>::event_handler_stream(
-                &mut manager,
-                &mut saga,
-            )
-            .await?;
-            stream.run(&mut saga).await.map_err(anyhow::Error::from)
-        }
-    })?;
-    Ok(handle)
-}
-
 /// PostgreSQL projector handler for the `ShootingDayWrapped` reaction.
 ///
-/// Enqueues the three archival jobs through the same deduplicated queue as the
-/// SierraDB saga; the runner persists its checkpoint atomically with the batch.
+/// Enqueues the three archival jobs through the deduplicated queue; the runner
+/// persists its checkpoint atomically with the batch.
 struct PgReportArchivalOnWrapHandler {
     queue: PgReportArchivalQueue,
 }

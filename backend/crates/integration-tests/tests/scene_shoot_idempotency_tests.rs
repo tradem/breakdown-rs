@@ -119,8 +119,7 @@ async fn await_scene_shoot_version(
 async fn scene_shoot_projector_is_idempotent_under_redelivery() -> Result<()> {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,kameo_es=debug,sierradb=debug".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .try_init();
     let (pool, _pg) = fixtures::spawn_postgres().await?;

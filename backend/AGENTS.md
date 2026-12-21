@@ -25,8 +25,8 @@ You are the primary coding agent for `breakdown-rs` – a collaborative costume 
 - **CQRS & Event Sourcing:** All state changes occur via **Commands** sent to **Aggregates** (which validate and emit **Events**; state is rebuilt by replay). **Queries** read from flat PostgreSQL **Projections**; event handlers update projections asynchronously. Never query aggregates directly for views.
 - **CQRS Boundary (hard rule):** Write-side code (Command adapters, Sagas, Aggregates) must **never** query a read-model projection (`*Repository::find_by_id`) to resolve audit/derived context (e.g. `series_id`) — that context comes from **event data** or a **command field** populated at the API edge (the only legitimate read-model consumer). Exceptions only with `// ast-grep-ignore: cqrs-boundary` + justification (rule `backend/rules/cqrs-boundary.yml`, job `cqrs-boundary`). Audit metadata must never block command processing: resolve best-effort, `None`/default on projection misses. → Long form: `.github/instructions/architecture-hard-rules.instructions.md`
 - **Authorization scopes (openspec change `project-scoped-membership`):** a costume-department role is held **block-scoped** (`projection_membership`, joins `projection_block`, rotates at block boundaries) **or project-scoped** (`projection_project_membership`, one stream per project, PK `(project_id, user_id)`, bootstrapped on season creation). Every season-scoped costume check resolves the **effective** role through one port method, `MembershipRepository::effective_costume_role_in_season`: block scope first, else the season's `project_id`, else deny — fail-closed on a projection miss, an unresolvable season or a repository error. Handlers and policies must not re-implement that precedence. Deliberate exceptions (do not "fix"): `has_active_report_archive_role_in_season` keeps the block-only resolution plus its narrower two-role list, and the credential/ops gates are untouched. Motivating case: a season with no block is role-less in the block scope, so the block-less AI-import upload (`829` D1) was refused even for the production's costume designer. → `docs/security/security-architecture.md` §"Project-scoped costume roles"
-- **kameo_es (Actors):** Event-sourced aggregates are `kameo::Actor`s implementing `kameo_es::Entity`; commands act as `kameo_es::Command` (see §5).
-- **Cross-aggregate invariant doctrine (issues #404/#37, ADR-036):** Global invariants spanning multiple aggregates (e.g. uniqueness) MUST specify four things: (a) an **authoritative enforcement point** (a projection unique constraint as backstop is legitimate), (b) a **client-facing 409** via an API-edge pre-check *before* dispatch (the handler is the only legitimate read-model consumer), (c) **projector failure behavior** — a permanent constraint violation must never panic-kill the projector (shipped: #404 savepoint-skip for the authoritative constraints + #37 generic dead-letter — durable `projection_dead_letter` row + checkpoint advance + health signal), and since **ADR-036 / issue #586** (d) an **ES-native reservation claim at the write boundary** for the four migrated invariants (episode/season/block numbering `(series_id, number)`, scene_shoot pair-uniqueness): the command adapter claims a synthetic `reservation-*` key stream (`ExpectedVersion::Empty`) BEFORE the aggregate append — a racing command answers the same registered 409 with NO losing aggregate event, and the reaper (`infra::reservations::reaper`) releases crash orphans / consumes realized claims. Do not release claims on unknown-append-state failures; do not adopt the mechanism for NEW invariants without noting which three layers the claim rides on. → Long form: `.github/instructions/architecture-hard-rules.instructions.md`, ADR: `docs/architecture/adrs/ADR-036-es-native-reservation-streams-cross-aggregate-uniqueness.md`
+- **Event sourcing (ADR-044):** The workspace uses the PostgreSQL-native event store (`infra::pg_event_store::PgEventStore` over `event_store.es_events/es_streams/es_checkpoints/es_uniqueness_claims`) behind the framework-free `core::es` traits (`Aggregate`, `DomainEvent`, `HandleCommand`, `CommandName`, `EventStore`). Aggregates implement those traits directly; the command adapters in `crates/infra/src/event_store/command_adapters.rs` dispatch through `CommandBackend`. Projections are driven by `PgProjectorRunner` over `event_store.es_events` in strict `global_position` order (ADR-044 replaced SierraDB and the actor framework; do not reintroduce them).
+- **Cross-aggregate invariant doctrine (issues #404/#37, ADR-036/ADR-044):** Global invariants spanning multiple aggregates (e.g. uniqueness) MUST specify four things: (a) an **authoritative enforcement point** (a projection unique constraint as backstop is legitimate), (b) a **client-facing 409** via an API-edge pre-check *before* dispatch (the handler is the only legitimate read-model consumer), (c) **projector failure behavior** — a permanent constraint violation must never panic-kill the projector (shipped: #404 savepoint-skip for the authoritative constraints + #37 generic dead-letter — durable `projection_dead_letter` row + checkpoint advance + health signal), and (d) an **atomic uniqueness claim at the write boundary** for the four migrated invariants (episode/season/block numbering `(project_id, number)`, scene_shoot pair-uniqueness): the command adapter inserts into `event_store.es_uniqueness_claims` inside the **same PostgreSQL transaction** as the event append — a duplicate answers the registered 409 and appends zero events. There is no reaper: PostgreSQL rolls an uncommitted claim back with its transaction. Do not adopt the mechanism for NEW invariants without noting which layers the claim rides on. → Long form: `.github/instructions/architecture-hard-rules.instructions.md`, ADRs: `docs/architecture/adrs/ADR-036-es-native-reservation-streams-cross-aggregate-uniqueness.md` and `docs/architecture/adrs/ADR-044-postgresql-event-store-and-query-ports.md`
 - **Referential integrity inside the read model (ADR-042, issue #1074):** a projection foreign key may only assert a relation **one projector owns both sides of**. Where two different projectors write the two tables there is no causal order between them, so a child row legitimately arrives before its parent: the insert answers 23503, the retry budget runs out, and the class-23 classification dead-letters the event — the child row is dropped with a log line as the only evidence (measured: 76 such violations in ONE 40-scene import, all recovered by backoff, i.e. latent loss). So `projection_scene_shoot.{scene_id,shooting_day_id}`, `projection_scene_shooting_day.shooting_day_id` and `projection_continuity_photo.scene_shoot_id` carry **no** FK (migration `20261128000001`, same convention `projection_outfit_piece.piece_id` has always had), and the `ON DELETE CASCADE` they used to provide is spelled out in the parent's `*Deleted` handler (children first) plus `dev_reset`'s wipe. The trade, recorded in the ADR: the database no longer refuses a **genuinely** dangling reference, because no FK can distinguish it from lag — that question is answered by counts after settle (the corpus gate compares `projection_scene_shoot` with the apply's `planned_shoots` counter), never by a constraint. A 23503 on a projection table is now a same-projector bug — except the deliberately deferred `report_ops.report_job.shooting_day_id → projection_shooting_day` (`ON DELETE RESTRICT`): that is a job-queue row the API writes, not a projection row a projector writes. The `ShootingDayDeleted` handler deletes the day's jobs first in the same transaction, so an attached job alone does not produce 23503, but a job created between that cleanup and the day delete — or a day deleted by hand — legitimately does. → `docs/architecture/adrs/ADR-042-projection-foreign-keys-follow-projector-ownership.md`
 
 ## 2. Workspace Structure
@@ -67,30 +67,28 @@ Aggregate details and invariants (`shooting_day`/`wrapped_at`, `scene_shoot` lif
 - **Mutation Testing:** CI-only — **do NOT run locally** (saturates CPU/memory for hours; local feedback via `cargo llvm-cov` / `cargo tarpaulin`). Config lives in `.cargo/mutants.toml` (a top-level `.mutants.toml` is silently ignored). `cargo mutants --in-diff` for changed code only.
 - **Architecture Tests:** `rust_arkitect` + `cargo-deny` (ADR-017). Run `cargo test -p architecture_tests` and `cargo deny check bans` — core must not depend on infra/api.
 - **Mechanical Guardrails (CI):** `architecture-checks.yml` + `backend/rules/*.yml` (ast-grep) enforce: CQRS boundary (`cqrs-boundary`), no-string-interpolation-SQL, test-shim leak (`test-shim-leak`), error hygiene (`discard-result`, `test-helper-gate`), problem-code registry (non-suppressible), UUIDv7-only, reqwest TLS/auth security rules (Layer 9, ADR-024: rustls + pinned CAs). Suppression only via `// ast-grep-ignore: <rule-id>` with a justification comment. `backend/git-hooks/pre-commit` mirrors these on staged files; CI is authoritative. → Job/rule detail: `.github/instructions/ci-hardening.instructions.md`
-- **Integration Tests:** Black-box E2E in `crates/integration-tests` (tiers 1–4, testcontainers, ADR-016). The crate consumes only the `pub` API of `core`/`infra`. Tier 4 drives a real `CommandService` command (`CreateScene`/`UpdateSceneDetails` via the production adapter), verifies persistence via raw `ESCAN`, and asserts projector catch-up — the former issue #25 deviation (SierraDB v0.3.1 single-node `ESCAN`/`ReadStream` bug) is resolved as of 2026-09-21: the bug never got an upstream fix (v0.3.1 is still the latest tag); it stopped reproducing on the current client stack (vendored `kameo_es` 0.2.0, `sierradb-client` 0.3.1, `redis` 1.7). `EAPPEND`-based variants remain as projector idempotency/redelivery coverage. → Tiers, local execution, troubleshooting, gotchas: `.github/instructions/integration-tests.instructions.md`
+- **Integration Tests:** Black-box E2E in `crates/integration-tests` (tiers 1–4, testcontainers, PostgreSQL-only since ADR-044). The crate consumes only the `pub` API of `core`/`infra`. Tier 4 drives real commands through the production adapters (`CreateScene`/`UpdateSceneDetails`), verifies persistence in `event_store.es_events`, and asserts projector catch-up; direct event-store appends cover projector idempotency/redelivery. → Tiers, local execution, troubleshooting, gotchas: `.github/instructions/integration-tests.instructions.md`
 - **CI hardening (hard rule):** SHA-pin third-party actions (40-char SHA + `# vX` comment); never interpolate `${{ github.event.* }}` into `run:` — pass via `env:`. → Workflow detail: `../.github/instructions/workflow-hardening.instructions.md`
 
-## 5. Code Example: kameo_es Aggregate
+## 5. Code Example: core::es Aggregate
 
-The shape below is the one the vendored `kameo_es` 0.2.0 actually enforces
-(`.patches/kameo_es/core/src/lib.rs`, trait `Command`). Note the direction: the
-**command is the trait's type parameter**, the **aggregate is the impl target** —
-`impl Command<AssignPiece> for PieceAggregate`. An earlier revision of this file
-showed `impl Command<Aggregate> for Command` with `type Reply`/`execute`; that
-signature does not exist in this version and will not compile.
+The domain vocabulary lives in `crates/core/src/es.rs` (ADR-044). The
+**aggregate is the impl target**; the **command is the trait's type parameter** —
+`impl HandleCommand<AssignPiece> for PieceAggregate`. Aggregates are plain
+data (no actor framework, no `Arc`).
 
 ```rust
 pub struct PieceAggregate { id: PieceId, name: String /* ... */ }
 
-impl Entity for PieceAggregate {
-    type ID = Uuid; type Event = PieceEvent; type Metadata = EventMetadata;
-    fn category() -> &'static str { "piece" }
-}
+impl Aggregate for PieceAggregate {
+    type Id = Uuid;
+    type Event = PieceEvent;
 
-// State rebuild. MUST be idempotent: the projector redelivers events.
-impl Apply for PieceAggregate {
-    fn apply(&mut self, event: Self::Event, _metadata: Metadata<EventMetadata>) {
-        if let PieceEvent::PieceCreated { name, .. } = event { self.name = name; }
+    fn category() -> &'static str { "piece" }
+
+    // State rebuild. MUST be idempotent: the projector redelivers events.
+    fn apply(&mut self, event: &Self::Event, _meta: &EventMetadata) {
+        if let PieceEvent::PieceCreated { name, .. } = event { self.name = name.clone(); }
     }
 }
 
@@ -99,19 +97,19 @@ impl CommandName for RenamePiece {
     fn command_name() -> &'static str { "rename_piece" }
 }
 
-impl Command<RenamePiece> for PieceAggregate {
+impl HandleCommand<RenamePiece> for PieceAggregate {
     type Error = PieceError;
 
     // `handle` takes `&self` (state is already rebuilt) and returns a Vec:
     // one command may emit several events.
-    fn handle(&self, cmd: RenamePiece, _ctx: Context<'_, Self>) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: RenamePiece, _version: u64) -> Result<Vec<Self::Event>, Self::Error> {
         if cmd.name.trim().is_empty() { return Err(PieceError::BlankName); }
         Ok(vec![PieceEvent::PieceRenamed { id: self.id, name: cmd.name }])
     }
 
     // Optional state-based idempotency hook (this is how a repeat command
     // becomes a no-op — a rejected command is NOT the idiom here).
-    fn is_state_idempotent(&self, cmd: &RenamePiece, _ctx: Context<'_, Self>) -> bool {
+    fn is_idempotent(&self, cmd: &RenamePiece, _version: u64) -> bool {
         self.name == cmd.name
     }
 }

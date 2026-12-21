@@ -7,9 +7,8 @@ The maintenance binary (``cargo run -p api --bin reset-dev-data``) does the
 database/event-store work. This module owns the three things a process cannot
 do for itself:
 
-* stop/start the SierraDB container and drop its data volume (SierraDB 0.3.1
-  has no delete command at all — the volume is the only way to empty it),
-* take the ``pg_dump`` and the event-store volume tarball,
+* start the dev PostgreSQL container and wait until it accepts connections,
+* take the ``pg_dump`` backup,
 * check the API-level post-conditions (health, projector health).
 
 It keeps the shell wrapper's safety guards unchanged: local-Docker context and
@@ -25,7 +24,6 @@ import os
 import re
 import shlex
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
@@ -35,9 +33,6 @@ from typing import NoReturn, Sequence
 
 from .envfile import apply_env_values, parse_env_file
 
-SIERRADB_SERVICE = "sierradb"
-SIERRADB_DATA_DIR = "/app/data"
-SIERRADB_VOLUME_FALLBACK = "backend_sierradb_dev_data"
 POSTGRES_SERVICE = "postgres"
 DEFAULT_HEALTH_URL = "http://127.0.0.1:3000/v1/health"
 DEFAULT_PROJECTOR_HEALTH_URL = "http://127.0.0.1:3000/v1/ops/projector-health"
@@ -49,15 +44,13 @@ maintenance binary. See docs/operations/runbooks.md → "Dev data reset".
 
   devtool reset plan [--level imports|business]
   devtool reset imports [--dry-run] [--yes] [--no-backup]
-  devtool reset business [--yes] [--no-backup] [--skip-volume-reset]
+  devtool reset business [--yes] [--no-backup]
   devtool reset business --allow-empty-keep-list
   devtool reset verify
 
-The binary does the database/event-store work; this command owns the three
-things a process cannot do for itself: stop/start the SierraDB container and
-drop its data volume (SierraDB 0.3.1 has no delete command at all — the
-volume is the only way to empty it), take the pg_dump and the volume tarball,
-and check the API-level post-conditions (health, projector health).
+The binary does the database/event-store work; this command starts the dev
+PostgreSQL container, takes the pg_dump backup, and checks the API-level
+post-conditions (health, projector health).
 
 Never run this against anything but a local dev stack: the binary refuses
 non-loopback targets, non-development APP_ENV and REQUIRE_IN_TRANSIT_TLS, and
@@ -109,7 +102,6 @@ class ResetRunner:
             self.env["POSTGRES_DB"] = "breakdown"
         self.tmpdir = ""
         self.restore_armed = False
-        self.restore_volume = ""
         self.restore_backup_dir = ""
         self._active_proc: subprocess.Popen[bytes] | None = None
         self._restore_blocked = False
@@ -192,7 +184,7 @@ class ResetRunner:
         except BaseException:
             # Block recovery up front: a repeated signal interrupting the
             # cleanup below must not leave a live child behind while the
-            # self-restore resets its volume.
+            # self-restore clears the event store.
             self._restore_blocked = True
             if self._stop_canceled_child(proc):
                 self._restore_blocked = False
@@ -279,10 +271,6 @@ class ResetRunner:
             self.die(
                 "DATABASE_URL is required (set it or provide backend/.env.local)"
             )
-        if not self.env.get("SIERRADB_URL"):
-            self.die(
-                "SIERRADB_URL is required (set it or provide backend/.env.local)"
-            )
 
     # -- docker / network guards ------------------------------------------
     def _require_local_docker(self) -> None:
@@ -326,27 +314,6 @@ class ResetRunner:
                 "refusing to reset a remote stack"
             )
 
-    def _sierradb_volume(self) -> str:
-        status, out = self._exec(
-            self._compose_argv(["ps", "-q", SIERRADB_SERVICE]),
-            capture_stdout=True,
-            stderr_null=True,
-        )
-        container = out.strip() if status == 0 else ""
-        volume = ""
-        if container:
-            inspect_format = (
-                "{{range .Mounts}}{{if eq .Destination "
-                f"\"{SIERRADB_DATA_DIR}\"}}{{{{.Name}}}}{{{{end}}}}{{{{end}}}}"
-            )
-            status, out = self._exec(
-                ["docker", "inspect", "-f", inspect_format, container],
-                capture_stdout=True,
-                stderr_null=True,
-            )
-            volume = out.strip() if status == 0 else ""
-        return volume or SIERRADB_VOLUME_FALLBACK
-
     def _api_is_running(self) -> bool:
         status, _ = self._exec(
             [
@@ -363,71 +330,35 @@ class ResetRunner:
         )
         return status == 0
 
-    def _wait_for_tcp(self, host: str, port: str) -> bool:
-        try:
-            port_number = int(port)
-        except ValueError:
-            return False
-        for attempt in range(60):
-            try:
-                with socket.create_connection((host, port_number), timeout=1.0):
-                    return True
-            except OSError:
-                if attempt == 59:
-                    return False
-                time.sleep(1)
-        return False
-
-    def _event_store_host_port(self) -> tuple[str, str]:
-        url = self.env.get("SIERRADB_URL", "")
-        if "://" in url:
-            url = url.split("://", 1)[1]
-        url = url.split("/", 1)[0]
-        if "@" in url:
-            url = url.rsplit("@", 1)[1]
-        if url.startswith("["):
-            host = url[1:].split("]", 1)[0]
-            rest = url.split("]", 1)[1] if "]" in url else ""
-            port = rest[1:] if rest.startswith(":") else rest
-        else:
-            if ":" in url:
-                host = url.split(":", 1)[0]
-                port = url.rsplit(":", 1)[1]
-            else:
-                host = url
-                port = ""
-        return host, port or "9090"
-
     def _require_stack_running(self) -> None:
         status, _ = self._exec(
-            self._compose_argv(
-                ["up", "-d", POSTGRES_SERVICE, SIERRADB_SERVICE]
-            ),
+            self._compose_argv(["up", "-d", POSTGRES_SERVICE]),
             stdout_target=subprocess.DEVNULL,
         )
         if status != 0:
             raise ExitStatus(status)
-        host, port = self._event_store_host_port()
-        if not self._wait_for_tcp(host, port):
-            self.die(f"SierraDB is not accepting connections at {host}:{port}")
-        status, _ = self._exec(
-            self._compose_argv(
-                [
-                    "exec",
-                    "-T",
-                    POSTGRES_SERVICE,
-                    "pg_isready",
-                    "-U",
-                    self.postgres_user,
-                    "-d",
-                    self.postgres_db,
-                ]
-            ),
-            stdout_target=subprocess.DEVNULL,
-            stderr_null=True,
-        )
-        if status != 0:
-            self.die("Postgres is not ready")
+        for attempt in range(30):
+            status, _ = self._exec(
+                self._compose_argv(
+                    [
+                        "exec",
+                        "-T",
+                        POSTGRES_SERVICE,
+                        "pg_isready",
+                        "-U",
+                        self.postgres_user,
+                        "-d",
+                        self.postgres_db,
+                    ]
+                ),
+                stdout_target=subprocess.DEVNULL,
+                stderr_null=True,
+            )
+            if status == 0:
+                return
+            if attempt != 29:
+                time.sleep(1)
+        self.die("Postgres is not ready")
 
     def _require_api_stopped(self) -> None:
         if self._api_is_running():
@@ -523,128 +454,6 @@ class ResetRunner:
             return
         if status != 0:
             raise ExitStatus(status)
-
-    def _backup_event_store(self, backup_dir: str, volume: str) -> None:
-        directory = Path(backup_dir)
-        if not directory.is_absolute():
-            directory = self.backend_dir / directory
-        directory.mkdir(parents=True, exist_ok=True)
-        self.log(f"SierraDB volume {volume} → {backup_dir}/sierradb-data.tgz")
-        status, _ = self._exec(
-            [
-                "docker",
-                "run",
-                "--rm",
-                "-v",
-                f"{volume}:/data:ro",
-                "-v",
-                f"{backup_dir}:/backup",
-                "alpine:3.20",
-                "tar",
-                "czf",
-                "/backup/sierradb-data.tgz",
-                "-C",
-                "/data",
-                ".",
-            ]
-        )
-        if status != 0:
-            raise ExitStatus(status)
-
-    def _volume_users(self, volume: str) -> str:
-        status, out = self._exec(
-            [
-                "docker",
-                "ps",
-                "-a",
-                "--filter",
-                f"volume={volume}",
-                "--format",
-                "{{.Names}} ({{.Status}})",
-            ],
-            capture_stdout=True,
-            stderr_null=True,
-        )
-        if status != 0:
-            return ""
-        lines = [line for line in out.splitlines() if line]
-        return ", ".join(lines)
-
-    def _reset_event_store(self, volume: str) -> None:
-        self.log(f"stopping {SIERRADB_SERVICE}")
-        status, _ = self._exec(self._compose_argv(["stop", SIERRADB_SERVICE]))
-        if status != 0:
-            raise ExitStatus(status)
-
-        self.log(
-            f"removing the stopped {SIERRADB_SERVICE} container (it still "
-            "references the volume)"
-        )
-        self._exec(
-            self._compose_argv(["rm", "-f", SIERRADB_SERVICE]),
-            stdout_target=subprocess.DEVNULL,
-            stderr_null=True,
-        )
-
-        users = self._volume_users(volume)
-        if users:
-            self.die(
-                f"volume {volume} is still referenced by: {users} - remove "
-                "those containers first"
-            )
-
-        status, _ = self._exec(
-            ["docker", "volume", "inspect", volume],
-            stdout_target=subprocess.DEVNULL,
-            stderr_null=True,
-        )
-        if status == 0:
-            self.log(
-                f"removing volume {volume} (SierraDB 0.3.1 cannot delete events)"
-            )
-            status, _ = self._exec(
-                ["docker", "volume", "rm", volume],
-                stdout_target=subprocess.DEVNULL,
-            )
-            if status != 0:
-                self.die(
-                    f"could not remove volume {volume} (referenced by: "
-                    f"{self._volume_users(volume)})"
-                )
-        else:
-            self.log(f"volume {volume} is already gone")
-
-        self.log(
-            f"starting {SIERRADB_SERVICE} (compose recreates the volume)"
-        )
-        status, _ = self._exec(
-            self._compose_argv(["up", "-d", SIERRADB_SERVICE])
-        )
-        if status != 0:
-            raise ExitStatus(status)
-
-        running = False
-        for attempt in range(30):
-            status, out = self._exec(
-                self._compose_argv(
-                    ["ps", "--status", "running", "-q", SIERRADB_SERVICE]
-                ),
-                capture_stdout=True,
-            )
-            if status == 0 and out.strip():
-                running = True
-                break
-            if attempt != 29:
-                time.sleep(1)
-        if not running:
-            self.die(f"{SIERRADB_SERVICE} did not come back up")
-
-        host, port = self._event_store_host_port()
-        if not self._wait_for_tcp(host, port):
-            self.die(
-                f"SierraDB is not accepting connections at {host}:{port} after "
-                "the volume reset"
-            )
 
     # -- API post-conditions ----------------------------------------------
     @staticmethod
@@ -774,7 +583,6 @@ class ResetRunner:
     def _cmd_business(self, args: Sequence[str]) -> int:
         assume_yes = False
         backup = True
-        skip_volume_reset = False
         allow_empty_keep_list = False
         payload_purge_args: list[str] = []
         passthrough: list[str] = []
@@ -788,9 +596,6 @@ class ResetRunner:
             elif arg == "--no-backup":
                 backup = False
                 passthrough.append(arg)
-                index += 1
-            elif arg == "--skip-volume-reset":
-                skip_volume_reset = True
                 index += 1
             elif arg == "--skip-payload-purge":
                 payload_purge_args.append(arg)
@@ -816,7 +621,8 @@ class ResetRunner:
             database_url = self.env.get("DATABASE_URL", "")
             print(
                 "This wipes ALL business data of "
-                f"{database_url.split('?', 1)[0]} and drops the SierraDB volume."
+                f"{database_url.split('?', 1)[0]} and clears the PostgreSQL "
+                "event store."
             )
             print(
                 "Configuration (ai_config, settings, membership) is exported "
@@ -845,8 +651,6 @@ class ResetRunner:
                 self.die("aborted")
             passthrough.append("--yes")
 
-        volume = self._sierradb_volume()
-
         self.log("phase export (API stopped, keep-list captured)")
         status = self._run_binary(
             ["--level", "business", "--phase", "export", "--env", "dev", *passthrough]
@@ -857,22 +661,16 @@ class ResetRunner:
         backup_dir = self._resolve_backup_dir(passthrough)
         if backup:
             self._backup_postgres(backup_dir)
-            self._backup_event_store(backup_dir, volume)
         else:
-            self.log("--no-backup: skipping pg_dump and the volume tarball")
+            self.log("--no-backup: skipping pg_dump")
 
         self._summarize_keep_list(f"{backup_dir}/keep-list.json")
 
-        if skip_volume_reset:
-            self.log("--skip-volume-reset: keeping the existing event store")
-        else:
-            self.restore_armed = True
-            self.restore_volume = volume
-            self.restore_backup_dir = backup_dir
-            self._reset_event_store(volume)
+        self.restore_armed = True
+        self.restore_backup_dir = backup_dir
 
         self.log(
-            "phase wipe (read model + business buckets; event store must be empty)"
+            "phase wipe (read model + PostgreSQL event store + business buckets)"
         )
         status = self._run_binary(
             [
@@ -952,7 +750,23 @@ class ResetRunner:
         )
         restored = False
         try:
-            self._reset_event_store(self.restore_volume)
+            # The wipe phase clears the projections and the event_store.es_*
+            # tables. Re-run it before the replay so a partial wipe or a failed
+            # replay leaves no existing streams for the strict-versioned replay.
+            self._run_binary(
+                [
+                    "--level",
+                    "business",
+                    "--phase",
+                    "wipe",
+                    "--env",
+                    "dev",
+                    "--backup-dir",
+                    self.restore_backup_dir,
+                    "--yes",
+                    "--skip-payload-purge",
+                ]
+            )
             replay_status = self._run_binary(
                 [
                     "--level",
@@ -984,7 +798,7 @@ class ResetRunner:
                 file=sys.stderr,
             )
             print(
-                "reset-dev-data: (or `business --skip-volume-reset` for the "
+                "reset-dev-data: (or `--phase wipe` then `--phase replay` for the "
                 "wipe/replay half).",
                 file=sys.stderr,
             )
@@ -994,23 +808,20 @@ class ResetRunner:
                 "be EMPTY.",
                 file=sys.stderr,
             )
+            backup = shlex.quote(self.restore_backup_dir)
             print(
-                "reset-dev-data: recovery: drop the volume and replay "
-                f"{self.restore_backup_dir}/keep-list.json by hand (from "
-                "backend/):",
+                "reset-dev-data: recovery: wipe and replay "
+                f"{self.restore_backup_dir}/keep-list.json by hand (from backend/):",
+                file=sys.stderr,
+            )
+            print("  (set -a; . ./.env.local; set +a; \\", file=sys.stderr)
+            print(
+                "   cargo run --quiet -p api --bin reset-dev-data -- \\",
                 file=sys.stderr,
             )
             print(
-                f"  docker compose -f {self.compose_file} stop {SIERRADB_SERVICE} "
-                f"&& docker volume rm {self.restore_volume}",
-                file=sys.stderr,
-            )
-            print(
-                f"  docker compose -f {self.compose_file} up -d {SIERRADB_SERVICE}",
-                file=sys.stderr,
-            )
-            print(
-                "  (set -a; . ./.env.local; set +a; \\",
+                "     --level business --phase wipe --env dev --yes "
+                f"--backup-dir {backup} --skip-payload-purge && \\",
                 file=sys.stderr,
             )
             print(
@@ -1019,7 +830,7 @@ class ResetRunner:
             )
             print(
                 "     --level business --phase replay --env dev --yes "
-                f"--backup-dir {self.restore_backup_dir})",
+                f"--backup-dir {backup})",
                 file=sys.stderr,
             )
         return status

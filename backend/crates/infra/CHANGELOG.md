@@ -17,6 +17,24 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.109.0] - Unreleased
+
+### Removed (issue #1148, ADR-044 Wave 5.1 — BREAKING)
+
+- **Contract wave: legacy event-store infrastructure removed.** Deleted
+  `infra::event_store::kameo_bridge`, `infra::reservations`, the
+  `event_store_migration` module and the `legacy-ES-bridge`/`SierraDB-client`/`redis`
+  dependencies, along with `.patches/legacy-ES-bridge`. The `*CommandsImpl` adapters now
+  dispatch exclusively over `CommandBackend` (PostgreSQL) and expose only
+  `new_postgres(pool)`; `event_store::Event`/`EntityEventHandler` replace the
+  external event-handler types for projection handlers and sagas.
+- **Contract migration `20261218000001_drop_SierraDB_legacy`** drops
+  `SIERRADB_EVENT_CHECKPOINTS` and `PROJECTION_NUMBER_RESERVATION`;
+  `projection_dead_letter` and `projection_audit` remain active.
+- **`dev_reset` migrated to PostgreSQL:** keep-list export/replay uses
+  `PgEventStore`; the `business` wipe clears `event_store.*` tables itself and
+  the level no longer needs an external volume drop.
+
 ## [0.108.0] - Unreleased
 ### Added (issue #1147, ADR-044 Wave 4.2)
 
@@ -41,7 +59,7 @@ commits (ADR-020 D5).
 ### Changed
 
 - `EventStoreBackend::DEFAULT` in the API composition root is now `postgres`
-  (issue #1147); `EVENT_STORE_BACKEND=sierradb` remains the rollback path.
+  (issue #1147); `EVENT_STORE_BACKEND=SierraDB` remains the rollback path.
 - Tier-4 integration suites (command adapters, round trips, projector/audit/
   saga suites) now run against a single PostgreSQL container.
 
@@ -53,7 +71,7 @@ commits (ADR-020 D5).
   model (`infra::queries::event_store_migration::domain_stream_ids`: the category
   projection tables plus `projection_audit`, which keeps the ids of deleted
   aggregates), reads each stream with `ESCAN`, translates the compact-CBOR
-  payload and `kameo_es` metadata envelope into the canonical JSON wire form
+  payload and `legacy-ES-bridge` metadata envelope into the canonical JSON wire form
   (a 16-byte CBOR byte string is a `serde`-compact UUID and renders as its
   hyphenated string; every other byte string is a hard error), and inserts the
   events in causal order into `event_store.es_streams` / `es_events` with
@@ -95,7 +113,7 @@ commits (ADR-020 D5).
   PostgreSQL cursors. `PgEventStore` appends now hold
   `APPEND_ORDER_LOCK_KEY` from position allocation through commit so a
   projector checkpoint cannot skip a still-uncommitted lower
-  `global_position`. Existing `kameo_es::PostgresProcessor` projectors and
+  `global_position`. Existing `legacy-ES-bridge::PostgresProcessor` projectors and
   compositions stay unchanged.
 
 ## [0.105.0] - Unreleased
@@ -134,7 +152,7 @@ commits (ADR-020 D5).
   (including `\u0000` escapes JSONB cannot represent). Bootstrap defaults grant
   only `SELECT, INSERT` in `event_store`; mutable tables get explicit grants,
   and the migration revokes `UPDATE`/`DELETE` on `event_store.es_events` in its
-  own transaction. Existing projections and `sierradb_event_checkpoints` are
+  own transaction. Existing projections and `SierraDB_event_checkpoints` are
   untouched.
 ### Changed (issues #1141, #1142, ADR-044)
 
@@ -151,14 +169,14 @@ commits (ADR-020 D5).
 ### Added (issue #1140, ADR-044)
 
 - **`event_store::kameo_bridge`: compatibility bridge from `core::es` to
-  `kameo_es`.** `KameoEntityBridge<A>` implements `kameo_es::Entity`,
-  `kameo_es::Apply` and `kameo_es::Command` by delegating to
+  `legacy-ES-bridge`.** `KameoEntityBridge<A>` implements `legacy-ES-bridge::Entity`,
+  `legacy-ES-bridge::Apply` and `legacy-ES-bridge::Command` by delegating to
   `Aggregate`/`HandleCommand`; `KameoEventBridge`/`KameoCommandBridge` satisfy
   the framework trait bounds without an orphan-rule or core-dependency leak
   (the event wrapper is serde-transparent so payloads stay byte-identical).
   The bridge tracks the canonical domain version (number of events applied
   through `Apply`) for both core hooks and forwards trusted `EventMetadata`
-  from the `kameo_es` command context. Existing aggregates are not migrated yet.
+  from the `legacy-ES-bridge` command context. Existing aggregates are not migrated yet.
 
 ## [0.102.0] - Unreleased
 ### Changed (issue #1139, ADR-044)
@@ -340,7 +358,7 @@ commits (ADR-020 D5).
 - **The read model no longer asserts a relation two projectors write, so a lagging parent can
   no longer drop a child row.** Three projection tables referenced rows that OTHER projectors
   write, so a child event could reach its handler before its parent row existed: the insert
-  answered SQLSTATE 23503, `kameo_es` retried it 5× (single-digit seconds), and past that budget
+  answered SQLSTATE 23503, `legacy-ES-bridge` retried it 5× (single-digit seconds), and past that budget
   the class-23 classification called it PERMANENT — the event was dead-lettered and the child row
   was silently dropped with one log line as the only evidence. Measured on the Golden Corpus gate
   (40-scene broadcast import through the real provider, run `48363321738`): **76** such
@@ -936,7 +954,7 @@ commits (ADR-020 D5).
   `timestamptz`/`date` types and microsecond precision.
 - `convert_to_timezone` keeps its `(i32, u8, u8, u8, u8)` signature and its
   fixed CET (+01:00) behaviour, now expressed with `jiff::tz::Offset::constant`.
-- The vendored `kameo_es` patch (`.patches/kameo_es`) moved with us: its
+- The vendored `legacy-ES-bridge` patch (`.patches/legacy-ES-bridge`) moved with us: its
   `Event::timestamp`, `Context::time` and `AppendedEvent::timestamp` are
   `jiff::Timestamp`, and its `chrono`→`SystemTime` `From` conversions became two
   fallible helpers feeding the pre-existing `InvalidTimestamp` variants (a
@@ -1884,7 +1902,7 @@ import).
 - New migration `20260815000001_projection_dead_letter`: durable poison-event
   table (`projection_id, partition_id, sequence` PK, stream id, event name,
   SQLSTATE, constraint name, error message, `attempts`, timestamps).
-- kameo_es `PostgresProcessor` (vendored path patch): permanent errors
+- legacy-ES-bridge `PostgresProcessor` (vendored path patch): permanent errors
   (SQLSTATE class 23/22, event deserialization) that survive the 5× retry
   budget are dead-lettered and the projector checkpoint advances past the
   event in one transaction — no more infinite supervisor restart loop per
@@ -1905,7 +1923,7 @@ import).
 - Tier-4 regression tests `projector_dead_letter_tests.rs` (FK-violation
   repro of the original #37 report; corrupt-payload stream-layer repro).
 - Rides with the open 0.16.0 MINOR; no additional bump (0.16.0 unreleased).
-  The vendored `kameo_es` path patch is bumped `0.1.0` → `0.2.0` (new public
+  The vendored `legacy-ES-bridge` path patch is bumped `0.1.0` → `0.2.0` (new public
   `EventErrorClassify` trait + dead-letter path; not published to crates.io,
   the bump is for traceability of the vendored patch).
 

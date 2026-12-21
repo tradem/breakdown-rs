@@ -18,22 +18,33 @@ follows per-crate Semantic Versioning (ADR-020 D2); this changelog is the
 crate-level companion to the release notes generated from conventional
 commits (ADR-020 D5).
 
+## [0.81.0] - Unreleased
+
+### Removed (issue #1148, ADR-044 Wave 5.1 — BREAKING)
+
+- **Legacy event-store switch removed.** Deleted `composition::EventStoreBackend`
+  / `BootedApp::event_store_backend`, the `SierraDbHealthCheck`, the
+  `migrate_event_store` binary and the `SIERRADB_*` TLS validation/config.
+  `PgEventStore` is the sole production path; `TlsConfig` now validates only the
+  PostgreSQL, Vault, S3 and AI-payload links.
+- **Dependency pins:** `infra` 0.108.0 → 0.109.0.
+
 ## [0.80.0] - Unreleased
 ### Changed (issue #1147, ADR-044 Wave 4.2)
 
 - **Default event store is PostgreSQL.** `EventStoreBackend::DEFAULT` is now
-  `postgres`; `EVENT_STORE_BACKEND=sierradb` stays functional as the rollback
+  `postgres`; `EVENT_STORE_BACKEND=SierraDB` stays functional as the rollback
   path. The composition root composes the PostgreSQL command adapters, all
   domain/audit `PgProjectorRunner` projectors, the photo/season-seeding sagas
   and skips the SierraDB command service, reservation reaper and legacy
-  `kameo_es` subscriptions when `postgres` is selected.
+  `legacy-ES-bridge` subscriptions when `postgres` is selected.
 
 ## [0.79.0] - Unreleased
 ### Added (issue #1146, ADR-044 Wave 4.1)
 
 - **Event-store backend switch and migration CLI.** `composition::EventStoreBackend`
-  parses `EVENT_STORE_BACKEND=sierradb|postgres` once at startup (default
-  `sierradb` in this wave) and fails the boot on any other value. Selecting
+  parses `EVENT_STORE_BACKEND=SierraDB|postgres` once at startup (default
+  `SierraDB` in this wave) and fails the boot on any other value. Selecting
   `postgres` is accepted and logged; the write path still composes SierraDB
   until ADR-044 Wave 4.2 (issue #1147). `BootedApp::event_store_backend` reports
   the parsed selection. New binary `migrate_event_store` with the `backfill` and

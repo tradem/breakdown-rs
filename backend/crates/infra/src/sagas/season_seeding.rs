@@ -15,10 +15,6 @@
 //! on projector restart never double-seeds. This is the precedent for the
 //! future AI-imported ShootingDay flow.
 
-use std::collections::HashMap;
-use std::sync::Arc;
-
-use crate::event_store::kameo_bridge::{KameoCommandBridge, KameoEntityBridge, KameoEventBridge};
 use crate::event_store::map_executed;
 use crate::pg_event_store::CommandBackend;
 use crate::pg_event_store::command_backend::BackendExecuteExt as _;
@@ -28,16 +24,9 @@ use anyhow::Result;
 use breakdown_core::costume_category::aggregate::CostumeCategoryAggregate;
 use breakdown_core::costume_category::commands::CreateCostumeCategory;
 use breakdown_core::costume_category::ports::CostumeCategoryRepository;
-use breakdown_core::season::aggregate::SeasonAggregate;
+use breakdown_core::es::ExpectedVersion;
 use breakdown_core::season::events::SeasonEvent;
 use breakdown_core::shared::{EventMetadata, LexicalSortKey, ProjectId, Provenance, SeasonId};
-use kameo_es::command_service::CommandService;
-use kameo_es::event_handler::{
-    EntityEventHandler, EventHandler, EventHandlerError, EventHandlerStreamBuilder, EventProcessor,
-};
-use kameo_es::{Entity, Event};
-use redis::Client as RedisClient;
-use sierradb_client::{ExpectedVersion, SierraAsyncClientExt};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -99,18 +88,6 @@ pub struct SeasonSeedingSaga {
 }
 
 impl SeasonSeedingSaga {
-    pub fn new(
-        cmd_service: CommandService,
-        repo: CostumeCategoryRepositoryImpl,
-        seed: Vec<String>,
-    ) -> Self {
-        Self {
-            commands: CommandBackend::sierra(cmd_service),
-            repo,
-            seed,
-        }
-    }
-
     /// Build the saga over the PostgreSQL event store (ADR-044, issue #1147).
     #[must_use]
     pub fn new_postgres(
@@ -173,113 +150,17 @@ where
             name: name.clone(),
             order_key: LexicalSortKey::from_static(order_key),
         };
-        let result = KameoEntityBridge::<CostumeCategoryAggregate>::execute(
-            commands,
-            id,
-            KameoCommandBridge(cmd),
-        )
-        .expected_version(ExpectedVersion::Empty)
-        .metadata(EventMetadata {
-            actor: None,
-            provenance: Provenance::Saga("SeasonSeedingSaga".to_string()),
-            project_id: Some(project_id),
-        })
-        .await;
+        let result = CostumeCategoryAggregate::execute(commands, id, cmd)
+            .expected_version(ExpectedVersion::Empty)
+            .metadata(EventMetadata {
+                actor: None,
+                provenance: Provenance::Saga("SeasonSeedingSaga".to_string()),
+                project_id: Some(project_id),
+            })
+            .await;
         map_executed(id, result).map_err(|e| anyhow::anyhow!("{e}"))?;
     }
     Ok(())
-}
-
-impl EventHandler<()> for SeasonSeedingSaga {
-    type Error = anyhow::Error;
-}
-
-impl EntityEventHandler<KameoEntityBridge<SeasonAggregate>, ()> for SeasonSeedingSaga {
-    async fn handle(
-        &mut self,
-        _ctx: &mut (),
-        _id: Uuid,
-        event: Event<KameoEventBridge<SeasonEvent>, EventMetadata>,
-    ) -> Result<(), Self::Error> {
-        if let SeasonEvent::SeasonCreated { id, project_id, .. } = event.data.0 {
-            self.seed_for_season(SeasonId(id), project_id).await?;
-        }
-        Ok(())
-    }
-}
-
-impl EventProcessor<(KameoEntityBridge<SeasonAggregate>,), SeasonSeedingSaga>
-    for SeasonSeedingSaga
-{
-    type Context = ();
-    type Error = anyhow::Error;
-
-    async fn start_from(&self) -> Result<HashMap<u16, u64>, Self::Error> {
-        // Always replay from the beginning; the idempotency guard in
-        // `seed_for_season` makes reprocessing safe.
-        Ok(HashMap::new())
-    }
-
-    async fn process_event(
-        &mut self,
-        event: Event,
-    ) -> Result<(), EventHandlerError<Self::Error, <Self as EventHandler<()>>::Error>> {
-        if event.stream_id.category() != KameoEntityBridge::<SeasonAggregate>::category() {
-            return Ok(());
-        }
-        let id = event
-            .entity_id::<KameoEntityBridge<SeasonAggregate>>()
-            .map_err(|_| EventHandlerError::ParseID(event.stream_id.cardinal_id().to_string()))?;
-        let event = event
-            .as_entity::<KameoEntityBridge<SeasonAggregate>>()
-            .map_err(|(event, err)| EventHandlerError::DeserializeEvent {
-                entity: KameoEntityBridge::<SeasonAggregate>::category(),
-                event: event.name,
-                err,
-            })?;
-        EntityEventHandler::<KameoEntityBridge<SeasonAggregate>, ()>::handle(
-            self,
-            &mut (),
-            id,
-            event,
-        )
-        .await
-        .map_err(EventHandlerError::Handler)
-    }
-}
-
-/// Spawn the season-seeding saga subscription loop (supervised, background).
-pub async fn spawn_season_seeding_saga(
-    pool: PgPool,
-    redis_client: Arc<RedisClient>,
-    cmd_service: CommandService,
-) -> Result<supervisor::Supervisor> {
-    let seed = load_default_costume_categories();
-    let repo = CostumeCategoryRepositoryImpl::new(pool);
-    let saga = SeasonSeedingSaga::new(cmd_service, repo, seed);
-    let redis_client_inner = Arc::clone(&redis_client);
-    let handle = supervisor::run_with_restart("season_seeding_saga", move || {
-        let mut saga = saga.clone();
-        let client = Arc::clone(&redis_client_inner);
-        async move {
-            let mut manager = client.subscription_manager().await?;
-            let mut stream = <(KameoEntityBridge<SeasonAggregate>,)>::event_handler_stream(
-                &mut manager,
-                &mut saga,
-            )
-            .await?;
-            stream
-                .run(&mut saga)
-                .await
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            Ok::<_, anyhow::Error>(())
-        }
-    })?;
-    // The `Supervisor` is RETURNED, not dropped: dropping a bare `JoinHandle`
-    // detaches the task, so this reactor would keep dispatching
-    // `CreateCostumeCategory` after the composition that owns it is gone. The
-    // caller holds it and stops-and-joins it on teardown (PR #1060).
-    Ok(handle)
 }
 
 /// PostgreSQL projector handler for the season-seeding saga (ADR-044, issue

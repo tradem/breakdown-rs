@@ -13,7 +13,7 @@ applyTo:
 # Photo bounded context (ADR-019)
 
 `photo` is a bounded context (category `"photo"`) that tracks the lifecycle of costume and
-continuity photos (ADR-019). The `Photo` aggregate is event-sourced in SierraDB and stores photo
+continuity photos (ADR-019). The `Photo` aggregate is event-sourced in `event_store.es_events` and stores photo
 metadata (content-type, size, variant statuses, `binding`). `binding: PhotoBinding` discriminates
 between `Costume { costume_id }` (default for historical events) and `Continuity { scene_shoot_id, costume_id? }`.
 The actual image bytes live in **Garage** (S3-compatible object store) accessed via OpenDAL. The
@@ -22,8 +22,7 @@ same store), distinct from the command/repository split used by other aggregates
 react to photo events:
 - `PhotoThumbnailSaga` — on `PhotoUploaded`, fetches original bytes, decodes+re-encodes
   EXIF-stripped, generates Thumb (200×200) and Medium (800×800) variants.
-- `PhotoDeletionSaga` — on `PhotoUnlinked` (costume stream), checks refcount via
-  `COUNT(*)` on `projection_costume_photo`; dispatches `DeletePhoto` when zero.
+- `PhotoDeletionSaga` — on `PhotoUnlinked` (piece/outfit streams), recomputes the refcount from `event_store`; dispatches `DeletePhoto` when zero.
 - `ContinuityDeletionSaga` — on `ContinuityPhotoUnlinked` (scene_shoot stream), tracks
   in-memory refcounts; checks costume-side refs before dispatching `DeletePhoto` at zero.
 - `PhotoBytesCleanupSaga` — on `PhotoDeleted`, removes all variant bytes from Garage.

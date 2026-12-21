@@ -51,9 +51,8 @@ jiff-sqlx = { version = "1", features = ["postgres"] }
 # Logging / Tracing
 tracing = "0.1"
 # `env-filter` + `fmt` are used by the integration-test harnesses (`EnvFilter`,
-# `with_env_filter`). Declared HERE because a feature that only arrives through
-# another crate's dependency (the vendored `kameo_es` used to pull them in) is a
-# build that breaks the day that dependency drops it.
+# `with_env_filter`). Declared HERE so the harness does not depend on an
+# accidental transitive feature.
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 # OpenTelemetry / Observability
@@ -70,14 +69,6 @@ opentelemetry-otlp = { version = "0.33", default-features = false, features = ["
 opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"] }
 tower-http = { version = "0.7", features = ["trace", "catch-panic"] }
 
-# Event Sourcing (ES)
-kameo = "0.22"      # Das zugrundeliegende Actor-Framework
-kameo_es = { path = ".patches/kameo_es", version = "0.2.0", features = ["postgres"] }
-# SierraDB RESP3 client (used by kameo_es). TLS features power the
-# rediss:// link to the stunnel sidecar (ADR-024) with a pinned step-ca
-# root via `Client::build_with_tls` (issue #156).
-redis = { version = "1.4", features = ["tls-rustls", "tokio-rustls-comp"] }
-sierradb-client = "0.3" 
 thiserror = "2.0"
 anyhow = "1.0"
 rust_decimal = { version = "1.36", features = ["db-postgres"] }

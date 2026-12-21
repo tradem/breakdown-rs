@@ -44,11 +44,11 @@ use anyhow::Result;
 use breakdown_core::error::DomainError;
 use breakdown_core::es::{EventStore, ExpectedVersion};
 use breakdown_core::shared::{EventMetadata, ShootingDayId};
+use infra::pg_event_store::uniqueness::{
+    ReservationKind, block_number_key, episode_number_key, scene_shoot_pair_key, season_number_key,
+};
 use infra::pg_event_store::{
     AppendRequest, PgAggregateExecutor, PgEventStore, UniquenessClaim, lock_key, stream_id_for,
-};
-use infra::reservations::event::{
-    ReservationKind, block_number_key, episode_number_key, scene_shoot_pair_key, season_number_key,
 };
 use sqlx::PgPool;
 use testcontainers::runners::AsyncRunner;

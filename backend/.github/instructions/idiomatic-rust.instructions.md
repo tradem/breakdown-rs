@@ -31,7 +31,7 @@ Q2  Is it a port (trait object) or a composition-root dependency?
 Q3  Is it genuine shared *mutable* state or an expensive immutable asset?
       → Allowed, but ONLY with a one-line justification comment plus
         // ast-grep-ignore: arc-non-di-container on the same item.
-        Ask first whether unique ownership, a channel, or a kameo actor is
+        Ask first whether unique ownership, a channel, or a supervised task is
         simpler. Shared mutable state is a design decision, never a default.
 
 Q4  Anything else — Arc<Vec<T>>, Arc<String>, Arc<Box<T>>, Rc<T>?
@@ -130,8 +130,7 @@ Q4  Anything else — Arc<Vec<T>>, Arc<String>, Arc<Box<T>>, Rc<T>?
   Per-item `#[expect]` farms for a lint that fires twice per file are the wrong
   answer, and a DTO must never be reshaped for a style lint (ADR-006).
 - **No raw `std::thread::spawn`** in async backend code — `spawn_blocking` for
-  blocking work (CPU-bound parsing, sync IO), `tokio::spawn` for tasks, a kameo
-  actor for a supervised long-running worker.
+  blocking work (CPU-bound parsing, sync IO), `tokio::spawn` for tasks, or a supervised loop for a long-running worker.
 - **Workspace overrides that beat generic Rust habits:**
   - Time: `jiff` (`Timestamp`, `civil::Date`, `SignedDuration`), never `chrono`
     (ADR-040, issue #929); DB binding/decoding via `infra::db_time`.

@@ -3,32 +3,27 @@
 // Co-authored-by: glm-5.3 (neuralwatt)
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-//! Keep-list export and verbatim replay (issue #770, level `business`).
+//! Keep-list export and replay (issue #770, level `business`).
 //!
-//! SierraDB 0.3.1 offers no selective deletion and no enumeration (`KEYS`,
-//! `SCAN` and `EDELETE` all answer `-INVALIDARG unknown command`), so
-//! "delete the business streams, keep the configuration" is impossible at the
-//! store level. The only way to keep the configuration across a store wipe is
-//! therefore **export → wipe → replay**:
+//! The reset tooling wipes the PostgreSQL event store together with the
+//! projections, so the configuration streams must survive the wipe:
 //!
-//! * the stream ids of the keep categories come from their projections (the
-//!   only enumeration the stack offers),
-//! * each stream is read back with `ESCAN` and captured **verbatim** (payload
-//!   and metadata bytes, event name, event id, timestamp),
-//! * after the wipe the events are appended again with `EMAPPEND`, in order,
-//!   on the same stream id — the store assigns the same stream versions, so the
-//!   replayed history is byte-identical from the projectors' point of view.
+//! * the stream ids of the keep categories come from their projections,
+//! * each stream is read back from `event_store.es_events` and captured as
+//!   payload/metadata bytes plus the event name and version,
+//! * after the wipe the events are appended again on the same stream id, in
+//!   order, so a replayed history carries the same sequence and payloads.
 
+use breakdown_core::es::{EventStore as _, ExpectedVersion, StoredEvent};
+use breakdown_core::shared::EventMetadata;
 use jiff::Timestamp;
-use redis::aio::MultiplexedConnection;
 use serde::{Deserialize, Serialize};
-use sierradb_client::{
-    AsyncTypedCommands, EMAppendEvent, ExpectedVersion, SierraError, stream_partition_key,
-};
 use sqlx::PgPool;
 use std::fmt::Write as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+use crate::pg_event_store::PgEventStore;
 
 use super::classification::{AggregateCategory, AggregateClass};
 
@@ -40,15 +35,15 @@ pub const EXPORT_FORMAT_VERSION: u32 = 1;
 pub struct ExportedEvent {
     /// The event-store stream (`<category>-<uuid>`).
     pub stream_id: String,
-    /// The store's event name (`SceneCreated`, `ReservationReserved`, …).
+    /// The store's event name (`SceneCreated`, `AiConfigCreated`, …).
     pub event_name: String,
     pub event_id: Uuid,
     pub stream_version: u64,
-    /// Unix milliseconds, as SierraDB stores it.
+    /// Unix milliseconds of the event timestamp.
     pub timestamp_millis: u64,
-    /// CBOR payload bytes, hex-encoded so the document stays plain JSON.
+    /// Canonical JSON payload bytes, hex-encoded so the document stays plain JSON.
     pub payload_hex: String,
-    /// CBOR metadata bytes, hex-encoded.
+    /// JSON metadata bytes, hex-encoded.
     pub metadata_hex: String,
 }
 
@@ -75,10 +70,7 @@ impl KeepListExport {
     }
 
     /// Per-category stream/event counts, in registry order (issue #810).
-    ///
-    /// The plan can only count **rows** (it is PostgreSQL-only by design); this
-    /// is the event-side view an operator needs to see `ai_config: 0 events`
-    /// *before* the volume goes.
+    #[must_use]
     pub fn category_counts(&self) -> Vec<CategoryEventCount> {
         let mut counts = Vec::new();
         for category in keep_categories() {
@@ -118,13 +110,11 @@ pub fn keep_categories() -> impl Iterator<Item = AggregateCategory> {
 /// Static `SELECT <entity id>` statement for a keep category's projection
 /// table.
 ///
-/// The selected column must be the aggregate's **`Entity::ID`**, because the
+/// The selected column must be the aggregate's **entity id**, because the
 /// stream id is `<category>-<entity id>` — not necessarily a column called `id`:
 /// the `membership` aggregate is keyed by its **block id**
 /// (`projection_membership` has the composite PK `(block_id, user_id)` and no
 /// `id` column at all), so it selects the distinct block ids.
-///
-/// `None` for reset categories: only the keep list is exported.
 pub const fn keep_id_sql(category: AggregateCategory) -> Option<&'static str> {
     match category {
         AggregateCategory::AiConfig => Some("SELECT id FROM ai_import.projection_ai_config"),
@@ -132,9 +122,6 @@ pub const fn keep_id_sql(category: AggregateCategory) -> Option<&'static str> {
         AggregateCategory::Membership => {
             Some("SELECT DISTINCT block_id FROM projection_membership")
         }
-        // One stream per PROJECT (openspec change `project-scoped-membership`):
-        // the project-membership aggregate is keyed by its project id, so the
-        // distinct ids of the projection's `project_id` column are the streams.
         AggregateCategory::ProjectMembership => {
             Some("SELECT DISTINCT project_id FROM projection_project_membership")
         }
@@ -142,16 +129,13 @@ pub const fn keep_id_sql(category: AggregateCategory) -> Option<&'static str> {
     }
 }
 
-/// Builds the stream id the `kameo_es` entity convention uses.
+/// Builds the canonical stream id (`category-id`).
+#[must_use]
 pub fn stream_id(category: AggregateCategory, id: Uuid) -> String {
     format!("{}-{}", category.as_str(), id)
 }
 
 /// Refuses an export that would silently drop a non-empty keep category.
-///
-/// Returns an error when a keep projection holds rows but its stream ids could
-/// not be resolved (a wrong id column, an empty id list) — exporting nothing and
-/// then wiping would lose the configuration this level exists to preserve.
 pub fn ensure_streams_resolved(
     category: AggregateCategory,
     projection_rows: i64,
@@ -171,19 +155,6 @@ pub fn ensure_streams_resolved(
 
 /// Refuses an export in which a keep **category** holds projection rows but its
 /// streams carry **no events** (issue #810).
-///
-/// That combination has exactly one explanation: the keep projections survived
-/// while the event store was already emptied (a previous run failed after the
-/// volume drop). Exporting it and replaying it appends nothing, which turns a
-/// recoverable incident into a permanent loss of the configuration — so the
-/// export fails instead. `--allow-empty-keep-list` is the explicit override for
-/// an operator who really means to start without a configuration.
-///
-/// The check is **per category**, not on the total: on 2026-11-03 `ai_config`
-/// and `settings` rows were both present while their streams were gone, and an
-/// eventless `ai_config` next to a non-empty `settings` would slip through a
-/// total-only check — the wipe deletes its projection, the replay skips its
-/// empty stream, and verification accepts the result.
 pub fn ensure_events_exported(
     export: &KeepListExport,
     keep_rows: &[(AggregateCategory, i64)],
@@ -224,7 +195,6 @@ pub fn ensure_events_exported(
 /// Reads every keep-list stream into an export document.
 pub async fn export_keep_list(
     pool: &PgPool,
-    connection: &mut MultiplexedConnection,
     database_target: &str,
     allow_empty_keep_list: bool,
 ) -> Result<KeepListExport, anyhow::Error> {
@@ -235,9 +205,6 @@ pub async fn export_keep_list(
             anyhow::anyhow!("keep category {} has no id query", category.as_str())
         })?;
         let ids: Vec<Uuid> = sqlx::query_scalar(sql).fetch_all(pool).await?;
-        // Safety net (issue #770): a wrong id query would resolve no streams and
-        // the export would then be replayed as "the configuration is empty" —
-        // the wipe would destroy the very data this level promises to keep.
         let rows: i64 = sqlx::query_scalar(category.count_sql())
             .fetch_one(pool)
             .await?;
@@ -245,7 +212,7 @@ pub async fn export_keep_list(
         keep_rows.push((category, rows));
         for id in ids {
             let stream = stream_id(category, id);
-            let events = read_stream(connection, &stream).await?;
+            let events = read_stream(pool, &stream).await?;
             tracing::info!(
                 category = category.as_str(),
                 stream = %stream,
@@ -265,17 +232,11 @@ pub async fn export_keep_list(
         database_target: database_target.to_string(),
         streams,
     };
-    // Guard 1 (issue #810): rows in a keep projection but no events in the
-    // store means the store was already lost — never export that silently.
     ensure_events_exported(&export, &keep_rows, allow_empty_keep_list)?;
     Ok(export)
 }
 
 /// The keep stream ids the projections currently resolve to (issue #810).
-///
-/// Used by the wipe as a second probe source: an export with **no** events must
-/// not switch the empty-event-store assertion off — the projections still name
-/// the streams that have to be empty.
 pub async fn current_keep_streams(pool: &PgPool) -> Result<Vec<String>, anyhow::Error> {
     let mut streams = Vec::new();
     for category in keep_categories() {
@@ -290,59 +251,44 @@ pub async fn current_keep_streams(pool: &PgPool) -> Result<Vec<String>, anyhow::
     Ok(streams)
 }
 
-/// Reads one stream verbatim (`ESCAN` in pages, in stream order).
+/// Reads one stream in stream order.
 pub async fn read_stream(
-    connection: &mut MultiplexedConnection,
+    pool: &PgPool,
     stream_id: &str,
 ) -> Result<Vec<ExportedEvent>, anyhow::Error> {
-    let mut events = Vec::new();
-    let mut from_version = 0u64;
-    loop {
-        let batch = connection
-            .escan(stream_id, from_version, None, Some(500))
-            .await
-            .map_err(SierraError::from)
-            .map_err(|error| anyhow::anyhow!("ESCAN {stream_id}: {error}"))?;
-        let last = batch.events.last().map(|event| event.stream_version);
-        for event in batch.events {
-            events.push(ExportedEvent {
-                stream_id: event.stream_id,
-                event_name: event.event_name,
-                event_id: event.event_id,
-                stream_version: event.stream_version,
-                timestamp_millis: event
-                    .timestamp
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64,
-                payload_hex: to_hex(&event.payload),
-                metadata_hex: to_hex(&event.metadata),
-            });
-        }
-        if !batch.has_more {
-            return Ok(events);
-        }
-        match last {
-            Some(version) => from_version = version + 1,
-            None => return Ok(events),
-        }
-    }
+    let store = PgEventStore::new(pool.clone());
+    let stored = store
+        .read_stream(stream_id)
+        .await
+        .map_err(|error| anyhow::anyhow!("read stream {stream_id}: {error}"))?;
+    stored
+        .into_iter()
+        .map(|event| exported_event_from_stored(&event))
+        .collect()
 }
 
-/// Replays an export into the **fresh** event store, one stream at a time.
+fn exported_event_from_stored(event: &StoredEvent) -> Result<ExportedEvent, anyhow::Error> {
+    let metadata = serde_json::to_vec(&event.metadata)
+        .map_err(|error| anyhow::anyhow!("serialize metadata for {}: {error}", event.stream_id))?;
+    Ok(ExportedEvent {
+        stream_id: event.stream_id.clone(),
+        event_name: event.event_type.clone(),
+        event_id: event.event_id,
+        stream_version: event.stream_version,
+        timestamp_millis: u64::try_from(event.recorded_at.as_millisecond()).unwrap_or(0),
+        payload_hex: to_hex(&event.payload),
+        metadata_hex: to_hex(&metadata),
+    })
+}
+
+/// Replays an export into the event store, one event at a time.
 ///
-/// Returns the number of appended events. A stream is appended in a single
-/// `EMAPPEND` call so its events keep their relative order and land on the same
-/// partition key as before the wipe.
-///
-/// Every event carries its own expected version: SierraDB runs in **strict
-/// versioning mode** and rejects `EXPECTED_VERSION any` (`-INVALIDARG`), so the
-/// first event of a stream is appended with `Empty` and event *n* with
-/// `Exact(n - 1)`. That reproduces the original stream versions exactly, and a
-/// replay into a store that is **not** empty fails loudly with a version
-/// conflict instead of silently duplicating history.
+/// Returns the number of appended events. Expected versions are derived from
+/// the exported stream version, so a replay into a store that is **not** empty
+/// fails loudly with a version conflict instead of silently duplicating
+/// history.
 pub async fn replay_keep_list(
-    connection: &mut MultiplexedConnection,
+    pool: &PgPool,
     export: &KeepListExport,
 ) -> Result<usize, anyhow::Error> {
     if export.format_version != EXPORT_FORMAT_VERSION {
@@ -352,48 +298,52 @@ pub async fn replay_keep_list(
             EXPORT_FORMAT_VERSION
         ));
     }
+    let store = PgEventStore::new(pool.clone());
     let mut appended = 0usize;
     for stream in &export.streams {
         if stream.events.is_empty() {
             continue;
         }
-        let partition_key = stream_partition_key(&stream.stream_id);
-        let mut events = Vec::with_capacity(stream.events.len());
         for event in &stream.events {
             let payload = from_hex(&event.payload_hex)?;
-            let metadata = from_hex(&event.metadata_hex)?;
-            // Strict versioning: `Empty` for the first event, `Exact(n-1)` after
-            // it (SierraDB rejects `ExpectedVersion::Any`).
+            let metadata = if event.metadata_hex.is_empty() {
+                EventMetadata::default()
+            } else {
+                let bytes = from_hex(&event.metadata_hex)?;
+                serde_json::from_slice::<EventMetadata>(&bytes).map_err(|error| {
+                    anyhow::anyhow!(
+                        "decode metadata of {}/{}: {error}",
+                        stream.stream_id,
+                        event.stream_version
+                    )
+                })?
+            };
             let expected = match event.stream_version {
                 0 => ExpectedVersion::Empty,
                 version => ExpectedVersion::Exact(version - 1),
             };
-            events.push(
-                EMAppendEvent::new(stream.stream_id.clone(), event.event_name.clone())
-                    .event_id(event.event_id)
-                    .expected_version(expected)
-                    .timestamp(UNIX_EPOCH + Duration::from_millis(event.timestamp_millis))
-                    .payload(payload)
-                    .metadata(metadata),
-            );
-        }
-        let count = events.len();
-        connection
-            .emappend(partition_key, &events)
-            .await
-            .map_err(|error| {
-                anyhow::anyhow!(
-                    "EMAPPEND {} ({} events) failed: {error} — the replay needs a FRESH event \
-                     store (strict versioning rejects a stream that already has events); drop the \
-                     SierraDB volume first",
-                    stream.stream_id,
-                    count
+            store
+                .append_to_stream(
+                    &stream.stream_id,
+                    &stream.category,
+                    expected,
+                    &[(event.event_name.clone(), payload)],
+                    &metadata,
                 )
-            })?;
-        appended += count;
+                .await
+                .map_err(|error| {
+                    anyhow::anyhow!(
+                        "append {} v{} failed: {error} — the replay needs an EMPTY event store \
+                         (version conflicts reject a stream that already has events)",
+                        stream.stream_id,
+                        event.stream_version
+                    )
+                })?;
+            appended += 1;
+        }
         tracing::info!(
             stream = %stream.stream_id,
-            events = count,
+            events = stream.events.len(),
             "replayed keep-list stream"
         );
     }
@@ -470,11 +420,19 @@ fn hex_digit(byte: u8) -> Result<u8, anyhow::Error> {
 }
 
 /// Wall-clock helper shared with the backup manifest.
+#[must_use]
 pub fn unix_millis(instant: SystemTime) -> u64 {
     instant
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+/// Unix milliseconds from a duration since the epoch (kept for callers that
+/// restore exported timestamps).
+#[must_use]
+pub fn millis_since_epoch(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
@@ -516,62 +474,33 @@ mod tests {
         for category in AggregateCategory::ALL {
             match category.class() {
                 AggregateClass::Keep => {
-                    assert!(
-                        keep_id_sql(category).is_some(),
-                        "{} must expose its stream ids",
-                        category.as_str()
-                    );
+                    assert!(keep_id_sql(category).is_some());
                 }
                 AggregateClass::Reset => {
-                    assert!(
-                        keep_id_sql(category).is_none(),
-                        "{} is business data and must not be exported",
-                        category.as_str()
-                    );
+                    assert!(keep_id_sql(category).is_none());
                 }
             }
         }
     }
 
-    /// Regression for the `business` E2E failure: `projection_membership` has
-    /// no `id` column (its PK is `(block_id, user_id)`), so the membership keep
-    /// ids are the **block** ids, deduplicated.
     #[test]
     fn membership_keep_ids_are_block_ids() {
         let sql =
             keep_id_sql(AggregateCategory::Membership).expect("membership is a keep category");
-        assert!(
-            sql.contains("block_id"),
-            "membership must select block_id: {sql}"
-        );
-        assert!(sql.contains("DISTINCT"), "one stream per block: {sql}");
-        assert!(
-            !sql.contains("SELECT id "),
-            "projection_membership has no id: {sql}"
-        );
+        assert!(sql.contains("block_id"));
+        assert!(sql.contains("DISTINCT"));
+        assert!(!sql.contains("SELECT id "));
     }
 
-    /// The project-scoped membership aggregate is keyed by its **project** id
-    /// (`projection_project_membership` has the composite PK
-    /// `(project_id, user_id)` and no `id` column), so the keep ids are the
-    /// distinct project ids — the same reasoning as the block-scoped twin.
     #[test]
     fn project_membership_keep_ids_are_project_ids() {
         let sql = keep_id_sql(AggregateCategory::ProjectMembership)
             .expect("project_membership is a keep category");
-        assert!(
-            sql.contains("project_id"),
-            "project_membership must select project_id: {sql}"
-        );
-        assert!(sql.contains("DISTINCT"), "one stream per project: {sql}");
-        assert!(
-            !sql.contains("SELECT id "),
-            "projection_project_membership has no id: {sql}"
-        );
+        assert!(sql.contains("project_id"));
+        assert!(sql.contains("DISTINCT"));
+        assert!(!sql.contains("SELECT id "));
     }
 
-    /// A non-empty keep projection that resolves to zero streams must abort the
-    /// export instead of wiping the configuration away.
     #[test]
     fn a_keep_category_with_rows_but_no_streams_refuses() {
         let error =
@@ -579,19 +508,10 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("refusing to export"));
         assert!(message.contains("projection_settings"));
-        assert!(
-            ensure_streams_resolved(AggregateCategory::Settings, 1, 1).is_ok(),
-            "a resolved stream passes"
-        );
-        // An empty projection is not an error: a fresh stack has no config yet.
-        assert!(
-            ensure_streams_resolved(AggregateCategory::Settings, 0, 0).is_ok(),
-            "an empty keep projection is not an error"
-        );
+        assert!(ensure_streams_resolved(AggregateCategory::Settings, 1, 1).is_ok());
+        assert!(ensure_streams_resolved(AggregateCategory::Settings, 0, 0).is_ok());
     }
 
-    /// The historical shape of the 2026-11-03 loss (issue #810): the projections
-    /// still hold the configuration rows, every keep stream carries `"events": []`.
     const EMPTY_KEEP_LIST_FIXTURE: &str = include_str!("fixtures/keep-list-empty-events.json");
 
     fn export_with_streams(streams: Vec<ExportedStream>) -> KeepListExport {
@@ -620,9 +540,6 @@ mod tests {
         }
     }
 
-    /// Defect 1 of issue #810: rows in a keep projection with **no** events in the
-    /// store is only explainable by an already-lost event store, so the export
-    /// must refuse instead of writing a keep-list that replays nothing.
     #[test]
     fn an_export_without_events_refuses_while_the_projections_hold_rows() {
         let export = export_with_streams(vec![ExportedStream {
@@ -641,8 +558,6 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("--allow-empty-keep-list"), "{message}");
-
-        // The explicit override, an empty configuration and a real export pass.
         assert!(ensure_events_exported(&export, &ai_config, true).is_ok());
         assert!(
             ensure_events_exported(&export, &[(AggregateCategory::AiConfig, 0)], false).is_ok()
@@ -651,9 +566,6 @@ mod tests {
         assert!(ensure_events_exported(&real, &[(AggregateCategory::Settings, 1)], false).is_ok());
     }
 
-    /// Issue #810 review: the guard must be **per category**. An eventless
-    /// `ai_config` beside a non-empty `settings` passed a total-only check — the
-    /// wipe then deleted the projection and the replay skipped the empty stream.
     #[test]
     fn an_eventless_keep_category_is_refused_even_when_another_one_has_events() {
         let export = export_with_streams(vec![single_event_stream(AggregateCategory::Settings)]);
@@ -671,7 +583,6 @@ mod tests {
         );
         assert!(!message.contains("settings:"), "{message}");
 
-        // Both categories carrying events is the healthy case.
         let healthy = export_with_streams(vec![
             single_event_stream(AggregateCategory::AiConfig),
             single_event_stream(AggregateCategory::Settings),
@@ -679,9 +590,6 @@ mod tests {
         assert!(ensure_events_exported(&healthy, &keep, false).is_ok());
     }
 
-    /// Regression fixture from the 2026-11-03 incident (10 streams, 0 events):
-    /// this document must never be exported again, and replaying it restores
-    /// nothing (issue #810).
     #[test]
     fn the_historical_empty_export_is_refused() {
         let export: KeepListExport =

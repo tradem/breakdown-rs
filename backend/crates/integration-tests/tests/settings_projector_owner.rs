@@ -31,7 +31,7 @@ mod fixtures;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use kameo_es::Metadata;
+use infra::event_store::Metadata;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -42,7 +42,7 @@ const PROJECTION_DEADLINE: Duration = Duration::from_secs(15);
 const POLL_INTERVAL: Duration = Duration::from_millis(150);
 const OWNER_SUB: &str = "settings-owner-test-user";
 
-/// Append one event with the kameo_es metadata envelope
+/// Append one event with the event-store metadata envelope
 /// (`Metadata<EventMetadata>`, CBOR) exactly as the command service writes
 /// it — the projector recovers the actor from this envelope.
 async fn eappend_with_metadata<T: serde::Serialize>(

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: glm-5.3 (neuralwatt)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Backup directory for a reset run (issue #770).
 //!
@@ -15,8 +16,7 @@
 //!   replay-report.json     what the replay actually appended (level business)
 //!   pricing.json           ai_model_pricing rows (exported, never deleted)
 //!   imports.json           AI import jobs + mapping rows (level imports)
-//!   postgres.dump          pg_dump of the whole database (written by the script)
-//!   sierradb-data.tgz      event-store volume tarball (written by the script)
+//!   postgres.dump          pg_dump of the whole database (written by the wrapper)
 //! ```
 //!
 //! The `business` wipe refuses to run when a backup was requested and the
@@ -58,7 +58,7 @@ pub struct BackupManifest {
     pub reset_rows: i64,
     /// Files this process wrote (relative to the backup directory).
     pub files: Vec<String>,
-    /// `postgres.dump` / `sierradb-data.tgz` are produced by the wrapper script;
+    /// `postgres.dump` is produced by the wrapper script;
     /// this records whether they are expected for this run.
     pub external_artifacts: Vec<String>,
 }
@@ -81,7 +81,7 @@ impl BackupManifest {
             let _ = writeln!(out, "  {file}");
         }
         if !self.external_artifacts.is_empty() {
-            out.push_str("written by scripts/reset-dev-data.sh:\n");
+            out.push_str("written by the reset wrapper:\n");
             for file in &self.external_artifacts {
                 let _ = writeln!(out, "  {file}");
             }

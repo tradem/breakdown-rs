@@ -241,14 +241,6 @@ tasks:
     cmds:
       - python3 -m devtool postgres-init-roles {{.CLI_ARGS}}
 
-  sierradb-healthcheck:
-    desc: Probe SierraDB RESP3 PING over TCP
-    dir: '{{.ROOT_DIR}}'
-    env:
-      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
-    cmds:
-      - python3 -m devtool sierradb-healthcheck {{.CLI_ARGS}}
-
   vault-bootstrap:
     desc: Idempotent Vault first-boot/repair bootstrap
     dir: '{{.ROOT_DIR}}'

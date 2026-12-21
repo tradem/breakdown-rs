@@ -6,7 +6,7 @@
 //! PostgreSQL projector runner (ADR-044 issue #1145; issue #37).
 //!
 //! The `#37` contract is unchanged from the SierraDB-era
-//! `kameo_es::PostgresProcessor`: a handler error that the event data itself
+//! projector runner: a handler error that the event data itself
 //! causes (SQLSTATE class `23` integrity constraint or class `22` data
 //! exception, or an event deserialization failure) can never succeed on retry.
 //! After the runner's retry budget is exhausted such an event is recorded in

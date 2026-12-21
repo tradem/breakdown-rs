@@ -6,8 +6,8 @@
 Ports the wrapper-level regression test of ``backend/scripts/reset-dev-data.sh``
 (issue #810) and the safety guards of that script to Python. The real devtool
 package is driven against an isolated temporary repository with fake docker,
-curl and ``reset-dev-data`` executables plus a throwaway TCP listener standing
-in for SierraDB; no database, daemon or event store is touched.
+curl and ``reset-dev-data`` executables; no database, daemon or event store is
+touched. The fake docker rejects the removed SierraDB/volume commands.
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from harness import (  # noqa: E402
     REPO_ROOT,
     IsolatedRepo,
-    TcpListener,
     write_executable,
 )
 
@@ -55,82 +54,11 @@ if args and args[0] == "context":
 if args and args[0] == "compose":
     if "pg_dump" in args:
         print("fake-pg-dump")
-    elif "ps" in args and "-q" in args:
-        print("fake-container")
     sys.exit(0)
 
-if args and args[0] == "inspect":
-    print("fake-volume")
-    sys.exit(0)
-
-if args and args[0] == "ps":
-    users = os.environ.get("FAKE_VOLUME_USERS", "")
-    if users:
-        print(users)
-    sys.exit(0)
-
-if args and args[0] == "volume":
-    if len(args) >= 2 and args[1] == "rm":
-        required = os.environ.get("FAKE_ARCHIVE_REQUIRED", "")
-        if required and not Path(required).is_file():
-            print(
-                f"fake docker: archive {required} missing before volume removal",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        wipe_pid_file = os.environ.get("FAKE_WIPE_PID_FILE", "")
-        if wipe_pid_file and Path(wipe_pid_file).is_file():
-            try:
-                wipe_pid = int(
-                    Path(wipe_pid_file).read_text(encoding="utf-8").strip()
-                )
-                os.kill(wipe_pid, 0)
-            except ProcessLookupError:
-                pass
-            except PermissionError:
-                print(
-                    "fake docker: wipe child still alive at volume removal",
-                    file=sys.stderr,
-                )
-                sys.exit(1)
-            except (OSError, ValueError):
-                pass
-            else:
-                print(
-                    "fake docker: wipe child still alive at volume removal",
-                    file=sys.stderr,
-                )
-                sys.exit(1)
-    sys.exit(0)
-
-if args and args[0] == "run":
-    mounts = {}
-    for index, arg in enumerate(args):
-        if arg == "-v" and index + 1 < len(args):
-            spec = args[index + 1]
-            if ":" in spec:
-                host, rest = spec.split(":", 1)
-                destination = rest.split(":", 1)[0]
-                mounts[destination] = host
-    tar_target = ""
-    for index, arg in enumerate(args):
-        if arg == "czf" and index + 1 < len(args):
-            tar_target = args[index + 1]
-    if tar_target.startswith("/backup/"):
-        host_backup = mounts.get("/backup")
-        if not host_backup:
-            print("fake docker: missing /backup mount", file=sys.stderr)
-            sys.exit(1)
-        host_dir = Path(host_backup)
-        try:
-            host_dir.mkdir(parents=True, exist_ok=True)
-            (host_dir / Path(tar_target).name).write_text(
-                "fake-sierradb-archive-sentinel\n", encoding="utf-8"
-            )
-        except OSError as exc:
-            print(f"fake docker: cannot write archive: {exc}", file=sys.stderr)
-            sys.exit(1)
-    sys.exit(0)
+if args and args[0] in ("inspect", "ps", "volume", "run"):
+    print(f"fake docker: legacy SierraDB call: {' '.join(args)}", file=sys.stderr)
+    sys.exit(99)
 
 sys.exit(0)
 '''
@@ -227,7 +155,15 @@ else:
     print(f"fake reset-dev-data: unexpected --phase {phase}", file=sys.stderr)
     sys.exit(1)
 
-if os.environ.get("FAKE_SLEEP_PHASE", "") == phase:
+should_sleep = os.environ.get("FAKE_SLEEP_PHASE", "") == phase
+sleep_once = os.environ.get("FAKE_SLEEP_ONCE_FILE", "")
+if should_sleep and sleep_once:
+    marker = Path(sleep_once)
+    if marker.exists():
+        should_sleep = False
+    else:
+        marker.write_text("slept\n", encoding="utf-8")
+if should_sleep:
     if os.environ.get("FAKE_IGNORE_TERM", "0") == "1":
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     ready = os.environ.get("FAKE_READY_FILE", "")
@@ -265,8 +201,6 @@ class ResetParityTest(unittest.TestCase):
             (self.backend / "docker-compose.dev.yml").write_text(
                 compose_source.read_text(encoding="utf-8"), encoding="utf-8"
             )
-        self.listener = TcpListener()
-        self.addCleanup(self.listener.close)
         write_executable(self.repo.bin_dir / "docker", FAKE_DOCKER)
         write_executable(self.repo.bin_dir / "curl", FAKE_CURL)
         self.fake_binary = self.repo.bin_dir / "reset-dev-data"
@@ -287,9 +221,6 @@ class ResetParityTest(unittest.TestCase):
         docker_log, bin_log = self._paths(name)
         env = {
             "DATABASE_URL": "postgres://postgres:postgres@127.0.0.1:5432/breakdown",
-            "SIERRADB_URL": (
-                f"redis://127.0.0.1:{self.listener.port}/0?protocol=resp3"
-            ),
             "RESET_DEV_DATA_BIN": str(self.fake_binary),
             "DOCKER_LOG": str(docker_log),
             "BIN_LOG": str(bin_log),
@@ -310,8 +241,7 @@ class ResetParityTest(unittest.TestCase):
     ) -> subprocess.CompletedProcess[str]:
         env = self._base_env(name, extra)
         if not include_env:
-            for key in ("DATABASE_URL", "SIERRADB_URL"):
-                env.pop(key, None)
+            env.pop("DATABASE_URL", None)
         return self.repo.run_devtool(
             ["reset", *args],
             extra_env=env,
@@ -338,6 +268,16 @@ class ResetParityTest(unittest.TestCase):
             return ""
         lines = bin_log.read_text(encoding="utf-8").splitlines()
         return lines[-1] if lines else ""
+
+    def _assert_no_legacy_docker(self, path: Path) -> None:
+        if not path.exists():
+            return
+        for line in path.read_text(encoding="utf-8").splitlines():
+            lowered = line.lower()
+            self.assertNotIn("sierradb", lowered, line)
+            self.assertNotIn("volume", lowered, line)
+            self.assertFalse(line.startswith("run "), line)
+            self.assertFalse(line.startswith("ps "), line)
 
     # -- help / usage / forwarding ----------------------------------------
     def test_help_prints_usage_and_never_runs_binary(self) -> None:
@@ -394,8 +334,7 @@ class ResetParityTest(unittest.TestCase):
 
     def test_env_local_provides_required_values(self) -> None:
         (self.backend / ".env.local").write_text(
-            "DATABASE_URL=postgres://postgres@127.0.0.1:5432/fromfile\n"
-            f"SIERRADB_URL=redis://127.0.0.1:{self.listener.port}/0?protocol=resp3\n",
+            "DATABASE_URL=postgres://postgres@127.0.0.1:5432/fromfile\n",
             encoding="utf-8",
         )
         result = self._run("envfile", ["plan"], include_env=False)
@@ -405,8 +344,7 @@ class ResetParityTest(unittest.TestCase):
     def test_env_local_decodes_single_quotes_and_last_duplicate_wins(self) -> None:
         (self.backend / ".env.local").write_text(
             "DATABASE_URL='postgres://first@127.0.0.1:5432/breakdown'\n"
-            "DATABASE_URL='postgres://second@127.0.0.1:5432/breakdown'\n"
-            f"SIERRADB_URL='redis://127.0.0.1:{self.listener.port}/0?protocol=resp3'\n",
+            "DATABASE_URL='postgres://second@127.0.0.1:5432/breakdown'\n",
             encoding="utf-8",
         )
         env_log = self.logs / "env-quoted.env.log"
@@ -454,13 +392,16 @@ class ResetParityTest(unittest.TestCase):
         self.assertIn("this export carries NO events", output)
         self.assertIn("the destructive window failed", output)
         self.assertIn("--phase replay", self._last_bin_line("wipe-failure"))
-        self.assertEqual(
-            self._count(self.logs / "wipe-failure.docker.log", "volume rm"), 2
-        )
+        bin_log = self.logs / "wipe-failure.bin.log"
+        self.assertEqual(self._count(bin_log, "--phase wipe"), 2)
+        self.assertEqual(self._count(bin_log, "--phase replay"), 1)
+        self.assertEqual(self._count(bin_log, "--skip-payload-purge"), 1)
+        docker_log = self.logs / "wipe-failure.docker.log"
+        self._assert_no_legacy_docker(docker_log)
         self.assertIn("the keep-list was replayed into a fresh event store", output)
         self.assertNotIn("next steps", output)
 
-    def test_failed_export_never_touches_volume_or_replays(self) -> None:
+    def test_failed_export_never_wipes_or_replays(self) -> None:
         result = self._run(
             "export-failure",
             self._business_args("export-failure"),
@@ -468,20 +409,26 @@ class ResetParityTest(unittest.TestCase):
         )
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(
-            self._count(self.logs / "export-failure.docker.log", "volume rm"), 0
-        )
-        self.assertEqual(
-            self._count(self.logs / "export-failure.bin.log", "--phase replay"), 0
-        )
+        docker_log = self.logs / "export-failure.docker.log"
+        self._assert_no_legacy_docker(docker_log)
+        bin_log = self.logs / "export-failure.bin.log"
+        self.assertEqual(self._count(bin_log, "--phase wipe"), 0)
+        self.assertEqual(self._count(bin_log, "--phase replay"), 0)
         self.assertNotIn("restoring the keep-list", output)
 
     def test_clean_run_succeeds_and_prints_next_steps(self) -> None:
         result = self._run("success", self._business_args("success"))
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode, 0, result.stderr)
+        docker_log = self.logs / "success.docker.log"
+        self._assert_no_legacy_docker(docker_log)
+        docker_lines = docker_log.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(
+            any(line.endswith(" up -d postgres") for line in docker_lines),
+            docker_lines,
+        )
         self.assertEqual(
-            self._count(self.logs / "success.docker.log", "volume rm"), 1
+            self._count(self.logs / "success.bin.log", "--phase wipe"), 1
         )
         self.assertEqual(
             self._count(self.logs / "success.bin.log", "--phase replay"), 1
@@ -542,9 +489,9 @@ class ResetParityTest(unittest.TestCase):
         self.addCleanup(self._release_wipe, release)
         extra = {
             "FAKE_SLEEP_PHASE": "wipe",
+            "FAKE_SLEEP_ONCE_FILE": str(self.logs / f"{name}.sleep-once"),
             "FAKE_READY_FILE": str(ready),
             "FAKE_RELEASE_FILE": str(release),
-            "FAKE_WIPE_PID_FILE": str(ready),
         }
         if ignore_term:
             extra["FAKE_IGNORE_TERM"] = "1"
@@ -599,27 +546,26 @@ class ResetParityTest(unittest.TestCase):
         output = output_file.read_text(encoding="utf-8", errors="replace")
         return subprocess.CompletedProcess(proc.args, proc.returncode, output, "")
 
+    def _assert_restored(self, name: str, output: str) -> None:
+        self.assertIn("the destructive window failed", output)
+        self.assertIn("--phase replay", self._last_bin_line(name))
+        bin_log = self.logs / f"{name}.bin.log"
+        self.assertEqual(self._count(bin_log, "--phase wipe"), 2)
+        self.assertEqual(self._count(bin_log, "--phase replay"), 1)
+        self._assert_no_legacy_docker(self.logs / f"{name}.docker.log")
+        self.assertIn("the keep-list was replayed into a fresh event store", output)
+
     def test_sigterm_in_destructive_window_restores(self) -> None:
         result = self._run_with_signal("signal-term", signal.SIGTERM)
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("the destructive window failed", output)
-        self.assertIn("--phase replay", self._last_bin_line("signal-term"))
-        self.assertEqual(
-            self._count(self.logs / "signal-term.docker.log", "volume rm"), 2
-        )
-        self.assertIn("the keep-list was replayed into a fresh event store", output)
+        self._assert_restored("signal-term", output)
 
     def test_sighup_in_destructive_window_restores(self) -> None:
         result = self._run_with_signal("signal-hup", signal.SIGHUP)
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("the destructive window failed", output)
-        self.assertIn("--phase replay", self._last_bin_line("signal-hup"))
-        self.assertEqual(
-            self._count(self.logs / "signal-hup.docker.log", "volume rm"), 2
-        )
-        self.assertIn("the keep-list was replayed into a fresh event store", output)
+        self._assert_restored("signal-hup", output)
 
     def test_sigterm_ignored_by_wipe_escalates_before_restore(self) -> None:
         result = self._run_with_signal(
@@ -627,12 +573,7 @@ class ResetParityTest(unittest.TestCase):
         )
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("the destructive window failed", output)
-        self.assertIn("--phase replay", self._last_bin_line("signal-ignore-term"))
-        self.assertEqual(
-            self._count(self.logs / "signal-ignore-term.docker.log", "volume rm"), 2
-        )
-        self.assertIn("the keep-list was replayed into a fresh event store", output)
+        self._assert_restored("signal-ignore-term", output)
 
     def test_repeated_signal_during_cleanup_does_not_start_restore(self) -> None:
         result = self._run_with_signal(
@@ -646,9 +587,10 @@ class ResetParityTest(unittest.TestCase):
         self.assertIn("automatic restore cannot start", output)
         self.assertIn("the event store may be EMPTY", output)
         self.assertNotIn("the keep-list was replayed into a fresh event store", output)
-        self.assertEqual(
-            self._count(self.logs / "signal-repeat.docker.log", "volume rm"), 1
-        )
+        bin_log = self.logs / "signal-repeat.bin.log"
+        self.assertEqual(self._count(bin_log, "--phase wipe"), 1)
+        self.assertEqual(self._count(bin_log, "--phase replay"), 0)
+        self._assert_no_legacy_docker(self.logs / "signal-repeat.docker.log")
 
     def test_child_terminated_by_signal_uses_shell_exit_status(self) -> None:
         result = self._run(
@@ -709,8 +651,9 @@ class ResetParityTest(unittest.TestCase):
         self.assertEqual(
             self._count(self.logs / "empty-rejected.bin.log", "--phase"), 0
         )
+        self._assert_no_legacy_docker(self.logs / "empty-rejected.docker.log")
         self.assertEqual(
-            self._count(self.logs / "empty-rejected.docker.log", "volume rm"), 0
+            self._count(self.logs / "empty-rejected.bin.log", "--phase replay"), 0
         )
 
     # -- safety guards -----------------------------------------------------
@@ -767,39 +710,31 @@ class ResetParityTest(unittest.TestCase):
             self._count(self.logs / "api-running.bin.log", "--phase"), 0
         )
 
-    def test_backup_runs_pg_dump_and_volume_tarball(self) -> None:
+    def test_backup_runs_pg_dump_without_event_store_tarball(self) -> None:
         backup_dir = self.logs / "with-backup-backup"
-        archive = backup_dir / "sierradb-data.tgz"
         args = [
             "business",
             "--yes",
             "--backup-dir",
             str(backup_dir),
         ]
-        result = self._run(
-            "with-backup",
-            args,
-            {"FAKE_ARCHIVE_REQUIRED": str(archive)},
-        )
+        result = self._run("with-backup", args)
         self.assertEqual(result.returncode, 0, result.stderr)
         docker_log = self.logs / "with-backup.docker.log"
         self.assertEqual(self._count(docker_log, "pg_dump"), 1)
-        self.assertEqual(self._count(docker_log, "sierradb-data.tgz"), 1)
+        self._assert_no_legacy_docker(docker_log)
         self.assertTrue((backup_dir / "postgres.dump").is_file())
-        self.assertEqual(
-            archive.read_text(encoding="utf-8"),
-            "fake-sierradb-archive-sentinel\n",
-        )
+        self.assertFalse((backup_dir / "sierradb-data.tgz").exists())
 
-    def test_no_backup_skips_pg_dump_and_volume_tarball(self) -> None:
+    def test_no_backup_skips_pg_dump(self) -> None:
         result = self._run("no-backup", self._business_args("no-backup"))
         self.assertEqual(result.returncode, 0, result.stderr)
         docker_log = self.logs / "no-backup.docker.log"
         self.assertEqual(self._count(docker_log, "pg_dump"), 0)
-        self.assertEqual(self._count(docker_log, "sierradb-data.tgz"), 0)
+        self._assert_no_legacy_docker(docker_log)
         self.assertIn("--no-backup: skipping pg_dump", result.stdout)
 
-    def test_skip_volume_reset_keeps_event_store(self) -> None:
+    def test_removed_skip_volume_reset_flag_is_rejected(self) -> None:
         args = [
             "business",
             "--yes",
@@ -809,21 +744,19 @@ class ResetParityTest(unittest.TestCase):
             str(self.logs / "skip-volume-backup"),
         ]
         result = self._run("skip-volume", args)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            self._count(self.logs / "skip-volume.docker.log", "volume rm"), 0
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "unknown argument for business: --skip-volume-reset", result.stderr
         )
         self.assertEqual(
-            self._count(self.logs / "skip-volume.bin.log", "--phase replay"), 1
+            self._count(self.logs / "skip-volume.bin.log", "--phase"), 0
         )
-        self.assertIn("--skip-volume-reset: keeping the existing event store", result.stdout)
 
     def test_skip_payload_purge_is_forwarded_to_wipe(self) -> None:
         args = [
             "business",
             "--yes",
             "--no-backup",
-            "--skip-volume-reset",
             "--skip-payload-purge",
             "--backup-dir",
             str(self.logs / "skip-purge-backup"),

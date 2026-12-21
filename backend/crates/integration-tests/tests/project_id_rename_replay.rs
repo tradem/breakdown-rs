@@ -91,7 +91,7 @@ fn cbor_uuid(id: Uuid) -> Cbor {
 /// The `SeasonCreated` payload **as written before the rename**.
 ///
 /// The externally-tagged `{"SeasonCreated": {…}}` envelope is what
-/// `kameo_es::event_handler::postgres` reads back; the field is spelled
+/// the projector reads back; the field is spelled
 /// `series_id`, which is the whole point.
 fn legacy_season_created_cbor(season_id: Uuid, number: i64, title: &str) -> Cbor {
     Cbor::Map(vec![(
@@ -113,7 +113,7 @@ fn legacy_season_created_cbor(season_id: Uuid, number: i64, title: &str) -> Cbor
 ///
 /// `EventMetadata` is the metadata of *every* stored event, so its key has the
 /// widest blast radius in the whole rename: a serde-key change here makes every
-/// already-stored event un-deserializable. `kameo_es::Metadata<T>` nests the
+/// already-stored event un-deserializable. The metadata envelope nests the
 /// payload under `data`.
 fn legacy_event_metadata_inner_cbor() -> Cbor {
     Cbor::Map(vec![
@@ -267,7 +267,7 @@ fn pre_rename_event_rebuilds_aggregate_state() -> Result<()> {
 fn pre_rename_event_metadata_still_deserializes() -> Result<()> {
     // Decode the inner payload exactly as `EventMetadata` — the type every
     // aggregate's `Entity::Metadata` is set to (`shared.rs`). The stored form
-    // is that struct nested under `data` inside `kameo_es::Metadata<T>`.
+    // is that struct nested under `data` inside the metadata envelope.
     let meta: EventMetadata =
         ciborium::from_reader::<_, _>(cbor_bytes(&legacy_event_metadata_inner_cbor())?.as_slice())
             .map_err(|e| anyhow!("pre-rename EventMetadata failed to deserialize: {e}"))?;

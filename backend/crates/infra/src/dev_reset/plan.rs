@@ -45,9 +45,8 @@ impl ResetLevel {
     }
 }
 
-/// The step of a level. `imports` is a single step; `business` is split because
-/// the event store can only be wiped from outside the process (SierraDB 0.3.1
-/// has no selective or wholesale delete command — the data volume must go).
+/// The step of a level. `imports` is a single step; `business` is split into
+/// export / wipe / replay / verify so a failed run can be resumed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResetPhase {
     /// The whole level in one run (`imports` only).
@@ -188,8 +187,8 @@ pub const BOOKKEEPING_TABLES: &[(&str, &str)] = &[
         "SELECT count(*) FROM projection_dead_letter",
     ),
     (
-        "sierradb_event_checkpoints",
-        "SELECT count(*) FROM sierradb_event_checkpoints",
+        "event_store.es_events",
+        "SELECT count(*) FROM event_store.es_events",
     ),
 ];
 
@@ -404,9 +403,9 @@ fn notes_for(level: ResetLevel) -> Vec<String> {
                 .to_string(),
         ],
         ResetLevel::Business => vec![
-            "the event store can only be wiped by removing its data volume: run \
-             scripts/reset-dev-data.sh business, which stops the API, backs up, drops \
-             backend_sierradb_dev_data and drives the phases in order"
+            "the PostgreSQL event store (event_store.es_*) is wiped in the same database as the \
+             projections: run devtool reset business (task dev:reset -- business), which stops \
+             the API, backs up and drives the phases in order"
                 .to_string(),
             "keep-list streams (ai_config, settings, block membership, project-scoped membership) \
              are exported before the wipe and replayed verbatim afterwards, so the projectors \
@@ -418,9 +417,9 @@ fn notes_for(level: ResetLevel) -> Vec<String> {
             "Vault is never touched: the settings → Vault credential bindings stay resolvable"
                 .to_string(),
             "an export whose keep projections hold rows but whose streams carry no events is \
-             refused before the volume goes (--allow-empty-keep-list overrides it, issue #810)"
+             refused before the wipe (--allow-empty-keep-list overrides it, issue #810)"
                 .to_string(),
-            "the wrapper restores the keep-list automatically when a step after the volume drop \
+            "the wrapper restores the keep-list automatically when a step after the wipe starts \
              fails, and the replay asserts what it appended (replay-report.json, issue #810)"
                 .to_string(),
         ],
@@ -538,9 +537,9 @@ mod tests {
     }
 
     #[test]
-    fn business_notes_point_at_the_volume_reset() {
+    fn business_notes_point_at_the_wrapper() {
         let notes = notes_for(ResetLevel::Business).join("\n");
-        assert!(notes.contains("scripts/reset-dev-data.sh"));
+        assert!(notes.contains("devtool reset business"));
         assert!(notes.contains("ai_model_pricing"));
         assert!(notes.contains("Vault"));
         // Issue #810: the plan names the two guards that make an empty keep-list

@@ -7,13 +7,13 @@
 
 //! Re-export of the shared container fixtures (issue #1045, 4a).
 //!
-//! The four ephemeral container helpers (`spawn_postgres`, `spawn_sierradb`,
-//! `spawn_garage`, `spawn_vault`) and the fixture structs built on them used to
+//! The ephemeral container helpers (`spawn_postgres`, `spawn_garage`,
+//! `spawn_vault`) and the fixture structs built on them used to
 //! be defined here. They moved to `test_support::containers` so that
 //! `crates/api/tests/` can reach the same implementation — `integration-tests`
 //! may not depend on `api` (AGENTS.md §4), and the AI-import acceptance harness
 //! has to live in the `api` crate while needing the identical Postgres,
-//! SierraDB, Garage and Vault fixtures.
+//! Garage and Vault fixtures.
 //!
 //! Every existing `mod fixtures;` + `fixtures::spawn_postgres()` call site keeps
 //! working unchanged through this re-export; only the definition moved.

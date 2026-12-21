@@ -20,8 +20,6 @@ use infra::event_store::SettingsCommandsImpl;
 use infra::queries::SettingsRepositoryImpl;
 use infra::reporting::OpenDalReportArchiveStorage;
 use infra::vault::VaultClient;
-use kameo_es::command_service::CommandService;
-use redis::Client as RedisClient;
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
@@ -93,21 +91,13 @@ async fn run() -> Result<()> {
 
     let database_url = env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/breakdown".into());
-    let sierradb_url = env::var("SIERRADB_URL")
-        .unwrap_or_else(|_| "redis://127.0.0.1:9090/?protocol=resp3".into());
     let pool = PgPoolOptions::new()
         .max_connections(4)
         .connect(&database_url)
         .await
         .context("connect PostgreSQL")?;
-    let redis = RedisClient::open(sierradb_url).context("open SierraDB client")?;
-    let connection = redis
-        .get_multiplexed_async_connection()
-        .await
-        .context("connect SierraDB")?;
-    let command_service = CommandService::new(connection);
-    let settings_repo = SettingsRepositoryImpl::new(pool);
-    let settings_commands = SettingsCommandsImpl::new(command_service);
+    let settings_repo = SettingsRepositoryImpl::new(pool.clone());
+    let settings_commands = SettingsCommandsImpl::new_postgres(pool);
     let vault = VaultClient::from_env().map_err(anyhow::Error::msg)?;
 
     let existing = match settings_repo.find_by_id(options.settings_id).await {

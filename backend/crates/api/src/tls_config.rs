@@ -10,9 +10,6 @@
 //!
 //! - Postgres links carry `sslmode=verify-full` **and** `sslrootcert=<mounted
 //!   step-ca root>` in `DATABASE_URL` / `MIGRATOR_DATABASE_URL`.
-//! - The SierraDB link uses the `rediss://` scheme (stunnel sidecar, since
-//!   `tqwewe/sierradb:0.3.1` has no native TLS listener — verified against
-//!   the upstream sources; see ADR-024 open question).
 //! - The Garage S3 link uses `https://` (Caddy internal site) with the
 //!   OpenDAL client pinned to the step-ca root via `S3_TLS_ROOT_CERT`.
 //! - The AI payload storage link (durable AI import payloads) uses
@@ -27,20 +24,17 @@
 //! `OIDC_ISS`, because the documented dev OIDC overlay (docker-compose.idp.yml)
 //! runs the API on the host against plaintext DB URLs — inference would break
 //! that local workflow. When the flag is off, dev defaults keep working
-//! unchanged; when it is on, a missing `sslmode`, a plaintext `SIERRADB_URL`,
-//! an `http://` `S3_ENDPOINT`, or an unpinned `AI_PAYLOAD_S3_ENDPOINT` fails
-//! startup fast with a clear error.
+//! unchanged; when it is on, a missing `sslmode`, an `http://` `S3_ENDPOINT`,
+//! or an unpinned `AI_PAYLOAD_S3_ENDPOINT` fails startup fast with a clear
+//! error.
 
 use std::collections::BTreeMap;
-
-use crate::composition::EventStoreBackend;
 
 /// Connection strings and endpoints the production startup must validate.
 #[derive(Debug, Clone, Default)]
 pub struct TlsConfig {
     pub database_url: Option<String>,
     pub migrator_database_url: Option<String>,
-    pub sierradb_url: Option<String>,
     pub s3_endpoint: Option<String>,
     pub ai_payload_s3_endpoint: Option<String>,
     pub ai_payload_s3_tls_root_cert: Option<String>,
@@ -56,7 +50,6 @@ impl TlsConfig {
         Self {
             database_url: env_var("DATABASE_URL"),
             migrator_database_url: env_var("MIGRATOR_DATABASE_URL"),
-            sierradb_url: env_var("SIERRADB_URL"),
             s3_endpoint: env_var("S3_ENDPOINT"),
             ai_payload_s3_endpoint: env_var("AI_PAYLOAD_S3_ENDPOINT"),
             ai_payload_s3_tls_root_cert: env_var("AI_PAYLOAD_S3_TLS_ROOT_CERT"),
@@ -67,15 +60,8 @@ impl TlsConfig {
         }
     }
 
-    /// Run every rule for the legacy SierraDB backend shape; returns the list
-    /// of violations (empty = valid).
+    /// Run every rule; returns the list of violations (empty = valid).
     pub fn violations(&self) -> Vec<String> {
-        self.violations_for(EventStoreBackend::SierraDb)
-    }
-
-    /// Run every rule for the selected event-store backend; returns the list
-    /// of violations (empty = valid).
-    pub fn violations_for(&self, backend: EventStoreBackend) -> Vec<String> {
         let mut out = Vec::new();
 
         // Postgres links: `sslmode=verify-full` AND a pinned root are both
@@ -91,18 +77,6 @@ impl TlsConfig {
             .filter(|m| Some(*m) != self.database_url.as_deref());
         if let Some(m) = migrator {
             out.extend(postgres_violations("MIGRATOR_DATABASE_URL", m));
-        }
-
-        // Event-store link: TLS scheme `rediss://` (stunnel sidecar), checked
-        // only when SierraDB is the active backend — PostgreSQL boot must not
-        // depend on the inactive backend's URL.
-        if backend == EventStoreBackend::SierraDb
-            && let Some(url) = self.sierradb_url.as_deref()
-            && !url.starts_with("rediss://")
-        {
-            out.push(format!(
-                "SIERRADB_URL must use the TLS scheme 'rediss://' (stunnel sidecar, ADR-024), got: {url}"
-            ));
         }
 
         // Vault links: HTTPS with a separately pinned internal CA. The
@@ -173,14 +147,9 @@ impl TlsConfig {
         out
     }
 
-    /// Run all rules for the legacy SierraDB backend shape.
+    /// Run all rules.
     pub fn validate(&self) -> Result<(), String> {
-        self.validate_for(EventStoreBackend::SierraDb)
-    }
-
-    /// Run all rules for the selected event-store backend.
-    pub fn validate_for(&self, backend: EventStoreBackend) -> Result<(), String> {
-        let violations = self.violations_for(backend);
+        let violations = self.violations();
         if violations.is_empty() {
             Ok(())
         } else {

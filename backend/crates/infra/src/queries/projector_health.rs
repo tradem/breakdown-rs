@@ -4,10 +4,10 @@
 
 //! Projector health queries (issues #37, #409).
 //!
-//! The dead-letter path in the kameo_es `PostgresProcessor` records every
-//! permanently unprocessable event in `projection_dead_letter` (see migration
+//! The PostgreSQL projector runner records every permanently unprocessable
+//! event in `projection_dead_letter` (see migration
 //! `20260815000001_projection_dead_letter`) and advances the projector's
-//! checkpoint in `sierradb_event_checkpoints` past it. This module is the
+//! checkpoint in `event_store.es_checkpoints` past it. This module is the
 //! concrete read adapter for the resulting health signal: an operator can
 //! list dead letters and inspect per-projection checkpoint progress *without
 //! grepping logs* — via the psql variants documented in
@@ -80,10 +80,7 @@ impl ProjectorHealthRepository {
     /// The PostgreSQL projector runner tracks one `global_position` cursor per
     /// `projector_name` instead of per-partition sequences, so each row maps to
     /// a [`CheckpointProgress`] with `partition_id = 0` and
-    /// `sequence = last_global_position`. Inherent method on the concrete read
-    /// adapter: the legacy [`ProjectorHealthRepositoryPort::checkpoint_progress`]
-    /// keeps reading `sierradb_event_checkpoints` unchanged until the Wave 4
-    /// cutover.
+    /// `sequence = last_global_position`.
     pub async fn event_store_checkpoint_progress(
         &self,
     ) -> Result<Vec<CheckpointProgress>, DomainError> {
@@ -149,26 +146,7 @@ impl ProjectorHealthRepositoryPort for ProjectorHealthRepository {
     /// checkpoint never moves while its DLQ rows have growing `attempts`
     /// needs operator attention.
     async fn checkpoint_progress(&self) -> Result<Vec<CheckpointProgress>, DomainError> {
-        let rows: Vec<(String, i16, i64)> = sqlx::query_as(
-            r#"
-            SELECT projection_id, partition_id, sequence
-            FROM sierradb_event_checkpoints
-            ORDER BY projection_id, partition_id
-            "#,
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| DomainError::internal(e.to_string()))?;
-        Ok(rows
-            .into_iter()
-            .map(
-                |(projection_id, partition_id, sequence)| CheckpointProgress {
-                    projection_id,
-                    partition_id,
-                    sequence,
-                },
-            )
-            .collect())
+        self.event_store_checkpoint_progress().await
     }
 }
 

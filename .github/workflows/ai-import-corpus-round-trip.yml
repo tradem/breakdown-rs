@@ -71,7 +71,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SIERRADB_IMAGE: tqwewe/sierradb:0.3.1
   POSTGRES_IMAGE: docker.io/postgres:16-alpine
   VAULT_IMAGE: hashicorp/vault:1.17
   GARAGE_IMAGE: dxflrs/garage:v1.0.1
@@ -119,7 +118,7 @@ jobs:
 
       - name: Pre-pull Docker images (with retries)
         env:
-          DOCKER_PULL_IMAGES: ${{ env.SIERRADB_IMAGE }} ${{ env.POSTGRES_IMAGE }} ${{ env.VAULT_IMAGE }} ${{ env.GARAGE_IMAGE }}
+          DOCKER_PULL_IMAGES: ${{ env.POSTGRES_IMAGE }} ${{ env.VAULT_IMAGE }} ${{ env.GARAGE_IMAGE }}
         run: task -x dev:pull-images
         working-directory: .
 

@@ -20,7 +20,7 @@
 //! write an event via CBOR → EAPPEND into SierraDB → wait for projector to
 //! catch up → assert the resulting projection row.
 //!
-//! This bypasses aggregate logic (kameo_es actors) to target the mutation
+//! This bypasses aggregate logic to target the mutation
 //! points in the projector SQL statements (e.g. `sqlx::query().execute()`
 //! returning `Ok(())` vs `Err`).
 

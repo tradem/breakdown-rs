@@ -10,7 +10,7 @@
 //! AppState – Composition-Root (manuelles DI)
 //!
 //! `AppState` is generic over a `Ports` implementation so that unit tests can
-//! substitute hand-written fakes without spinning up SierraDB or Postgres.
+//! substitute hand-written fakes without spinning up Postgres or the event store.
 
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
@@ -68,7 +68,7 @@ use infra::reporting::PgReportArchivalQueue;
 use infra::vault::VaultClient;
 
 /// The hexagonal seam surface used by API handlers. Production implements it
-/// with the concrete `kameo_es` write adapters and `sqlx` read adapters.
+/// with the concrete PostgreSQL event-store write adapters and `sqlx` read adapters.
 pub trait Ports: Clone + Send + Sync + 'static {
     // `+ Clone` on the write-side command ports: the AI apply handlers build
     // the infra apply workers (`ApplyWorker`, `ScheduleApplyWorker`), whose

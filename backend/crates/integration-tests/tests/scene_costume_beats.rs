@@ -33,12 +33,10 @@ use breakdown_core::scene::aggregate::SceneAggregate;
 use breakdown_core::scene::events::{SceneDetails, SceneEvent, SceneSource};
 use breakdown_core::scene::ports::SceneRepository;
 use breakdown_core::shared::{AggregateVersion, EpisodeId, EventMetadata};
-use infra::event_store::kameo_bridge::KameoEventBridge;
+use infra::event_store::{EntityEventHandler, Event, Metadata, StreamId};
 use infra::projectors::SceneProjector;
 use infra::queries::SceneRepositoryImpl;
 use jiff::Timestamp;
-use kameo_es::event_handler::EntityEventHandler;
-use kameo_es::{Event, Metadata, StreamId};
 use uuid::Uuid;
 
 async fn project(
@@ -56,7 +54,7 @@ async fn project(
         stream_version: 1,
         stream_id: StreamId::new_from_parts(SceneAggregate::category(), scene_id),
         name: event.event_type().to_string(),
-        data: KameoEventBridge(event),
+        data: event,
         metadata: Metadata::default(),
         timestamp: now,
     };

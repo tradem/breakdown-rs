@@ -7,12 +7,10 @@
 
 //! Block projection handler: `BlockEvent` -> `projection_block`.
 
-use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
+use crate::event_store::{EntityEventHandler, Event, EventHandler};
 use breakdown_core::block::aggregate::BlockAggregate;
 use breakdown_core::block::events::BlockEvent;
 use breakdown_core::shared::EventMetadata;
-use kameo_es::Event;
-use kameo_es::event_handler::{EntityEventHandler, EventHandler};
 use sqlx::{Acquire, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -27,18 +25,16 @@ impl EventHandler<Transaction<'_, Postgres>> for BlockProjector {
     type Error = sqlx::Error;
 }
 
-impl<'a> EntityEventHandler<KameoEntityBridge<BlockAggregate>, Transaction<'a, Postgres>>
-    for BlockProjector
-{
+impl<'a> EntityEventHandler<BlockAggregate, Transaction<'a, Postgres>> for BlockProjector {
     async fn handle(
         &mut self,
         ctx: &mut Transaction<'a, Postgres>,
         _id: Uuid,
-        event: Event<KameoEventBridge<BlockEvent>, EventMetadata>,
+        event: Event<BlockEvent, EventMetadata>,
     ) -> Result<(), Self::Error> {
         let updated_at = event.timestamp;
 
-        match event.data.0 {
+        match event.data {
             BlockEvent::BlockCreated {
                 id,
                 season_id,

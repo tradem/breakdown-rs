@@ -6,7 +6,7 @@
 //!
 //! Implements [`breakdown_core::es::EventStore`] on the `event_store` schema
 //! created by migration `20261217000001_postgresql_event_store` and exposes
-//! the transactional write controls that replace the SierraDB-era workarounds:
+//! the transactional write controls that replace the legacy workarounds:
 //!
 //! - **Lost Update** ([`PgEventStore`]): the `es_streams` row lock plus the
 //!   `ExpectedVersion` check and the `UNIQUE (stream_id, stream_version)`
@@ -24,14 +24,13 @@
 //!   allocation and visibility order match across streams and a projector
 //!   cursor cannot advance past an uncommitted lower position (issue #1145).
 //!
-//! `composition.rs` still composes the SierraDB backend; switching it over is
-//! ADR-044 Wave 4 (issue #1146/#1147). No HTTP/S3/Vault client is called
-//! inside any of these transactions, and all time handling stays on
-//! [`crate::db_time`] / `jiff::Timestamp`.
+//! No HTTP/S3/Vault client is called inside any of these transactions, and all
+//! time handling stays on [`crate::db_time`] / `jiff::Timestamp`.
 
 pub mod command_backend;
 pub mod executor;
 pub mod store;
+pub mod uniqueness;
 
 pub use crate::event_store::lock_key;
 pub use command_backend::{
@@ -40,12 +39,14 @@ pub use command_backend::{
 };
 pub use executor::{PgAggregateExecutor, UniquenessClaim};
 pub use store::{APPEND_ORDER_LOCK_KEY, AppendRequest, PgEventStore};
+pub use uniqueness::{
+    ReservationKind, block_number_key, episode_number_key, scene_shoot_pair_key, season_number_key,
+};
 
 /// Canonical event-store stream id `{category}-{id}`.
 ///
-/// Matches the legacy `kameo_es::StreamId` convention (`category-id`) so a
-/// PostgreSQL stream carries the same identity as its SierraDB predecessor
-/// (for example `shooting_day-<uuid>` or `reservation-<key>`).
+/// Canonical `{category}-{id}` shape (for example `shooting_day-<uuid>`),
+/// matching the historical stream identity.
 #[must_use]
 pub fn stream_id_for(category: &str, id: impl std::fmt::Display) -> String {
     format!("{category}-{id}")

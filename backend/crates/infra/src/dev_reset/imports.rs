@@ -33,6 +33,7 @@ use breakdown_core::character::aggregate::CharacterAggregate;
 use breakdown_core::character::commands::DeleteCharacter;
 use breakdown_core::episode::aggregate::EpisodeAggregate;
 use breakdown_core::episode::commands::DeleteEpisode;
+use breakdown_core::es::ExpectedVersion;
 use breakdown_core::outfit::aggregate::OutfitAggregate;
 use breakdown_core::outfit::commands::DeleteOutfit;
 use breakdown_core::piece::aggregate::PieceAggregate;
@@ -45,9 +46,7 @@ use breakdown_core::shared::{EventMetadata, ProjectId, Provenance, SceneShootId,
 use breakdown_core::shooting_day::aggregate::ShootingDayAggregate;
 use breakdown_core::shooting_day::commands::DeleteShootingDay;
 use jiff::Timestamp;
-use kameo_es::command_service::CommandService;
 use serde::{Deserialize, Serialize};
-use sierradb_client::ExpectedVersion;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -57,8 +56,7 @@ use super::backup::{self, BackupManifest, MANIFEST_FORMAT_VERSION};
 use super::{Context, ResetOptions, ResetPlan, ResetReport};
 use crate::ai::payload_storage::OpenDalAiPayloadStorage;
 use crate::db_time::sql_ts;
-use crate::reservations::event::{episode_number_key, scene_shoot_pair_key};
-use crate::reservations::store::{LifecycleVariant, ReservationStore};
+use crate::pg_event_store::command_backend::{BackendExecuteExt as _, CommandError};
 use breakdown_core::ai::{AiDocumentStore, AiPreviewStore};
 /// Deletion order — **children before parents**.
 ///
@@ -200,11 +198,7 @@ pub fn collect_targets(mapping: &[MappingRow]) -> Targets {
 /// provenance for the audit trail.
 macro_rules! delete_one {
     ($aggregate:ty, $service:expr, $id:expr, $command:expr, $project_id:expr) => {{
-        use kameo_es::command_service::ExecuteExt;
-
-        use crate::event_store::kameo_bridge::{KameoCommandBridge, KameoEntityBridge};
-
-        KameoEntityBridge::<$aggregate>::execute($service, $id, KameoCommandBridge($command))
+        <$aggregate>::execute($service, $id, $command)
             .expected_version(ExpectedVersion::Any)
             .metadata(EventMetadata {
                 actor: None,
@@ -481,7 +475,7 @@ macro_rules! delete_and_record {
         let project_id = project_id_for(&$context.pool, $label, $id_display).await;
         let outcome = classify_delete(delete_one!(
             $aggregate,
-            &$context.command_service,
+            &$context.commands,
             $id,
             $command_value,
             project_id
@@ -496,28 +490,14 @@ macro_rules! delete_and_record {
             DeleteOutcome::Failed(message) => $report
                 .failures
                 .push(format!("{} {} failed: {}", $command, $id_display, message)),
-            DeleteOutcome::ServiceDead(message) => {
-                $report.failures.push(format!(
-                    "{} {} failed: {} — the aggregate stream could not be replayed (a retired \
-                     event variant in old dev data does that); the reset is PARTIAL, use \
-                     `--level business` for a clean slate",
-                    $command, $id_display, message
-                ));
-                rebuild_command_service($context);
-            }
         }
     }};
 }
 
 async fn delete_aggregates(context: &mut Context, targets: &Targets, report: &mut ResetReport) {
-    let reservations = ReservationStore::new(kameo_es::ConnectionPool::from(
-        context.command_service.conn(),
-    ));
-
     // 1. scene_shoot — before scene and shooting_day (their deletes cascade).
     let scene_shoots: Vec<Uuid> = targets.scene_shoot.iter().copied().collect();
     for id in scene_shoots {
-        let pair = scene_shoot_pair(&context.pool, id).await;
         delete_and_record!(
             context,
             report,
@@ -530,22 +510,6 @@ async fn delete_aggregates(context: &mut Context, targets: &Targets, report: &mu
                 id: SceneShootId(id)
             }
         );
-        let deleted = report.deleted_aggregates.contains(&id);
-        match pair {
-            Some((scene_id, shooting_day_id)) => {
-                let key = scene_shoot_pair_key(scene_id, shooting_day_id.0);
-                release_claim(&reservations, &key, id, report).await;
-            }
-            // The ADR-036 key is built from the projection row; without it the
-            // claim stays held and a re-import of the same (scene, day) pair is
-            // refused with a 409 (issue #770 review).
-            None if deleted => report.failures.push(format!(
-                "released no ADR-036 claim for the deleted scene_shoot {id}: its projection row \
-                 was already gone, so the pair key could not be rebuilt — a re-import of the same \
-                 (scene, day) pair would answer 409; the reset is PARTIAL"
-            )),
-            None => {}
-        }
     }
 
     // 2. scene.
@@ -634,8 +598,6 @@ async fn delete_aggregates(context: &mut Context, targets: &Targets, report: &mu
             id,
             DeleteEpisode { id }
         );
-        let key = episode_number_key(episode.project_id, episode.number);
-        release_claim(&reservations, &key, id, report).await;
     }
 }
 
@@ -644,38 +606,13 @@ enum DeleteOutcome {
     Deleted,
     /// The aggregate rejected the command or the append failed.
     Failed(String),
-    /// The **command service actor** died. An entity actor panics while
-    /// resyncing a stream it cannot deserialize (a retired event variant in old
-    /// dev data — e.g. the pre-split `CostumeBeatAdded`), and that panic takes
-    /// the shared service actor with it. The service is rebuilt and the loop
-    /// continues, so one unreplayable stream cannot block the whole reset.
-    ServiceDead(String),
 }
 
-fn classify_delete<E: std::fmt::Debug>(
-    result: Result<(), kameo_es::error::ExecuteError<E>>,
-) -> DeleteOutcome {
-    use kameo_es::error::ExecuteError;
-
+fn classify_delete(result: Result<(), CommandError>) -> DeleteOutcome {
     match result {
         Ok(()) => DeleteOutcome::Deleted,
-        Err(
-            ExecuteError::CommandServiceStopped
-            | ExecuteError::CommandServiceNotRunning
-            | ExecuteError::EventStoreActorStopped
-            | ExecuteError::EventStoreActorNotRunning,
-        ) => DeleteOutcome::ServiceDead("command service stopped".to_string()),
         Err(error) => DeleteOutcome::Failed(error.to_string()),
     }
-}
-
-/// Rebuilds the command service after an entity-actor panic.
-fn rebuild_command_service(context: &mut Context) {
-    context.command_service = CommandService::new(context.connection.clone());
-    tracing::warn!(
-        "rebuilt the command service after an entity actor panic (one aggregate stream could not \
-         be replayed)"
-    );
 }
 
 /// Best-effort project id of an aggregate, resolved from the read model.
@@ -735,55 +672,6 @@ async fn project_id_for(pool: &PgPool, label: &str, id: Uuid) -> Option<Uuid> {
             tracing::warn!(label, %id, %error, "could not resolve the project id for the audit row");
             None
         }
-    }
-}
-
-/// `(scene_id, shooting_day_id)` of a scene shoot, read **before** the delete
-/// removes the projection row.
-async fn scene_shoot_pair(pool: &PgPool, id: Uuid) -> Option<(Uuid, ShootingDayId)> {
-    let row = sqlx::query_as::<_, (Uuid, Uuid)>(
-        "SELECT scene_id, shooting_day_id FROM projection_scene_shoot WHERE id = $1",
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()?;
-    Some((row.0, ShootingDayId(row.1)))
-}
-
-/// Releases an ADR-036 claim after its aggregate is gone (best effort, always
-/// reported). A `Reserved`/`Consumed` claim is released at the observed stream
-/// version; an already `Released` claim is left alone.
-async fn release_claim(
-    store: &ReservationStore,
-    key: &str,
-    aggregate_id: Uuid,
-    report: &mut ResetReport,
-) {
-    let state = match store.last_state(key).await {
-        Ok(state) => state,
-        Err(error) => {
-            report
-                .failures
-                .push(format!("reservation read {key} failed: {error}"));
-            return;
-        }
-    };
-    let Some(state) = state else {
-        return;
-    };
-    if state.variant == LifecycleVariant::Released {
-        return;
-    }
-    match store.release(key, aggregate_id, state.stream_version).await {
-        Ok(true) => report.lines.push(format!("released claim {key}")),
-        Ok(false) => report
-            .lines
-            .push(format!("claim {key} already resolved (CAS miss)")),
-        Err(error) => report
-            .failures
-            .push(format!("claim release {key} failed: {error}")),
     }
 }
 
@@ -1001,48 +889,14 @@ mod tests {
         assert_eq!(position("episode"), DELETE_ORDER.len() - 1);
     }
 
-    /// A poisoned stream panics the entity actor, which takes the shared
-    /// command service with it — the loop must classify that distinctly so it
-    /// can rebuild the service and keep going (found in the #770 E2E run: 15
-    /// legacy scenes with the retired `CostumeBeatAdded` variant killed the
-    /// service and every later delete failed).
-    #[test]
-    fn a_dead_command_service_is_classified_as_service_dead() {
-        use kameo_es::error::ExecuteError;
-
-        let dead: Result<(), ExecuteError<breakdown_core::episode::error::EpisodeError>> =
-            Err(ExecuteError::CommandServiceStopped);
-        assert!(matches!(
-            classify_delete(dead),
-            DeleteOutcome::ServiceDead(_)
-        ));
-
-        let not_running: Result<(), ExecuteError<breakdown_core::episode::error::EpisodeError>> =
-            Err(ExecuteError::CommandServiceNotRunning);
-        assert!(matches!(
-            classify_delete(not_running),
-            DeleteOutcome::ServiceDead(_)
-        ));
-
-        let store_dead: Result<(), ExecuteError<breakdown_core::episode::error::EpisodeError>> =
-            Err(ExecuteError::EventStoreActorStopped);
-        assert!(matches!(
-            classify_delete(store_dead),
-            DeleteOutcome::ServiceDead(_)
-        ));
-    }
-
     #[test]
     fn a_successful_and_a_rejected_delete_are_classified_apart() {
-        use kameo_es::error::ExecuteError;
-
-        let ok: Result<(), ExecuteError<breakdown_core::episode::error::EpisodeError>> = Ok(());
+        let ok: Result<(), CommandError> = Ok(());
         assert!(matches!(classify_delete(ok), DeleteOutcome::Deleted));
 
-        let rejected: Result<(), ExecuteError<breakdown_core::episode::error::EpisodeError>> =
-            Err(ExecuteError::Handle(
-                breakdown_core::episode::error::EpisodeError::NotFound { id: Uuid::now_v7() },
-            ));
+        let rejected: Result<(), CommandError> = Err(CommandError::from_domain(
+            breakdown_core::error::DomainError::conflict("rejected"),
+        ));
         assert!(matches!(
             classify_delete(rejected),
             DeleteOutcome::Failed(_)

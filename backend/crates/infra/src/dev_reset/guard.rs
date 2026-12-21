@@ -13,7 +13,7 @@
 //! 1. the operator must acknowledge the mode explicitly (`--env dev`),
 //! 2. `APP_ENV`, when set, must say `development`/`dev`,
 //! 3. `REQUIRE_IN_TRANSIT_TLS=true` (the production TLS gate, ADR-024) refuses,
-//! 4. `DATABASE_URL`, `SIERRADB_URL` and — when set — `MIGRATOR_DATABASE_URL`
+//! 4. `DATABASE_URL` and — when set — `MIGRATOR_DATABASE_URL`
 //!    must resolve to a loopback host.
 //!
 //! Every layer is a pure function over a [`DevEnvironment`] so the whole matrix
@@ -29,7 +29,6 @@ pub struct DevEnvironment {
     /// migrations before the plan reads the schema. `None` in single-role dev
     /// mode (the tool then uses `DATABASE_URL`, like `main.rs` at boot).
     pub migrator_database_url: Option<String>,
-    pub sierradb_url: String,
     /// `AI_PAYLOAD_S3_ENDPOINT` — the bucket the reset deletes payload objects
     /// from. `None` when AI payload storage is not configured.
     pub ai_payload_endpoint: Option<String>,
@@ -90,7 +89,6 @@ impl DevEnvironment {
             app_env: std::env::var("APP_ENV").ok(),
             database_url: std::env::var("DATABASE_URL").unwrap_or_default(),
             migrator_database_url: non_empty_env("MIGRATOR_DATABASE_URL"),
-            sierradb_url: std::env::var("SIERRADB_URL").unwrap_or_default(),
             ai_payload_endpoint: non_empty_env("AI_PAYLOAD_S3_ENDPOINT"),
             object_storage_endpoint: non_empty_env("S3_ENDPOINT"),
             require_in_transit_tls: std::env::var("REQUIRE_IN_TRANSIT_TLS")
@@ -161,17 +159,6 @@ pub fn check(env: &DevEnvironment, dev_ack: bool) -> Result<(), Refusal> {
                 host,
             });
         }
-    }
-
-    let event_store_host = url_host(&env.sierradb_url).ok_or_else(|| Refusal::UnparseableUrl {
-        which: "SIERRADB_URL",
-        value: redact_url(&env.sierradb_url),
-    })?;
-    if !is_loopback(&event_store_host) {
-        return Err(Refusal::NonLocalTarget {
-            which: "SIERRADB_URL",
-            host: event_store_host,
-        });
     }
 
     // The reset also **deletes objects**, so the buckets it purges must be local
@@ -281,12 +268,11 @@ pub fn is_loopback(host: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn env(database: &str, event_store: &str) -> DevEnvironment {
+    fn env(database: &str) -> DevEnvironment {
         DevEnvironment {
             app_env: None,
             database_url: database.to_string(),
             migrator_database_url: None,
-            sierradb_url: event_store.to_string(),
             ai_payload_endpoint: None,
             object_storage_endpoint: None,
             require_in_transit_tls: false,
@@ -294,10 +280,7 @@ mod tests {
     }
 
     fn local() -> DevEnvironment {
-        env(
-            "postgres://postgres:postgres@localhost:5432/breakdown",
-            "redis://127.0.0.1:9090/?protocol=resp3",
-        )
+        env("postgres://postgres:postgres@localhost:5432/breakdown")
     }
 
     #[test]
@@ -343,30 +326,12 @@ mod tests {
 
     #[test]
     fn remote_database_refuses() {
-        let environment = env(
-            "postgres://user:secret@db.prod.internal:5432/breakdown",
-            "redis://127.0.0.1:9090/?protocol=resp3",
-        );
+        let environment = env("postgres://user:secret@db.prod.internal:5432/breakdown");
         assert_eq!(
             check(&environment, true),
             Err(Refusal::NonLocalTarget {
                 which: "DATABASE_URL",
                 host: "db.prod.internal".to_string()
-            })
-        );
-    }
-
-    #[test]
-    fn remote_event_store_refuses() {
-        let environment = env(
-            "postgres://postgres:postgres@localhost:5432/breakdown",
-            "rediss://stunnel:9091/?protocol=resp3",
-        );
-        assert_eq!(
-            check(&environment, true),
-            Err(Refusal::NonLocalTarget {
-                which: "SIERRADB_URL",
-                host: "stunnel".to_string()
             })
         );
     }
@@ -406,10 +371,7 @@ mod tests {
     /// A password containing `@` must not be mistaken for the host separator.
     #[test]
     fn password_with_at_sign_does_not_hide_the_host() {
-        let environment = env(
-            "postgres://user:p@ss@10.1.2.3:5432/breakdown",
-            "redis://127.0.0.1:9090/",
-        );
+        let environment = env("postgres://user:p@ss@10.1.2.3:5432/breakdown");
         assert_eq!(
             check(&environment, true),
             Err(Refusal::NonLocalTarget {
@@ -422,7 +384,7 @@ mod tests {
     #[test]
     fn empty_urls_refuse_instead_of_defaulting() {
         assert_eq!(
-            check(&env("", "redis://127.0.0.1:9090/"), true),
+            check(&env(""), true),
             // An empty URL has no scheme, so the redacted form is the marker.
             Err(Refusal::UnparseableUrl {
                 which: "DATABASE_URL",
@@ -434,10 +396,7 @@ mod tests {
     /// A password must never reach the diagnostic (issue #770 review).
     #[test]
     fn unparsable_url_diagnostics_are_redacted() {
-        let environment = env(
-            "postgres://user:s3cr3t@/breakdown",
-            "redis://127.0.0.1:9090/",
-        );
+        let environment = env("postgres://user:s3cr3t@/breakdown");
         let refusal = check(&environment, true).expect_err("must refuse");
         let message = refusal.reason();
         assert!(!message.contains("s3cr3t"), "password leaked: {message}");

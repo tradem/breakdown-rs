@@ -12,8 +12,8 @@
 //! renders the report and sets the exit code.
 //!
 //! Runbook: `docs/operations/runbooks.md` → "Dev data reset (issue #770)".
-//! Wrapper: `scripts/reset-dev-data.sh` (drives the level-`business` phases
-//! around the SierraDB volume drop).
+//! Wrapper: `scripts/devtool/reset.py` (`devtool reset`, drives the level-`business`
+//! phases across export / wipe / replay / verify).
 //!
 //! A CLI's output *is* its product, so `print_stdout`/`print_stderr` are
 //! allowed here (the workspace denies them to keep server logs on `tracing`).
@@ -41,8 +41,7 @@ LEVELS:
              business aggregate, the AI config, the credentials and the roles.
   business   Wipe all business data including the event store, then replay the
              configuration streams (ai_config, settings, membership). Driven in
-             phases by scripts/reset-dev-data.sh, because SierraDB can only be
-             emptied by removing its data volume.
+             phases by devtool reset, because the wipe, replay and verify phases are explicit.
 
 OPTIONS:
   --phase <all|export|wipe|replay|verify>   Phase (default: all; level business
@@ -53,8 +52,8 @@ OPTIONS:
   --allow-empty-keep-list   Export a keep-list that carries no events (the
                             configuration is meant to be gone). Without it an
                             export whose keep projections hold rows but whose
-                            streams hold no events aborts BEFORE the volume
-                            drop (issue #810)
+                            streams hold no events aborts BEFORE the wipe
+                            (issue #810)
   --skip-payload-purge      Continue even when the AI payload objects cannot be
                             purged (their handles live only in the job rows, so
                             the objects become unreachable)
@@ -64,7 +63,7 @@ OPTIONS:
 
 SAFETY:
   Refuses unless APP_ENV is development/unset, REQUIRE_IN_TRANSIT_TLS is not
-  true, and DATABASE_URL/SIERRADB_URL both point at loopback hosts.
+  true, and DATABASE_URL points at a loopback host.
 
 SCHEMA:
   Every phase applies the pending PostgreSQL migrations first, through
@@ -186,9 +185,8 @@ async fn main() -> Result<()> {
         (_, Some(phase)) => phase,
         (ResetLevel::Imports, None) => ResetPhase::All,
         (ResetLevel::Business, None) => bail!(
-            "level business requires an explicit --phase: the event store can only be emptied by \
-             removing its data volume, so the phases are driven by scripts/reset-dev-data.sh \
-             business\n\n{USAGE}"
+            "level business requires an explicit --phase: export, wipe, replay and verify are \
+             driven by `devtool reset business` (task dev:reset -- business)\n\n{USAGE}"
         ),
     };
     if level == ResetLevel::Imports && phase != ResetPhase::All {

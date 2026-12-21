@@ -5,7 +5,7 @@
 //! The composition root as a seam (issue #1045, stack step 3a/4a).
 //!
 //! Before this case, `main` *was* the composition: the only way to reach the
-//! real backend (Postgres + SierraDB + Vault, ~30 projectors, the photo and
+//! real backend (PostgreSQL + Vault, ~30 projectors, the photo and
 //! report sagas, the AI worker loops) was to run the binary. The AI-import
 //! acceptance harness of issue #1045 needs exactly that composition behind a
 //! router, so `api::composition::build_app` is a library function and this
@@ -16,7 +16,7 @@
 //! | Assertion | Fails when |
 //! |---|---|
 //! | `GET /v1/health` answers `200` | the router is composed without state, or a dependency link is dead |
-//! | the report names `postgres`, `sierradb` and `vault` as healthy | the ports are wired to something else than the real adapters |
+//! | the report names `postgres` and `vault` as healthy | the ports are wired to something else than the real adapters |
 //! | `shutdown()` returns | the AI teardown order broke (a stranded `PermitReclaimer` blocks the join budget) |
 //!
 //! | `teardown_leaves_no_supervised_loop_running` returns with both counters at their baseline | a projector, saga or reactor loop outlived its boot (issue #1066) |
@@ -31,7 +31,7 @@
 //! **Container gating (issue #1045, 4a).** Until 4a this case ran against the
 //! developer's `docker compose` stack and `.env.local` — neither fresh nor
 //! isolated, which is what the issue asks for. It now starts its own Postgres,
-//! SierraDB and Vault containers (via `test_support::containers`), writes the
+//! and Vault containers (via `test_support::containers`), writes the
 //! URLs into the environment `build_app` reads, and tears them down with its
 //! guards. Only two things are still host-provided, and both are documented
 //! prerequisites of `cargo run -p api` too: Docker and system fonts (the report
@@ -65,9 +65,7 @@ use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres as PostgresImage;
 use tower::ServiceExt;
 
-use test_support::containers::{
-    SierraDbImage, VaultFixture, spawn_postgres_url, spawn_sierradb_url, spawn_vault,
-};
+use test_support::containers::{VaultFixture, spawn_postgres_url, spawn_vault};
 
 /// `true` when the caller asked for the full-stack cases.
 /// Serialises the cases in this file.
@@ -90,7 +88,7 @@ fn full_stack_enabled() -> bool {
 /// Set an environment variable for the composition root.
 ///
 /// `build_app` is deliberately an *environment* seam (it reads exactly what
-/// `main` used to read: `DATABASE_URL`, `SIERRADB_URL`, `VAULT_ADDR`,
+/// `main` used to read: `DATABASE_URL`, `VAULT_ADDR`,
 /// `VAULT_APP_TOKEN_FILE`), so a container fixture has to hand its addresses over
 /// the same way. Edition 2024 makes `set_var` unsafe because it races any
 /// concurrent reader; this case is the only writer of these keys in the
@@ -109,10 +107,8 @@ fn set_env(key: &str, value: &str) {
 /// case.
 struct Stack {
     database_url: String,
-    sierradb_url: String,
     vault: VaultFixture,
     _postgres: ContainerAsync<PostgresImage>,
-    _sierradb: ContainerAsync<SierraDbImage>,
 }
 
 impl Stack {
@@ -120,16 +116,11 @@ impl Stack {
         let (database_url, postgres) = spawn_postgres_url()
             .await
             .expect("the Postgres container starts");
-        let (sierradb_url, sierradb) = spawn_sierradb_url()
-            .await
-            .expect("the SierraDB container starts and answers ESVER");
         let vault = spawn_vault().await.expect("the Vault container starts");
         Self {
             database_url,
-            sierradb_url,
             vault,
             _postgres: postgres,
-            _sierradb: sierradb,
         }
     }
 
@@ -140,13 +131,6 @@ impl Stack {
     fn publish_environment(&self) {
         set_env("DATABASE_URL", &self.database_url);
         set_env("MIGRATOR_DATABASE_URL", &self.database_url);
-        set_env("SIERRADB_URL", &self.sierradb_url);
-        // Regression (issue #1147 review): the active PostgreSQL backend must
-        // not read the inactive SierraDB TLS root certificate at boot.
-        set_env(
-            "SIERRADB_TLS_ROOT_CERT",
-            "/nonexistent/sierradb-root-ca.pem",
-        );
         set_env("VAULT_ADDR", &self.vault.address);
         set_env(
             "VAULT_APP_TOKEN_FILE",
@@ -170,7 +154,7 @@ async fn build_app_composes_the_real_backend_and_serves_the_router() {
     if !full_stack_enabled() {
         println!(
             "skipping build_app_composes_the_real_backend_and_serves_the_router: \
-             BREAKDOWN_FULL_STACK_TESTS is not 1 (needs Docker for PostgreSQL, SierraDB and Vault)"
+             BREAKDOWN_FULL_STACK_TESTS is not 1 (needs Docker for PostgreSQL and Vault)"
         );
         return;
     }
@@ -185,7 +169,7 @@ async fn build_app_composes_the_real_backend_and_serves_the_router() {
 
     // The public readiness surface is the cheapest end-to-end probe of the whole
     // composition: it reads the health registry that `build_app` filled from the
-    // real Postgres / SierraDB / Vault adapters. A `503` is an acceptable answer
+    // real Postgres / Vault adapters. A `503` is an acceptable answer
     // here — it means a dependency is down, not that the composition is broken —
     // so the assertions are about WHICH dependencies the report names and that
     // the three the stack provides are healthy.
@@ -214,8 +198,7 @@ async fn build_app_composes_the_real_backend_and_serves_the_router() {
         .get("entries")
         .and_then(serde_json::Value::as_object)
         .expect("the report carries per-dependency entries");
-    // Default backend is PostgreSQL: the inactive SierraDB health check is not
-    // registered (and its TLS certificate above is deliberately unreadable).
+    // The composed registry names the dependencies the stack provides.
     for dependency in ["postgres", "vault"] {
         assert!(
             entries.contains_key(dependency),
@@ -279,7 +262,7 @@ async fn teardown_leaves_no_supervised_loop_running() {
     if !full_stack_enabled() {
         println!(
             "skipping teardown_leaves_no_supervised_loop_running: \
-             BREAKDOWN_FULL_STACK_TESTS is not 1 (needs Docker for PostgreSQL, SierraDB and Vault)"
+             BREAKDOWN_FULL_STACK_TESTS is not 1 (needs Docker for PostgreSQL and Vault)"
         );
         return;
     }
@@ -579,7 +562,7 @@ async fn a_late_startup_failure_leaves_no_background_loop_running() {
     if !full_stack_enabled() {
         println!(
             "skipping a_late_startup_failure_leaves_no_background_loop_running: \
-             BREAKDOWN_FULL_STACK_TESTS is not 1 (needs Docker for PostgreSQL, SierraDB and Vault)"
+             BREAKDOWN_FULL_STACK_TESTS is not 1 (needs Docker for PostgreSQL and Vault)"
         );
         return;
     }

@@ -145,7 +145,7 @@ class EnableDevAiImportTest(unittest.TestCase):
                 "-f", "docker-compose.dev.yml",
                 "-f", "docker-compose.dev.ai.yml",
                 "-f", "docker-compose.dev.vault.yml",
-                "up", "-d", "postgres", "sierradb", "garage-config", "garage", "vault",
+                "up", "-d", "postgres", "garage-config", "garage", "vault",
             ],
         )
         self.assertIn(
@@ -192,6 +192,7 @@ class EnableDevAiImportTest(unittest.TestCase):
             content,
         )
         self.assertIn("S3_BUCKET=costume-photos", content)
+        self.assertNotIn("SIERRADB_URL", content)
         self.assertEqual(stat.S_IMODE(self.env_file.stat().st_mode), 0o600)
         gcli_calls = [
             c["args"] for c in docker_calls

@@ -15,7 +15,7 @@
 //!
 //! Three projection tables referenced rows that **other projectors** write, so a
 //! child event could reach its handler before its parent row existed. The insert
-//! answered SQLSTATE 23503, `kameo_es` retried it 5× (single-digit seconds), and
+//! answered SQLSTATE 23503, the projector runner retried it 5× (single-digit seconds), and
 //! past that budget the class-23 classification called it PERMANENT: the event was
 //! dead-lettered and the child row was **silently dropped**. Measured at 76 hits in
 //! ONE 40-scene import — latent loss, kept harmless only by the backoff.
@@ -47,20 +47,14 @@ use breakdown_core::shared::{
 };
 use breakdown_core::shooting_day::aggregate::ShootingDayAggregate;
 use breakdown_core::shooting_day::events::{ShootingDayEvent, ShootingDaySource};
-use infra::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
+use infra::event_store::{EntityEventHandler, Event, Metadata, StreamId};
 use infra::projectors::{SceneProjector, SceneShootProjector, ShootingDayProjector};
 use jiff::Timestamp;
-use kameo_es::event_handler::EntityEventHandler;
-use kameo_es::{Event, Metadata, StreamId};
 use sqlx::Row;
 use uuid::Uuid;
 
 /// Build a projector event the way the worker would see it.
-fn event<A>(
-    data: A::Event,
-    id: A::Id,
-    stream_version: u64,
-) -> Event<KameoEventBridge<A::Event>, EventMetadata>
+fn event<A>(data: A::Event, id: A::Id, stream_version: u64) -> Event<A::Event, EventMetadata>
 where
     A: Aggregate,
     A::Event: Clone,
@@ -75,7 +69,7 @@ where
         stream_version,
         stream_id: StreamId::new_from_parts(A::category(), id),
         name: data.event_type().to_string(),
-        data: KameoEventBridge(data),
+        data,
         metadata: Metadata::default(),
         timestamp: Timestamp::now(),
     }
@@ -89,30 +83,25 @@ where
 /// `'static`-bounded generic would not accept a locally scoped one.
 async fn project_scene(
     pool: &sqlx::PgPool,
-    event: Event<KameoEventBridge<SceneEvent>, EventMetadata>,
+    event: Event<SceneEvent, EventMetadata>,
     id: Uuid,
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
     // UFCS: both `EventHandler::handle` and `EntityEventHandler::handle` exist on the
     // projector, and only the entity one matches this call shape.
-    EntityEventHandler::<KameoEntityBridge<SceneAggregate>, _>::handle(
-        &mut SceneProjector,
-        &mut tx,
-        id,
-        event,
-    )
-    .await?;
+    EntityEventHandler::<SceneAggregate, _>::handle(&mut SceneProjector, &mut tx, id, event)
+        .await?;
     tx.commit().await?;
     Ok(())
 }
 
 async fn project_day(
     pool: &sqlx::PgPool,
-    event: Event<KameoEventBridge<ShootingDayEvent>, EventMetadata>,
+    event: Event<ShootingDayEvent, EventMetadata>,
     id: ShootingDayId,
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
-    EntityEventHandler::<KameoEntityBridge<ShootingDayAggregate>, _>::handle(
+    EntityEventHandler::<ShootingDayAggregate, _>::handle(
         &mut ShootingDayProjector,
         &mut tx,
         id,
@@ -125,11 +114,11 @@ async fn project_day(
 
 async fn project_shoot(
     pool: &sqlx::PgPool,
-    event: Event<KameoEventBridge<SceneShootEvent>, EventMetadata>,
+    event: Event<SceneShootEvent, EventMetadata>,
     id: SceneShootId,
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
-    EntityEventHandler::<KameoEntityBridge<SceneShootAggregate>, _>::handle(
+    EntityEventHandler::<SceneShootAggregate, _>::handle(
         &mut SceneShootProjector,
         &mut tx,
         id,

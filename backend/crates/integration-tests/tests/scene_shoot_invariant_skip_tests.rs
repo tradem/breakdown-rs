@@ -126,8 +126,7 @@ async fn await_scene_shoot_version(
 async fn duplicate_pair_is_skipped_and_follow_up_events_are_harmless() -> Result<()> {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,kameo_es=debug,sierradb=debug".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .try_init();
     let (pool, _pg) = fixtures::spawn_postgres().await?;

@@ -2,15 +2,14 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
-//! Bridges the existing SQL projection handlers onto [`PgProjectorRunner`]
-//! (ADR-044 Wave 4.2, issue #1147).
+//! Bridges the existing SQL projection handlers onto [`PgProjectorRunner`].
 //!
 //! The projection SQL lives in the existing projector structs
 //! (`infra::projectors::*` and `infra::photo::Projector`). Rather than
-//! duplicating that SQL, [`PgBridgeHandler`] wraps one such handler and
-//! adapts each `event_store.es_events` row to the `kameo_es::Event` shape the
-//! handler already consumes. It reuses the handler's transaction so the
-//! runner's batch/checkpoint semantics stay intact.
+//! duplicating that SQL, [`PgBridgeHandler`] wraps one such handler and adapts
+//! each `event_store.es_events` row to the typed [`Event`] envelope the handler
+//! consumes. It reuses the handler's transaction so the runner's
+//! batch/checkpoint semantics stay intact.
 
 use std::fmt::Display;
 use std::marker::PhantomData;
@@ -20,29 +19,24 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use breakdown_core::es::{Aggregate, DomainEvent, StoredEvent};
 use breakdown_core::shared::EventMetadata;
-use kameo_es::event_handler::EntityEventHandler;
-use kameo_es::{Event, Metadata, StreamId};
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use crate::event_store::kameo_bridge::{KameoEntityBridge, KameoEventBridge};
+use crate::event_store::{EntityEventHandler, Event, Metadata, StreamId};
 use crate::pg_projectors::PgEventHandler;
 use crate::pg_projectors::runner::PgProjectorRunner;
 use crate::projectors::supervisor;
 
-/// Rebuild the `kameo_es::Event` envelope an existing projection handler
-/// expects from one PostgreSQL event-store row.
+/// Decode the canonical JSON wire payload and build the handler event envelope.
 ///
-/// The payload is decoded from the canonical JSON wire form (ADR-044 §1).
 /// A payload that cannot be decoded becomes [`sqlx::Error::Decode`] so the
 /// runner classifies it as a permanent `#37` deserialization failure.
-pub fn to_kameo_event<A: Aggregate>(
+pub fn to_handler_event<A: Aggregate>(
     stored: &StoredEvent,
-) -> Result<Event<KameoEventBridge<A::Event>, EventMetadata>, sqlx::Error> {
+) -> Result<Event<A::Event, EventMetadata>, sqlx::Error> {
     let data: A::Event = serde_json::from_slice(&stored.payload)
         .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
-    let stream_id = StreamId::new(stored.stream_id.clone());
     Ok(Event {
         id: stored.event_id,
         partition_key: Uuid::nil(),
@@ -50,9 +44,9 @@ pub fn to_kameo_event<A: Aggregate>(
         transaction_id: Uuid::nil(),
         partition_sequence: u64::try_from(stored.global_position).unwrap_or(0),
         stream_version: stored.stream_version,
-        stream_id,
+        stream_id: StreamId::new(stored.stream_id.clone()),
         name: stored.event_type.clone(),
-        data: KameoEventBridge(data),
+        data,
         metadata: Metadata {
             causation_command: None,
             causation_event: None,
@@ -116,11 +110,8 @@ where
     A: Aggregate + Send + Sync + 'static,
     A::Id: FromStr + Display + Send + Sync,
     A::Event: DomainEvent + Clone,
-    P: for<'a> EntityEventHandler<
-            KameoEntityBridge<A>,
-            Transaction<'a, Postgres>,
-            Error = sqlx::Error,
-        > + Send
+    P: for<'a> EntityEventHandler<A, Transaction<'a, Postgres>, Error = sqlx::Error>
+        + Send
         + 'static,
 {
     fn projector_name(&self) -> &'static str {
@@ -136,14 +127,14 @@ where
         tx: &mut Transaction<'_, Postgres>,
         event: &StoredEvent,
     ) -> Result<(), sqlx::Error> {
-        let kameo_event = to_kameo_event::<A>(event)?;
+        let handler_event = to_handler_event::<A>(event)?;
         let id = entity_id_from_stream::<A>(event)?;
         let mut inner = self.inner.lock().await;
-        EntityEventHandler::<KameoEntityBridge<A>, Transaction<'_, Postgres>>::handle(
+        EntityEventHandler::<A, Transaction<'_, Postgres>>::handle(
             &mut *inner,
             tx,
             id,
-            kameo_event,
+            handler_event,
         )
         .await
     }
