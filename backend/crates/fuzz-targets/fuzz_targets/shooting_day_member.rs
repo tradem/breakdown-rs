@@ -2,6 +2,7 @@
 // Copyright (C) 2024 Breakdown RS Contributors
 // Co-authored-by: deepseek-v4-flash (opencode-go)
 // Co-authored-by: omen-alpha (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Fuzz target for deserialization of request bodies with complex enums:
 //! `CreateShootingDayRequest` (ShootingDaySource) and `InviteMemberRequest`
@@ -51,7 +52,7 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(req) = serde_json::from_slice::<CreateShootingDayRequest>(data) {
         let _ = req.episode_id.0;
         let _ = req.label.as_deref();
-        let _ = req.order_key.0.len();
+        let _ = req.order_key.as_str().len();
         let _ = req.date;
 
         // ShootingDaySource is an externally-tagged enum — check all arms

@@ -47,7 +47,7 @@ uuid.workspace = true
 jiff.workspace = true
 jiff-sqlx.workspace = true
 thiserror.workspace = true
-rust_decimal.workspace = true
+rust_decimal = { workspace = true, features = ["db-postgres"] }
 
 # TOML parsing for the configurable default costume-category seed (ADR).
 toml = "1.1"

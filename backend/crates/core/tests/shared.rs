@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: mimo-v2.5 (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 #![allow(
     clippy::unwrap_used,
@@ -58,6 +59,30 @@ fn midpoint_returns_exact_expected_keys() {
     assert_eq!(
         LexicalSortKey::midpoint(&key("abc"), &key("abd")),
         Ok(key("abc!"))
+    );
+    // A prefix pair with no gap between the bound and the appended minimum
+    // must be rejected instead of returning the upper bound.
+    assert_eq!(
+        LexicalSortKey::midpoint(&key("a"), &key("a!")),
+        Err(LexicalSortKeyError::NoRoom)
+    );
+    assert_eq!(
+        LexicalSortKey::midpoint(&key("!"), &key("!!")),
+        Err(LexicalSortKeyError::NoRoom)
+    );
+}
+
+#[test]
+fn midpoint_maps_length_limit_to_no_room() {
+    let a = format!("{}a", "a".repeat(63));
+    let b = format!("{}b", "a".repeat(63));
+    let a_key = LexicalSortKey::new(a).unwrap();
+    let b_key = LexicalSortKey::new(b).unwrap();
+    assert_eq!(a_key.as_str().len(), 64);
+    assert_eq!(b_key.as_str().len(), 64);
+    assert_eq!(
+        LexicalSortKey::midpoint(&a_key, &b_key),
+        Err(LexicalSortKeyError::NoRoom)
     );
 }
 
@@ -141,18 +166,82 @@ fn shooting_day_id_rejects_non_uuid() {
 }
 
 #[test]
-fn midpoint_rejects_empty_bound() {
-    let empty = LexicalSortKey(String::new());
-    let b = LexicalSortKey::new("b").unwrap();
-    // Either bound empty must be rejected (guards the `||` in `midpoint`).
-    assert_eq!(
-        LexicalSortKey::midpoint(&empty, &b),
-        Err(LexicalSortKeyError::Empty)
-    );
-    assert_eq!(
-        LexicalSortKey::midpoint(&b, &empty),
-        Err(LexicalSortKeyError::Empty)
-    );
+fn empty_lexical_sort_key_is_rejected_by_constructor_and_deserialization() {
+    assert_eq!(LexicalSortKey::new(""), Err(LexicalSortKeyError::Empty));
+    assert!(serde_json::from_str::<LexicalSortKey>("\"\"").is_err());
+}
+
+#[test]
+fn lexical_sort_key_serde_roundtrips_as_plain_string_and_validates() {
+    let key = LexicalSortKey::new("a!").unwrap();
+    let json = serde_json::to_string(&key).unwrap();
+    assert_eq!(json, "\"a!\"");
+    let back: LexicalSortKey = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, key);
+
+    assert!(serde_json::from_str::<LexicalSortKey>("\"a b\"").is_err());
+    let too_long = format!("\"{}\"", "a".repeat(65));
+    assert!(serde_json::from_str::<LexicalSortKey>(&too_long).is_err());
+}
+
+#[test]
+fn midpoint_exhaustive_over_reduced_alphabet() {
+    let alphabet = *b"!\"#";
+    let mut level = vec![String::new()];
+    let mut keys = Vec::new();
+    for _ in 0..4 {
+        let mut next = Vec::new();
+        for prefix in &level {
+            for byte in alphabet {
+                let mut key = prefix.clone();
+                key.push(char::from(byte));
+                next.push(key);
+            }
+        }
+        for key in &next {
+            keys.push(LexicalSortKey::new(key.clone()).expect("generated key is valid"));
+        }
+        level = next;
+    }
+
+    for a in &keys {
+        for b in &keys {
+            if a >= b {
+                continue;
+            }
+            let adjacent_prefix = b.as_str() == format!("{}!", a.as_str());
+            match LexicalSortKey::midpoint(a, b) {
+                Ok(mid) => {
+                    assert!(
+                        a < &mid && &mid < b,
+                        "midpoint({}, {}) = {} is not strictly between",
+                        a.as_str(),
+                        b.as_str(),
+                        mid.as_str()
+                    );
+                    assert!(
+                        LexicalSortKey::new(mid.as_str()).is_ok(),
+                        "midpoint({}, {}) produced invalid key {}",
+                        a.as_str(),
+                        b.as_str(),
+                        mid.as_str()
+                    );
+                    assert!(
+                        !adjacent_prefix,
+                        "midpoint({}, {}) must be NoRoom for an adjacent prefix",
+                        a.as_str(),
+                        b.as_str()
+                    );
+                }
+                Err(error) => assert!(
+                    adjacent_prefix && error == LexicalSortKeyError::NoRoom,
+                    "unexpected midpoint error for {} < {}: {error:?}",
+                    a.as_str(),
+                    b.as_str()
+                ),
+            }
+        }
+    }
 }
 
 #[test]

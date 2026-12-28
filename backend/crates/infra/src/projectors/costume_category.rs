@@ -65,7 +65,7 @@ impl<'a> EntityEventHandler<CostumeCategoryAggregate, Transaction<'a, Postgres>>
                 .bind(id)
                 .bind(season_id.0)
                 .bind(name)
-                .bind(order_key.0)
+                .bind(order_key.as_str())
                 .bind(version)
                 .bind(PROJECTOR_VERSION)
                 .bind(sql_ts(updated_at))
@@ -117,7 +117,7 @@ impl<'a> EntityEventHandler<CostumeCategoryAggregate, Transaction<'a, Postgres>>
                     "#,
                 )
                 .bind(id)
-                .bind(order_key.0)
+                .bind(order_key.as_str())
                 .bind(version)
                 .bind(sql_ts(updated_at))
                 .execute(&mut **ctx)

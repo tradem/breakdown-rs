@@ -669,7 +669,7 @@ async fn costume_category_create_produces_attributed_audit_row_body() -> Result<
         id: cc_id,
         season_id: SeasonId(season_id),
         name: "Oberteil".into(),
-        order_key: LexicalSortKey("0".into()),
+        order_key: LexicalSortKey::from_static("0"),
         version: AggregateVersion::INITIAL,
     };
     let cc_payload = encode_event(&cc_event)?;
@@ -767,7 +767,7 @@ async fn saga_dispatched_costume_category_shows_saga_provenance_body() -> Result
         id: cc_id,
         season_id,
         name: "Schuhe".into(),
-        order_key: LexicalSortKey("0".into()),
+        order_key: LexicalSortKey::from_static("0"),
         version: AggregateVersion::INITIAL,
     };
     let payload = encode_event(&event)?;
@@ -1003,7 +1003,7 @@ async fn non_membership_audit_projector_is_idempotent_under_redelivery_body() ->
         id: cc_id,
         season_id,
         name: "Jacke".into(),
-        order_key: LexicalSortKey("0".into()),
+        order_key: LexicalSortKey::from_static("0"),
         version: AggregateVersion::INITIAL,
     };
     let payload = encode_event(&event)?;
@@ -1042,7 +1042,7 @@ async fn non_membership_audit_projector_is_idempotent_under_redelivery_body() ->
         id: cc_id,
         season_id,
         name: "Jacke v2".into(), // Different name → different payload
-        order_key: LexicalSortKey("1".into()),
+        order_key: LexicalSortKey::from_static("1"),
         version: AggregateVersion::INITIAL,
     };
     let payload2 = encode_event(&event2)?;

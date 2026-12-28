@@ -350,6 +350,26 @@ pub fn on_probe_success(counters: BreakerCounters, now: Timestamp) -> BreakerDec
     }
 }
 
+/// Apply one reported provider outcome to the breaker state machine.
+///
+/// A [`ProviderOutcome::PermanentFailure`] is a no-op by design (D-A1): it
+/// never increments `consecutive_failures` and never opens a closed breaker.
+#[must_use]
+pub fn on_outcome(
+    counters: BreakerCounters,
+    outcome: ProviderOutcome,
+    threshold: u32,
+    now: Timestamp,
+) -> BreakerDecision {
+    match outcome {
+        ProviderOutcome::RetryableFailure { retry_after } => {
+            on_retryable_failure(counters, threshold, now, retry_after)
+        }
+        ProviderOutcome::PermanentFailure => BreakerDecision::unchanged(counters),
+        ProviderOutcome::Success => on_success(counters),
+    }
+}
+
 #[cfg(test)]
 #[path = "provider_health_tests.rs"]
 mod provider_health_tests;

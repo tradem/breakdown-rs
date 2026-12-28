@@ -103,7 +103,7 @@ impl<'a> EntityEventHandler<ShootingDayAggregate, Transaction<'a, Postgres>>
                 .bind(id.0)
                 .bind(episode_id.0)
                 .bind(label)
-                .bind(order_key.0)
+                .bind(order_key.as_str())
                 .bind(sql_date_opt(date))
                 .bind(source_json)
                 .bind(version)
@@ -158,7 +158,7 @@ impl<'a> EntityEventHandler<ShootingDayAggregate, Transaction<'a, Postgres>>
                     "#,
                 )
                 .bind(id.0)
-                .bind(order_key.0)
+                .bind(order_key.as_str())
                 .bind(version)
                 .bind(sql_ts(updated_at))
                 .execute(&mut **ctx)

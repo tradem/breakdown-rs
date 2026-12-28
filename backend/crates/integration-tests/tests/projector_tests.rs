@@ -651,7 +651,7 @@ async fn piece_category_set_projects_name() -> Result<()> {
             id: category_id,
             season_id,
             name: "Jacke".into(),
-            order_key: breakdown_core::shared::LexicalSortKey("a".into()),
+            order_key: breakdown_core::shared::LexicalSortKey::from_static("a"),
             version: AggregateVersion::INITIAL,
         },
     )
