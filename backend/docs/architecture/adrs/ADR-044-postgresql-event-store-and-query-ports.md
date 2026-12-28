@@ -1,13 +1,14 @@
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
 <!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
 <!-- Co-authored-by: gemini-4-neon (google) -->
+<!-- Co-authored-by: deepseek-v4.1-flash (opencode-go) -->
 
 # ADR-044: Replace SierraDB and `kameo_es` with a PostgreSQL Event Store and Strict Query Ports
 
 **Status**: Accepted  
 **Date**: 2026-12-17  
 **Author**: Tobias Rademacher (@tradem); gemini-4-neon (google)  
-**Supersedes**: ADR-015, ADR-016 (takes effect on contract completion)  
+**Supersedes**: ADR-015, ADR-016 (in force since the contract completed, 2026-12-21, issue #1148)  
 **Related**: ADR-001 (Hexagonal Architecture), ADR-002 (Event Sourcing and CQRS), ADR-004 (UUIDv7), ADR-014 (Testcontainers), ADR-024 (Database TLS), ADR-026 (Arch Linux VPS Hardening), ADR-029 (GDPR Art. 17), ADR-031 (HTTP Error Surface), ADR-035 (Project Hierarchy), ADR-036 (Reservation Streams), ADR-040 (`jiff` Time Types), ADR-042 (Projection Foreign Keys), `01-howto-nebenlaeufigkeit-kurzfassung.md`, `02-howto-nebenlaeufigkeit-deep-dive.md`  
 **Source change**: tracked in GitHub issue #1149 (`docs/architecture/adrs/ADR-044-refactoring-issues.md`)
 

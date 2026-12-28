@@ -2,10 +2,11 @@
 <!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
 <!-- Co-authored-by: glm-5.3-flash (neuralwatt) -->
 <!-- Co-authored-by: gemini-4-neon (google) -->
+<!-- Co-authored-by: deepseek-v4.1-flash (opencode-go) -->
 
 # ADR-016: SierraDB runtime & round-trip (image path, dev/prod runtime, Tier-4 tests)
 
-**Status**: Superseded by [ADR-044](./ADR-044-postgresql-event-store-and-query-ports.md) (takes effect on contract completion)
+**Status**: Superseded by [ADR-044](./ADR-044-postgresql-event-store-and-query-ports.md) (in force since the contract completed, 2026-12-21, issue #1148)
 **Date**: 2026-06-26
 **Superseded**: 2026-12-17 by ADR-044
 **Author**: Tobias Rademacher (@tradem)
