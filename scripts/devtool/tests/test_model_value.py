@@ -182,6 +182,78 @@ class ModelValueTest(unittest.TestCase):
         self.assertEqual(included.returncode, 0, included.stderr)
         self.assertIn("route-1", included.stdout.split("excluded classifiers")[0])
 
+    def test_include_classifiers_does_not_still_call_them_excluded(self) -> None:
+        self._write_store(
+            {
+                "opencode-go": provider(
+                    [
+                        model("chat-model", 0.5, 2.0),
+                        model("route-1", 0.01, 0.0, kind="classifier"),
+                    ]
+                )
+            }
+        )
+        result = self._run("--provider", "opencode-go", "--include-classifiers")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("excluded classifiers", result.stdout)
+        self.assertIn("[classifier]", result.stdout)
+
+    # -- price validation --------------------------------------------------
+    def test_missing_or_non_numeric_prices_exit_2_without_ranking(self) -> None:
+        cases = {
+            "no cost object": {"id": "bare", "type": "chat"},
+            "null input": {
+                "id": "null-in",
+                "type": "chat",
+                "cost": {"input": None, "output": 0.5},
+            },
+            "string output": {
+                "id": "str-out",
+                "type": "chat",
+                "cost": {"input": 0.1, "output": "cheap"},
+            },
+            "missing output": {
+                "id": "no-out",
+                "type": "chat",
+                "cost": {"input": 0.1},
+            },
+        }
+        for label, broken in cases.items():
+            with self.subTest(label=label):
+                self._write_store(
+                    {"opencode-go": provider([model("ok", 0.1, 0.5), broken])}
+                )
+                result = self._run("--provider", "opencode-go")
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn("invalid catalog", result.stderr)
+                self.assertIn(broken["id"], result.stderr)
+                # Nothing may be ranked before the diagnostic: a half-printed
+                # table would read as a complete answer.
+                self.assertEqual(result.stdout, "")
+
+    def test_non_numeric_tier_price_exits_2(self) -> None:
+        tiers = [{"inputTokensAbove": 100_000, "input": "nope", "output": 8.0}]
+        self._write_store(
+            {"opencode-go": provider([model("tiered", 1.0, 2.0, tiers=tiers)])}
+        )
+        small = self._run("--provider", "opencode-go", "--session", "50000:10000")
+        large = self._run("--provider", "opencode-go", "--session", "200000:10000")
+        self.assertEqual(small.returncode, 0, small.stderr)
+        self.assertEqual(large.returncode, 2)
+        self.assertIn("invalid catalog", large.stderr)
+
+    def test_explicit_zero_prices_stay_valid_free_entries(self) -> None:
+        self._write_store(
+            {
+                "opencode-go": provider(
+                    [model("paid", 0.1, 0.5), model("freebie", 0.0, 0.0, 0.0)]
+                )
+            }
+        )
+        result = self._run("--provider", "opencode-go")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("freebie", result.stdout.split("free ($0 input and output)")[1])
+
     # -- catalog / argument failures ---------------------------------------
     def test_missing_catalog_exits_2(self) -> None:
         result = self._run("--provider", "opencode-go")
@@ -199,6 +271,18 @@ class ModelValueTest(unittest.TestCase):
         result = self._run("--nope")
         self.assertEqual(result.returncode, 64)
         self.assertIn("unknown argument: --nope", result.stderr)
+
+    def test_bad_session_value_exits_64_and_never_reads_the_catalog(self) -> None:
+        # No catalog written at all: a usage error must not be reported as the
+        # catalog error (2), and --json after the bad value must not be reached.
+        for bad in ("garbage", "-1:5", "200000", "a:b"):
+            with self.subTest(bad=bad):
+                result = self._run(
+                    "--provider", "opencode-go", "--session", bad, "--json"
+                )
+                self.assertEqual(result.returncode, 64, result.stdout)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("--session", result.stderr)
 
     def test_help_exits_0_without_reading_catalog(self) -> None:
         result = self._run("--help")
@@ -226,6 +310,16 @@ class ModelValueTest(unittest.TestCase):
         self.assertEqual(row["provider"], "opencode-go")
         self.assertFalse(row["free"])
         self.assertAlmostEqual(row["session_cost_usd"], 0.021, places=6)
+        self.assertRegex(payload["snapshots"]["opencode-go"], r"^\d{4}-\d\d-\d\dT")
+
+    def test_stale_snapshot_warns_in_json_mode_without_breaking_the_json(self) -> None:
+        self._write_store({"opencode-go": provider([model("a", 0.1, 0.5)], days_old=40)})
+        result = self._run("--provider", "opencode-go", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("pi update --models", result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["max_age_days"], 10.0)
+        self.assertIn("opencode-go", payload["snapshots"])
 
     def test_store_override_and_top_limit(self) -> None:
         other = self.repo.root / "other-store.json"

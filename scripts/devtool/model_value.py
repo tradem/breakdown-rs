@@ -27,7 +27,8 @@ Modes:
   devtool model-value --json           machine-readable rows
   devtool model-value --provider neuralwatt --top 5
 
-Exit codes: 0 ok; 2 catalog missing/unreadable; 64 usage error.
+Exit codes: 0 ok; 2 catalog missing/unreadable or with invalid prices;
+64 usage error.
 """
 
 from __future__ import annotations
@@ -73,8 +74,13 @@ exposes, and for a flat-rate plan the proxy for how fast a model consumes the
 monthly allowance. See the `model-value` skill for the judgement layer
 (capability, quota, free-tier eligibility, graph discipline).
 
-Exit codes: 0 ok; 2 catalog missing/unreadable; 64 usage error.
+Exit codes: 0 ok; 2 catalog missing/unreadable or carrying invalid prices;
+64 usage error.
 """
+
+
+class CatalogError(Exception):
+    """The catalog is readable JSON but a model's price data is unusable."""
 
 
 @dataclass(frozen=True)
@@ -97,6 +103,14 @@ class ModelRow:
     notes: tuple[str, ...] = field(default_factory=tuple)
 
 
+def _checked_at(block: Mapping[str, Any]) -> float | None:
+    """The block's ``checkedAt`` (ms epoch) as seconds, or None when unusable."""
+    raw = block.get("checkedAt")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    return float(raw) / 1000.0
+
+
 def _fmt_price(value: float) -> str:
     if value == 0:
         return "0"
@@ -116,18 +130,55 @@ def _fmt_cost(value: float) -> str:
     return f"${value:.3f}"
 
 
-def _effective_prices(cost: Mapping[str, Any], prompt_tokens: int) -> tuple[float, float, float, bool]:
+def _price(model_id: str, cost: Mapping[str, Any], key: str) -> float | None:
+    """A numeric price from a catalog entry, or None when the key is absent.
+
+    An explicit numeric zero is a valid price (free tier, free cache read). A
+    missing, null or non-numeric value is not: treating it as zero would
+    silently rank an unpriced model as free, and ``float()`` on a string would
+    exit 1 with a traceback.
+    """
+    if not isinstance(cost, Mapping):
+        raise CatalogError(f"model {model_id!r} has no cost object")
+    raw = cost.get(key)
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise CatalogError(f"model {model_id!r} cost.{key} is non-numeric: {raw!r}")
+    return float(raw)
+
+
+def _required_price(model_id: str, cost: Mapping[str, Any], key: str) -> float:
+    value = _price(model_id, cost, key)
+    if value is None:
+        raise CatalogError(f"model {model_id!r} has no cost.{key}")
+    return value
+
+
+def _optional_price(
+    model_id: str, cost: Mapping[str, Any], key: str, fallback: float
+) -> float:
+    value = _price(model_id, cost, key)
+    return fallback if value is None else value
+
+
+def _effective_prices(
+    cost: Mapping[str, Any], prompt_tokens: int, model_id: str
+) -> tuple[float, float, float, bool]:
     """(input, output, cache_read, tier_applied) for a prompt of that size."""
-    price_in = float(cost.get("input") or 0.0)
-    price_out = float(cost.get("output") or 0.0)
-    price_cache = float(cost.get("cacheRead") or 0.0)
+    price_in = _required_price(model_id, cost, "input")
+    price_out = _required_price(model_id, cost, "output")
+    price_cache = _optional_price(model_id, cost, "cacheRead", 0.0)
     tier_applied = False
     tiers = [t for t in (cost.get("tiers") or []) if isinstance(t, Mapping)]
-    for tier in sorted(tiers, key=lambda t: float(t.get("inputTokensAbove") or 0.0)):
-        if prompt_tokens > float(tier.get("inputTokensAbove") or 0.0):
-            price_in = float(tier.get("input") or price_in)
-            price_out = float(tier.get("output") or price_out)
-            price_cache = float(tier.get("cacheRead") or price_cache)
+    for tier in sorted(
+        tiers,
+        key=lambda t: _optional_price(model_id, t, "inputTokensAbove", 0.0),
+    ):
+        if prompt_tokens > _optional_price(model_id, tier, "inputTokensAbove", 0.0):
+            price_in = _optional_price(model_id, tier, "input", price_in)
+            price_out = _optional_price(model_id, tier, "output", price_out)
+            price_cache = _optional_price(model_id, tier, "cacheRead", price_cache)
             tier_applied = True
     return price_in, price_out, price_cache, tier_applied
 
@@ -137,9 +188,12 @@ def session_cost(
     prompt_tokens: int,
     output_tokens: int,
     cached_fraction: float,
+    model_id: str,
 ) -> tuple[float, tuple[float, float, float], bool]:
     """Cost of one reference session plus the effective per-1M prices."""
-    price_in, price_out, price_cache, tier_applied = _effective_prices(cost, prompt_tokens)
+    price_in, price_out, price_cache, tier_applied = _effective_prices(
+        cost, prompt_tokens, model_id
+    )
     cached = prompt_tokens * cached_fraction
     fresh = prompt_tokens - cached
     total = (
@@ -159,27 +213,30 @@ def build_rows(
     chat: list[ModelRow] = []
     classifiers: list[ModelRow] = []
     for model in models:
+        model_id = str(model.get("id") or "?")
         cost = model.get("cost") or {}
         kind = str(model.get("type") or "chat")
         total, (eff_in, eff_out, eff_cache), tier_applied = session_cost(
-            cost, prompt_tokens, output_tokens, cached_fraction
+            cost, prompt_tokens, output_tokens, cached_fraction, model_id
         )
-        free = float(cost.get("input") or 0.0) == 0.0 and float(cost.get("output") or 0.0) == 0.0
+        price_in = _required_price(model_id, cost, "input")
+        price_out = _required_price(model_id, cost, "output")
+        free = price_in == 0.0 and price_out == 0.0
         notes: list[str] = []
         if tier_applied:
             notes.append("tier")
         if free:
             notes.append("free")
-        if "contributor" in str(model.get("id", "")):
+        if "contributor" in model_id:
             notes.append("contributor-tier")
         row = ModelRow(
-            model_id=str(model.get("id") or "?"),
-            name=str(model.get("name") or model.get("id") or "?"),
+            model_id=model_id,
+            name=str(model.get("name") or model_id),
             kind=kind,
             modalities=tuple(model.get("input") or ()),
-            price_in=float(cost.get("input") or 0.0),
-            price_out=float(cost.get("output") or 0.0),
-            price_cache_read=float(cost.get("cacheRead") or 0.0),
+            price_in=price_in,
+            price_out=price_out,
+            price_cache_read=_optional_price(model_id, cost, "cacheRead", 0.0),
             eff_in=eff_in,
             eff_out=eff_out,
             eff_cache_read=eff_cache,
@@ -243,10 +300,7 @@ class ModelValueRunner:
                 self.top = self._int_arg(args[index], "--top", minimum=0)
             elif arg == "--session" and index + 1 < len(args):
                 index += 1
-                parsed = self._session_arg(args[index])
-                if parsed is None:
-                    return None
-                self.prompt_tokens, self.output_tokens = parsed
+                self.prompt_tokens, self.output_tokens = self._session_arg(args[index])
             elif arg == "--cached-fraction" and index + 1 < len(args):
                 index += 1
                 self.cached_fraction = self._float_arg(
@@ -287,22 +341,22 @@ class ModelValueRunner:
             raise SystemExit(64)
         return value
 
-    def _session_arg(self, raw: str) -> tuple[int, int] | None:
+    def _session_arg(self, raw: str) -> tuple[int, int]:
         parts = raw.split(":")
         if len(parts) != 2:
             print(
                 f"model-value: --session expects IN:OUT (e.g. 200000:20000), got {raw!r}",
                 file=sys.stderr,
             )
-            return None
+            raise SystemExit(64)
         try:
             prompt, output = int(parts[0]), int(parts[1])
         except ValueError:
             print(f"model-value: --session expects integers, got {raw!r}", file=sys.stderr)
-            return None
+            raise SystemExit(64) from None
         if prompt <= 0 or output <= 0:
             print("model-value: --session values must be positive", file=sys.stderr)
-            return None
+            raise SystemExit(64)
         return prompt, output
 
     # -- catalog -----------------------------------------------------------
@@ -329,17 +383,10 @@ class ModelValueRunner:
     def _print_provider(
         self,
         provider: str,
-        block: Mapping[str, Any],
         checked_at: float | None,
+        chat: Sequence[ModelRow],
+        classifiers: Sequence[ModelRow],
     ) -> list[dict[str, Any]]:
-        models = block.get("models") or []
-        chat, classifiers = build_rows(
-            models,
-            self.prompt_tokens,
-            self.output_tokens,
-            self.cached_fraction,
-            include_classifiers=self.include_classifiers,
-        )
         paid = [row for row in chat if not row.free]
         free = [row for row in chat if row.free]
         shown = paid if self.top == 0 else paid[: self.top]
@@ -380,7 +427,7 @@ class ModelValueRunner:
                     f"      - {row.model_id}  ({_fmt_k(row.context_window)} ctx, "
                     f"{'+'.join(row.modalities) or '-'})"
                 )
-        if classifiers:
+        if classifiers and not self.include_classifiers:
             names = ", ".join(row.model_id for row in classifiers)
             print(f"    excluded classifiers (not chat): {names}")
         print()
@@ -404,13 +451,16 @@ class ModelValueRunner:
             "notes": list(row.notes),
         }
 
-    def _print_footer(self, age_days: float | None) -> None:
+    def _warn_if_stale(self, age_days: float | None) -> None:
+        """Stderr in every mode — JSON stdout must stay parseable."""
         if age_days is not None and age_days > self.max_age_days:
             print(
                 f"⚠  catalog snapshot is {age_days:.1f} days old "
                 f"(> {self.max_age_days:.0f}); run 'pi update --models' first",
                 file=sys.stderr,
             )
+
+    def _print_footer(self) -> None:
         print(
             "Not modelled here (price is not value) — see the `model-value` skill:\n"
             "  - capability / reasoning quality: the catalog carries no score\n"
@@ -451,22 +501,58 @@ class ModelValueRunner:
             print("model-value: no providers selected", file=sys.stderr)
             return 64
 
+        # Build and validate every provider before printing anything, so an
+        # unusable price exits 2 with a diagnostic instead of a half-printed
+        # ranking.
+        prepared: list[tuple[str, float | None, list[ModelRow], list[ModelRow]]] = []
+        try:
+            for provider in providers:
+                block = store[provider]
+                chat, classifiers = build_rows(
+                    block.get("models") or [],
+                    self.prompt_tokens,
+                    self.output_tokens,
+                    self.cached_fraction,
+                    include_classifiers=self.include_classifiers,
+                )
+                prepared.append((provider, _checked_at(block), chat, classifiers))
+        except CatalogError as error:
+            print(
+                f"model-value: invalid catalog {store_path}: {error}",
+                file=sys.stderr,
+            )
+            return 2
+
         rows: list[dict[str, Any]] = []
         ages: list[float] = []
+        snapshots: dict[str, str | None] = {}
         now = datetime.datetime.now(datetime.timezone.utc).timestamp()
-        for provider in providers:
-            block = store[provider]
-            checked_at = block.get("checkedAt")
-            checked = float(checked_at) / 1000.0 if checked_at else None
+        for provider, checked, chat, classifiers in prepared:
             if checked is not None:
                 ages.append((now - checked) / 86400.0)
-            rows.extend(self._print_provider(provider, block, checked))
+                snapshots[provider] = datetime.datetime.fromtimestamp(
+                    checked, datetime.timezone.utc
+                ).strftime("%Y-%m-%dT%H:%M:%SZ")
+            else:
+                snapshots[provider] = None
+            rows.extend(self._print_provider(provider, checked, chat, classifiers))
 
         age_days = max(ages) if ages else None
+        self._warn_if_stale(age_days)
         if self.as_json:
-            print(json.dumps({"catalog": str(store_path), "rows": rows}, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "catalog": str(store_path),
+                        "max_age_days": self.max_age_days,
+                        "snapshots": snapshots,
+                        "rows": rows,
+                    },
+                    indent=2,
+                )
+            )
             return 0
-        self._print_footer(age_days)
+        self._print_footer()
         return 0
 
 

@@ -23,13 +23,20 @@ denominator; the skill supplies the numerator.
 ```bash
 pi update --models                 # refresh ~/.pi/agent/models-store.json
 task dev:model-value               # opencode-go + neuralwatt, top 12 each
-task dev:model-value -- --top 0    # whole catalog
+task dev:model-value -- --top 0    # all rows for the default providers
+task dev:model-value -- --all-providers --top 0   # every provider in the catalog
 task dev:model-value -- --json     # machine-readable rows
 ```
 
 Options worth knowing: `--provider neuralwatt`, `--all-providers`,
 `--session 300000:20000` (a big `openspec-explore` read), `--cached-fraction 1`
 (pure cache case), `--include-classifiers`, `--max-age-days`, `--store PATH`.
+
+Neither `--top 0` nor `--all-providers` changes the other axis: `--top 0` lifts
+only the per-provider row cap, so it lists all rows for the *selected* providers
+(default `opencode-go`, `neuralwatt`). Classifier rows stay excluded in every
+mode unless `--include-classifiers` is passed — and even then they are only
+listed, never a recommendation.
 
 The footer of the command repeats what it does **not** model. Everything below
 is that list, turned into a procedure.
@@ -87,5 +94,8 @@ makes it an invoice. State which one you assumed, and name the snapshot date
 - Do not recommend a model by price alone when the role is architecture or
   research; do not recommend one by reputation alone when the user asked for
   value. The two halves together are the answer.
-- If a provider block or the catalog is missing, the command exits 2 — that is a
-  missing `pi update --models` or a wrong `--store`, not an empty catalog.
+- If a provider block or the catalog is missing, or a model carries no usable
+  `cost.input`/`cost.output`, the command exits 2 — that is a missing
+  `pi update --models`, a wrong `--store`, or a hand-edited catalog, never an
+  empty catalog. A usage error (bad `--session`, unknown flag) exits 64 before
+  the catalog is read.
