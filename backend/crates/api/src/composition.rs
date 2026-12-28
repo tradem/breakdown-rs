@@ -397,7 +397,8 @@ impl BootedApp {
 /// Compose the whole backend and hand back a serveable app (issue #1045).
 ///
 /// Performs the identical construction `main` used to inline: migrations, the
-/// two Postgres pools, the SierraDB link, every projector, every saga, the
+/// two Postgres pools, the PostgreSQL event store (`PgEventStore`), every
+/// projector, every saga, the
 /// report-archival workers, the AI-import workers and the router. Tracing is
 /// deliberately **not** initialised here — a global subscriber may only be set
 /// once per process, so `main` keeps that job and a test can compose without
