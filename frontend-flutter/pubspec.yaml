@@ -62,7 +62,7 @@ dependencies:
   # `package:material_ui/material_ui.dart` instead. Foundation/widgets/
   # services/scheduler semantics stay on the Flutter SDK (only material and
   # cupertino were extracted); `material_ui` re-exports `flutter/widgets.dart`.
-  material_ui: ^1.11.1
+  material_ui: ^1.14.0
   flutter_riverpod: ^3.5.0
   flutter_localizations:
     sdk: flutter
@@ -116,7 +116,7 @@ dependencies:
   # the default `SequentialPagesLayout` keeps 2.x geometry (issue #976).
   pdfrx: ^3.7.0
   share_plus: ^13.3.1
-  path_provider: ^2.1.6
+  path_provider: ^2.1.7
   file_picker: ^13.6.3
   # Editable XML prompt editor with token-aware syntax highlighting (issue
   # #520). Token colors are supplied from Material 3 color-scheme roles.
@@ -171,7 +171,7 @@ dev_dependencies:
   flutter_lints: ^6.0.0
   riverpod_generator: ^4.0.8
   freezed: ^4.0.3
-  build_runner: ^2.17.1
+  build_runner: ^2.17.2
   json_serializable: ^6.15.2
   drift_dev: ^2.35.3
   flutter_gherkin: ^2.0.0
