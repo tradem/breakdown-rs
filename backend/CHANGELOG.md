@@ -74,16 +74,21 @@ generated notes are never used.
 ### Changed
 
 - **Rust toolchain / MSRV floor 1.100 → 1.101 (issue #1167, ADR-020 D2).**
-  `[workspace.package] rust-version` is now `1.101`, the production builder
-  image moved to `rust:1.101-bookworm` (the floor keeps matching the builder,
-  as the `backend/Cargo.toml` comment requires), and the CI `msrv` job pins
-  `1.101.0` instead of `1.100.0`. Per ADR-020 D2 an MSRV bump is a **MAJOR**
-  change per crate; no crate is published and no deployment contract changes
-  yet, so this is bookkeeping only — the crate versions are unchanged
-  (ADR-020 D3 lockstep, `core → infra → api`, single coordinated workspace
-  change). The stale `COPY .patches ./.patches` line in `backend/Dockerfile`
-  is removed (the directory was deleted in issue #1148), which unbreaks the
-  production image build.
+  `[workspace.package] rust-version` is now `1.101`, the CI `msrv` job pins
+  `1.101.0` instead of `1.100.0`, and the production image now builds on
+  Debian 13 (trixie) with the official `rust-lang/docker-rust` Debian 13
+  recipe at commit `79d8ef656bee` (Rust 1.101.0) inlined into
+  `backend/Dockerfile` because Docker Hub does not publish `rust:1.101-*`
+  yet (`docker-library/official-images#23122` is still open); the runtime
+  stage moved to `debian:trixie-slim` to match the builder's glibc. Follow-up
+  issue #1169 switches the builder back to the official `rust:1.101-trixie`
+  image once published. Per ADR-020 D2 an MSRV bump is a **MAJOR** change per
+  crate; no crate is published and no deployment contract changes yet, so this
+  is bookkeeping only — the crate versions are unchanged (ADR-020 D3 lockstep,
+  `core → infra → api`, single coordinated workspace change). The stale
+  `COPY .patches ./.patches` line in `backend/Dockerfile` is removed (the
+  directory was deleted in issue #1148), which unbreaks the production image
+  build.
 - **PostgreSQL event-store schema expands beside SierraDB (issue #1143, ADR-044).**
   Migration `20261217000001` creates the `event_store` schema (`es_streams`,
   `es_events` with `UNIQUE (stream_id, stream_version)` and `UNIQUE event_id`,
