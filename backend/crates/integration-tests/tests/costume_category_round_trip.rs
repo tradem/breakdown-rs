@@ -124,24 +124,6 @@ async fn await_category_excluded_from_list(
     }
 }
 
-async fn await_piece_found(repo: &PieceRepositoryImpl, id: Uuid) -> Result<PieceView> {
-    let deadline = Instant::now() + PROJECTION_DEADLINE;
-    loop {
-        match repo.find_by_id(id).await {
-            Ok(view) => return Ok(view),
-            Err(breakdown_core::error::DomainError::NotFound { .. })
-                if Instant::now() < deadline =>
-            {
-                tokio::time::sleep(POLL_INTERVAL).await;
-            }
-            Err(breakdown_core::error::DomainError::NotFound { .. }) => {
-                bail!("projection lag: Piece({id}) not projected within {PROJECTION_DEADLINE:?}");
-            }
-            Err(other) => return Err(anyhow!(other.to_string())),
-        }
-    }
-}
-
 /// Wait until a piece is projected with at least `min_details` detail rows.
 /// This handles the eventual-consistency gap between `PieceCreated` (0
 /// details) and the subsequent `DetailAdded` events on the same stream.
@@ -361,7 +343,7 @@ async fn costume_category_derives_from_categorized_detail_and_view_is_pure_descr
     let payload = encode_event(&detail_added)?;
     eappend(&pool, &piece_stream, "PieceDetailAdded", "0", &payload).await?;
 
-    let view = await_piece_found(&piece_repo, piece_id).await?;
+    let view = await_piece_with_details(&piece_repo, piece_id, 1).await?;
     assert_eq!(
         view.details.len(),
         1,

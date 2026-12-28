@@ -88,7 +88,7 @@ fn env_bool(key: &str, default: bool) -> bool {
         .unwrap_or(default)
 }
 
-#[deprecated(note = "import from breakdown_core")]
+#[deprecated(since = "0.102.0", note = "import from breakdown_core")]
 pub use breakdown_core::reporting::ReportDataLoader;
 
 /// Default loader backed by the concrete sqlx report repository.

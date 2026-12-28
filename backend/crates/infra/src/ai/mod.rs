@@ -58,7 +58,7 @@ mod user_agent;
 pub mod worker_loop;
 pub mod workers;
 
-#[deprecated(note = "import from breakdown_core")]
+#[deprecated(since = "0.102.0", note = "import from breakdown_core")]
 pub use breakdown_core::ai::{
     AiDocumentSource, AiDocumentStore, AiPreviewStore, AiUsageSpool, NullUsageSpool, SpooledUsage,
 };
