@@ -156,6 +156,21 @@ tasks:
     cmds:
       - python3 -m devtool who-watches {{.CLI_ARGS}}
 
+  # Monthly model-value ranking from the local pi model catalog.
+  model-value:
+    desc: 'Rank provider models by reference-session cost (use: -- --provider neuralwatt --top 5)'
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m devtool model-value {{.CLI_ARGS}}
+
+  model-value-test:
+    desc: Run the devtool model-value guard tests
+    dir: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - python3 -m unittest discover -s devtool/tests -p 'test_model_value.py' -v
+
   # Pi extension linker + cbmem patch (replaces scripts/install-pi-extensions.sh).
   install-pi-extensions:
     desc: 'Link repo pi extensions into the agent extensions dir (use: --dry-run first)'

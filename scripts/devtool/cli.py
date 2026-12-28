@@ -20,6 +20,7 @@ from . import (
     enable_dev_ai_import,
     enable_dev_vault,
     mem_watch,
+    model_value,
     postgres_init_roles,
     publish_release,
     regen_client,
@@ -64,6 +65,7 @@ Commands
   patch-cbmem-extension  Make `project` optional in generated cbmem.ts
   seed-logto-dev         Seed local Logto dev config into .env.idp
   who-watches <provider> Graph + ref.watch/ref.read call sites for a provider
+  model-value [options]  Rank provider models by reference-session cost
   check-problem-code-registry  Shared ProblemCode registry guardrail
   generate-dev-certs     Generate backend/dev-certs CA + leaf certificates
   provision-garage       Provision Garage S3 key/buckets for dev
@@ -171,6 +173,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return seed_logto_dev.run(rest, repo_root)
     if command in ("who-watches", "who_watches"):
         return who_watches.run(rest, repo_root)
+    if command in ("model-value", "model_value", "models"):
+        return model_value.run(rest, repo_root)
     if command in (
         "check-problem-code-registry",
         "check_problem_code_registry",

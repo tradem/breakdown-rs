@@ -60,6 +60,8 @@ class TaskContractTest(unittest.TestCase):
             "docker:api",
             "dev:reset",
             "dev:reset-plan",
+            "dev:model-value",
+            "dev:model-value-test",
         ):
             self.assertIn(name, result.stdout)
         self.assertNotIn("require-cargo", result.stdout)
