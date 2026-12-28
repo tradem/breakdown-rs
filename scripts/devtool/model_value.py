@@ -130,19 +130,26 @@ def _fmt_cost(value: float) -> str:
     return f"${value:.3f}"
 
 
+_ABSENT = object()
+
+
 def _price(model_id: str, cost: Mapping[str, Any], key: str) -> float | None:
     """A numeric price from a catalog entry, or None when the key is absent.
 
-    An explicit numeric zero is a valid price (free tier, free cache read). A
-    missing, null or non-numeric value is not: treating it as zero would
-    silently rank an unpriced model as free, and ``float()`` on a string would
-    exit 1 with a traceback.
+    Three cases are kept apart on purpose: an explicit numeric zero is a valid
+    price (free tier, free cache read); an *absent* key returns None so the
+    caller can apply its documented fallback; and a *present* null or
+    non-numeric value is invalid data — treating null as zero would silently
+    rank an unpriced model as free, and ``float()`` on a string would exit 1
+    with a traceback.
     """
     if not isinstance(cost, Mapping):
         raise CatalogError(f"model {model_id!r} has no cost object")
-    raw = cost.get(key)
-    if raw is None:
+    raw = cost.get(key, _ABSENT)
+    if raw is _ABSENT:
         return None
+    if raw is None:
+        raise CatalogError(f"model {model_id!r} cost.{key} is null")
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         raise CatalogError(f"model {model_id!r} cost.{key} is non-numeric: {raw!r}")
     return float(raw)
@@ -169,16 +176,24 @@ def _effective_prices(
     price_in = _required_price(model_id, cost, "input")
     price_out = _required_price(model_id, cost, "output")
     price_cache = _optional_price(model_id, cost, "cacheRead", 0.0)
+    # Validate every tier up front, not only the ones this prompt reaches: an
+    # invalid tier price is invalid catalog data whatever the session size.
+    tiers: list[tuple[float, float, float, float]] = []
+    for tier in cost.get("tiers") or []:
+        if not isinstance(tier, Mapping):
+            raise CatalogError(f"model {model_id!r} has a non-object cost.tiers entry")
+        tiers.append(
+            (
+                _optional_price(model_id, tier, "inputTokensAbove", 0.0),
+                _optional_price(model_id, tier, "input", price_in),
+                _optional_price(model_id, tier, "output", price_out),
+                _optional_price(model_id, tier, "cacheRead", price_cache),
+            )
+        )
     tier_applied = False
-    tiers = [t for t in (cost.get("tiers") or []) if isinstance(t, Mapping)]
-    for tier in sorted(
-        tiers,
-        key=lambda t: _optional_price(model_id, t, "inputTokensAbove", 0.0),
-    ):
-        if prompt_tokens > _optional_price(model_id, tier, "inputTokensAbove", 0.0):
-            price_in = _optional_price(model_id, tier, "input", price_in)
-            price_out = _optional_price(model_id, tier, "output", price_out)
-            price_cache = _optional_price(model_id, tier, "cacheRead", price_cache)
+    for above, tier_in, tier_out, tier_cache in sorted(tiers):
+        if prompt_tokens > above:
+            price_in, price_out, price_cache = tier_in, tier_out, tier_cache
             tier_applied = True
     return price_in, price_out, price_cache, tier_applied
 

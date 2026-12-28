@@ -217,6 +217,20 @@ class ModelValueTest(unittest.TestCase):
                 "type": "chat",
                 "cost": {"input": 0.1},
             },
+            "null cacheRead": {
+                "id": "null-cache",
+                "type": "chat",
+                "cost": {"input": 0.1, "output": 0.5, "cacheRead": None},
+            },
+            "null tier price": {
+                "id": "null-tier",
+                "type": "chat",
+                "cost": {
+                    "input": 0.1,
+                    "output": 0.5,
+                    "tiers": [{"inputTokensAbove": 0, "input": None}],
+                },
+            },
         }
         for label, broken in cases.items():
             with self.subTest(label=label):
@@ -231,16 +245,34 @@ class ModelValueTest(unittest.TestCase):
                 # table would read as a complete answer.
                 self.assertEqual(result.stdout, "")
 
-    def test_non_numeric_tier_price_exits_2(self) -> None:
+    def test_invalid_tier_price_exits_2_at_every_session_size(self) -> None:
         tiers = [{"inputTokensAbove": 100_000, "input": "nope", "output": 8.0}]
         self._write_store(
             {"opencode-go": provider([model("tiered", 1.0, 2.0, tiers=tiers)])}
         )
-        small = self._run("--provider", "opencode-go", "--session", "50000:10000")
-        large = self._run("--provider", "opencode-go", "--session", "200000:10000")
-        self.assertEqual(small.returncode, 0, small.stderr)
-        self.assertEqual(large.returncode, 2)
-        self.assertIn("invalid catalog", large.stderr)
+        # The prompt never reaches the tier, but the catalog data is invalid
+        # regardless — validation is eager, not session-size dependent.
+        for session in ("50000:10000", "200000:10000"):
+            with self.subTest(session=session):
+                result = self._run("--provider", "opencode-go", "--session", session)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn("invalid catalog", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_absent_cache_read_price_still_falls_back_to_zero(self) -> None:
+        entry = {
+            "id": "no-cache-field",
+            "type": "chat",
+            "input": ["text"],
+            "cost": {"input": 0.5, "output": 2.0},
+            "contextWindow": 100_000,
+            "maxTokens": 8_000,
+        }
+        self._write_store({"opencode-go": provider([entry])})
+        result = self._run("--provider", "opencode-go")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # 100k fresh * 0.5 + 100k cached * 0 + 20k * 2.0, per 1M
+        self.assertIn("$0.090", result.stdout)
 
     def test_explicit_zero_prices_stay_valid_free_entries(self) -> None:
         self._write_store(
