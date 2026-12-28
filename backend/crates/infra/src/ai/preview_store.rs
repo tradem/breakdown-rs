@@ -17,7 +17,7 @@ use breakdown_core::error::DomainError;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
-#[deprecated(note = "import from breakdown_core")]
+#[deprecated(since = "0.102.0", note = "import from breakdown_core")]
 pub use breakdown_core::ai::{
     AiDocumentSource, AiDocumentStore, AiPreviewStore, AiUsageSpool, NullUsageSpool, SpooledUsage,
 };
