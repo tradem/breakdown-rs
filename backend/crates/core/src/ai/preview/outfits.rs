@@ -92,7 +92,7 @@ pub fn resolve_character_category(
 /// by its normalised name under this prefix instead.
 ///
 /// The prefix keeps the two key spaces disjoint by construction: a scene
-/// reference produced by [`stable_draft_ref`] always begins with the scene
+/// reference produced by [`super::planner::stable_draft_ref`] always begins with the scene
 /// ordinal, never with `@`.
 pub const CHARACTER_REF_PREFIX: &str = "@character/";
 

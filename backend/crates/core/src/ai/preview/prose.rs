@@ -101,7 +101,7 @@ pub fn sanitize_meta_summary(scene: &mut DraftScene) -> bool {
 ///
 /// The reviewer reads this string verbatim and the acknowledgement is keyed on
 /// `(scene_index, field)`, so it must match the name the extraction already uses
-/// for the concept elsewhere — [`CompletenessField::Synopsis`] is the post-apply
+/// for the concept elsewhere — [`crate::ai::completeness::CompletenessField::Synopsis`] is the post-apply
 /// half of the same fact (`"summary"` is the extraction-side name of it).
 pub const UNCERTAINTY_FIELD_SUMMARY: &str = "summary";
 

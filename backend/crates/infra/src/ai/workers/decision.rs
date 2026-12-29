@@ -109,7 +109,7 @@ pub struct DecisionPass {
 /// The resolved PAGE-IMAGE pair of one schedule job (issue #1013).
 ///
 /// Held as `Arc<dyn LlmClient>` rather than a second generic parameter on
-/// [`ScheduleImportWorker`]: the vision provider can have a different concrete
+/// [`super::schedule_worker::ScheduleImportWorker`]: the vision provider can have a different concrete
 /// transport than the text one (`OllamaChatClient` for a local `ollama` vision
 /// model, the OpenAI-compatible client for a hosted one), and a network-bound
 /// dynamic dispatch does not justify threading a second type parameter through
@@ -131,7 +131,7 @@ pub struct ScheduleVision {
 /// seam (issues #960/#1013).
 ///
 /// **This is the single source of truth for the question, on purpose.** Two
-/// places must agree on it: [`ScheduleImportWorker::process`], which decides
+/// places must agree on it: [`super::schedule_worker::ScheduleImportWorker::process`], which decides
 /// which transport carries the pages, and the worker loop, which decides
 /// whether a page transport has to be RESOLVED at all before the worker is
 /// built. Two copies of the condition would drift, and the drift is not benign

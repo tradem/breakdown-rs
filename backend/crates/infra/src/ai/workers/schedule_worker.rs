@@ -51,7 +51,7 @@ pub struct ScheduleImportWorker<Q, C, E = PdfInspectorExtractor> {
     pub queue: Arc<Q>,
     pub client: Arc<C>,
     pub previews: Arc<dyn AiPreviewStore>,
-    /// See [`ScriptImportWorker::extractor`] — same port, same by-value wiring.
+    /// See [`super::script_worker::ScriptImportWorker::extractor`] — same port, same by-value wiring.
     pub extractor: E,
     pub provider: breakdown_core::ai::LlmProvider,
     pub model: String,
@@ -61,16 +61,16 @@ pub struct ScheduleImportWorker<Q, C, E = PdfInspectorExtractor> {
     /// output schema is `ShootingSchedule`. The page-streaming vision branch
     /// keeps `prompt` (page image in, `SchedulePageExtraction` out).
     pub flat_prompt: String,
-    /// See [`ScriptImportWorker::reasoning_effort`].
+    /// See [`super::script_worker::ScriptImportWorker::reasoning_effort`].
     pub reasoning_effort: breakdown_core::ai::ReasoningEffortChoice,
     /// The AI config's zero-data-retention attestation (issue #968). Carried
     /// into every vision request so the pre-egress gate can resolve the
     /// effective provider policy for THIS configuration.
     pub zdr_attested: bool,
     pub bounds: AiImportBounds,
-    /// See [`ScriptImportWorker::pricing`] (issue #675).
+    /// See [`super::script_worker::ScriptImportWorker::pricing`] (issue #675).
     pub pricing: Option<Arc<dyn AiModelPricingRepository>>,
-    /// See [`ScriptImportWorker::decision`] (issue #767 for the resolution
+    /// See [`super::script_worker::ScriptImportWorker::decision`] (issue #767 for the resolution
     /// enum).
     pub decision: Option<DecisionResolution>,
     /// The PAGE-IMAGE pair (issue #1013). `None` sends pages to the assistant
@@ -108,7 +108,7 @@ where
 
     /// Claim and process the next runnable schedule job under a concurrency
     /// permit charged to the job's own user. See
-    /// [`ScriptImportWorker::run_once_with_permit`] for the full
+    /// [`super::script_worker::ScriptImportWorker::run_once_with_permit`] for the full
     /// claim-then-acquire and dual-lease-renewal rationale (issue #180).
     pub async fn run_once_with_permit(
         &self,

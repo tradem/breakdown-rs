@@ -235,12 +235,12 @@ pub fn names_a_figure(name: &str) -> bool {
 /// Keep only the draft characters of `scene` that can identify a figure and
 /// return the dropped values so the caller can report them (issue #1080).
 ///
-/// Server-side on purpose, exactly like [`verify_draft_outfits`]: the prompt asks
+/// Server-side on purpose, exactly like [`super::outfits::verify_draft_outfits`]: the prompt asks
 /// the model for a verbatim name, but a prompt is an instruction, not a
 /// guarantee. The drop is per CHARACTER, never per row — a scene that names
 /// `LEYLA SHERBAZ` and `:` keeps the figure, its category and its looks and
 /// loses only the fragment. An outfit of a dropped value is dropped by
-/// [`verify_draft_outfits`] afterwards, because its figure is no longer listed.
+/// [`super::outfits::verify_draft_outfits`] afterwards, because its figure is no longer listed.
 pub fn verify_draft_characters(scene: &mut DraftScene) -> Vec<String> {
     let mut dropped = Vec::new();
     scene.characters.retain(|character| {

@@ -85,7 +85,7 @@ pub struct MergeInput {
     /// read) like the scenes themselves — the merge stays a pure join.
     /// Serde default so blobs stored before this field existed still load
     /// (episode context then counts as unavailable, see
-    /// [`merge_schedule_to_scenes`]).
+    /// [`super::merge::merge_schedule_to_scenes`]).
     #[serde(default)]
     pub episode_numbers: std::collections::HashMap<EpisodeId, i32>,
 }
@@ -164,7 +164,7 @@ pub enum EpisodeTarget {
 }
 
 /// One episode group's target, keyed by the group reference
-/// ([`DraftEpisode::group_key`]) the preview carries per row.
+/// ([`super::markers::DraftEpisode::group_key`]) the preview carries per row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct EpisodeGroupPlan {
     pub episode_ref: String,
@@ -179,7 +179,7 @@ pub struct EpisodeGroupPlan {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ShootingDayPlan {
     /// The group ref the preview carries on each row (`day:<n>` /
-    /// `day-l:<label>`, [`DraftShootingDay::group_key`]).
+    /// `day-l:<label>`, [`super::markers::DraftShootingDay::group_key`]).
     pub day_ref: String,
     pub accepted: bool,
 }
@@ -189,7 +189,7 @@ pub struct ShootingDayPlan {
 /// day group's mapping row; `None` covers rows without day metadata, groups
 /// the reviewer rejected, and ungroupable labels — those rows apply
 /// unscheduled (never invented). `label` is the group's display label
-/// ([`DraftShootingDay::display_label`]) — the verbatim first occurrence —
+/// ([`super::markers::DraftShootingDay::display_label`]) — the verbatim first occurrence —
 /// carried so the worker never re-derives it from the preview.
 // `PartialEq` only: `Group.score` is an `f32` (issue #722).
 #[derive(Debug, Clone, PartialEq)]
@@ -232,10 +232,11 @@ pub struct CharacterApplyPlan {
     pub ordinal: usize,
     /// Name **verbatim** from the draft. The aggregate stores the script's own
     /// wording untouched: a figure extracted as `BEN` stays `BEN`, one extracted
-    /// as `Ben` stays `Ben`. Normalisation happens in [`character_identity`],
+    /// as `Ben` stays `Ben`. Normalisation happens in
+    /// [`super::characters::character_identity`],
     /// which is a *matching* key and never what gets written.
     pub name: String,
-    /// [`character_identity`] of `name` — the preview-wide key of this figure.
+    /// [`super::characters::character_identity`] of `name` — the preview-wide key of this figure.
     pub identity: String,
     /// The extracted role type (issue #677): the classification the extraction
     /// read from the document's cast sections. `MainCast` when the document
@@ -296,7 +297,7 @@ pub struct OutfitApplyPlan {
     /// only the beat, instead of creating a second `Outfit` (design D3).
     pub continuation: Option<ContinuationPlan>,
     /// The figure's beat position across the WHOLE preview, computed from the
-    /// immutable draft rows (see [`plan_scene_apply`]). This is the per-figure
+    /// immutable draft rows (see [`super::planner::plan_scene_apply`]). This is the per-figure
     /// position the `scene_outfit_beat` mapping row is addressed by, and it must
     /// never be derived from the plan: the plan omits rejected and unattributable
     /// outfits, so a plan-derived position shifts as soon as the reviewer changes
@@ -389,11 +390,11 @@ pub struct OfferedContinuityGap {
     /// [`ScriptApplyPlan::scenes`] holds one row per preview row in preview order,
     /// so its index is this value.
     pub scene_index: usize,
-    /// The row's stable mapping reference ([`draft_row_ref`]).
+    /// The row's stable mapping reference ([`super::continuity::draft_row_ref`]).
     pub draft_ref: String,
     /// The document's own scene number, when the row carries one.
     pub scene_number: Option<u32>,
-    /// The figure's preview-wide identity key ([`character_identity`]).
+    /// The figure's preview-wide identity key ([`super::characters::character_identity`]).
     pub character_identity: String,
     /// The figure's name as the document wrote it (display only).
     pub character_name: String,

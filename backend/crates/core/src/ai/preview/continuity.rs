@@ -188,7 +188,7 @@ pub(super) const DRAFT_REF_REPEAT_SEPARATOR: char = '#';
 /// `293.pdf`: two rows carried one reference, so the whole document was a dead
 /// end for the corpus sweep.
 ///
-/// [`stable_draft_ref`] is built to keep the references apart, and the producer
+/// [`super::planner::stable_draft_ref`] is built to keep the references apart, and the producer
 /// has to be right about its ordinal; this pass makes the 1:1 relation between
 /// rows and sendable decisions **independent of that**. The first row of a
 /// reference keeps it verbatim (that is the value a reviewer may already have

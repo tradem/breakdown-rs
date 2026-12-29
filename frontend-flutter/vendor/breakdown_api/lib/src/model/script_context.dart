@@ -16,9 +16,9 @@ part 'script_context.g.dart';
 /// Static LLM target for script extraction. Optional fields express the null-on-doubt rule: uncertain values must not be asserted by the model.  The three `scenes_*` counters are **server-derived reconciliation data** (issue #758), not model output: the extraction worker overwrites them at the storing boundary from what the deterministic scan and the model actually produced. They exist because the pipeline had no way to notice that a 57-heading script had turned into a 4-row preview — every consumer saw only `scenes.len()`. All three are additive with `serde(default)`, so previews stored before this field existed still load (they simply carry `0`, which a client renders as \"not recorded\").
 ///
 /// Properties:
-/// * [blockNumber] - The production block number the document states in its page headers (issue #827) — the deterministic [`extract_block_number`] scan's answer, or the model's `block_number` when the scan found no marker.  Deliberately separate from the job's import TARGET ([`crate::ai::AiImportTarget::block_number`]): the two are different facts, and keeping them apart is what lets a reviewer compare them. Additive with `serde(default)`, so previews stored before this field existed still load (as `None` — honest absence, never a fabricated number).
+/// * [blockNumber] - The production block number the document states in its page headers (issue #827) — the deterministic [`super::markers::extract_block_number`] scan's answer, or the model's `block_number` when the scan found no marker.  Deliberately separate from the job's import TARGET ([`crate::ai::AiImportTarget::block_number`]): the two are different facts, and keeping them apart is what lets a reviewer compare them. Additive with `serde(default)`, so previews stored before this field existed still load (as `None` — honest absence, never a fabricated number).
 /// * [scenes]
-/// * [scenesDetected] - Scene headings the deterministic scan detected — the chunk count after [`merge_duplicate_scene_numbers`] (issue #758). This is the number the document states, not the number the model produced.
+/// * [scenesDetected] - Scene headings the deterministic scan detected — the chunk count after [`super::scene_align::merge_duplicate_scene_numbers`] (issue #758). This is the number the document states, not the number the model produced.
 /// * [scenesExtracted] - Preview rows the model itself returned, summed over all chunks (issue #758). Deliberately **excludes** rows rebuilt from document metadata, so `scenes_extracted < scenes_detected` is the visible shortfall.
 /// * [scenesSynthesized] - Preview rows rebuilt from the deterministic heading because their chunk returned no rows at all (issue #758). `scenes.len()` is `scenes_extracted + scenes_synthesized`; a nonzero value is the code-keyed degradation signal, mirrored per row by a `DroppedRow` uncertainty with `field = \"extraction\"`.
 /// * [title]
@@ -26,14 +26,14 @@ part 'script_context.g.dart';
 @BuiltValue()
 abstract class ScriptContext
     implements Built<ScriptContext, ScriptContextBuilder> {
-  /// The production block number the document states in its page headers (issue #827) — the deterministic [`extract_block_number`] scan's answer, or the model's `block_number` when the scan found no marker.  Deliberately separate from the job's import TARGET ([`crate::ai::AiImportTarget::block_number`]): the two are different facts, and keeping them apart is what lets a reviewer compare them. Additive with `serde(default)`, so previews stored before this field existed still load (as `None` — honest absence, never a fabricated number).
+  /// The production block number the document states in its page headers (issue #827) — the deterministic [`super::markers::extract_block_number`] scan's answer, or the model's `block_number` when the scan found no marker.  Deliberately separate from the job's import TARGET ([`crate::ai::AiImportTarget::block_number`]): the two are different facts, and keeping them apart is what lets a reviewer compare them. Additive with `serde(default)`, so previews stored before this field existed still load (as `None` — honest absence, never a fabricated number).
   @BuiltValueField(wireName: r'block_number')
   int? get blockNumber;
 
   @BuiltValueField(wireName: r'scenes')
   BuiltList<DraftScene> get scenes;
 
-  /// Scene headings the deterministic scan detected — the chunk count after [`merge_duplicate_scene_numbers`] (issue #758). This is the number the document states, not the number the model produced.
+  /// Scene headings the deterministic scan detected — the chunk count after [`super::scene_align::merge_duplicate_scene_numbers`] (issue #758). This is the number the document states, not the number the model produced.
   @BuiltValueField(wireName: r'scenes_detected')
   int? get scenesDetected;
 

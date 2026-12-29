@@ -30,7 +30,7 @@ use utoipa::ToSchema;
 pub struct ScriptContext {
     pub title: Option<String>,
     /// The production block number the document states in its page headers
-    /// (issue #827) — the deterministic [`extract_block_number`] scan's
+    /// (issue #827) — the deterministic [`super::markers::extract_block_number`] scan's
     /// answer, or the model's `block_number` when the scan found no marker.
     ///
     /// Deliberately separate from the job's import TARGET
@@ -44,7 +44,7 @@ pub struct ScriptContext {
     pub scenes: Vec<DraftScene>,
     pub uncertainties: Vec<Uncertainty>,
     /// Scene headings the deterministic scan detected — the chunk count after
-    /// [`merge_duplicate_scene_numbers`] (issue #758). This is the number the
+    /// [`super::scene_align::merge_duplicate_scene_numbers`] (issue #758). This is the number the
     /// document states, not the number the model produced.
     #[serde(default)]
     pub scenes_detected: u32,

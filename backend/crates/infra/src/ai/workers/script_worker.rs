@@ -55,7 +55,7 @@ pub struct ScriptImportWorker<Q, C, E = PdfInspectorExtractor> {
     pub bounds: AiImportBounds,
     /// Pricing read model for the completion cost snapshot (issue #675).
     /// `None` in test fakes — the snapshot then degrades to
-    /// [`CostStatus::Unknown`], never a fabricated price.
+    /// [`breakdown_core::ai::CostStatus::Unknown`], never a fabricated price.
     pub pricing: Option<Arc<dyn AiModelPricingRepository>>,
     /// Optional best-effort Decision Model scoring pass (issue #722).
     /// `None` = no decision model configured — the extraction runs exactly
