@@ -15,7 +15,7 @@ part 'draft_outfit_candidate.g.dart';
 ///
 /// Properties:
 /// * [characterIdentity] - The preview-wide identity key of the gap figure this candidate belongs to (issue #1108). `None` for a preview stored before the field existed; the client then pairs an inferred-only list the way it always did.
-/// * [confidence] - Confidence of the underlying decision, `0.0..=1.0`. The pure derivation reports [`super::continuity::CONTINUITY_MIN_CONFIDENCE`] as the floor; the Pass-2 runner stamps the probability the model actually reported.
+/// * [confidence] - Confidence of the underlying decision, `0.0..=1.0`. The pure derivation reports [`crate::ai::continuity::CONTINUITY_MIN_CONFIDENCE`] as the floor; the Pass-2 runner stamps the probability the model actually reported.
 /// * [name] - Display name of the candidate look.
 /// * [origin] - Where the candidate comes from (the badge the reviewer sees).
 /// * [sourceDraftRef] - The preview row the candidate was derived from.
@@ -27,7 +27,7 @@ abstract class DraftOutfitCandidate
   @BuiltValueField(wireName: r'character_identity')
   String? get characterIdentity;
 
-  /// Confidence of the underlying decision, `0.0..=1.0`. The pure derivation reports [`super::continuity::CONTINUITY_MIN_CONFIDENCE`] as the floor; the Pass-2 runner stamps the probability the model actually reported.
+  /// Confidence of the underlying decision, `0.0..=1.0`. The pure derivation reports [`crate::ai::continuity::CONTINUITY_MIN_CONFIDENCE`] as the floor; the Pass-2 runner stamps the probability the model actually reported.
   @BuiltValueField(wireName: r'confidence')
   double get confidence;
 
