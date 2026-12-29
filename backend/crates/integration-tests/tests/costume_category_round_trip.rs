@@ -178,7 +178,7 @@ async fn eappend_costume_category_created_round_trips_into_projection() -> Resul
         id: id.0,
         season_id,
         name: "Oberteil".into(),
-        order_key: LexicalSortKey("a".into()),
+        order_key: LexicalSortKey::from_static("a"),
         version: AggregateVersion::INITIAL,
     };
     let payload = encode_event(&created)?;
@@ -195,7 +195,7 @@ async fn eappend_costume_category_created_round_trips_into_projection() -> Resul
     assert_eq!(view.id, id.0);
     assert_eq!(view.season_id, season_id);
     assert_eq!(view.name, "Oberteil");
-    assert_eq!(view.order_key, LexicalSortKey("a".into()));
+    assert_eq!(view.order_key, LexicalSortKey::from_static("a"));
     assert_eq!(view.version, AggregateVersion::INITIAL);
 
     let list = await_category_list(&repo, season_id, 1).await?;
@@ -300,7 +300,7 @@ async fn costume_category_derives_from_categorized_detail_and_view_is_pure_descr
         id: cat_id.0,
         season_id,
         name: "Oberteil".into(),
-        order_key: LexicalSortKey("a".into()),
+        order_key: LexicalSortKey::from_static("a"),
         version: AggregateVersion::INITIAL,
     };
     let payload = encode_event(&cat_created)?;
@@ -380,7 +380,7 @@ async fn costume_category_projector_is_idempotent_under_redelivery() -> Result<(
         id: id.0,
         season_id,
         name: "Oberteil".into(),
-        order_key: LexicalSortKey("a".into()),
+        order_key: LexicalSortKey::from_static("a"),
         version: AggregateVersion::INITIAL,
     };
     let payload = encode_event(&created)?;
@@ -469,7 +469,7 @@ async fn rename_category_refreshes_outfit_name() -> Result<()> {
             id: cat_id.0,
             season_id,
             name: "Oberteil".into(),
-            order_key: LexicalSortKey("a".into()),
+            order_key: LexicalSortKey::from_static("a"),
             version: AggregateVersion::INITIAL,
         })?,
     )
@@ -562,7 +562,7 @@ async fn archive_category_preserves_piece_name_and_hides_from_picker() -> Result
             id: cat_id.0,
             season_id,
             name: "Oberteil".into(),
-            order_key: LexicalSortKey("a".into()),
+            order_key: LexicalSortKey::from_static("a"),
             version: AggregateVersion::INITIAL,
         })?,
     )
@@ -664,7 +664,7 @@ async fn end_to_end_piece_categorisation_with_character() -> Result<()> {
             id: cat_id.0,
             season_id,
             name: "Schuhe".into(),
-            order_key: LexicalSortKey("c".into()),
+            order_key: LexicalSortKey::from_static("c"),
             version: AggregateVersion::INITIAL,
         })?,
     )
@@ -797,7 +797,7 @@ async fn piece_category_replay_parity_aggregate_vs_projector() -> Result<()> {
             id: cat_id.0,
             season_id,
             name: "Oberteil".into(),
-            order_key: LexicalSortKey("a".into()),
+            order_key: LexicalSortKey::from_static("a"),
             version: AggregateVersion::INITIAL,
         })?,
     )
@@ -892,7 +892,7 @@ async fn costume_category_set_event_round_trips_and_clears() -> Result<()> {
             id: cat_id.0,
             season_id,
             name: "Oberteil".into(),
-            order_key: LexicalSortKey("a".into()),
+            order_key: LexicalSortKey::from_static("a"),
             version: AggregateVersion::INITIAL,
         })?,
     )

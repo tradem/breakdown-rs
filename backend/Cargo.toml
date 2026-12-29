@@ -73,7 +73,7 @@ tower-http = { version = "0.7", features = ["trace", "catch-panic"] }
 
 thiserror = "2.0"
 anyhow = "1.0"
-rust_decimal = { version = "1.36", features = ["db-postgres"] }
+rust_decimal = { version = "1.36" }
 rand = "0.10"
 
 # Async traits (object-safe, mockable ports)

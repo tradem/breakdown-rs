@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: glm-5.2 (neuralwatt)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 #![allow(
     clippy::unwrap_used,
@@ -244,7 +245,7 @@ async fn eappend_shooting_day_created_round_trips_into_list() -> Result<()> {
         id,
         episode_id,
         label: Some("Day 1 — Penthouse".into()),
-        order_key: LexicalSortKey("a".into()),
+        order_key: LexicalSortKey::from_static("a"),
         date: Some(
             Timestamp::now()
                 .to_zoned_datetime(jiff::tz::TimeZone::UTC)
@@ -261,7 +262,7 @@ async fn eappend_shooting_day_created_round_trips_into_list() -> Result<()> {
     assert_eq!(view.id, id);
     assert_eq!(view.episode_id, episode_id);
     assert_eq!(view.label, Some("Day 1 — Penthouse".into()));
-    assert_eq!(view.order_key, LexicalSortKey("a".into()));
+    assert_eq!(view.order_key, LexicalSortKey::from_static("a"));
     assert!(!view.archived);
     assert_eq!(view.version, AggregateVersion::INITIAL);
 
@@ -317,7 +318,7 @@ async fn eappend_schedule_scene_links_join_and_reverse_query() -> Result<()> {
         id: sd_id,
         episode_id,
         label: Some("Day 2 — Rooftop".into()),
-        order_key: LexicalSortKey("b".into()),
+        order_key: LexicalSortKey::from_static("b"),
         date: Some(
             Timestamp::now()
                 .to_zoned_datetime(jiff::tz::TimeZone::UTC)
@@ -400,7 +401,7 @@ async fn eappend_archive_while_referenced_hides_from_picker_keeps_link() -> Resu
         id: sd_id,
         episode_id,
         label: Some("Day 9 — Studio".into()),
-        order_key: LexicalSortKey("m".into()),
+        order_key: LexicalSortKey::from_static("m"),
         date: Some(
             Timestamp::now()
                 .to_zoned_datetime(jiff::tz::TimeZone::UTC)
@@ -474,8 +475,8 @@ async fn eappend_reorder_with_midpoint_orders_projection() -> Result<()> {
     let b = ShootingDayId::new();
     let c = ShootingDayId::new();
 
-    let order_a = LexicalSortKey("a".into());
-    let order_b = LexicalSortKey("b".into());
+    let order_a = LexicalSortKey::from_static("a");
+    let order_b = LexicalSortKey::from_static("b");
     let order_mid = LexicalSortKey::midpoint(&order_a, &order_b)
         .expect("midpoint must exist between 'a' and 'b'");
 

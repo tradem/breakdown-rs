@@ -6,6 +6,7 @@
 <!-- Co-authored-by: gemini-4-argon (google) -->
 <!-- Co-authored-by: gemini-4-carbon (google) -->
 <!-- Co-authored-by: gemini-4-neon (google) -->
+<!-- Co-authored-by: deepseek-v4.1-flash (opencode-go) -->
 
 # Architecture Decision Records (ADRs)
 
@@ -76,6 +77,7 @@ and their consequences.
 | [042](ADR-042-projection-foreign-keys-follow-projector-ownership.md) | A Projection Foreign Key May Only Assert a Relation One Projector Owns | Accepted | 2026-12-10 | Tobias Rademacher (@tradem); deepseek-v4.1-flash (opencode-go) |
 | [043](ADR-043-task-for-build-and-developer-task-orchestration.md) | Task as the Command Entrypoint, Native Tools as the Build System, a Tested CLI for Procedural Logic | Proposed | 2026-12-16 | Tobias Rademacher (@tradem); deepseek-v4.1-flash (opencode-go) |
 | [044](ADR-044-postgresql-event-store-and-query-ports.md) | Replace SierraDB and `kameo_es` with a PostgreSQL Event Store and Strict Query Ports | Accepted | 2026-12-17 | Tobias Rademacher (@tradem); gemini-4-neon (google) |
+| [045](ADR-045-selective-kani-domain-verification.md) | Selective Bounded Model Checking of Pure Domain Logic with Kani | Deferred | 2026-12-28 | Tobias Rademacher (@tradem); kimi-k3.1-pro-flex (neuralwatt) |
 
 ## Creating a New ADR
 

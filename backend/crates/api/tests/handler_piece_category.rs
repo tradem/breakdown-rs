@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: glm-5.3 (neuralwatt)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! `POST /v1/pieces/{id}/category` (issue #543): one piece = one category.
 //!
@@ -105,7 +106,7 @@ async fn seed_category(
             id,
             season_id,
             name: "Oberteil".into(),
-            order_key: LexicalSortKey("a".into()),
+            order_key: LexicalSortKey::from_static("a"),
             archived,
             version: AggregateVersion::INITIAL,
             updated_at: Timestamp::now(),

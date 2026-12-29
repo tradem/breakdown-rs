@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: mimo-v2.5 (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 use super::{
     AiImportBounds, HOSTED_INNER_RETRIES, MAX_ATTEMPT_BACKOFF_SECS, MAX_IN_ATTEMPT_HINT_SECS,
@@ -341,6 +342,16 @@ fn a_disabled_breaker_never_reports_a_threshold_problem() {
     let b = AiImportBounds {
         breaker_enabled: false,
         breaker_failure_threshold: 10,
+        ..AiImportBounds::default()
+    };
+    assert!(!b.breaker_threshold_exceeds_attempt_budget());
+}
+
+#[test]
+fn max_u32_values_do_not_overflow_the_attempt_budget_comparison() {
+    let b = AiImportBounds {
+        max_attempt_retries: u32::MAX,
+        breaker_failure_threshold: u32::MAX,
         ..AiImportBounds::default()
     };
     assert!(!b.breaker_threshold_exceeds_attempt_budget());

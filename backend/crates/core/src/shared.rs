@@ -2,6 +2,7 @@
 // Copyright (C) 2024 Breakdown RS Contributors
 // Co-authored-by: mimo-v2.5 (opencode-go)
 // Co-authored-by: longcat-2.0 (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Globally shared Value Objects and Domain Primitives.
 
@@ -515,9 +516,9 @@ impl Default for AggregateVersion {
 /// `ORDER BY order_key ASC` semantics of the read model. To insert an entity
 /// between two existing siblings, use [`LexicalSortKey::midpoint`], which
 /// produces a key strictly between the two in exactly one event.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema)]
-#[serde(transparent)]
-pub struct LexicalSortKey(pub String);
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, ToSchema)]
+#[serde(try_from = "String")]
+pub struct LexicalSortKey(String);
 
 /// Smallest byte value of the fixed printable-ASCII alphabet (`'!'`, `0x21`).
 const LEXICAL_MIN_BYTE: u8 = b'!';
@@ -575,6 +576,12 @@ impl LexicalSortKey {
         Self::new(s).expect("static LexicalSortKey must be valid")
     }
 
+    /// Borrow the validated key string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
     /// Produce a key strictly between `a` and `b` (`a < result < b`).
     ///
     /// Uses a fractional-key algorithm over the fixed alphabet:
@@ -584,32 +591,32 @@ impl LexicalSortKey {
     /// - Otherwise (`b[i] - a[i] >= 2`) emit `a[i] + 1` at the differing
     ///   position, which is strictly between the two.
     ///
-    /// Returns [`LexicalSortKeyError::NoRoom`] when both bounds are already at
-    /// maximum length with no gap (the degenerate case a compaction pass must
-    /// resolve).
+    /// Returns [`LexicalSortKeyError::NoRoom`] when the candidate does not fit
+    /// strictly below `b` (including `b == a + "!"`) or would exceed the
+    /// maximum length. The candidate is validated before it is returned.
     #[expect(
         clippy::expect_used,
         reason = "bytes are from the controlled LEXICAL alphabet; char is guaranteed valid"
     )]
     pub fn midpoint(a: &Self, b: &Self) -> Result<Self, LexicalSortKeyError> {
-        if a.0.is_empty() || b.0.is_empty() {
+        if a.as_str().is_empty() || b.as_str().is_empty() {
             return Err(LexicalSortKeyError::Empty);
         }
-        if a.0 >= b.0 {
+        if a.as_str() >= b.as_str() {
             // No strict ordering → no key can sit strictly between them.
             return Err(LexicalSortKeyError::NoRoom);
         }
-        let av = a.0.as_bytes();
-        let bv = b.0.as_bytes();
+        let av = a.as_str().as_bytes();
+        let bv = b.as_str().as_bytes();
 
         // Longest common prefix.
         let mut i = 0;
         while i < av.len() && i < bv.len() && av[i] == bv[i] {
             i += 1;
         }
-        let prefix = &a.0[..i];
+        let prefix = &a.as_str()[..i];
 
-        if i < av.len() && i < bv.len() {
+        let candidate = if i < av.len() && i < bv.len() {
             // Both bounds have a byte at `i`, with `av[i] < bv[i]`.
             let (lo, hi) = (av[i], bv[i]);
             if hi > lo + 1 {
@@ -617,27 +624,57 @@ impl LexicalSortKey {
                 let mut c = String::with_capacity(i + 1);
                 c.push_str(prefix);
                 c.push(char::from_u32(u32::from(lo + 1)).expect("alphabet byte is valid char"));
-                return Self::new(c);
+                c
+            } else {
+                // Adjacent bytes: append the alphabet minimum to `a`.
+                let mut c = a.as_str().to_owned();
+                c.push(
+                    char::from_u32(u32::from(LEXICAL_MIN_BYTE))
+                        .expect("alphabet byte is valid char"),
+                );
+                c
             }
-            // Adjacent bytes: append the alphabet minimum to `a`.
-            let mut c = a.0.clone();
+        } else {
+            // `a` is a strict prefix of `b`: extend `a` with the alphabet minimum.
+            let mut c = a.as_str().to_owned();
             c.push(
                 char::from_u32(u32::from(LEXICAL_MIN_BYTE)).expect("alphabet byte is valid char"),
             );
-            return Self::new(c);
-        }
+            c
+        };
 
-        // `a` is a strict prefix of `b`: extend `a` with the alphabet minimum.
-        // The result is `a + min` < `b` (it is a strict prefix of `b`) and > `a`.
-        let mut c = a.0.clone();
-        c.push(char::from_u32(u32::from(LEXICAL_MIN_BYTE)).expect("alphabet byte is valid char"));
-        Self::new(c)
+        let candidate = match Self::new(candidate) {
+            Ok(candidate) => candidate,
+            Err(LexicalSortKeyError::TooLong(_)) => return Err(LexicalSortKeyError::NoRoom),
+            Err(error) => return Err(error),
+        };
+        if candidate.as_str() >= b.as_str() {
+            return Err(LexicalSortKeyError::NoRoom);
+        }
+        Ok(candidate)
+    }
+}
+
+impl TryFrom<String> for LexicalSortKey {
+    type Error = LexicalSortKeyError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+impl Serialize for LexicalSortKey {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
     }
 }
 
 impl std::fmt::Display for LexicalSortKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(self.as_str())
     }
 }
 

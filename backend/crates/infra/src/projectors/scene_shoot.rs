@@ -94,7 +94,7 @@ impl<'a> EntityEventHandler<SceneShootAggregate, Transaction<'a, Postgres>>
                 .bind(id.0)
                 .bind(scene_id)
                 .bind(shooting_day_id.0)
-                .bind(planned_order.0)
+                .bind(planned_order.as_str())
                 .bind(status.as_str())
                 .bind(version)
                 .bind(PROJECTOR_VERSION)
@@ -128,7 +128,7 @@ impl<'a> EntityEventHandler<SceneShootAggregate, Transaction<'a, Postgres>>
                     "#,
                 )
                 .bind(id.0)
-                .bind(planned_order.0)
+                .bind(planned_order.as_str())
                 .bind(version)
                 .bind(sql_ts(updated_at))
                 .execute(&mut **ctx)
@@ -172,7 +172,7 @@ impl<'a> EntityEventHandler<SceneShootAggregate, Transaction<'a, Postgres>>
                     "#,
                 )
                 .bind(id.0)
-                .bind(actual_order.0)
+                .bind(actual_order.as_str())
                 .bind(version)
                 .bind(sql_ts(updated_at))
                 .execute(&mut **ctx)

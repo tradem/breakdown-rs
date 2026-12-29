@@ -44,13 +44,11 @@ subtle = "2.6"
 # JSON-Werte für die generische Audit/Journal-Projektion (core::audit)
 serde_json.workspace = true
 
-# Tests
-rstest = "0.29"
-proptest = "1.6"
-
 [dev-dependencies]
 test_support = { path = "../test_support", version = "0.3.0" }
 serde_json.workspace = true
+rstest = "0.29"
+proptest = "1.6"
 
 [lints]
 workspace = true

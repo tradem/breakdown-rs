@@ -193,14 +193,14 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(req) = serde_json::from_slice::<UpdateShootingDayRequest>(data) {
         let _ = req.label.flatten().as_deref();
         let _ = req.date.flatten();
-        let _ = req.order_key.map(|k| k.0.len());
+        let _ = req.order_key.map(|k| k.as_str().len());
         let _ = req.version.0;
     }
 
     // CostumeCategory
     if let Ok(req) = serde_json::from_slice::<UpdateCostumeCategoryRequest>(data) {
         let _ = req.name.as_deref();
-        let _ = req.order_key.map(|k| k.0.len());
+        let _ = req.order_key.map(|k| k.as_str().len());
         let _ = req.version.0;
     }
 

@@ -259,8 +259,9 @@ impl AiImportBounds {
     /// startup. It is a pure predicate rather than a `tracing::warn!` here
     /// because `core` carries no logging dependency (AGENTS.md §1) — the
     /// composition root owns the log line.
-    pub const fn breaker_threshold_exceeds_attempt_budget(&self) -> bool {
-        self.breaker_enabled && self.breaker_failure_threshold > self.max_attempt_retries + 1
+    pub fn breaker_threshold_exceeds_attempt_budget(&self) -> bool {
+        self.breaker_enabled
+            && u64::from(self.breaker_failure_threshold) > u64::from(self.max_attempt_retries) + 1
     }
 
     /// The analytic worst case of **one attempt** across both nested retry
