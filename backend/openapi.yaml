@@ -3089,7 +3089,7 @@ components:
         confidence:
           description: |-
             Confidence of the underlying decision, `0.0..=1.0`. The pure derivation
-            reports [`super::continuity::CONTINUITY_MIN_CONFIDENCE`] as the floor; the
+            reports [`crate::ai::continuity::CONTINUITY_MIN_CONFIDENCE`] as the floor; the
             Pass-2 runner stamps the probability the model actually reported.
           format: float
           type: number
