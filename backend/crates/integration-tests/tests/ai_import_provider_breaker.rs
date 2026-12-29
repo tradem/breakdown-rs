@@ -33,14 +33,17 @@
 )]
 mod fixtures;
 
+use std::time::{Duration, Instant};
+
 use anyhow::Result;
-use breakdown_core::ai::ports::{AiImportQueue, ProbeOutcome, ProviderHealth};
+use breakdown_core::ai::ports::{AiImportQueue, ProbeLease, ProbeOutcome, ProviderHealth};
 use breakdown_core::ai::provider_health::BreakerCounters;
 use breakdown_core::ai::views::{ProviderBreakerState, ProviderHold};
 use breakdown_core::ai::{
     AiImportEnqueueRequest, AiImportEnqueueResult, AiImportJobId, DocumentKind, LlmProvider,
-    SourceFormat,
+    ProviderOutcome, SourceFormat,
 };
+use breakdown_core::error::DomainError;
 use breakdown_core::shared::UserId;
 use infra::ai::provider_health::PgProviderHealth;
 use infra::ai::provider_watch::{ProviderWatchConfig, run_provider_watch_tick};
@@ -95,6 +98,101 @@ async fn open_breaker(health: &PgProviderHealth, threshold: u32) -> Timestamp {
         retry_at = decision.retry_at;
     }
     retry_at.expect("the threshold-th failure must open the breaker")
+}
+
+/// Unique `application_name` stamped on the pooled connections the concurrent
+/// replicas in these tests use. The `pg_stat_activity` lock-wait probe is scoped
+/// to it, so a sibling test sharing the PostgreSQL server (under
+/// `TESTCONTAINERS_REUSE=1`) can never satisfy the probe.
+const LOCK_WAIT_APP_NAME: &str = "bd-ai-provider-breaker-interleave";
+const LOCK_WAIT_DEADLINE: Duration = Duration::from_secs(10);
+
+/// A pool whose connections carry [LOCK_WAIT_APP_NAME].
+async fn scoped_pool(pool: &PgPool) -> Result<PgPool> {
+    let options = (*pool.connect_options())
+        .clone()
+        .application_name(LOCK_WAIT_APP_NAME);
+    Ok(sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(options)
+        .await?)
+}
+
+/// Create the pair's breaker row (committed) so the concurrency barrier can
+/// lock an existing row — an uncommitted insert would make the competing
+/// replicas block in `read_or_create` before they ever read the counters.
+async fn ensure_breaker_row(pool: &PgPool) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO ai_import.provider_health (provider, model) VALUES ($1, $2) \
+         ON CONFLICT (provider, model) DO NOTHING",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Hold an exclusive row lock on the (already existing) breaker row. Every
+/// competing replica's compare-and-set `UPDATE` blocks behind it, which is the
+/// deterministic PostgreSQL barrier that makes the two replicas overlap instead
+/// of racing on scheduler luck.
+async fn lock_breaker_row(pool: &PgPool) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "SELECT 1 FROM ai_import.provider_health WHERE provider = $1 AND model = $2 FOR UPDATE",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .fetch_one(&mut *tx)
+    .await?;
+    Ok(tx)
+}
+
+/// Poll `pg_stat_activity` (scoped to [LOCK_WAIT_APP_NAME]) until at least
+/// `expected` backends are blocked on a lock. The poll only yields to the
+/// runtime; the deadline is a safety bound, never the race trigger.
+async fn await_lock_waiters(pool: &PgPool, expected: i64, context: &str) -> Result<()> {
+    let deadline = Instant::now() + LOCK_WAIT_DEADLINE;
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*) FROM pg_stat_activity
+            WHERE application_name = $1
+              AND wait_event_type = 'Lock'
+            "#,
+        )
+        .bind(LOCK_WAIT_APP_NAME)
+        .fetch_one(pool)
+        .await?;
+        if waiting >= expected {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            anyhow::bail!(
+                "{context}: expected {expected} lock waiters on the breaker row, saw {waiting}"
+            );
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+/// The stored `timestamptz` has microsecond precision while `jiff::Timestamp`
+/// carries nanoseconds, so "the same instant" allows the sub-microsecond
+/// representation difference.
+fn assert_same_instant(stored: Option<Timestamp>, decided: Option<Timestamp>) {
+    assert!(
+        stored.is_some() && decided.is_some(),
+        "expected both instants present, got {stored:?} / {decided:?}"
+    );
+    let (Some(stored), Some(decided)) = (stored, decided) else {
+        return;
+    };
+    let delta = stored.as_nanosecond() - decided.as_nanosecond();
+    assert!(
+        delta.abs() <= 1_000,
+        "stored retry_at {stored} must be the single committed instant {decided}"
+    );
 }
 
 /// One row of the operational hold columns the `AiImportJob` view deliberately
@@ -1528,5 +1626,300 @@ async fn a_disabled_breaker_admits_a_held_job_once_its_hold_is_due() -> Result<(
         ProviderBreakerState::Open,
         "the switch must not delete verdicts"
     );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic multi-worker interleaving tests (issue #1180)
+// ---------------------------------------------------------------------------
+
+/// Issue #1180 task 2: concurrent multi-replica threshold crossing.
+///
+/// Two replicas record a retryable failure for the same pair at the same time,
+/// both blocked behind a row lock so both read the same `closed / 0` counters
+/// before either compare-and-set commits. The compare-and-set must serialize
+/// them without losing a counter update: one failure yields `1` (still closed)
+/// and the other `2` (opened) at a threshold of two. The opened gate then costs
+/// zero billable claims.
+#[tokio::test]
+async fn concurrent_threshold_crossing_keeps_every_failure_and_opens_once() -> Result<()> {
+    let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let health = PgProviderHealth::new(pool.clone());
+    let queue = PgAiImportQueue::new(pool.clone());
+    ensure_breaker_row(&pool).await?;
+    let scoped = scoped_pool(&pool).await?;
+
+    let barrier = lock_breaker_row(&pool).await?;
+    let first = tokio::spawn({
+        let health = PgProviderHealth::new(scoped.clone());
+        async move { health.record_failure(PROVIDER, MODEL, 2, None).await }
+    });
+    let second = tokio::spawn({
+        let health = PgProviderHealth::new(scoped.clone());
+        async move { health.record_failure(PROVIDER, MODEL, 2, None).await }
+    });
+    await_lock_waiters(&pool, 2, "threshold crossing").await?;
+    barrier.commit().await?;
+
+    let d1 = first.await??;
+    let d2 = second.await??;
+
+    let mut counts = [d1.consecutive_failures, d2.consecutive_failures];
+    counts.sort_unstable();
+    assert_eq!(
+        counts,
+        [1, 2],
+        "no failure may be lost to a compare-and-set race: {d1:?} / {d2:?}"
+    );
+    assert_eq!(
+        [d1.opened, d2.opened].iter().filter(|o| **o).count(),
+        1,
+        "exactly one replica may open the breaker"
+    );
+
+    let snapshot = health.state(PROVIDER, MODEL).await?;
+    assert_eq!(snapshot.state, ProviderBreakerState::Open);
+    assert_eq!(snapshot.consecutive_failures, 2);
+    assert!(snapshot.retry_at.is_some());
+
+    assert!(
+        !queue.provider_admits(PROVIDER, MODEL).await?,
+        "a subsequent call must observe the open gate"
+    );
+    let _seeded = seed_job(&queue, "u-conc", "d-conc", Some((PROVIDER, MODEL))).await;
+    assert!(
+        queue.claim_next("w-conc").await?.is_none(),
+        "an open breaker admits zero billable claims"
+    );
+    Ok(())
+}
+
+/// Issue #1180 task 3: permanent failures interleaved with retryable ones for
+/// the same pair never increment `consecutive_failures` and never open the
+/// breaker for any job — not even the paired one, let alone an unrelated pair.
+#[tokio::test]
+async fn permanent_failures_interleaved_with_retryable_ones_never_open_the_breaker() -> Result<()> {
+    let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let queue = PgAiImportQueue::new(pool.clone());
+    let health = PgProviderHealth::new(pool.clone());
+    const THRESHOLD: u32 = 3;
+
+    let retryable = ProviderOutcome::RetryableFailure { retry_after: None };
+
+    let first = queue
+        .record_provider_outcome(PROVIDER, MODEL, retryable, THRESHOLD)
+        .await?;
+    assert_eq!(first.consecutive_failures, 1);
+    assert!(!first.opened);
+
+    // Permanent 4xx failures interleaved with the retryable count: every one is
+    // a no-op on the counter and leaves the breaker closed.
+    for _ in 0..3 {
+        let permanent = queue
+            .record_provider_outcome(
+                PROVIDER,
+                MODEL,
+                ProviderOutcome::PermanentFailure,
+                THRESHOLD,
+            )
+            .await?;
+        assert!(
+            !permanent.opened,
+            "a permanent failure must never open the breaker"
+        );
+        let snapshot = health.state(PROVIDER, MODEL).await?;
+        assert_eq!(
+            snapshot.consecutive_failures, 1,
+            "a permanent failure must never increment consecutive_failures"
+        );
+        assert_eq!(snapshot.state, ProviderBreakerState::Closed);
+    }
+
+    let second = queue
+        .record_provider_outcome(PROVIDER, MODEL, retryable, THRESHOLD)
+        .await?;
+    assert_eq!(second.consecutive_failures, 2);
+    assert!(!second.opened);
+    queue
+        .record_provider_outcome(
+            PROVIDER,
+            MODEL,
+            ProviderOutcome::PermanentFailure,
+            THRESHOLD,
+        )
+        .await?;
+
+    let snapshot = health.state(PROVIDER, MODEL).await?;
+    assert_eq!(snapshot.consecutive_failures, 2);
+    assert_eq!(snapshot.state, ProviderBreakerState::Closed);
+
+    // Both a job of this pair and a job of an unrelated pair stay claimable:
+    // permanent failures never open the breaker for any job.
+    let paired = seed_job(&queue, "u-perm", "d-paired", Some((PROVIDER, MODEL))).await;
+    let unrelated = seed_job(
+        &queue,
+        "u-perm",
+        "d-unrelated",
+        Some((LlmProvider::Ollama, "other-model")),
+    )
+    .await;
+    let mut claimed = Vec::new();
+    while let Some(job) = queue.claim_next("w-perm").await? {
+        claimed.push(job.id);
+    }
+    assert!(
+        claimed.contains(&paired),
+        "the paired job must stay claimable while only permanent failures hit the pair"
+    );
+    assert!(
+        claimed.contains(&unrelated),
+        "an unrelated pair's job is never affected by permanent failures elsewhere"
+    );
+
+    // The third retryable failure is the one that opens it.
+    let opened = queue
+        .record_provider_outcome(PROVIDER, MODEL, retryable, THRESHOLD)
+        .await?;
+    assert!(
+        opened.opened,
+        "the third retryable failure opens the breaker"
+    );
+    assert_eq!(
+        health.state(PROVIDER, MODEL).await?.state,
+        ProviderBreakerState::Open
+    );
+    assert!(!queue.provider_admits(PROVIDER, MODEL).await?);
+    assert!(
+        queue
+            .provider_admits(LlmProvider::Ollama, "other-model")
+            .await?,
+        "the unrelated pair stays admitted"
+    );
+    Ok(())
+}
+
+/// Issue #1180 task 4: concurrent probe resolution.
+///
+/// When a probe is due, two replicas race to transition the breaker; exactly
+/// one wins the probe lease. Two concurrent probe failures (a duplicated report
+/// and a superseded stale lease racing the live one) must commit at most once,
+/// leaving `flap_count` untouched and `retry_at` equal to the single committed
+/// probe-failure window.
+#[tokio::test]
+async fn concurrent_probe_resolution_grants_one_lease_and_counts_one_failure() -> Result<()> {
+    let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let health = PgProviderHealth::new(pool.clone());
+    open_breaker(&health, 1).await;
+    make_probe_due(&pool).await;
+    let scoped = scoped_pool(&pool).await?;
+
+    // Two replicas race for the due probe behind a row lock: only one may
+    // transition `open -> half_open`.
+    let barrier = lock_breaker_row(&pool).await?;
+    let prober_a = tokio::spawn({
+        let health = PgProviderHealth::new(scoped.clone());
+        async move { health.try_begin_probe(PROVIDER, MODEL, "prober-a").await }
+    });
+    let prober_b = tokio::spawn({
+        let health = PgProviderHealth::new(scoped.clone());
+        async move { health.try_begin_probe(PROVIDER, MODEL, "prober-b").await }
+    });
+    await_lock_waiters(&pool, 2, "probe grant race").await?;
+    barrier.commit().await?;
+
+    let lease_a = prober_a.await??;
+    let lease_b = prober_b.await??;
+    let granted = [lease_a.as_ref(), lease_b.as_ref()]
+        .iter()
+        .filter(|lease| lease.is_some())
+        .count();
+    assert_eq!(
+        granted, 1,
+        "exactly one replica may transition the breaker to half_open"
+    );
+    let lease = lease_a.or(lease_b).expect("the single granted lease");
+    assert_eq!(
+        health.state(PROVIDER, MODEL).await?.state,
+        ProviderBreakerState::HalfOpen
+    );
+
+    // Two concurrent reports of the SAME probe failure: the lease-id fence lets
+    // exactly one commit, so the window is escalated once.
+    let barrier = lock_breaker_row(&pool).await?;
+    let fail_a = tokio::spawn({
+        let health = PgProviderHealth::new(scoped.clone());
+        let lease = lease.clone();
+        async move { health.finish_probe(&lease, ProbeOutcome::NotUsable).await }
+    });
+    let fail_b = tokio::spawn({
+        let health = PgProviderHealth::new(scoped.clone());
+        let lease = lease.clone();
+        async move { health.finish_probe(&lease, ProbeOutcome::NotUsable).await }
+    });
+    await_lock_waiters(&pool, 2, "duplicate probe failure").await?;
+    barrier.commit().await?;
+
+    let outcome_a = fail_a.await?;
+    let outcome_b = fail_b.await?;
+    let (decision, rejected) = match (outcome_a, outcome_b) {
+        (Ok(decision), Err(error)) | (Err(error), Ok(decision)) => (decision, error),
+        (Ok(_), Ok(_)) => anyhow::bail!("both concurrent probe failures committed"),
+        (Err(a), Err(b)) => {
+            anyhow::bail!("both concurrent probe failures were rejected: {a:?} / {b:?}")
+        }
+    };
+    assert!(
+        matches!(rejected, DomainError::Conflict { .. }),
+        "the fenced duplicate report must see Conflict, got {rejected:?}"
+    );
+    assert_eq!(decision.state, ProviderBreakerState::Open);
+
+    let snapshot = health.state(PROVIDER, MODEL).await?;
+    assert_eq!(snapshot.state, ProviderBreakerState::Open);
+    assert_eq!(
+        snapshot.flap_count, 0,
+        "a failed probe is the same outage, never a flap"
+    );
+    assert_same_instant(snapshot.retry_at, decision.retry_at);
+
+    // A hung prober's lease is taken over; its failure races the live lease's
+    // failure and must not corrupt flap_count or retry_at.
+    make_probe_due(&pool).await;
+    let stale_lease: ProbeLease = health
+        .try_begin_probe(PROVIDER, MODEL, "prober-stale")
+        .await?
+        .expect("the probe is due again");
+    sqlx::query(
+        "UPDATE ai_import.provider_health SET probe_started_at = now() - interval '10 minutes'",
+    )
+    .execute(&pool)
+    .await?;
+    let live_lease: ProbeLease = health
+        .try_begin_probe(PROVIDER, MODEL, "prober-live")
+        .await?
+        .expect("a stale lease must be takeable");
+
+    // The stale report needs no barrier: its `probe_lease_id = $3` guard
+    // matches no snapshot row, so it is fenced off without ever locking the
+    // row — whichever of the two lands first.
+    let (stale_result, live_result) = tokio::join!(
+        health.finish_probe(&stale_lease, ProbeOutcome::NotUsable),
+        health.finish_probe(&live_lease, ProbeOutcome::NotUsable),
+    );
+    let stale_error = stale_result.expect_err("the superseded lease must be rejected");
+    assert!(
+        matches!(stale_error, DomainError::Conflict { .. }),
+        "a superseded prober must see Conflict, got {stale_error:?}"
+    );
+    let live_decision = live_result.expect("the live lease's failure must commit");
+    assert_eq!(live_decision.state, ProviderBreakerState::Open);
+
+    let snapshot = health.state(PROVIDER, MODEL).await?;
+    assert_eq!(snapshot.state, ProviderBreakerState::Open);
+    assert_eq!(
+        snapshot.flap_count, 0,
+        "concurrent/stale probe failures must not increment flap_count"
+    );
+    assert_same_instant(snapshot.retry_at, live_decision.retry_at);
     Ok(())
 }

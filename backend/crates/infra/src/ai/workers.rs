@@ -67,6 +67,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
+#[path = "worker_interleaving_tests.rs"]
+mod worker_interleaving_tests;
+#[cfg(test)]
 #[path = "worker_mutation_tests.rs"]
 mod worker_mutation_tests;
 use serde_json::to_vec;
