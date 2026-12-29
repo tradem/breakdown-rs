@@ -8,9 +8,29 @@
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 // Co-authored-by: gemini-4-argon (opencode-go)
 
+use jiff::civil::Date;
+use std::fmt::Write as _;
 use uuid::Uuid;
 
+use super::apply_plan::*;
+use super::chunk_context::*;
+use super::continuity::*;
+use super::extract::*;
+use super::heading::*;
+use super::markers::*;
+use super::scene_align::*;
+use super::scene_index::*;
+use super::schedule::*;
+use super::types::*;
 use super::*;
+
+use crate::ai::document::{
+    CastDirectory, CastDirectoryEntry, parse_cast_directory_from_text, zoned_lines,
+};
+use crate::ai::views::AiImportJobId;
+use crate::character::category::CharacterCategory;
+use crate::error::DomainError;
+use crate::scene::events::SceneSource;
 use crate::scene::views::SceneView;
 use crate::shared::{AggregateVersion, CostumeCategoryId, EpisodeId};
 fn scene(number: u32) -> SceneView {
