@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
+// Co-authored-by: glm-5.3-flex (neuralwatt)
 
 //! Provider-breaker contract for the AI import queue (issue #871, workstream A).
 //!
@@ -150,8 +151,9 @@ async fn lock_breaker_row(pool: &PgPool) -> Result<sqlx::Transaction<'static, sq
 }
 
 /// Poll `pg_stat_activity` (scoped to [LOCK_WAIT_APP_NAME]) until at least
-/// `expected` backends are blocked on a lock. The poll only yields to the
-/// runtime; the deadline is a safety bound, never the race trigger.
+/// `expected` backends are blocked on a lock. The poll sleeps between rounds
+/// so it never hammers `pg_stat_activity` faster than the network allows; the
+/// deadline is a safety bound, never the race trigger.
 async fn await_lock_waiters(pool: &PgPool, expected: i64, context: &str) -> Result<()> {
     let deadline = Instant::now() + LOCK_WAIT_DEADLINE;
     loop {
@@ -173,7 +175,7 @@ async fn await_lock_waiters(pool: &PgPool, expected: i64, context: &str) -> Resu
                 "{context}: expected {expected} lock waiters on the breaker row, saw {waiting}"
             );
         }
-        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -181,13 +183,8 @@ async fn await_lock_waiters(pool: &PgPool, expected: i64, context: &str) -> Resu
 /// carries nanoseconds, so "the same instant" allows the sub-microsecond
 /// representation difference.
 fn assert_same_instant(stored: Option<Timestamp>, decided: Option<Timestamp>) {
-    assert!(
-        stored.is_some() && decided.is_some(),
-        "expected both instants present, got {stored:?} / {decided:?}"
-    );
-    let (Some(stored), Some(decided)) = (stored, decided) else {
-        return;
-    };
+    let stored = stored.expect("the stored snapshot must carry retry_at");
+    let decided = decided.expect("the probe decision must carry retry_at");
     let delta = stored.as_nanosecond() - decided.as_nanosecond();
     assert!(
         delta.abs() <= 1_000,
