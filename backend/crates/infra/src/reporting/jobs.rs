@@ -90,7 +90,32 @@ impl PgReportArchivalQueue {
         let id = ReportJobId::new();
         let now = Timestamp::now();
 
-        // Try insert; on unique violation, fetch the existing row.
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| map_sqlx_err(&error))?;
+
+        // Row-share lock on the parent day (issue #1179). The
+        // `ShootingDayDeleted` projector takes `FOR UPDATE` on the same row
+        // before it cleans up jobs and deletes the day, so the two paths
+        // serialize: a concurrent day delete either waits for this enqueue to
+        // commit (and then deletes the freshly inserted job) or commits first
+        // and this enqueue sees no parent row and answers the clean
+        // `ShootingDayNotFound` instead of a 23503 on
+        // `report_job_shooting_day_fk`. The FK stays in place (ADR-042).
+        // The lock statement lives in `infra::queries::shooting_day_lock`
+        // (the one module allowed to name `projection_*` SQL, ADR-044 §4 /
+        // issue #1138) and runs on this enqueue transaction.
+        let day_exists =
+            crate::queries::shooting_day_lock::lock_for_enqueue(&mut tx, req.shooting_day_id)
+                .await
+                .map_err(|error| map_sqlx_err(&error))?;
+        if !day_exists {
+            return Err(ReportArchivalError::ShootingDayNotFound);
+        }
+
+        // Try insert; on dedup hit, fetch the existing row.
         let inserted = sqlx::query(
             r#"
             INSERT INTO report_ops.report_job (
@@ -119,13 +144,14 @@ impl PgReportArchivalQueue {
         .bind(sql_ts(now))
         .bind(sql_ts(now))
         .bind(sql_ts(now))
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|error| map_sqlx_err(&error))?;
 
         if let Some(row) = inserted {
             let job_id = ReportJobId(row.get::<Uuid, _>("id"));
             let status = parse_status(&row.get::<String, _>("status"))?;
+            tx.commit().await.map_err(|error| map_sqlx_err(&error))?;
             return Ok(EnqueueArchivalResult {
                 job_id,
                 already_enqueued: false,
@@ -142,15 +168,17 @@ impl PgReportArchivalQueue {
             "#,
         )
         .bind(&dedup)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|error| map_sqlx_err(&error))?;
 
-        Ok(EnqueueArchivalResult {
+        let result = EnqueueArchivalResult {
             job_id: ReportJobId(existing.get::<Uuid, _>("id")),
             already_enqueued: true,
             status: parse_status(&existing.get::<String, _>("status"))?,
-        })
+        };
+        tx.commit().await.map_err(|error| map_sqlx_err(&error))?;
+        Ok(result)
     }
 
     /// Claim the next runnable job (`pending`/`failed` with due `next_attempt_at`).
