@@ -51,14 +51,10 @@ impl<'a> EntityEventHandler<ShootingDayAggregate, Transaction<'a, Postgres>>
                 // could land between the cleanup and the row delete, answering
                 // SQLSTATE 23503 on `report_job_shooting_day_fk` and
                 // dead-lettering this event. The FK stays in place (ADR-042).
-                // Lock acquisition only (no read-model data is consumed): this
-                // projector owns the row, so the read-boundary exception is a
-                // row lock against the concurrent enqueue, not a cross-
-                // projector read.
-                sqlx::query("SELECT 1 FROM projection_shooting_day WHERE id = $1 FOR UPDATE") // ast-grep-ignore: projection-read-boundary
-                    .bind(id.0)
-                    .fetch_optional(&mut **ctx)
-                    .await?;
+                // The lock statement lives in `infra::queries::shooting_day_lock`
+                // (the one module allowed to name `projection_*` SQL, ADR-044
+                // §4 / issue #1138) and runs on this handler's transaction.
+                crate::queries::shooting_day_lock::lock_for_delete(ctx, id).await?;
                 // `report_ops.report_job` references the day with
                 // ON DELETE RESTRICT: a report job for a deleted day can never
                 // render again, so it goes first. Without this the delete would

@@ -62,10 +62,15 @@ fn shooting_day_deleted_event(day_id: ShootingDayId) -> Event<ShootingDayEvent, 
 }
 
 /// Wait deterministically until a second backend is blocked on a lock
-/// (`wait_event_type = 'Lock'` in `pg_stat_activity`). The loop only yields to
-/// the runtime until PostgreSQL reports the blocked lock acquisition; the
-/// deadline is a safety bound, never the race trigger.
-async fn await_blocked_lock_waiter(pool: &sqlx::PgPool) -> Result<()> {
+/// (`wait_event_type = 'Lock'` in `pg_stat_activity`) **while running
+/// `expected_sql`** — a fragment of the parent-lock statement the test expects
+/// to block. Matching the statement text, not just the wait event, pins the
+/// explicit lock query: a lock wait inside the enqueue's `INSERT` (FK check) or
+/// the projector's `DELETE` would mean the lock statement is gone and must not
+/// satisfy the barrier. The loop only yields to the runtime until PostgreSQL
+/// reports the blocked lock acquisition; the deadline is a safety bound, never
+/// the race trigger.
+async fn await_blocked_lock_waiter(pool: &sqlx::PgPool, expected_sql: &str) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let waiting: i64 = sqlx::query_scalar(
@@ -75,15 +80,17 @@ async fn await_blocked_lock_waiter(pool: &sqlx::PgPool) -> Result<()> {
             WHERE datname = current_database()
               AND pid <> pg_backend_pid()
               AND wait_event_type = 'Lock'
+              AND query LIKE '%' || $1 || '%'
             "#,
         )
+        .bind(expected_sql)
         .fetch_one(pool)
         .await?;
         if waiting > 0 {
             return Ok(());
         }
         if Instant::now() >= deadline {
-            anyhow::bail!("no backend ever blocked on a lock");
+            anyhow::bail!("no backend ever blocked on a lock while running `{expected_sql}`");
         }
         tokio::task::yield_now().await;
     }
@@ -257,7 +264,7 @@ async fn shooting_day_delete_committed_first_makes_enqueue_wait_and_not_found() 
         async move { queue.enqueue_job(archival_request(day_id)).await }
     });
 
-    await_blocked_lock_waiter(&pool).await?;
+    await_blocked_lock_waiter(&pool, "projection_shooting_day WHERE id = $1 FOR KEY SHARE").await?;
     projector_tx.commit().await?;
 
     let outcome = enqueue_task.await?;
@@ -314,7 +321,7 @@ async fn enqueue_committed_first_is_deleted_by_the_blocked_day_delete() -> Resul
         }
     });
 
-    await_blocked_lock_waiter(&pool).await?;
+    await_blocked_lock_waiter(&pool, "projection_shooting_day WHERE id = $1 FOR UPDATE").await?;
 
     // Commit the job row the projector is waiting on — same INSERT shape as
     // `enqueue_job`.
