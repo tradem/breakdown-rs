@@ -61,15 +61,33 @@ fn shooting_day_deleted_event(day_id: ShootingDayId) -> Event<ShootingDayEvent, 
     }
 }
 
-/// Wait deterministically until a second backend is blocked on a lock
-/// (`wait_event_type = 'Lock'` in `pg_stat_activity`) **while running
-/// `expected_sql`** — a fragment of the parent-lock statement the test expects
-/// to block. Matching the statement text, not just the wait event, pins the
-/// explicit lock query: a lock wait inside the enqueue's `INSERT` (FK check) or
-/// the projector's `DELETE` would mean the lock statement is gone and must not
-/// satisfy the barrier. The loop only yields to the runtime until PostgreSQL
-/// reports the blocked lock acquisition; the deadline is a safety bound, never
-/// the race trigger.
+/// Unique `application_name` stamped on this test's lock-waiter connections.
+/// The `pg_stat_activity` probe is scoped to it, so under
+/// `TESTCONTAINERS_REUSE=1` (sibling tests sharing a PostgreSQL database) a
+/// waiting backend from another test cannot satisfy the barrier.
+const LOCK_WAIT_APP_NAME: &str = "bd-report-archival-shooting-day-lock";
+
+/// A pool onto the same database whose connections carry [LOCK_WAIT_APP_NAME],
+/// giving the lock-wait probe a session filter no other test can match.
+async fn scoped_pool(pool: &sqlx::PgPool) -> Result<sqlx::PgPool> {
+    let options = (*pool.connect_options())
+        .clone()
+        .application_name(LOCK_WAIT_APP_NAME);
+    Ok(sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(options)
+        .await?)
+}
+
+/// Wait deterministically until a backend of this test (identified by
+/// [LOCK_WAIT_APP_NAME]) is blocked on a lock (`wait_event_type = 'Lock'` in
+/// `pg_stat_activity`) **while running `expected_sql`** — a fragment of the
+/// parent-lock statement the test expects to block. Matching both the session
+/// and the statement text pins the explicit lock query: a lock wait inside the
+/// enqueue's `INSERT` (FK check) or the projector's `DELETE` would mean the
+/// lock statement is gone and must not satisfy the barrier. The loop only
+/// yields to the runtime until PostgreSQL reports the blocked lock acquisition;
+/// the deadline is a safety bound, never the race trigger.
 async fn await_blocked_lock_waiter(pool: &sqlx::PgPool, expected_sql: &str) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -77,12 +95,12 @@ async fn await_blocked_lock_waiter(pool: &sqlx::PgPool, expected_sql: &str) -> R
             r#"
             SELECT COUNT(*)
             FROM pg_stat_activity
-            WHERE datname = current_database()
-              AND pid <> pg_backend_pid()
+            WHERE application_name = $1
               AND wait_event_type = 'Lock'
-              AND query LIKE '%' || $1 || '%'
+              AND query LIKE '%' || $2 || '%'
             "#,
         )
+        .bind(LOCK_WAIT_APP_NAME)
         .bind(expected_sql)
         .fetch_one(pool)
         .await?;
@@ -90,7 +108,9 @@ async fn await_blocked_lock_waiter(pool: &sqlx::PgPool, expected_sql: &str) -> R
             return Ok(());
         }
         if Instant::now() >= deadline {
-            anyhow::bail!("no backend ever blocked on a lock while running `{expected_sql}`");
+            anyhow::bail!(
+                "no backend of {LOCK_WAIT_APP_NAME} ever blocked on a lock while running `{expected_sql}`"
+            );
         }
         tokio::task::yield_now().await;
     }
@@ -244,7 +264,8 @@ async fn claim_next_skips_row_locked_in_open_transaction() -> Result<()> {
 #[tokio::test]
 async fn shooting_day_delete_committed_first_makes_enqueue_wait_and_not_found() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;
-    let queue = PgReportArchivalQueue::new(pool.clone());
+    let scoped = scoped_pool(&pool).await?;
+    let queue = PgReportArchivalQueue::new(scoped.clone());
     let day_id = ShootingDayId::new();
     seed_shooting_day(&pool, day_id).await?;
 
@@ -294,6 +315,7 @@ async fn shooting_day_delete_committed_first_makes_enqueue_wait_and_not_found() 
 #[tokio::test]
 async fn enqueue_committed_first_is_deleted_by_the_blocked_day_delete() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let scoped = scoped_pool(&pool).await?;
     let day_id = ShootingDayId::new();
     seed_shooting_day(&pool, day_id).await?;
 
@@ -306,7 +328,7 @@ async fn enqueue_committed_first_is_deleted_by_the_blocked_day_delete() -> Resul
         .await?;
 
     let projector_task = tokio::spawn({
-        let pool = pool.clone();
+        let pool = scoped.clone();
         async move {
             let mut tx = pool.begin().await?;
             EntityEventHandler::<ShootingDayAggregate, _>::handle(
