@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Sequence
 
 BANNER = "// GENERATED — do not edit. Regenerate with `task flutter:regen-client`."
-CLIENT_VERSION = "1.16.1"
+CLIENT_VERSION = "1.16.2"
 
 
 def _run(argv: Sequence[str], cwd: Path) -> int:
