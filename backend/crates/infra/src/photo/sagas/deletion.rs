@@ -68,6 +68,8 @@ impl PhotoDeletionSaga {
         // (ExpectedVersion::Exact for DeletePhoto), NOT audit-context
         // resolution — `project_id` comes from the event data.
         let photo_id = PhotoId::from_uuid(photo_id);
+        // Concurrency guard only (see the paragraph above): no audit context is
+        // derived from this read.
         let Some(photo_view) = self
             .repo
             .find_by_id(photo_id) // ast-grep-ignore: cqrs-boundary

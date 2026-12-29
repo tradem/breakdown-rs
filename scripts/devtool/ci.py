@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 from typing import Callable, Sequence
 
-from . import ci_ai, ci_flutter, release_notes
+from . import ci_ai, ci_flutter, ignore_justification, release_notes
 from .ci_common import (
     append_github_output,
     append_github_output_block,
@@ -490,6 +490,23 @@ def ast_grep_arc_discipline(repo_root: Path) -> int:
         "in infra/api"
     )
     return 0
+
+
+def ast_grep_ignore_justification(repo_root: Path) -> int:
+    """Every `ast-grep-ignore` suppression must carry a justification (issue #1185).
+
+    Production sources only (test modules excluded), mirroring the scan scope of
+    the ast-grep jobs. Text-based, not an ast-grep rule: ast-grep suppression is
+    line-based while its relational rules only reach sibling nodes, so comment
+    adjacency for a trailing directive is not expressible there — see the module
+    docstring for the measurement.
+    """
+    files = _crate_rs_files(repo_root, ["crates"], under_src=True)
+    files = [f for f in files if not f.endswith("/tests.rs")]
+    return ignore_justification.check_files(
+        (repo_root / "backend").resolve(),
+        [(repo_root / "backend") / f for f in files],
+    )
 
 
 def ast_grep_rules_test(repo_root: Path) -> int:
@@ -1045,6 +1062,7 @@ COMMANDS: dict[str, Callable[[Path], int]] = {
     "ast-grep-projection-read-boundary": ast_grep_projection_read_boundary,
     "ast-grep-test-shim-leak": ast_grep_test_shim_leak,
     "ast-grep-error-hygiene": ast_grep_error_hygiene,
+    "ast-grep-ignore-justification": ast_grep_ignore_justification,
     "ast-grep-arc-discipline": ast_grep_arc_discipline,
     "ast-grep-rules-test": ast_grep_rules_test,
     "ast-grep-reqwest-security": ast_grep_reqwest_security,

@@ -731,6 +731,8 @@ where
         let stored = self
             .mappings
             .find(
+                // Non-audit idempotency read: the confirmed mapping for the
+                // continuation's draft ref supplies the outfit id to reference.
                 // ast-grep-ignore: cqrs-boundary
                 preview_id,
                 &continuation.source_draft_ref,

@@ -19,6 +19,15 @@ set -e
 echo "🔍 Running pre-commit hooks for backend..."
 echo ""
 
+# Absolute path of this script, captured BEFORE the cd below: git invokes the hook
+# with a repo-root-relative $0 (e.g. .git/hooks/pre-commit), which would no longer
+# resolve after cd'ing into backend/. The ast-grep banner derivation greps it.
+PRE_COMMIT_HOOK_PATH="$0"
+case "$PRE_COMMIT_HOOK_PATH" in
+    /*) ;;
+    *) PRE_COMMIT_HOOK_PATH="$(pwd)/$PRE_COMMIT_HOOK_PATH" ;;
+esac
+
 # Change to backend directory
 cd "$(git rev-parse --show-toplevel)/backend"
 
@@ -87,8 +96,22 @@ if [ -n "$STAGED_RS_FILES" ]; then
 fi
 
 # 5. Run ast-grep guardrails on staged files (mirrors the CI jobs)
+# The banner list is DERIVED from the invocations below (issue #1185: a hand-written
+# list drifted and hid two active rules). `ast-grep scan -r rules/<id>.yml` is the
+# one spelling every step uses, so grepping this script for it cannot go stale.
+HOOK_AST_GREP_RULES=$(grep -oE 'ast-grep scan -r rules/[A-Za-z0-9_-]+\.yml' "$PRE_COMMIT_HOOK_PATH" \
+    | sed -E 's|.*rules/||; s|\.yml$||' | sort -u | paste -sd' ' - | sed 's| | / |g')
 if [ -n "$STAGED_RS_FILES" ]; then
-    echo "🛡️  Running ast-grep guardrails (cqrs-boundary / test-shim-leak / discard-result / test-helper-gate / uuid-v7-only / allow-panic-lint-justification / openapi-value-type-nullable / membership-gate / s2-extension-ban / no-arc-in-core / arc-non-di-container / problem-code-registry / reqwest-no-dangerous-tls / reqwest-no-hardcoded-auth)..."
+    echo "🛡️  Running ast-grep guardrails ($HOOK_AST_GREP_RULES) + problem-code-registry / ignore-justification..."
+    # Suppression hygiene (issue #1185): every `// ast-grep-ignore:` directive on a
+    # staged production file must carry a justification comment. Pure Python — it
+    # runs even without ast-grep installed.
+    STAGED_PROD_RS_FILES=$(echo "$STAGED_RS_FILES" | grep '^crates/.*/src/' \
+        | grep -vE '_tests\.rs$|_test\.rs$|test_helpers\.rs$|(^|/)tests\.rs$|/tests/|/test_helpers/' || true)
+    if [ -n "$STAGED_PROD_RS_FILES" ]; then
+        # shellcheck disable=SC2086 # word splitting is intended: one path per file
+        PYTHONPATH="$REPO_ROOT/scripts" python3 -m devtool check-ignore-justification $STAGED_PROD_RS_FILES
+    fi
     if command -v ast-grep &> /dev/null; then
         # Write-side dirs → cqrs-boundary rule (see backend/rules/cqrs-boundary.yml).
         # AI workers are write-side code too and must stay projection-free.
