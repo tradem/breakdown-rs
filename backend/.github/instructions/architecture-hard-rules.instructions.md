@@ -137,10 +137,16 @@ stays: the deferred `report_ops.report_job.shooting_day_id → projection_shooti
 against an existing day, not a projection row a projector writes. The `ShootingDayDeleted`
 handler deletes the day's jobs first in the same transaction
 (`crates/infra/src/projectors/shooting_day.rs`), so an attached job does not by itself
-produce 23503 — but the relation still spans owners: a job created for that day between
-that cleanup and the projection-row delete, or a day deleted by hand outside the handler,
-legitimately answers 23503 on that constraint (clean the jobs first — do not drop the FK to
-silence it). Do not re-add a FK whose two
+produce 23503. The concurrent race (issue #1179) is closed by **row-level locking** on the
+day row, not by dropping the FK (task 3 of #1179): the projector locks the target row
+first (`SELECT 1 FROM projection_shooting_day WHERE id = $1 FOR UPDATE`) before the job
+cleanup, and `PgReportArchivalQueue::enqueue_job`
+(`crates/infra/src/reporting/jobs.rs`) wraps its enqueue in a transaction that takes
+`SELECT 1 FROM projection_shooting_day WHERE id = $1 FOR KEY SHARE` on the same row —
+missing parent row ⇒ `ReportArchivalError::ShootingDayNotFound`, no 23503, no
+dead-letter. A job can no longer be created between the cleanup and the projection-row
+delete; a day deleted by hand outside the handler still legitimately answers 23503 on
+that constraint (clean the jobs first — do not drop the FK to silence it). Do not re-add a FK whose two
 tables two projectors write; ADR-042 lists the ones that stay and why.
 
 **Known non-issues (do not "fix"):** `projection_audit.event_key` dedup

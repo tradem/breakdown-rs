@@ -42,6 +42,23 @@ impl<'a> EntityEventHandler<ShootingDayAggregate, Transaction<'a, Postgres>>
             // dead-letter a link that arrived before the day. Their cascade is
             // spelled out below, children first.
             ShootingDayEvent::ShootingDayDeleted { id, .. } => {
+                // Row-exclusive lock on the day being deleted (issue #1179):
+                // `PgReportArchivalQueue::enqueue_job` takes `FOR KEY SHARE` on
+                // the same row, so a concurrent enqueue either commits its
+                // `report_job` row before this handler's job cleanup (and is
+                // deleted below) or blocks until this transaction commits (and
+                // then reports `ShootingDayNotFound`). Without the lock a job
+                // could land between the cleanup and the row delete, answering
+                // SQLSTATE 23503 on `report_job_shooting_day_fk` and
+                // dead-lettering this event. The FK stays in place (ADR-042).
+                // Lock acquisition only (no read-model data is consumed): this
+                // projector owns the row, so the read-boundary exception is a
+                // row lock against the concurrent enqueue, not a cross-
+                // projector read.
+                sqlx::query("SELECT 1 FROM projection_shooting_day WHERE id = $1 FOR UPDATE") // ast-grep-ignore: projection-read-boundary
+                    .bind(id.0)
+                    .fetch_optional(&mut **ctx)
+                    .await?;
                 // `report_ops.report_job` references the day with
                 // ON DELETE RESTRICT: a report job for a deleted day can never
                 // render again, so it goes first. Without this the delete would
