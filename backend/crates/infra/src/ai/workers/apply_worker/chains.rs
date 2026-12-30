@@ -67,6 +67,9 @@ where
         if figures.contains_key(&key) {
             return Ok(false);
         }
+        // Non-audit idempotency read: a confirmed character mapping short-circuits
+        // a second `CharacterCreated` for the same identity, and `project_id`
+        // comes from the API-edge request rather than from this read.
         let stored = self
             .mappings
             .find(preview_id, &key, mapping_kind::CHARACTER, PRIMARY_ORDINAL) // ast-grep-ignore: cqrs-boundary
@@ -216,6 +219,8 @@ where
         let phases = PiecePhases {
             has_category: piece.category_id.is_some(),
         };
+        // Non-audit idempotency read: a confirmed piece mapping means this row
+        // already applied, so the chain resumes instead of re-creating the piece.
         let stored = self
             .mappings
             .find(preview_id, &row.draft_ref, mapping_kind::PIECE, ordinal) // ast-grep-ignore: cqrs-boundary
@@ -363,6 +368,8 @@ where
         } else {
             mapping_kind::OUTFIT
         };
+        // Non-audit idempotency read: a confirmed outfit mapping means this row
+        // already applied, so the chain resumes instead of re-creating the outfit.
         let stored = self
             .mappings
             .find(preview_id, &row.draft_ref, kind, ordinal) // ast-grep-ignore: cqrs-boundary
@@ -637,6 +644,8 @@ where
         // `BeatAddress` already carries the final mapping key, so the recovery
         // loop and this dispatch can never disagree on it.
         let lane_ref = beat.draft_ref.as_ref();
+        // Non-audit idempotency read: a confirmed beat mapping means the beat
+        // already applied, so the chain resumes instead of re-appending it.
         let stored = self
             .mappings
             .find(preview_id, lane_ref, beat.kind, ordinal) // ast-grep-ignore: cqrs-boundary

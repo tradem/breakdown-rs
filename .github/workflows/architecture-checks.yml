@@ -21,7 +21,9 @@ permissions:
 #            outside Poor Man's DI in infra/api (`arc-non-di-container`) — issue #1001;
 #            the rule test-suite (`ast-grep test`) must stay green
 #            projection_* SQL reads are confined to `crates/infra/src/queries/`
-#            (`projection-read-boundary`, ADR-044 / issue #1138)
+#            (`projection-read-boundary`, ADR-044 / issue #1138);
+#            every `// ast-grep-ignore: <rule>` suppression carries a justification
+#            comment (`check-ignore-justification`, issue #1185)
 #   Layer 7: problem-code-registry — every `pub const …: ProblemCode` must be declared through the problem_codes!
 #            macro in error_registry.rs (a standalone declaration would compile but never be registered, issue #232)
 #   Layer 8: gitleaks — blocks accidental secret commits against 150+ patterns
@@ -216,6 +218,10 @@ jobs:
 
       - name: Forbid Arc/Rc in the domain core and non-DI Arc containers (ast-grep)
         run: task -x rust:arc-discipline
+        working-directory: .
+
+      - name: Require a justification comment for every ast-grep-ignore suppression
+        run: task -x rust:ignore-justification
         working-directory: .
 
       - name: Run the ast-grep rule test-suite (ast-grep test)

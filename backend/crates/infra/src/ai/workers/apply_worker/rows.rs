@@ -265,6 +265,8 @@ where
                 let stored = self
                     .mappings
                     .find(
+                        // Non-audit idempotency read: a confirmed beat mapping
+                        // already carries the aggregate version this loop needs.
                         // ast-grep-ignore: cqrs-boundary
                         preview_id,
                         &address.draft_ref,
@@ -654,6 +656,8 @@ where
         row: &SceneApplyPlan,
     ) -> Result<(UuidVersion, AppliedRowState), DomainError> {
         let draft_ref = row.draft_ref.clone();
+        // Non-audit idempotency read: a confirmed scene mapping means this row
+        // already applied, so the retry returns the stored id/version.
         let stored = self
             .mappings
             .find(preview_id, &draft_ref, mapping_kind::SCENE, PRIMARY_ORDINAL) // ast-grep-ignore: cqrs-boundary

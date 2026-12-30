@@ -33,6 +33,7 @@ from . import (
     gen_app_icon,
     generate_dev_certs,
     graph_freshness,
+    ignore_justification,
     install_git_hooks,
     install_pi_extensions,
     patch_cbmem_extension,
@@ -67,6 +68,7 @@ Commands
   who-watches <provider> Graph + ref.watch/ref.read call sites for a provider
   model-value [options]  Rank provider models by reference-session cost
   check-problem-code-registry  Shared ProblemCode registry guardrail
+  check-ignore-justification   Require a justification for ast-grep suppressions
   generate-dev-certs     Generate backend/dev-certs CA + leaf certificates
   provision-garage       Provision Garage S3 key/buckets for dev
   bootstrap-dev-credential-role  Grant dev user credential role via API
@@ -181,6 +183,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "problem-code-registry",
     ):
         return problem_code_registry.run(rest, repo_root)
+    if command in (
+        "check-ignore-justification",
+        "check_ignore_justification",
+        "ignore-justification",
+    ):
+        return ignore_justification.run(rest, repo_root)
     if command in ("generate-dev-certs", "generate_dev_certs", "dev-certs"):
         return generate_dev_certs.run(rest, repo_root)
     if command in ("provision-garage", "provision_garage"):

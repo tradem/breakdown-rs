@@ -122,6 +122,13 @@ tasks:
       PYTHONPATH: '{{.ROOT_DIR}}/scripts'
     cmds:
       - "python3 -m devtool ci ast-grep-arc-discipline"
+  ignore-justification:
+    desc: "Require a justification comment for every ast-grep-ignore suppression"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ast-grep-ignore-justification"
   ast-grep-rules-test:
     desc: "Run the ast-grep rule test-suite"
     dir: '{{.ROOT_DIR}}'
