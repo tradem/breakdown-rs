@@ -64,6 +64,26 @@ async fn seed_job(
     dedup: &str,
     pair: Option<(LlmProvider, &str)>,
 ) -> AiImportJobId {
+    seed_job_with(
+        queue,
+        user,
+        dedup,
+        pair,
+        DocumentKind::Script,
+        SourceFormat::Pdf,
+    )
+    .await
+}
+
+/// Seed a job of an explicit kind and format (issue #1190 regression tests).
+async fn seed_job_with(
+    queue: &PgAiImportQueue,
+    user: &str,
+    dedup: &str,
+    pair: Option<(LlmProvider, &str)>,
+    document_kind: DocumentKind,
+    source_format: SourceFormat,
+) -> AiImportJobId {
     let id = AiImportJobId::new();
     let result = queue
         .enqueue(AiImportEnqueueRequest {
@@ -71,8 +91,8 @@ async fn seed_job(
             model: pair.map(|(_, model)| model.to_owned()),
             id,
             user_id: UserId::from_sub(user),
-            document_kind: DocumentKind::Script,
-            source_format: SourceFormat::Pdf,
+            document_kind,
+            source_format,
             block_id: None,
             dedup_key: dedup.to_owned(),
             document_digest: "digest".to_owned(),
@@ -248,9 +268,18 @@ async fn attempt_count(pool: &PgPool, id: AiImportJobId) -> i64 {
 }
 
 fn hold_for(until: Timestamp, state: ProviderBreakerState) -> ProviderHold {
+    hold_for_pair(until, state, PROVIDER, MODEL)
+}
+
+fn hold_for_pair(
+    until: Timestamp,
+    state: ProviderBreakerState,
+    provider: LlmProvider,
+    model: &str,
+) -> ProviderHold {
     ProviderHold {
-        provider: PROVIDER,
-        model: MODEL.to_owned(),
+        provider,
+        model: model.to_owned(),
         reason_code: "ai-import.llm-provider-unavailable".to_owned(),
         state,
         until,
@@ -399,6 +428,10 @@ async fn make_probe_due(pool: &PgPool) {
 /// state a finished preflight leaves behind, and a leftover lease would (correctly)
 /// block the grant under the `probe_lease_id IS NULL` fence.
 async fn make_half_open_without_holder(pool: &PgPool) {
+    make_half_open_without_holder_for(pool, PROVIDER, MODEL).await;
+}
+
+async fn make_half_open_without_holder_for(pool: &PgPool, provider: LlmProvider, model: &str) {
     sqlx::query(
         "INSERT INTO ai_import.provider_health
              (provider, model, state, trial_job_id, retry_at)
@@ -411,8 +444,8 @@ async fn make_half_open_without_holder(pool: &PgPool) {
                 probe_lease_id = NULL,
                 probe_started_at = NULL",
     )
-    .bind(PROVIDER.as_str())
-    .bind(MODEL)
+    .bind(provider.as_str())
+    .bind(model)
     .execute(pool)
     .await
     .unwrap();
@@ -506,6 +539,7 @@ impl infra::ai::provider_probe::ProviderProbe for UsableProbe {
     async fn probe(
         &self,
         _provider: LlmProvider,
+        _model: &str,
         _donor: &infra::ai::provider_probe::DonorJob,
     ) -> ProbeOutcome {
         ProbeOutcome::Usable
@@ -1918,5 +1952,160 @@ async fn concurrent_probe_resolution_grants_one_lease_and_counts_one_failure() -
         "concurrent/stale probe failures must not increment flap_count"
     );
     assert_same_instant(snapshot.retry_at, live_decision.retry_at);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 1c. Vision-pair trial and stamping (issue #1190)
+// ---------------------------------------------------------------------------
+
+const VISION_PROVIDER: LlmProvider = LlmProvider::Ovhcloud;
+const VISION_MODEL: &str = "qwen3-vl-30b-a3b";
+
+/// Issue #1190 regression: a page-streamed PDF schedule with a distinct Vision
+/// pair is gated on V. Its stamp must name V (the worker refreshes it in
+/// `hold_if_breaker_open`) — a job left on A's stamp can never receive V's
+/// `half_open` trial token, so V stays `half_open` with no holder forever.
+#[tokio::test]
+async fn a_page_streamed_schedule_pdf_job_receives_the_vision_trial() -> Result<()> {
+    use breakdown_core::ai::ProviderHealth as _;
+
+    let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let queue = PgAiImportQueue::new(pool.clone());
+    let health = PgProviderHealth::new(pool.clone());
+    let job = seed_job_with(
+        &queue,
+        "u1",
+        "d-vision-trial",
+        Some((PROVIDER, MODEL)),
+        DocumentKind::Schedule,
+        SourceFormat::Pdf,
+    )
+    .await;
+    queue
+        .claim_next("w1")
+        .await?
+        .expect("assistant pair closed");
+
+    // What hold_if_breaker_open now does for a streaming PDF schedule: stamp
+    // the extraction pair (V), then park the job when V is half_open.
+    queue
+        .stamp_breaker_pair(job, "w1", VISION_PROVIDER, VISION_MODEL)
+        .await?;
+    let until = Timestamp::now() + SignedDuration::from_secs(60);
+    queue
+        .mark_held(
+            job,
+            "w1",
+            hold_for_pair(
+                until,
+                ProviderBreakerState::HalfOpen,
+                VISION_PROVIDER,
+                VISION_MODEL,
+            ),
+            HOLD_WINDOW,
+            None,
+        )
+        .await?;
+    make_half_open_without_holder_for(&pool, VISION_PROVIDER, VISION_MODEL).await;
+
+    let trial = health
+        .begin_provider_trial(VISION_PROVIDER, VISION_MODEL)
+        .await?;
+    assert_eq!(
+        trial,
+        Some(job),
+        "the PDF page job is the Vision pair's longest-waiting candidate and receives its trial"
+    );
+    assert_eq!(
+        health.state(VISION_PROVIDER, VISION_MODEL).await?.trial_job,
+        Some(job.as_uuid()),
+        "the Vision breaker holds the PDF page job's token"
+    );
+    let claimed = queue
+        .claim_next("w2")
+        .await?
+        .expect("the trial holder must be claimable while half_open");
+    assert_eq!(claimed.id, job);
+    Ok(())
+}
+
+/// Issue #1190: a config change restamps a page-streamed PDF schedule job onto
+/// the Vision pair, while CSV schedules and scripts stay on the assistant pair.
+#[tokio::test]
+async fn restamping_a_user_keeps_pdf_schedule_jobs_on_the_vision_pair() -> Result<()> {
+    let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let queue = PgAiImportQueue::new(pool.clone());
+    let old_pair = Some((LlmProvider::OpenRouter, "old-model"));
+    let schedule_pdf = seed_job_with(
+        &queue,
+        "u1",
+        "d-restamp-pdf",
+        old_pair,
+        DocumentKind::Schedule,
+        SourceFormat::Pdf,
+    )
+    .await;
+    let schedule_csv = seed_job_with(
+        &queue,
+        "u1",
+        "d-restamp-csv",
+        old_pair,
+        DocumentKind::Schedule,
+        SourceFormat::Csv,
+    )
+    .await;
+    let script = seed_job_with(
+        &queue,
+        "u1",
+        "d-restamp-script",
+        old_pair,
+        DocumentKind::Script,
+        SourceFormat::Pdf,
+    )
+    .await;
+
+    queue
+        .restamp_user_breaker_pair(
+            &UserId::from_sub("u1"),
+            PROVIDER,
+            MODEL,
+            Some((VISION_PROVIDER, VISION_MODEL)),
+        )
+        .await?;
+
+    use sqlx::Row as _;
+
+    async fn breaker_pair(pool: &PgPool, id: AiImportJobId) -> (Option<String>, Option<String>) {
+        let row = sqlx::query(
+            "SELECT breaker_provider, breaker_model
+             FROM ai_import.ai_import_job
+             WHERE id = $1",
+        )
+        .bind(id.as_uuid())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        (row.get("breaker_provider"), row.get("breaker_model"))
+    }
+
+    assert_eq!(
+        breaker_pair(&pool, schedule_pdf).await,
+        (
+            Some(VISION_PROVIDER.as_str().to_owned()),
+            Some(VISION_MODEL.to_owned())
+        ),
+        "a page-streamed PDF schedule follows the Vision pair"
+    );
+    assert_eq!(
+        breaker_pair(&pool, schedule_csv).await,
+        (Some(PROVIDER.as_str().to_owned()), Some(MODEL.to_owned())),
+        "the native CSV schedule stays on the assistant pair"
+    );
+    assert_eq!(
+        breaker_pair(&pool, script).await,
+        (Some(PROVIDER.as_str().to_owned()), Some(MODEL.to_owned())),
+        "a script's extraction stays on the assistant pair"
+    );
     Ok(())
 }

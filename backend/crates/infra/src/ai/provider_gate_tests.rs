@@ -303,7 +303,7 @@ async fn an_open_breaker_costs_zero_calls() {
         model: "m",
         threshold: 3,
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
     let calls = AtomicUsize::new(0);
 
@@ -346,7 +346,7 @@ async fn a_half_open_breaker_admits_the_trial_call() {
         model: "m",
         threshold: 3,
         enabled: true,
-        trial: true,
+        trial: Some(true),
     };
     let calls = AtomicUsize::new(0);
 
@@ -387,7 +387,7 @@ async fn a_half_open_breaker_refuses_a_non_trial_gate() {
         model: "m",
         threshold: 3,
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
     let calls = AtomicUsize::new(0);
 
@@ -417,6 +417,42 @@ async fn a_half_open_breaker_refuses_a_non_trial_gate() {
     );
 }
 
+/// Issue #1190: an unreadable trial status (`None`) is NOT "no token". A failed
+/// trial read followed by a successful `half_open` admission read must not
+/// refuse the holder — the gate fails open on the unreadable question.
+#[tokio::test(start_paused = true)]
+async fn a_half_open_breaker_admits_when_the_trial_read_failed() {
+    let queue = BreakerQueue::new(ProviderBreakerState::HalfOpen);
+    let gate = ProviderGate {
+        queue: queue.as_ref(),
+        provider: LlmProvider::OpenCodeGo,
+        model: "m",
+        threshold: 3,
+        enabled: true,
+        trial: None,
+    };
+    let calls = AtomicUsize::new(0);
+
+    let mut billed: Vec<breakdown_core::ai::LlmCallUsage> = Vec::new();
+    let _ = retry_bounded(
+        || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        },
+        5,
+        &gate,
+        None,
+        &mut billed,
+    )
+    .await;
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "an unreadable trial status must not refuse the half-open holder"
+    );
+}
+
 /// Issue #942 W1 (AC1b): the trial runs **one** request. `5` configured
 /// in-attempt retries must not turn a broken model into `6 × 120 s`; the trial
 /// exists to answer one yes/no question per probe window.
@@ -431,7 +467,7 @@ async fn a_trial_run_ignores_the_configured_in_attempt_retries() {
         // mask the property under test if the sentinel were what stopped it.
         threshold: 10,
         enabled: true,
-        trial: true,
+        trial: Some(true),
     };
     let calls = AtomicUsize::new(0);
 
@@ -472,7 +508,7 @@ async fn a_non_trial_attempt_keeps_its_configured_retries() {
         model: "m",
         threshold: 10,
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
     let calls = AtomicUsize::new(0);
 
@@ -502,7 +538,7 @@ async fn a_closed_breaker_does_not_interfere_with_the_retry_loop() {
         model: "m",
         threshold: 3,
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
     let calls = AtomicUsize::new(0);
 
@@ -546,7 +582,7 @@ async fn a_breaker_refusal_carries_the_failure_that_fired_it() {
         model: "mistral-large-3",
         threshold: 1,
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
     let calls = AtomicUsize::new(0);
 
@@ -609,7 +645,7 @@ async fn an_exhausted_retry_budget_returns_no_hold_evidence() {
         // High enough that the counter never opens within the budget.
         threshold: 10,
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
 
     // The billed-call ledger sink of this attempt (issue #970).
@@ -656,7 +692,7 @@ async fn a_breaker_that_opens_during_the_backoff_stops_before_the_next_call() {
         model: "m",
         threshold: 3,
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
     let calls = AtomicUsize::new(0);
 
@@ -700,7 +736,7 @@ async fn a_failing_breaker_read_admits() {
         model: "m",
         threshold: 3,
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
     assert!(
         gate.admits().await,
@@ -731,7 +767,7 @@ async fn the_last_failure_of_a_chunk_is_recorded_too() {
         model: "m",
         threshold: 99, // never opens, so every failure must still be recorded
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
     let calls = AtomicUsize::new(0);
 
@@ -768,7 +804,7 @@ async fn a_generic_service_outage_never_moves_the_counter() {
         model: "m",
         threshold: 1,
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
 
     // The billed-call ledger sink of this attempt (issue #970).
@@ -805,7 +841,7 @@ async fn a_successful_call_is_recorded_as_success() {
         model: "m",
         threshold: 3,
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
 
     // The billed-call ledger sink of this attempt (issue #970).
@@ -830,7 +866,7 @@ async fn the_kill_switch_records_nothing() {
         model: "m",
         threshold: 1,
         enabled: false,
-        trial: false,
+        trial: Some(false),
     };
 
     // Admits despite the open state, and records nothing at all.
@@ -858,7 +894,7 @@ async fn a_failure_that_opens_the_breaker_stops_the_loop_at_once() {
         model: "m",
         threshold: 1,
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
     let calls = AtomicUsize::new(0);
 
@@ -905,7 +941,7 @@ async fn a_failure_that_opens_on_the_last_permitted_attempt_holds_the_job() {
         model: "m",
         threshold: 2,
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
     let calls = AtomicUsize::new(0);
 
@@ -974,7 +1010,7 @@ where
         model: "m",
         threshold: 3,
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
     let calls = std::sync::atomic::AtomicUsize::new(0);
     let started = tokio::time::Instant::now();
@@ -1082,7 +1118,7 @@ async fn a_quota_exhausted_provider_failure_is_terminal_and_does_not_move_the_br
         // `record_failure` cannot hide behind a high threshold.
         threshold: 1,
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
     let calls = AtomicUsize::new(0);
 
@@ -1156,7 +1192,7 @@ async fn a_failing_vision_pair_does_not_close_the_assistant_pair() {
         model: "qwen3-vl-30b-a3b",
         threshold: 1,
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
     let text_gate = ProviderGate {
         queue: queue.as_ref(),
@@ -1164,7 +1200,7 @@ async fn a_failing_vision_pair_does_not_close_the_assistant_pair() {
         model: "deepseek-v4-flash",
         threshold: 1,
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
     assert!(vision_gate.admits().await, "the vision pair starts closed");
     assert!(text_gate.admits().await, "the text pair starts closed");
@@ -1275,7 +1311,7 @@ async fn a_garbled_200_body_is_retried_and_counted_not_dead_lettered() {
         model: "glm-5.3",
         threshold: 99, // never opens, so every failure must still be recorded
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
 
     // ONE in-attempt retry: the pre-fix classification (`validation`) granted
@@ -1334,7 +1370,7 @@ async fn a_reclaimed_job_starts_no_second_paid_call() {
         // Never opens: the breaker must not be the reason the loop stops.
         threshold: 99,
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
     let calls = AtomicUsize::new(0);
     // The fake queue's claim. It is handed to another worker mid-attempt, which
@@ -1400,7 +1436,7 @@ async fn an_already_lost_claim_costs_zero_paid_calls() {
         model: "glm-5.3",
         threshold: 99,
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
     let calls = AtomicUsize::new(0);
     let job_id = AiImportJobId::new();
@@ -1441,7 +1477,7 @@ async fn a_claim_lost_after_the_breaker_read_costs_zero_paid_calls() {
         model: "glm-5.3",
         threshold: 99,
         enabled: true,
-        trial: false,
+        trial: Some(false),
     };
     let calls = AtomicUsize::new(0);
     // The claim answers the pre-breaker question and is gone for the one asked

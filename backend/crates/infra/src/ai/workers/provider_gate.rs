@@ -30,11 +30,15 @@ pub(in crate::ai) struct ProviderGate<'a, Q: AiImportQueue + ?Sized> {
     pub(in crate::ai) enabled: bool,
     /// Whether **this** job holds the `half_open` trial token (issue #942 W1).
     ///
-    /// While true the retry loop runs exactly **one** request: the trial exists
-    /// to answer "does the model's chat path work again?" and three 120 s
-    /// timeouts answer it no better than one — they just cost 6 minutes of a
-    /// held permit (and possibly three billed generations) per probe window.
-    pub(in crate::ai) trial: bool,
+    /// `Some(true)` runs the retry loop with exactly **one** request: the trial
+    /// exists to answer "does the model's chat path work again?" and three
+    /// 120 s timeouts answer it no better than one — they just cost 6 minutes of
+    /// a held permit (and possibly three billed generations) per probe window.
+    /// `Some(false)` is a known non-holder; `None` means the read that would
+    /// establish the status failed (issue #1190): the gate still keeps the
+    /// configured retry budget, and `half_open` must not refuse it, because a
+    /// failed trial read may not demote the holder into a refusal.
+    pub(in crate::ai) trial: Option<bool>,
 }
 
 impl<Q: AiImportQueue + ?Sized> ProviderGate<'_, Q> {
@@ -43,20 +47,26 @@ impl<Q: AiImportQueue + ?Sized> ProviderGate<'_, Q> {
     /// A trial gets **zero** retries: one request, so a broken model costs
     /// `1 × request_timeout` per window instead of `(1 + max_retries) ×`.
     pub(in crate::ai::workers) const fn attempt_retries(&self, configured: usize) -> usize {
-        if self.trial { 0 } else { configured }
+        if matches!(self.trial, Some(true)) {
+            0
+        } else {
+            configured
+        }
     }
 
     /// Whether a paid call may be started (issue #942 W1, issue #1190). A
     /// `closed` breaker admits every caller; `half_open` admits only the gate
-    /// holding the trial token (`self.trial`). A failed read **admits**: this
-    /// consult only ever saves money, so a database hiccup must not stop the
-    /// pipeline.
+    /// holding the trial token (`self.trial == Some(true)`, or `None` when the
+    /// trial read failed — an unreadable breaker fails open). A failed read
+    /// **admits**: this consult only ever saves money, so a database hiccup must
+    /// not stop the pipeline.
     pub(in crate::ai::workers) async fn admits(&self) -> bool {
         if !self.enabled {
             return true;
         }
+        let holds_trial = self.trial.unwrap_or(true);
         self.queue
-            .provider_admits(self.provider, self.model, self.trial)
+            .provider_admits(self.provider, self.model, holds_trial)
             .await
             .unwrap_or(true)
     }

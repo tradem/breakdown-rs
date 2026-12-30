@@ -15,7 +15,7 @@ use crate::ai::provider_health::is_breaker_open;
 use crate::ai::runtime::run_with_renewal;
 use crate::ai::workers::decision::{
     DecisionResolution, ScheduleVision, compute_cost_snapshot, decision_cost_input,
-    decision_telemetry, streams_page_images,
+    decision_telemetry, schedule_extraction_pair, streams_page_images,
 };
 use crate::ai::workers::job_ops::{
     acquire_for_claim, fail_payload_load, release_permit_logging_errors, resolved_reasoning_effort,
@@ -261,10 +261,14 @@ where
         // below is therefore bound to that same pair: a text outage must not
         // hold a page-image job (and vice versa), which is the isolation
         // acceptance criterion of the vision slot.
-        let (extraction_provider, extraction_model) = match (&self.vision, page_streaming) {
-            (Some(vision), true) => (vision.provider, vision.model.as_str()),
-            _ => (self.provider, self.model.as_str()),
-        };
+        let (extraction_provider, extraction_model) = schedule_extraction_pair(
+            self.provider,
+            &self.model,
+            self.vision
+                .as_ref()
+                .map(|vision| (vision.provider, vision.model.as_str())),
+            page_streaming,
+        );
         // Issue #871: the breaker consult for this attempt, bound to the pair the
         // attempt resolved. A schedule job is ONE extraction unit, so this is its
         // only boundary.
@@ -687,7 +691,10 @@ where
 
         for (index, page) in document.pages.iter().enumerate() {
             let page_number = page.page_number;
-            if gate.trial {
+            // Issue #1190: an unreadable trial status (`None`) is still in play,
+            // so it is re-read too; only a known non-holder (`Some(false)`) skips
+            // the read.
+            if gate.trial != Some(false) {
                 // Issue #1013: the trial token belongs to the PAGE pair, not to
                 // the assistant pair the config's `model` names.
                 let trial = trial_pending(

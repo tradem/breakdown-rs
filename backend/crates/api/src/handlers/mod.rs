@@ -9048,6 +9048,18 @@ pub async fn update_ai_config<P: Ports>(
         .vision_model
         .clone()
         .unwrap_or_else(|| view.vision_model.clone());
+    // The Vision pair the config will have: page-streamed PDF schedule jobs are
+    // gated on it, so their breaker stamp follows this pair (issues #1013, #1190).
+    let effective_vision_pair = match (
+        effective_vision_provider,
+        effective_vision_model.as_deref(),
+        effective_vision_key.as_deref(),
+    ) {
+        (Some(provider), Some(model), Some(_)) if !model.trim().is_empty() => {
+            Some((provider, model))
+        }
+        _ => None,
+    };
     // A Vision credential PATCH must carry BOTH halves of the pair (issue
     // #1013 review): a half-set pair is completed from the aggregate's own
     // state, so the edge cannot form — let alone verify — the pair that will be
@@ -9153,7 +9165,12 @@ pub async fn update_ai_config<P: Ports>(
     match state
         .ports
         .ai_import_queue()
-        .restamp_user_breaker_pair(&config_owner, request.provider, &effective_model)
+        .restamp_user_breaker_pair(
+            &config_owner,
+            request.provider,
+            &effective_model,
+            effective_vision_pair,
+        )
         .await
     {
         Ok(0) => {}

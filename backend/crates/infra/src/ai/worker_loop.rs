@@ -36,7 +36,7 @@ use super::heartbeat::LeaseHeartbeat;
 use super::heartbeat::claim_lost;
 use breakdown_core::ai::{
     AiImportBounds, AiImportJob, AiImportJobId, AiImportQueue, DocumentKind,
-    ExistingSeasonCharacter, LlmProvider,
+    ExistingSeasonCharacter, LlmProvider, SourceFormat,
 };
 use breakdown_core::character::ports::CharacterRepository;
 use breakdown_core::error::DomainError;
@@ -264,6 +264,30 @@ fn build_ollama_client(
 ///    verdict parks the job through the held path: no source load, no chunking,
 ///    no paid call.
 ///
+/// The `(provider, model)` pair this attempt's breaker stamp and verdict name
+/// (issues #871, #1013, #1190).
+///
+/// A page-streamed PDF schedule is gated on its Vision slot, so that pair — not
+/// the assistant pair — is what the claim filter, the trial grant and the
+/// worker-level hold check must agree on.
+fn attempt_breaker_pair(
+    document_kind: DocumentKind,
+    source_format: SourceFormat,
+    config: &AiWorkerConfig,
+) -> (LlmProvider, &str) {
+    let page_streaming = document_kind == DocumentKind::Schedule
+        && super::workers::streams_page_images(source_format);
+    super::workers::schedule_extraction_pair(
+        config.provider,
+        &config.model,
+        config
+            .vision
+            .as_ref()
+            .map(|vision| (vision.provider, vision.model.as_str())),
+        page_streaming,
+    )
+}
+
 /// Returns `true` when the job was held and the caller must stop.
 async fn hold_if_breaker_open(
     deps: &WorkerDeps,
@@ -277,27 +301,35 @@ async fn hold_if_breaker_open(
     if !deps.bounds.breaker_enabled {
         return Ok(false);
     }
-    // Propagate the resolved pair onto the row (D-A2b layer 2).
+    let (breaker_provider, breaker_model) =
+        attempt_breaker_pair(job.document_kind, job.source_format, config);
+    // Propagate the extraction pair onto the row (D-A2b layer 2).
     deps.queue
-        .stamp_breaker_pair(job.id, worker_id, config.provider, &config.model)
+        .stamp_breaker_pair(job.id, worker_id, breaker_provider, breaker_model)
         .await?;
-    // Issue #942 W1: the claimed job may be the half-open trial holder.
-    let trial = deps
+    // Issue #942 W1 / #1190: one snapshot answers both "is this job the
+    // half-open trial holder" and "may this attempt start". Separate reads let a
+    // failed trial read pair with a succeeding `half_open` read and refuse the
+    // holder; a failed read therefore admits, exactly as `provider_admits` does.
+    let snapshot = deps
         .queue
-        .provider_breaker(config.provider, &config.model)
-        .await
-        .is_ok_and(|snapshot| snapshot.is_trial_for(job.id));
-    if deps
-        .queue
-        .provider_admits(config.provider, &config.model, trial)
-        .await?
-    {
+        .provider_breaker(breaker_provider, breaker_model)
+        .await;
+    let trial = snapshot
+        .as_ref()
+        .ok()
+        .map(|snapshot| snapshot.is_trial_for(job.id));
+    let admitted = match &snapshot {
+        Ok(snapshot) => snapshot.admits_paid_call(trial == Some(true)),
+        Err(_) => true,
+    };
+    if admitted {
         return Ok(false);
     }
     let gate = ProviderGate {
         queue: deps.queue.as_ref(),
-        provider: config.provider,
-        model: &config.model,
+        provider: breaker_provider,
+        model: breaker_model,
         threshold: deps.bounds.breaker_failure_threshold,
         enabled: deps.bounds.breaker_enabled,
         trial,
@@ -1538,8 +1570,10 @@ mod tests {
 
 #[cfg(test)]
 mod idle_or_stop_tests {
-    use super::{idle_or_stop, shutdown_signal, stop_requested};
+    use super::{attempt_breaker_pair, idle_or_stop, shutdown_signal, stop_requested};
+    use breakdown_core::ai::{DocumentKind, LlmProvider, SourceFormat};
     use std::time::Duration;
+    use uuid::Uuid;
 
     /// CodeRabbit review, PR #1060: a CLOSED channel (every sender gone — a
     /// `BootedApp` dropped without `shutdown()`, or a boot that failed after the
@@ -1592,6 +1626,47 @@ mod idle_or_stop_tests {
             started.elapsed() >= idle,
             "the idle delay is awaited, not skipped: elapsed {:?}",
             started.elapsed()
+        );
+    }
+
+    /// Issue #1190: a page-streamed PDF schedule is gated on the Vision pair, so
+    /// the attempt stamp/hold check must name it — a job stamped with the
+    /// assistant pair could never hold the Vision pair's `half_open` trial token.
+    #[test]
+    fn the_attempt_breaker_pair_is_the_vision_slot_for_page_streamed_schedule_pdfs() {
+        use crate::queries::ai_config::{AiWorkerConfig, AiWorkerVisionConfig};
+
+        let config = AiWorkerConfig {
+            config_id: Uuid::now_v7(),
+            provider: LlmProvider::Neuralwatt,
+            model: "assistant".to_owned(),
+            prompt: String::new(),
+            vault_key_id: "settings-a".to_owned(),
+            flat_prompt: None,
+            reasoning_effort: breakdown_core::ai::ReasoningEffortChoice::Auto,
+            decision: None,
+            zdr_attested: false,
+            vision: Some(AiWorkerVisionConfig {
+                provider: LlmProvider::Ovhcloud,
+                model: "vision".to_owned(),
+                vault_key_id: "settings-v".to_owned(),
+                zdr_attested: false,
+            }),
+        };
+        assert_eq!(
+            attempt_breaker_pair(DocumentKind::Schedule, SourceFormat::Pdf, &config),
+            (LlmProvider::Ovhcloud, "vision"),
+            "a streaming PDF schedule uses the Vision pair"
+        );
+        assert_eq!(
+            attempt_breaker_pair(DocumentKind::Schedule, SourceFormat::Csv, &config),
+            (LlmProvider::Neuralwatt, "assistant"),
+            "the native CSV path uses the assistant pair"
+        );
+        assert_eq!(
+            attempt_breaker_pair(DocumentKind::Script, SourceFormat::Pdf, &config),
+            (LlmProvider::Neuralwatt, "assistant"),
+            "a script's extraction stays on the assistant pair; its zoning pass is optional"
         );
     }
 }

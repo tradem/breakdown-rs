@@ -48,7 +48,7 @@ pub(super) use apply_heartbeat::ApplyRunHeartbeat;
 pub(super) use apply_heartbeat::apply_heartbeat_interval;
 #[cfg(test)]
 pub(crate) use apply_worker::APPLY_ROW_CONCURRENCY;
-pub(crate) use decision::streams_page_images;
+pub(crate) use decision::{schedule_extraction_pair, streams_page_images};
 pub(crate) use job_ops::fail_payload_load;
 pub(crate) use job_ops::publish_progress;
 #[cfg(test)]
