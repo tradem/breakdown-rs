@@ -1733,29 +1733,78 @@ impl AiImportQueue for PgAiImportQueue {
 
     /// Rewrite the snapshot of every runnable job of one user (issue #871,
     /// D-A2b layer 1 — the config-change edge).
+    ///
+    /// A page-streamed PDF schedule job is gated on the Vision slot, so its
+    /// snapshot follows `vision` when the config has one (issues #1013, #1190).
+    /// Outer `None` means the Vision slot is unknown (stale projection): PDF
+    /// schedule rows are left untouched, every other runnable row still follows
+    /// the assistant pair.
     async fn restamp_user_breaker_pair(
         &self,
         user_id: &UserId,
         provider: LlmProvider,
         model: &str,
+        vision: Option<Option<(LlmProvider, &str)>>,
     ) -> Result<u64, DomainError> {
+        let (vision_provider, vision_model, update_pdf_schedules) = match vision {
+            Some(Some((vision_provider, vision_model))) => {
+                (Some(vision_provider.as_str()), Some(vision_model), true)
+            }
+            Some(None) => (None, None, true),
+            None => (None, None, false),
+        };
         let result = sqlx::query(
             r#"
             UPDATE ai_import.ai_import_job
-            SET breaker_provider = $2,
-                breaker_model = $3,
+            SET breaker_provider = CASE
+                    WHEN $4::text IS NOT NULL
+                     AND document_kind = 'schedule'
+                     AND source_format = 'pdf'
+                    THEN $4
+                    ELSE $2
+                END,
+                breaker_model = CASE
+                    WHEN $4::text IS NOT NULL
+                     AND document_kind = 'schedule'
+                     AND source_format = 'pdf'
+                    THEN $5
+                    ELSE $3
+                END,
                 updated_at = now()
             WHERE user_id = $1
               -- Only rows that can still be claimed: a running job has an owner
               -- and refreshes its own snapshot, and a terminal one never runs.
               AND status IN ('pending', 'failed')
-              AND (breaker_provider IS DISTINCT FROM $2
-                   OR breaker_model IS DISTINCT FROM $3)
+              -- Outer `None` (unknown Vision slot): leave PDF schedule rows alone.
+              AND (
+                  $4::text IS NOT NULL
+                  OR $6
+                  OR NOT (document_kind = 'schedule' AND source_format = 'pdf')
+              )
+              AND (breaker_provider, breaker_model) IS DISTINCT FROM (
+                  CASE
+                      WHEN $4::text IS NOT NULL
+                       AND document_kind = 'schedule'
+                       AND source_format = 'pdf'
+                      THEN $4
+                      ELSE $2
+                  END,
+                  CASE
+                      WHEN $4::text IS NOT NULL
+                       AND document_kind = 'schedule'
+                       AND source_format = 'pdf'
+                      THEN $5
+                      ELSE $3
+                  END
+              )
             "#,
         )
         .bind(user_id.as_str())
         .bind(provider.as_str())
         .bind(model)
+        .bind(vision_provider)
+        .bind(vision_model)
+        .bind(update_pdf_schedules)
         .execute(&self.pool)
         .await
         .map_err(|error| map_sqlx_error(&error))?;

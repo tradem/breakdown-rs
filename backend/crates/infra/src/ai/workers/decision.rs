@@ -149,6 +149,26 @@ pub(crate) fn streams_page_images(source_format: breakdown_core::ai::SourceForma
     source_format == breakdown_core::ai::SourceFormat::Pdf
 }
 
+/// The `(provider, model)` pair a schedule extraction is gated on (issues #1013,
+/// #1190): the Vision slot when a PDF streams page images and the slot is
+/// configured, else the assistant pair.
+///
+/// One source of truth for the pair the attempt's breaker stamp, the
+/// worker-level hold check and the schedule page gate name. A job whose stamp
+/// and gate disagree could never hold the `half_open` trial token of the pair it
+/// actually calls.
+pub(crate) fn schedule_extraction_pair<'a>(
+    provider: breakdown_core::ai::LlmProvider,
+    model: &'a str,
+    vision: Option<(breakdown_core::ai::LlmProvider, &'a str)>,
+    page_streaming: bool,
+) -> (breakdown_core::ai::LlmProvider, &'a str) {
+    match vision {
+        Some((vision_provider, vision_model)) if page_streaming => (vision_provider, vision_model),
+        _ => (provider, model),
+    }
+}
+
 /// The resolved Decision Model of a job plus the usage it actually consumed,
 /// as the cost snapshot needs it (issue #768).
 ///
@@ -284,4 +304,31 @@ pub(in crate::ai::workers) async fn compute_cost_snapshot(
         .collect();
 
     breakdown_core::ai::cost::cost_breakdown_grouped(&priced, decision_component.as_ref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::schedule_extraction_pair;
+    use breakdown_core::ai::LlmProvider;
+
+    #[test]
+    fn the_schedule_extraction_pair_is_the_vision_slot_only_for_page_streaming_pdfs() {
+        let assistant = (LlmProvider::Neuralwatt, "assistant-model");
+        let vision = (LlmProvider::Ovhcloud, "vision-model");
+        assert_eq!(
+            schedule_extraction_pair(assistant.0, assistant.1, Some(vision), true),
+            vision,
+            "a streaming PDF schedule is gated on the Vision slot"
+        );
+        assert_eq!(
+            schedule_extraction_pair(assistant.0, assistant.1, Some(vision), false),
+            assistant,
+            "a flat schedule is gated on the assistant pair"
+        );
+        assert_eq!(
+            schedule_extraction_pair(assistant.0, assistant.1, None, true),
+            assistant,
+            "without a Vision slot the assistant pair serves the pages"
+        );
+    }
 }

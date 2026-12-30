@@ -49,7 +49,7 @@ use breakdown_core::ai::ports::AiImportQueue as _;
 use breakdown_core::ai::ports::{LlmProvider, ProbeOutcome, ProviderHealth};
 use breakdown_core::ai::{
     AccountBudget, AccountProbeRequest, AccountProbeSnapshot, AccountProbeStatus, ProbeCapability,
-    ProviderAccountProbe, probe_capability,
+    ProviderAccountProbe, SourceFormat, probe_capability,
 };
 use breakdown_core::settings::CredentialVault;
 use breakdown_core::shared::UserId;
@@ -65,7 +65,8 @@ use super::CuratedProviderUrls;
 use super::provider_health::probe_lease_is_live;
 use super::provider_watch::PROVIDER_UNAVAILABLE_CODE;
 use super::queue::PgAiImportQueue as PgQueue;
-use crate::queries::ai_config::AiConfigRepositoryImpl;
+use crate::ai::workers::streams_page_images;
+use crate::queries::ai_config::{AiConfigRepositoryImpl, AiWorkerConfig};
 /// How many donor jobs one tick may try for one pair. A pair whose held jobs all
 /// have unusable credentials is not probed forever: the bound keeps one tick
 /// from turning into a credential sweep.
@@ -77,19 +78,49 @@ pub struct DonorJob {
     pub id: Uuid,
     pub user_id: UserId,
     pub document_kind: DocumentKind,
+    /// Needed to select the credential bound to the probed pair: a
+    /// page-streamed schedule PDF is gated on the Vision slot, so its donor key
+    /// is the Vision key, not the assistant key (issue #1190).
+    pub source_format: SourceFormat,
+}
+
+/// The vault binding that authorizes the probed `(provider, model)` pair for a
+/// donor job's resolved configuration (issue #1190).
+///
+/// A page-streamed PDF schedule is gated on the Vision slot; every other job
+/// falls back to the assistant pair. Selecting the assistant key for a pair
+/// that the job was stamped with as its Vision pair would send the wrong
+/// account's credential to the probed endpoint.
+fn probe_vault_key_id<'a>(
+    config: &'a AiWorkerConfig,
+    provider: LlmProvider,
+    model: &str,
+    document_kind: DocumentKind,
+    source_format: SourceFormat,
+) -> Option<&'a str> {
+    if document_kind == DocumentKind::Schedule
+        && streams_page_images(source_format)
+        && let Some(vision) = config.vision.as_ref()
+        && vision.provider == provider
+        && vision.model == model
+    {
+        return Some(vision.vault_key_id.as_str());
+    }
+    (config.provider == provider && config.model == model).then_some(config.vault_key_id.as_str())
 }
 
 /// The HTTP verdict of one probe, as a seam so the tick is testable without a
 /// network (D-X4).
 #[async_trait]
 pub trait ProviderProbe: Send + Sync {
-    /// Whether the endpoint for `provider` answers, using `donor`'s credential.
+    /// Whether the endpoint for `(provider, model)` answers, using the
+    /// credential `donor` binds to that pair.
     ///
     /// Reachability only: `Reachable` means "the endpoint answered", which
     /// includes a credential rejection — a restricted key may hold
     /// `chat.completions` without `models.read`, and a key may even be replaced
     /// while the request is in flight.
-    async fn probe(&self, provider: LlmProvider, donor: &DonorJob) -> ProbeOutcome;
+    async fn probe(&self, provider: LlmProvider, model: &str, donor: &DonorJob) -> ProbeOutcome;
 }
 
 /// The production probe: the model catalog for hosted providers, an
@@ -169,7 +200,7 @@ struct OllamaTags {
 
 #[async_trait]
 impl ProviderProbe for CatalogProviderProbe {
-    async fn probe(&self, provider: LlmProvider, donor: &DonorJob) -> ProbeOutcome {
+    async fn probe(&self, provider: LlmProvider, model: &str, donor: &DonorJob) -> ProbeOutcome {
         // Issue #942 W1: the curated capability decides, not the provider family.
         // A provider without a verified zero-token endpoint is not probed at all —
         // the elapsed window is the signal, and the single trial call is the
@@ -221,17 +252,35 @@ impl ProviderProbe for CatalogProviderProbe {
                 return local_credential_outcome();
             }
         };
+        // The pair decides WHICH binding: a page-streamed schedule PDF is
+        // gated on the Vision slot, so probing that pair must use its key
+        // (issue #1190).
+        let Some(vault_key_id) = probe_vault_key_id(
+            &config,
+            provider,
+            model,
+            donor.document_kind,
+            donor.source_format,
+        ) else {
+            tracing::warn!(
+                donor_job = %donor.id,
+                provider = provider.as_str(),
+                model,
+                "#871 probe: donor's configuration binds no credential for the probed pair"
+            );
+            return local_credential_outcome();
+        };
         // The binding key names the SETTINGS credential that owns the secret;
         // recover the owner from the key itself (the `fetch_credential`
         // discipline in `worker_loop`).
-        let Some(owner) = crate::vault::settings_id_from_binding_key(&config.vault_key_id) else {
+        let Some(owner) = crate::vault::settings_id_from_binding_key(vault_key_id) else {
             tracing::warn!(
                 donor_job = %donor.id,
                 "#871 probe: donor's vault key reference is malformed"
             );
             return local_credential_outcome();
         };
-        let key = match self.credentials.fetch(owner, &config.vault_key_id).await {
+        let key = match self.credentials.fetch(owner, vault_key_id).await {
             Ok(key) => key,
             Err(error) => {
                 tracing::warn!(
@@ -841,7 +890,7 @@ pub async fn run_probes(
         let mut outcome = ProbeOutcome::NotUsable;
         for donor in donors.iter().take(PROBE_CANDIDATE_LIMIT as usize) {
             // Step 2: the request, outside any transaction.
-            outcome = probe.probe(breaker.provider, donor).await;
+            outcome = probe.probe(breaker.provider, &breaker.model, donor).await;
             tracing::warn!(
                 provider = breaker.provider.as_str(),
                 model = breaker.model,
@@ -939,7 +988,7 @@ async fn donor_jobs(
 ) -> Result<Vec<DonorJob>, breakdown_core::error::DomainError> {
     let rows = sqlx::query(
         r#"
-        SELECT id, user_id, document_kind
+        SELECT id, user_id, document_kind, source_format
         FROM ai_import.ai_import_job
         WHERE breaker_provider = $1
           AND breaker_model = $2
@@ -968,6 +1017,18 @@ async fn donor_jobs(
                 continue;
             }
         };
+        let source_format = match row.try_get::<String, _>("source_format").ok().as_deref() {
+            Some("csv") => SourceFormat::Csv,
+            Some("pdf") => SourceFormat::Pdf,
+            Some("plain_text") => SourceFormat::PlainText,
+            other => {
+                tracing::warn!(
+                    source_format = ?other,
+                    "#871 probe: unknown source format on donor job"
+                );
+                continue;
+            }
+        };
         donors.push(DonorJob {
             id: row.try_get("id").map_err(|error| {
                 breakdown_core::error::DomainError::service_unavailable(format!(
@@ -980,6 +1041,7 @@ async fn donor_jobs(
                 ))
             })?),
             document_kind: kind,
+            source_format,
         });
     }
     Ok(donors)
@@ -1143,5 +1205,72 @@ mod tests {
             let budget: KeyBudget = serde_json::from_str(body).expect("a numeric budget parses");
             assert_eq!(budget.remaining(), expected, "measured value from {body}");
         }
+    }
+
+    /// Issue #1190: a Vision-pair probe must use the Vision slot's credential,
+    /// not the assistant pair's — stamping a page-streamed schedule job with the
+    /// Vision pair makes it a donor for that pair.
+    #[test]
+    fn the_probe_credential_follows_the_pair_the_job_is_gated_on() {
+        use crate::queries::ai_config::AiWorkerVisionConfig;
+        let config = AiWorkerConfig {
+            config_id: Uuid::now_v7(),
+            provider: LlmProvider::Neuralwatt,
+            model: "assistant".to_owned(),
+            prompt: String::new(),
+            vault_key_id: "settings-assistant".to_owned(),
+            flat_prompt: None,
+            reasoning_effort: breakdown_core::ai::ReasoningEffortChoice::Auto,
+            decision: None,
+            zdr_attested: false,
+            vision: Some(AiWorkerVisionConfig {
+                provider: LlmProvider::Ovhcloud,
+                model: "vision".to_owned(),
+                vault_key_id: "settings-vision".to_owned(),
+                zdr_attested: false,
+            }),
+        };
+        assert_eq!(
+            probe_vault_key_id(
+                &config,
+                LlmProvider::Ovhcloud,
+                "vision",
+                DocumentKind::Schedule,
+                SourceFormat::Pdf,
+            ),
+            Some("settings-vision"),
+            "a page-streamed PDF schedule is gated on the Vision slot"
+        );
+        assert_eq!(
+            probe_vault_key_id(
+                &config,
+                LlmProvider::Neuralwatt,
+                "assistant",
+                DocumentKind::Schedule,
+                SourceFormat::Pdf,
+            ),
+            Some("settings-assistant"),
+            "probing the assistant pair still uses the assistant credential"
+        );
+        assert_eq!(
+            probe_vault_key_id(
+                &config,
+                LlmProvider::Neuralwatt,
+                "assistant",
+                DocumentKind::Schedule,
+                SourceFormat::Csv,
+            ),
+            Some("settings-assistant")
+        );
+        assert_eq!(
+            probe_vault_key_id(
+                &config,
+                LlmProvider::Neuralwatt,
+                "assistant",
+                DocumentKind::Script,
+                SourceFormat::Pdf,
+            ),
+            Some("settings-assistant")
+        );
     }
 }

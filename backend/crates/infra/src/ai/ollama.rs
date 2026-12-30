@@ -255,10 +255,10 @@ impl LlmClient for OllamaChatClient {
                 && !health
                     .state(LlmProvider::Ollama, &req.model)
                     .await
-                    // `admits_paid_call`, NOT `admits_claim` (CodeRabbit review, PR
-                    // #967): this in-process gate runs inside a fenced job, so
-                    // a `half_open` breaker must admit the trial holder.
-                    .map_or(true, |snapshot| snapshot.admits_paid_call())
+                    // `admits_in_attempt_request`, NOT `admits_claim`
+                    // (CodeRabbit review, PR #967): this in-process gate runs
+                    // inside an attempt the attempt boundary already admitted.
+                    .map_or(true, |snapshot| snapshot.admits_in_attempt_request())
             {
                 // Issue #970 (CodeRabbit review PR #967): prior billed
                 // responses of this attempt travel on the sentinel.
@@ -317,11 +317,10 @@ impl LlmClient for OllamaChatClient {
             && !health
                 .state(LlmProvider::Ollama, &req.model)
                 .await
-                // `admits_paid_call`, NOT `admits_claim` — same rationale as
-                // `chat_constrained`: a `half_open` breaker admits the trial
-                // holder. An unavailable verdict admits (`unwrap_or(true)`),
-                // i.e. the pre-breaker behaviour.
-                .map_or(true, |snapshot| snapshot.admits_paid_call())
+                // `admits_in_attempt_request`, NOT `admits_claim` — same
+                // rationale as `chat_constrained`. An unavailable verdict
+                // admits (`unwrap_or(true)`), i.e. the pre-breaker behaviour.
+                .map_or(true, |snapshot| snapshot.admits_in_attempt_request())
         {
             return Err(super::provider_health::breaker_open_error_with_usage(
                 Vec::new(),
@@ -356,10 +355,10 @@ impl LlmClient for OllamaChatClient {
                 && !health
                     .state(LlmProvider::Ollama, &req.model)
                     .await
-                    // `admits_paid_call`, NOT `admits_claim` (CodeRabbit review, PR
-                    // #967): this in-process gate runs inside a fenced job, so
-                    // a `half_open` breaker must admit the trial holder.
-                    .map_or(true, |snapshot| snapshot.admits_paid_call())
+                    // `admits_in_attempt_request`, NOT `admits_claim`
+                    // (CodeRabbit review, PR #967): this in-process gate runs
+                    // inside an attempt the attempt boundary already admitted.
+                    .map_or(true, |snapshot| snapshot.admits_in_attempt_request())
             {
                 // Issue #970 (CodeRabbit review PR #967): prior billed
                 // responses of this attempt travel on the sentinel.

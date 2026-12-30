@@ -9048,6 +9048,31 @@ pub async fn update_ai_config<P: Ports>(
         .vision_model
         .clone()
         .unwrap_or_else(|| view.vision_model.clone());
+    // The Vision pair the config will have: page-streamed PDF schedule jobs are
+    // gated on it, so their breaker stamp follows this pair (issues #1013, #1190).
+    let effective_vision_pair = match (
+        effective_vision_provider,
+        effective_vision_model.as_deref(),
+        effective_vision_key.as_deref(),
+    ) {
+        (Some(provider), Some(model), Some(_)) if !model.trim().is_empty() => {
+            Some((provider, model))
+        }
+        _ => None,
+    };
+    // A stale projection cannot resolve an OMITTED tri-state Vision field: the
+    // aggregate fills it from committed state, which may already be ahead of
+    // `view`. Only trust the effective pair when the projection is at the
+    // request's version or the request supplies all three Vision fields
+    // (issue #1190 review). Otherwise the restamp must skip PDF schedules.
+    let vision_fields_supplied = request.vision_provider.is_some()
+        && request.vision_model.is_some()
+        && request.vision_vault_key_id.is_some();
+    let vision_restamp = if request.version == view.version || vision_fields_supplied {
+        Some(effective_vision_pair)
+    } else {
+        None
+    };
     // A Vision credential PATCH must carry BOTH halves of the pair (issue
     // #1013 review): a half-set pair is completed from the aggregate's own
     // state, so the edge cannot form — let alone verify — the pair that will be
@@ -9153,7 +9178,12 @@ pub async fn update_ai_config<P: Ports>(
     match state
         .ports
         .ai_import_queue()
-        .restamp_user_breaker_pair(&config_owner, request.provider, &effective_model)
+        .restamp_user_breaker_pair(
+            &config_owner,
+            request.provider,
+            &effective_model,
+            vision_restamp,
+        )
         .await
     {
         Ok(0) => {}

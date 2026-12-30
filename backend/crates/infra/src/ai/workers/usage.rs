@@ -312,21 +312,25 @@ pub(in crate::ai) async fn hold_job<Q: AiImportQueue + ?Sized>(
 
 /// Whether `job_id` holds the `half_open` trial token (issue #942 W1).
 ///
-/// A failed read answers `false` — the pre-#942 behaviour: without a readable
-/// verdict the attempt runs its configured budget rather than being demoted to a
-/// single call on a guess.
+/// `Some(true)` = holder, `Some(false)` = not the holder, `None` = the breaker
+/// read failed (issue #1190). A failed read is deliberately NOT `Some(false)`:
+/// the gate keeps the configured budget rather than demoting on a guess, and it
+/// must not turn an unreadable breaker into a refusal of the holder when the
+/// next admission read sees `half_open`. The disabled breaker is a known
+/// non-holder, not an unknown one.
 pub(in crate::ai::workers) async fn trial_pending<Q: AiImportQueue + ?Sized>(
     queue: &Q,
     provider: LlmProvider,
     model: &str,
     job_id: AiImportJobId,
     breaker_enabled: bool,
-) -> bool {
+) -> Option<bool> {
     if !breaker_enabled {
-        return false;
+        return Some(false);
     }
     queue
         .provider_breaker(provider, model)
         .await
-        .is_ok_and(|snapshot| snapshot.is_trial_for(job_id))
+        .ok()
+        .map(|snapshot| snapshot.is_trial_for(job_id))
 }

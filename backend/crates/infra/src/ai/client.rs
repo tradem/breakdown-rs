@@ -103,12 +103,12 @@ impl OpenAiCompatibleChatClient {
         health
             .state(self.provider, model)
             .await
-            // `admits_paid_call`, NOT `admits_claim` (CodeRabbit review, PR
-            // #967): this in-process gate runs inside a job the claim
-            // predicate already fenced, so a `half_open` breaker must admit
-            // the trial holder — `admits_claim` would end the trial without
-            // ever testing provider recovery.
-            .map_or(true, |snapshot| snapshot.admits_paid_call())
+            // `admits_in_attempt_request`, NOT `admits_claim` (CodeRabbit
+            // review, PR #967): this in-process gate runs inside an attempt
+            // that `ProviderGate::admits` already admitted, so a `half_open`
+            // breaker must let that attempt's requests through. The trial-token
+            // fence lives at the attempt boundary (issue #1190).
+            .map_or(true, |snapshot| snapshot.admits_in_attempt_request())
     }
 
     /// Reject Ollama in this client: its curated base URL is plain HTTP and

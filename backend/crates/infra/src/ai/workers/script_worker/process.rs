@@ -362,7 +362,10 @@ where
             // trial is still in play, so a non-trial attempt pays nothing; the
             // budget stays fixed WITHIN one `retry_bounded` invocation, which is
             // what keeps the trial a single request.
-            if gate.trial {
+            // Issue #1190: an unreadable trial status (`None`) is still in play,
+            // so it is re-read too; only a known non-holder (`Some(false)`) skips
+            // the read.
+            if gate.trial != Some(false) {
                 let trial = trial_pending(
                     self.queue.as_ref(),
                     self.provider,
@@ -660,7 +663,7 @@ where
                             // the token, so a stale `gate.trial` would run the repair
                             // with zero retries and a single 503 would leave the
                             // synopsis blank for no reason.
-                            if gate.trial {
+                            if gate.trial != Some(false) {
                                 let trial = trial_pending(
                                     self.queue.as_ref(),
                                     self.provider,

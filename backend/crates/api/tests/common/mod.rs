@@ -2497,6 +2497,14 @@ fn locked<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// One `restamp_user_breaker_pair` call the fake observed (issue #1190).
+pub type FakeRestampCall = (
+    UserId,
+    breakdown_core::ai::LlmProvider,
+    String,
+    Option<Option<(breakdown_core::ai::LlmProvider, String)>>,
+);
+
 #[derive(Clone, Default)]
 pub struct FakeAiImportQueue {
     pub jobs: Arc<Mutex<HashMap<Uuid, AiImportJob>>>,
@@ -2530,6 +2538,8 @@ pub struct FakeAiImportQueue {
     /// a persisted `failed` outcome, and a test needs to be able to make it fail
     /// on demand.
     pub fail_run_telemetry: Arc<std::sync::Mutex<bool>>,
+    /// Calls to `restamp_user_breaker_pair` this fake observed (issue #1190).
+    pub restamp_calls: Arc<Mutex<Vec<FakeRestampCall>>>,
 }
 
 /// The apply-run slot of one fake job (issue #800).
@@ -3221,6 +3231,22 @@ impl AiImportQueue for FakeAiImportQueue {
         // not the payload, not the run counter.
         slot.claimed_at = Some(Timestamp::now());
         Ok(true)
+    }
+
+    async fn restamp_user_breaker_pair(
+        &self,
+        user_id: &UserId,
+        provider: breakdown_core::ai::LlmProvider,
+        model: &str,
+        vision: Option<Option<(breakdown_core::ai::LlmProvider, &str)>>,
+    ) -> Result<u64, DomainError> {
+        self.restamp_calls.lock().await.push((
+            user_id.clone(),
+            provider,
+            model.to_owned(),
+            vision.map(|slot| slot.map(|(provider, model)| (provider, model.to_owned()))),
+        ));
+        Ok(0)
     }
 }
 
