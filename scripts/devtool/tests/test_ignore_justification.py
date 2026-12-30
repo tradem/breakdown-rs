@@ -9,8 +9,11 @@ suppression and the pre-commit guardrail banner that the same issue repaired.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -138,6 +141,125 @@ class JustificationShapeTest(unittest.TestCase):
             expected_line=5,
         )
 
+    # -- the directive grammar ast-grep actually accepts ---------------------
+    def test_bare_directive_requires_a_justification(self) -> None:
+        """`// ast-grep-ignore` suppresses every rule; it must not slip through."""
+        violations, counts = ignore_justification.scan_text(
+            "let x = call();\n"
+            "let y = other(); // ast-grep-ignore\n"
+        )
+        self.assertEqual(violations, [2])
+        self.assertEqual(counts, {ignore_justification.ALL_RULES: 1})
+
+    def test_justified_bare_directive_is_accepted(self) -> None:
+        violations, counts = ignore_justification.scan_text(
+            "// The only waiver in this module; every rule is suppressed on purpose.\n"
+            "// ast-grep-ignore\n"
+            "let x = call();\n"
+        )
+        self.assertEqual(violations, [])
+        self.assertEqual(counts, {ignore_justification.ALL_RULES: 1})
+
+    def test_empty_rule_list_is_not_a_directive(self) -> None:
+        """ast-grep suppresses nothing for `// ast-grep-ignore:` (measured)."""
+        violations, counts = ignore_justification.scan_text(
+            "// ast-grep-ignore:\n"
+            "let x = call();\n"
+        )
+        self.assertEqual(violations, [])
+        self.assertEqual(counts, {})
+
+    def test_comma_separated_rule_ids_are_each_counted(self) -> None:
+        violations, counts = ignore_justification.scan_text(
+            "// ast-grep-ignore: cqrs-boundary, discard-result\n"
+            "let x = call();\n"
+        )
+        self.assertEqual(violations, [1])
+        self.assertEqual(counts, {"cqrs-boundary": 1, "discard-result": 1})
+
+    def test_doc_comment_directive_is_recognized(self) -> None:
+        violations, _ = ignore_justification.scan_text(
+            "/// ast-grep-ignore: discard-result\n"
+            "let x = call();\n"
+        )
+        self.assertEqual(violations, [1])
+
+    # -- lexical context -----------------------------------------------------
+    def test_directive_text_inside_a_string_is_not_a_suppression(self) -> None:
+        violations, counts = ignore_justification.scan_text(
+            'let example = "// ast-grep-ignore: discard-result";\n'
+            'let raw = r#"\n// ast-grep-ignore\n"#;\n'
+        )
+        self.assertEqual(violations, [])
+        self.assertEqual(counts, {})
+
+    def test_comment_shaped_text_inside_a_string_is_not_a_justification(self) -> None:
+        violations, _ = ignore_justification.scan_text(
+            'let doc = r#"\n'
+            '// this is string content, not a justification.\n'
+            '"#;\n'
+            "// ast-grep-ignore: discard-result\n"
+            "let x = call();\n"
+        )
+        self.assertEqual(violations, [4])
+
+    def test_comment_shaped_text_inside_a_block_comment_is_not_a_justification(self) -> None:
+        violations, _ = ignore_justification.scan_text(
+            "/*\n"
+            "// this is block-comment content, not a justification.\n"
+            "*/\n"
+            "// ast-grep-ignore: discard-result\n"
+            "let x = call();\n"
+        )
+        self.assertEqual(violations, [4])
+
+    def test_block_comment_directive_is_recognized(self) -> None:
+        violations, counts = ignore_justification.scan_text(
+            "/* ast-grep-ignore: discard-result */\n"
+            "let x = call();\n"
+        )
+        self.assertEqual(violations, [1])
+        self.assertEqual(counts, {"discard-result": 1})
+
+    # -- statement boundaries ------------------------------------------------
+    def test_multiline_expression_continuation_keeps_the_statement(self) -> None:
+        """A standalone `)` continues an expression, it does not end it."""
+        self.assert_accepted(
+            "// Reason for this exception.\n"
+            "let x = call(\n"
+            "    a,\n"
+            ")\n"
+            ".method(); // ast-grep-ignore: discard-result\n"
+        )
+
+    def test_justification_does_not_leak_to_the_next_statement(self) -> None:
+        """A trailing comment must not hide the `;` of the previous statement."""
+        self.assert_rejected(
+            "// Reason for the first statement.\n"
+            "let a = p(); // ast-grep-ignore: discard-result\n"
+            "let b = q(); // ast-grep-ignore: discard-result\n",
+            expected_line=3,
+        )
+
+    def test_justification_does_not_leak_to_a_sibling_struct_field(self) -> None:
+        self.assert_rejected(
+            "struct Holder {\n"
+            "    // Shared cross-task budget guard.\n"
+            "    a: Arc<Mutex<u64>>, // ast-grep-ignore: arc-non-di-container\n"
+            "    b: Arc<Mutex<u64>>, // ast-grep-ignore: arc-non-di-container\n"
+            "}\n",
+            expected_line=4,
+        )
+
+    def test_brackets_inside_a_string_do_not_skew_the_walk(self) -> None:
+        self.assert_accepted(
+            "// Reason for this exception.\n"
+            "let x = call(\n"
+            '    ")",\n'
+            ")\n"
+            ".method(); // ast-grep-ignore: discard-result\n"
+        )
+
     # -- counting ------------------------------------------------------------
     def test_counts_are_reported_per_rule(self) -> None:
         source = (
@@ -229,10 +351,55 @@ class JustificationCommandTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("no such path", result.stderr)
 
+    def test_scan_root_under_a_directory_named_tests_still_scans(self) -> None:
+        """Exclusions are relative to the scan root, not to checkout ancestors."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "tests" / "repo" / "backend" / "crates"
+            source = root / "infra" / "src" / "thing.rs"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "// ast-grep-ignore: discard-result\nlet x = call();\n",
+                encoding="utf-8",
+            )
+            selected = [
+                path.name
+                for path in ignore_justification.select_production_files(root)
+            ]
+            self.assertEqual(selected, ["thing.rs"])
+
+            result = subprocess.run(
+                [sys.executable, "-m", "devtool", "check-ignore-justification", str(root)],
+                cwd=self.backend,
+                env={
+                    **self.repo.base_env(),
+                    "PYTHONPATH": str(self.repo.scripts),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("thing.rs:1:", result.stdout)
+
+
+class RepositoryTreeTest(unittest.TestCase):
+    """The checked-in production tree is the real fixture for the gate."""
+
     def test_repository_tree_is_clean(self) -> None:
         """The checked-in tree must pass the check (issue #1185 acceptance)."""
-        result = self.run_check("crates")
+        result = subprocess.run(
+            [sys.executable, "-m", "devtool", "check-ignore-justification", "crates"],
+            cwd=REPO_ROOT / "backend",
+            env={**os.environ, "PYTHONPATH": str(SCRIPTS_DIR)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # An empty scan must not satisfy the test: assert the real files were read.
+        self.assertNotIn("(none present)", result.stdout)
+        self.assertIn("cqrs-boundary=", result.stdout)
+        self.assertIn("arc-non-di-container=", result.stdout)
 
 
 class PreCommitBannerTest(unittest.TestCase):

@@ -35,10 +35,17 @@ applyTo:
   production `crates/*/src` file fails unless a `//` justification comment (real
   text, not itself a directive) sits on the directly preceding line — or, for a
   trailing directive, in the contiguous comment block directly above its statement
-  (the enclosing statement is walked up to the first blank line / block delimiter,
-  never further). A bare directive, a blank `//` above it and a justification
+  (the walk is delimiter-aware, so a standalone `)` of a multi-line call keeps the
+  statement open, and it stops at a blank line, a `;`/`,``/`{`/`}`-terminated line
+  at nesting depth 0, or the `{` of an enclosing block — a justification is never
+  borrowed from the previous statement, an enclosing block or a sibling struct
+  field). A bare directive — `// ast-grep-ignore` without a rule id suppresses
+  *every* rule, counted under `all` — a blank `//` above it and a justification
   separated by a block boundary are all rejected; the checker also prints the
-  suppression count per rule so a growing waiver list stays visible in the log. It
+  suppression count per rule so a growing waiver list stays visible in the log.
+  The scan lexes Rust first (line/block/doc comments, raw strings, char literals),
+  so a `//` inside a string literal is not a directive and a comment-shaped line
+  inside a multi-line string is not a justification. It
   is a text checker rather than an ast-grep rule because ast-grep suppression is
   line-based while its relational rules only reach sibling *nodes*: for the
   trailing form `.call() // ast-grep-ignore: x` the previous sibling is a code
