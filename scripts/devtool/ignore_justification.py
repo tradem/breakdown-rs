@@ -22,9 +22,10 @@ What counts as a directive
 --------------------------
 Mirrors ast-grep's own parsing (measured against ast-grep 0.51.3):
 
-* the comment text — after doc-comment markers (``///``, ``//!``) and block
-  comment delimiters — must *start* with ``ast-grep-ignore``; a prose mention
-  further in the line (``// see the ast-grep-ignore docs``) suppresses nothing;
+* the comment text — after doc-comment markers (``///``, ``//!``, ``/** … */``)
+  and block comment delimiters — must *start* with ``ast-grep-ignore``; a prose
+  mention further in the line (``// see the ast-grep-ignore docs``) suppresses
+  nothing;
 * a following colon introduces a **comma-separated** rule-id list
   (``// ast-grep-ignore: discard-result, uuid-v7-only``); an empty list
   (``// ast-grep-ignore:``) suppresses nothing and is therefore no directive;
@@ -230,7 +231,7 @@ def directive_rules(body: str) -> tuple[str, ...] | None:
     labelled :data:`ALL_RULES`; ``ast-grep-ignore:`` with an empty id list is
     not a directive because ast-grep suppresses nothing for it.
     """
-    text = body.strip().lstrip("/!").strip()
+    text = body.strip().lstrip("/!*").strip()
     if not text.startswith(DIRECTIVE_PREFIX):
         return None
     rest = text[len(DIRECTIVE_PREFIX):]
@@ -247,8 +248,8 @@ def directive_rules(body: str) -> tuple[str, ...] | None:
 
 def _is_justification_body(body: str) -> bool:
     """True for comment text that reads as a justification (not a directive)."""
-    text = body.strip().lstrip("/!").strip()
-    return bool(text) and DIRECTIVE_PREFIX not in text
+    text = body.strip().lstrip("/!*").strip()
+    return bool(text) and directive_rules(body) is None
 
 
 def _is_justification_line(lexed: _Lexed, index: int) -> bool:

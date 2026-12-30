@@ -221,6 +221,33 @@ class JustificationShapeTest(unittest.TestCase):
         self.assertEqual(violations, [1])
         self.assertEqual(counts, {"discard-result": 1})
 
+    def test_block_doc_comment_directive_is_recognized(self) -> None:
+        """`/** ast-grep-ignore */` keeps a leading `*` in the body — ast-grep applies it."""
+        violations, counts = ignore_justification.scan_text(
+            "struct Holder {\n"
+            "    cells: Arc<Mutex<u64>>, /** ast-grep-ignore: arc-non-di-container */\n"
+            "}\n"
+        )
+        self.assertEqual(violations, [2])
+        self.assertEqual(counts, {"arc-non-di-container": 1})
+
+    # -- what may serve as a justification ----------------------------------
+    def test_justification_may_mention_the_directive_name(self) -> None:
+        """Prose mentioning `ast-grep-ignore` is a reason, not a directive."""
+        self.assert_accepted(
+            "// This ast-grep-ignore exception is needed for cleanup.\n"
+            "// ast-grep-ignore: discard-result\n"
+            "drop(bucket);\n"
+        )
+
+    def test_a_directive_does_not_justify_the_next_directive(self) -> None:
+        violations, _ = ignore_justification.scan_text(
+            "// ast-grep-ignore is the only waiver in this module\n"
+            "// ast-grep-ignore: discard-result\n"
+            "drop(bucket);\n"
+        )
+        self.assertEqual(violations, [1, 2])
+
     # -- statement boundaries ------------------------------------------------
     def test_multiline_expression_continuation_keeps_the_statement(self) -> None:
         """A standalone `)` continues an expression, it does not end it."""
