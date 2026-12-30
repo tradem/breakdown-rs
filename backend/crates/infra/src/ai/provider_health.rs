@@ -141,6 +141,15 @@ impl PgProviderHealth {
     ///
     /// `opened_at` is stamped only when this write is the one that opens the
     /// breaker, so the operator query can answer "since when".
+    ///
+    /// The predicate fences on **every** column the decision reads, not only
+    /// `(state, consecutive_failures)` (issue #1189): `on_retryable_failure`
+    /// derives `flap_count` from `closed_at` (`flap_count_on_open`) and the
+    /// probe schedule from the stored `retry_at` (`probe_at`), so a row that
+    /// moved in either while the decision was being computed makes the
+    /// decision stale — accepting it would move the `STABLE_WINDOW` reference
+    /// or shorten a deferral an earlier failure earned. `IS NOT DISTINCT FROM`
+    /// keeps `NULL` matching `NULL` for the two nullable timestamps.
     async fn cas(
         &self,
         provider: LlmProvider,
@@ -170,6 +179,9 @@ impl PgProviderHealth {
             WHERE provider = $1 AND model = $2
               AND state = $10
               AND consecutive_failures = $11
+              AND flap_count = $12
+              AND retry_at IS NOT DISTINCT FROM $13
+              AND closed_at IS NOT DISTINCT FROM $14
             "#,
         )
         .bind(provider.as_str())
@@ -183,6 +195,9 @@ impl PgProviderHealth {
         .bind(decision.state != ProviderBreakerState::Closed)
         .bind(observed.state.as_str())
         .bind(observed.consecutive_failures as i32)
+        .bind(observed.flap_count as i32)
+        .bind(sql_ts_opt(observed.retry_at))
+        .bind(sql_ts_opt(observed.closed_at))
         .execute(&self.pool)
         .await
         .map_err(map_sqlx_error)?;

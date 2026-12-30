@@ -1956,6 +1956,145 @@ async fn concurrent_probe_resolution_grants_one_lease_and_counts_one_failure() -
 }
 
 // ---------------------------------------------------------------------------
+// Compare-and-set predicate covers every column the decision reads (issue #1189)
+// ---------------------------------------------------------------------------
+
+/// Issue #1189: the breaker compare-and-set must fence on every column the
+/// decision reads, not only `(state, consecutive_failures)`.
+///
+/// Worker A reads an `open / cf=2 / flap=1 / retry_at=+10 min` row and decides
+/// a retryable failure from it. While A's `UPDATE` is blocked behind the
+/// barrier, worker B commits a change with the same
+/// `(state, consecutive_failures)` and a different `flap_count` and `retry_at`.
+/// A's compare-and-set must change 0 rows, re-read the fresh counters and
+/// commit the decision computed from them. The old `(state, cf)`-only
+/// predicate matched: it wrote `flap_count` back to `1` and pulled the probe
+/// schedule back from 20 to 10 minutes — the deferral an earlier hint earned
+/// (issue #926).
+#[tokio::test]
+async fn a_compare_and_set_never_commits_a_decision_from_an_out_of_date_row() -> Result<()> {
+    let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let health = PgProviderHealth::new(pool.clone());
+    ensure_breaker_row(&pool).await?;
+    let scoped = scoped_pool(&pool).await?;
+
+    // Worker A's read: an open breaker with a 10-minute probe deferral.
+    sqlx::query(
+        "UPDATE ai_import.provider_health \
+         SET state = 'open', consecutive_failures = 2, flap_count = 1, \
+             retry_at = now() + interval '10 minutes' \
+         WHERE provider = $1 AND model = $2",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .execute(&pool)
+    .await?;
+
+    // Worker B's committed change, staged inside the barrier transaction: same
+    // `(state, consecutive_failures)`, different `flap_count` and `retry_at`.
+    let mut barrier = lock_breaker_row(&pool).await?;
+    let staged_retry_at: infra::db_time::SqlTimestamp = sqlx::query_scalar(
+        "UPDATE ai_import.provider_health \
+         SET flap_count = 3, retry_at = now() + interval '20 minutes' \
+         WHERE provider = $1 AND model = $2 \
+         RETURNING retry_at",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .fetch_one(&mut *barrier)
+    .await?;
+    let staged_retry_at = infra::db_time::ts(staged_retry_at);
+
+    let worker_a = tokio::spawn({
+        let health = PgProviderHealth::new(scoped.clone());
+        async move { health.record_failure(PROVIDER, MODEL, 3, None).await }
+    });
+    // A has read the pre-barrier counters and is blocked in its compare-and-set.
+    await_lock_waiters(&pool, 1, "stale compare-and-set").await?;
+    barrier.commit().await?;
+
+    let decision = worker_a.await??;
+
+    assert_eq!(
+        decision.flap_count, 3,
+        "worker A must re-decide against the fresh row, not commit the flap_count it observed"
+    );
+    assert_same_instant(decision.retry_at, Some(staged_retry_at));
+    let snapshot = health.state(PROVIDER, MODEL).await?;
+    assert_eq!(snapshot.state, ProviderBreakerState::Open);
+    assert_eq!(snapshot.consecutive_failures, 3);
+    assert_eq!(
+        snapshot.flap_count, 3,
+        "worker A's stale compare-and-set must change 0 rows: the fresh flap_count must survive"
+    );
+    assert_same_instant(snapshot.retry_at, Some(staged_retry_at));
+    Ok(())
+}
+
+/// Issue #1189: a moved `closed_at` alone makes the decision stale.
+///
+/// `flap_count_on_open` measures `STABLE_WINDOW` against `closed_at`, so a
+/// failure decided from a stale `closed_at` resets `flap_count` that the fresh
+/// row would escalate. Worker A reads a `closed` row whose `closed_at` is an
+/// hour old (`flap_count = 2`) and decides the reset; worker B commits a close
+/// that only moves `closed_at` (same state, same `consecutive_failures`, same
+/// `flap_count`). With `closed_at` in the predicate A's compare-and-set changes
+/// 0 rows, re-reads the recent close and escalates `flap_count` to `3` instead
+/// of resetting it to `0`.
+#[tokio::test]
+async fn a_stale_compare_and_set_cannot_reset_the_flap_count_through_a_moved_closed_at()
+-> Result<()> {
+    let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let health = PgProviderHealth::new(pool.clone());
+    ensure_breaker_row(&pool).await?;
+    let scoped = scoped_pool(&pool).await?;
+
+    // Worker A's read: a closed breaker whose close lies outside
+    // `STABLE_WINDOW`, so `flap_count_on_open` would reset `flap_count` to 0.
+    sqlx::query(
+        "UPDATE ai_import.provider_health \
+         SET state = 'closed', consecutive_failures = 0, flap_count = 2, \
+             closed_at = now() - interval '1 hour' \
+         WHERE provider = $1 AND model = $2",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .execute(&pool)
+    .await?;
+
+    // Worker B's committed close, staged inside the barrier transaction: only
+    // `closed_at` moves, everything the old predicate compared stays equal.
+    let mut barrier = lock_breaker_row(&pool).await?;
+    sqlx::query(
+        "UPDATE ai_import.provider_health SET closed_at = now() \
+         WHERE provider = $1 AND model = $2",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .execute(&mut *barrier)
+    .await?;
+
+    let worker_a = tokio::spawn({
+        let health = PgProviderHealth::new(scoped.clone());
+        async move { health.record_failure(PROVIDER, MODEL, 1, None).await }
+    });
+    await_lock_waiters(&pool, 1, "stale closed_at").await?;
+    barrier.commit().await?;
+
+    let decision = worker_a.await??;
+
+    assert_eq!(decision.state, ProviderBreakerState::Open);
+    assert_eq!(
+        decision.flap_count, 3,
+        "the recent close must escalate flap_count, not reset it from the stale closed_at"
+    );
+    let snapshot = health.state(PROVIDER, MODEL).await?;
+    assert_eq!(snapshot.flap_count, 3);
+    assert_eq!(snapshot.consecutive_failures, 1);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // 1c. Vision-pair trial and stamping (issue #1190)
 // ---------------------------------------------------------------------------
 
