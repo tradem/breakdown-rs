@@ -9060,6 +9060,19 @@ pub async fn update_ai_config<P: Ports>(
         }
         _ => None,
     };
+    // A stale projection cannot resolve an OMITTED tri-state Vision field: the
+    // aggregate fills it from committed state, which may already be ahead of
+    // `view`. Only trust the effective pair when the projection is at the
+    // request's version or the request supplies all three Vision fields
+    // (issue #1190 review). Otherwise the restamp must skip PDF schedules.
+    let vision_fields_supplied = request.vision_provider.is_some()
+        && request.vision_model.is_some()
+        && request.vision_vault_key_id.is_some();
+    let vision_restamp = if request.version == view.version || vision_fields_supplied {
+        Some(effective_vision_pair)
+    } else {
+        None
+    };
     // A Vision credential PATCH must carry BOTH halves of the pair (issue
     // #1013 review): a half-set pair is completed from the aggregate's own
     // state, so the edge cannot form — let alone verify — the pair that will be
@@ -9169,7 +9182,7 @@ pub async fn update_ai_config<P: Ports>(
             &config_owner,
             request.provider,
             &effective_model,
-            effective_vision_pair,
+            vision_restamp,
         )
         .await
     {

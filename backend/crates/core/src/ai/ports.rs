@@ -1225,10 +1225,14 @@ pub trait AiImportQueue: Send + Sync {
     /// owner and its own attempt refreshes the snapshot authoritatively, and a
     /// terminal job will never be claimed again.
     ///
-    /// `vision` names the configured Vision slot when the user has one: a
-    /// page-streamed PDF schedule job is gated on that pair, not on the
-    /// assistant pair (issues #1013, #1190), so its snapshot follows the Vision
-    /// slot while every other runnable job follows `provider`/`model`.
+    /// `vision` carries the configured Vision slot when it is known (issues
+    /// #1013, #1190): a page-streamed PDF schedule job is gated on that pair,
+    /// not on the assistant pair, so its snapshot follows the Vision slot while
+    /// every other runnable job follows `provider`/`model`. `Some(None)` means
+    /// the config has no Vision slot (PDF schedules follow the assistant pair);
+    /// outer `None` means the Vision slot could not be determined from the
+    /// committed state (stale projection) and PDF schedule rows must be left
+    /// untouched rather than stamped with a stale pair.
     ///
     /// The default implementation is a no-op for backends without a snapshot.
     async fn restamp_user_breaker_pair(
@@ -1236,7 +1240,7 @@ pub trait AiImportQueue: Send + Sync {
         _user_id: &UserId,
         _provider: LlmProvider,
         _model: &str,
-        _vision: Option<(LlmProvider, &str)>,
+        _vision: Option<Option<(LlmProvider, &str)>>,
     ) -> Result<u64, DomainError> {
         Ok(0)
     }

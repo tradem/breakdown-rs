@@ -7673,3 +7673,124 @@ async fn ai_config_create_still_accepts_an_in_band_or_unmeasured_extraction_mode
     }
     assert!(failures.is_empty(), "unexpected refusals: {failures:?}");
 }
+
+/// Issue #1190 review: a stale Vision projection must not stamp queued PDF
+/// schedules with the old Vision model. The second PATCH carries the committed
+/// version (ahead of the projected one) and omits the Vision fields, so the
+/// handler cannot resolve the Vision slot from the projection — the restamp
+/// must skip PDF schedules instead of using the stale projected V1.
+#[tokio::test]
+async fn a_stale_projection_makes_the_config_restamp_skip_pdf_schedules() {
+    let ports = FakePorts::default();
+    ports
+        .membership_repo
+        .seed_credential_designer(BlockId::new(), UserId::from_sub(TEST_SUB))
+        .await;
+    ports
+        .settings_repo
+        .bind_vault_key("vault-key", LlmProvider::Neuralwatt.as_str(), TEST_SUB)
+        .await;
+    let repo = ports.ai_config_repo.clone();
+    let restamp_calls = Arc::clone(&ports.ai_import_queue.restamp_calls);
+    let id = Uuid::now_v7();
+    repo.views.lock().await.insert(
+        id,
+        AiConfigView {
+            id,
+            user_id: UserId::from_sub(TEST_SUB),
+            provider: LlmProvider::Neuralwatt,
+            assistant_model: "assistant".to_owned(),
+            image_model: None,
+            prompts: HashMap::new(),
+            prompt_kinds: Vec::new(),
+            stored_prompt_kinds: Vec::new(),
+            vault_key_id: "vault-key".to_owned(),
+            cost_display_preference: CostDisplayPreference::Token,
+            decision_provider: None,
+            decision_model: None,
+            decision_vault_key_id: None,
+            reasoning_effort: breakdown_core::ai::ReasoningEffortChoice::Auto,
+            version: AggregateVersion(2),
+            revoked: false,
+            zdr_attested: false,
+            vision_provider: Some(LlmProvider::Neuralwatt),
+            vision_model: Some("vision-v1".to_owned()),
+            vision_vault_key_id: Some("vault-key".to_owned()),
+            vision_zdr_attested: false,
+        },
+    );
+    let state = state(ports);
+
+    // First PATCH: the projection is at the request's version and the request
+    // names V2, so the committed Vision pair is V2 and the restamp carries it.
+    let (status, _) = update_ai_config::<FakePorts>(
+        State(state.clone()),
+        user(),
+        Path(id),
+        Json(UpdateAiConfigRequest {
+            provider: LlmProvider::Neuralwatt,
+            assistant_model: "assistant".to_owned(),
+            image_model: None,
+            prompts: HashMap::new(),
+            vault_key_id: "vault-key".to_owned(),
+            cost_display_preference: None,
+            decision_provider: None,
+            decision_model: None,
+            decision_vault_key_id: None,
+            reasoning_effort: None,
+            version: AggregateVersion(2),
+            zdr_attested: None,
+            vision_provider: None,
+            vision_model: Some(Some("vision-v2".to_owned())),
+            vision_vault_key_id: None,
+            vision_zdr_attested: None,
+        }),
+    )
+    .await
+    .expect("first vision PATCH succeeds");
+    assert_eq!(status, StatusCode::OK);
+    {
+        let calls = restamp_calls.lock().await;
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].3,
+            Some(Some((LlmProvider::Neuralwatt, "vision-v2".to_owned()))),
+            "a current projection restamps PDF schedules onto the new Vision pair"
+        );
+    }
+
+    // Projector lag: the view is still at version 2 / V1. The second PATCH
+    // carries committed version 3 and omits every Vision field.
+    let (status, _) = update_ai_config::<FakePorts>(
+        State(state),
+        user(),
+        Path(id),
+        Json(UpdateAiConfigRequest {
+            provider: LlmProvider::Neuralwatt,
+            assistant_model: "assistant".to_owned(),
+            image_model: None,
+            prompts: HashMap::new(),
+            vault_key_id: "vault-key".to_owned(),
+            cost_display_preference: None,
+            decision_provider: None,
+            decision_model: None,
+            decision_vault_key_id: None,
+            reasoning_effort: None,
+            version: AggregateVersion(3),
+            zdr_attested: None,
+            vision_provider: None,
+            vision_model: None,
+            vision_vault_key_id: None,
+            vision_zdr_attested: None,
+        }),
+    )
+    .await
+    .expect("second PATCH succeeds");
+    assert_eq!(status, StatusCode::OK);
+    let calls = restamp_calls.lock().await;
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[1].3, None,
+        "a stale projection must skip PDF schedule restamping rather than stamp V1"
+    );
+}

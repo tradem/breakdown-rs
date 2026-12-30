@@ -2070,7 +2070,7 @@ async fn restamping_a_user_keeps_pdf_schedule_jobs_on_the_vision_pair() -> Resul
             &UserId::from_sub("u1"),
             PROVIDER,
             MODEL,
-            Some((VISION_PROVIDER, VISION_MODEL)),
+            Some(Some((VISION_PROVIDER, VISION_MODEL))),
         )
         .await?;
 

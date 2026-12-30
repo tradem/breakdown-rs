@@ -1736,13 +1736,23 @@ impl AiImportQueue for PgAiImportQueue {
     ///
     /// A page-streamed PDF schedule job is gated on the Vision slot, so its
     /// snapshot follows `vision` when the config has one (issues #1013, #1190).
+    /// Outer `None` means the Vision slot is unknown (stale projection): PDF
+    /// schedule rows are left untouched, every other runnable row still follows
+    /// the assistant pair.
     async fn restamp_user_breaker_pair(
         &self,
         user_id: &UserId,
         provider: LlmProvider,
         model: &str,
-        vision: Option<(LlmProvider, &str)>,
+        vision: Option<Option<(LlmProvider, &str)>>,
     ) -> Result<u64, DomainError> {
+        let (vision_provider, vision_model, update_pdf_schedules) = match vision {
+            Some(Some((vision_provider, vision_model))) => {
+                (Some(vision_provider.as_str()), Some(vision_model), true)
+            }
+            Some(None) => (None, None, true),
+            None => (None, None, false),
+        };
         let result = sqlx::query(
             r#"
             UPDATE ai_import.ai_import_job
@@ -1765,6 +1775,12 @@ impl AiImportQueue for PgAiImportQueue {
               -- Only rows that can still be claimed: a running job has an owner
               -- and refreshes its own snapshot, and a terminal one never runs.
               AND status IN ('pending', 'failed')
+              -- Outer `None` (unknown Vision slot): leave PDF schedule rows alone.
+              AND (
+                  $4::text IS NOT NULL
+                  OR $6
+                  OR NOT (document_kind = 'schedule' AND source_format = 'pdf')
+              )
               AND (breaker_provider, breaker_model) IS DISTINCT FROM (
                   CASE
                       WHEN $4::text IS NOT NULL
@@ -1786,8 +1802,9 @@ impl AiImportQueue for PgAiImportQueue {
         .bind(user_id.as_str())
         .bind(provider.as_str())
         .bind(model)
-        .bind(vision.map(|(provider, _)| provider.as_str()))
-        .bind(vision.map(|(_, model)| model))
+        .bind(vision_provider)
+        .bind(vision_model)
+        .bind(update_pdf_schedules)
         .execute(&self.pool)
         .await
         .map_err(|error| map_sqlx_error(&error))?;
