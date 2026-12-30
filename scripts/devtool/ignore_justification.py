@@ -247,9 +247,15 @@ def directive_rules(body: str) -> tuple[str, ...] | None:
 
 
 def _is_justification_body(body: str) -> bool:
-    """True for comment text that reads as a justification (not a directive)."""
+    """True for comment text that reads as a justification.
+
+    Directive-*prefixed* text is never a reason — not even a malformed one
+    (``// ast-grep-ignore:`` suppresses nothing, but reading it as a
+    justification would let a waiver stack hide an unjustified suppression).
+    Prose that merely mentions the prefix elsewhere still qualifies.
+    """
     text = body.strip().lstrip("/!*").strip()
-    return bool(text) and directive_rules(body) is None
+    return bool(text) and not text.startswith(DIRECTIVE_PREFIX)
 
 
 def _is_justification_line(lexed: _Lexed, index: int) -> bool:

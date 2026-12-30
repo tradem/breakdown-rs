@@ -240,6 +240,16 @@ class JustificationShapeTest(unittest.TestCase):
             "drop(bucket);\n"
         )
 
+    def test_empty_directive_prefix_is_not_a_justification(self) -> None:
+        """`// ast-grep-ignore:` suppresses nothing — and justifies nothing either."""
+        violations, counts = ignore_justification.scan_text(
+            "// ast-grep-ignore:\n"
+            "// ast-grep-ignore: discard-result\n"
+            "drop(bucket);\n"
+        )
+        self.assertEqual(violations, [2])
+        self.assertEqual(counts, {"discard-result": 1})
+
     def test_a_directive_does_not_justify_the_next_directive(self) -> None:
         violations, _ = ignore_justification.scan_text(
             "// ast-grep-ignore is the only waiver in this module\n"
