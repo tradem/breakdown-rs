@@ -335,9 +335,8 @@ async fn an_open_breaker_costs_zero_calls() {
 }
 
 /// Issue #942 W1: `half_open` **does** admit the paid call — that is the whole
-/// point of the trial — but only one job ever holds the token (the claim
-/// predicate is the fence; this gate cannot see a job id and must not pretend
-/// it can).
+/// point of the trial — and since issue #1190 only the gate holding the trial
+/// token is admitted (see `a_half_open_breaker_refuses_a_non_trial_gate`).
 #[tokio::test(start_paused = true)]
 async fn a_half_open_breaker_admits_the_trial_call() {
     let queue = BreakerQueue::new(ProviderBreakerState::HalfOpen);
@@ -369,6 +368,52 @@ async fn a_half_open_breaker_admits_the_trial_call() {
         calls.load(Ordering::SeqCst),
         1,
         "the trial job's one call must actually run"
+    );
+}
+
+/// Issue #1190: a `half_open` breaker refuses a gate without the trial token.
+///
+/// The claim predicate only fences *new claims*: a job that is already running
+/// (or an old owner whose lease lapsed) is past it, so the attempt boundary
+/// must consult `trial` itself. Without this a non-trial caller's retryable
+/// failure escalates `flap_count` as if a trial had failed and doubles the open
+/// window.
+#[tokio::test(start_paused = true)]
+async fn a_half_open_breaker_refuses_a_non_trial_gate() {
+    let queue = BreakerQueue::new(ProviderBreakerState::HalfOpen);
+    let gate = ProviderGate {
+        queue: queue.as_ref(),
+        provider: LlmProvider::OpenCodeGo,
+        model: "m",
+        threshold: 3,
+        enabled: true,
+        trial: false,
+    };
+    let calls = AtomicUsize::new(0);
+
+    // The billed-call ledger sink of this attempt (issue #970).
+    let mut billed: Vec<breakdown_core::ai::LlmCallUsage> = Vec::new();
+    let result: Result<(), CallFailure> = retry_bounded(
+        || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        },
+        5,
+        &gate,
+        None,
+        &mut billed,
+    )
+    .await;
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "a non-trial gate must cost ZERO paid calls in half_open"
+    );
+    let failure = result.expect_err("the half_open gate must refuse a non-trial caller");
+    assert!(
+        is_breaker_open(&failure.error),
+        "the refusal must be the breaker sentinel, not a retryable failure"
     );
 }
 

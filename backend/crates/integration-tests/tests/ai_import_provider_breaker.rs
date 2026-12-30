@@ -1680,7 +1680,7 @@ async fn concurrent_threshold_crossing_keeps_every_failure_and_opens_once() -> R
     assert!(snapshot.retry_at.is_some());
 
     assert!(
-        !queue.provider_admits(PROVIDER, MODEL).await?,
+        !queue.provider_admits(PROVIDER, MODEL, false).await?,
         "a subsequent call must observe the open gate"
     );
     let _seeded = seed_job(&queue, "u-conc", "d-conc", Some((PROVIDER, MODEL))).await;
@@ -1785,10 +1785,10 @@ async fn permanent_failures_interleaved_with_retryable_ones_never_open_the_break
         health.state(PROVIDER, MODEL).await?.state,
         ProviderBreakerState::Open
     );
-    assert!(!queue.provider_admits(PROVIDER, MODEL).await?);
+    assert!(!queue.provider_admits(PROVIDER, MODEL, false).await?);
     assert!(
         queue
-            .provider_admits(LlmProvider::Ollama, "other-model")
+            .provider_admits(LlmProvider::Ollama, "other-model", false)
             .await?,
         "the unrelated pair stays admitted"
     );

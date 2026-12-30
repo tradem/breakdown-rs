@@ -46,7 +46,9 @@ impl<Q: AiImportQueue + ?Sized> ProviderGate<'_, Q> {
         if self.trial { 0 } else { configured }
     }
 
-    /// Whether a paid call may be started. A failed read **admits**: this
+    /// Whether a paid call may be started (issue #942 W1, issue #1190). A
+    /// `closed` breaker admits every caller; `half_open` admits only the gate
+    /// holding the trial token (`self.trial`). A failed read **admits**: this
     /// consult only ever saves money, so a database hiccup must not stop the
     /// pipeline.
     pub(in crate::ai::workers) async fn admits(&self) -> bool {
@@ -54,7 +56,7 @@ impl<Q: AiImportQueue + ?Sized> ProviderGate<'_, Q> {
             return true;
         }
         self.queue
-            .provider_admits(self.provider, self.model)
+            .provider_admits(self.provider, self.model, self.trial)
             .await
             .unwrap_or(true)
     }

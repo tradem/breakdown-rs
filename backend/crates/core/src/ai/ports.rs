@@ -1338,20 +1338,23 @@ pub trait AiImportQueue: Send + Sync {
     /// Whether a paid call for this pair may be started right now.
     ///
     /// Derived from [`provider_breaker`](Self::provider_breaker) so there is one
-    /// source of truth for "only `closed` admits work". A **failed read fails
+    /// source of truth for "may this caller start a paid call". `holds_trial`
+    /// says whether the caller holds the `half_open` trial token (issue #1190);
+    /// a caller that does not know must not claim it. A **failed read fails
     /// open**: this consult only ever *saves* money, so a database hiccup must
     /// not silently stop the whole pipeline.
     async fn provider_admits(
         &self,
         provider: LlmProvider,
         model: &str,
+        holds_trial: bool,
     ) -> Result<bool, DomainError> {
         // Issue #942 W1: `admits_paid_call`, not `admits_claim` — a `half_open`
         // breaker must let the single claimed trial job start its one call.
         Ok(self
             .provider_breaker(provider, model)
             .await
-            .map_or(true, |snapshot| snapshot.admits_paid_call()))
+            .map_or(true, |snapshot| snapshot.admits_paid_call(holds_trial)))
     }
 
     /// Publish live extraction progress for a claimed job (issue #664).
@@ -2041,16 +2044,36 @@ impl ProviderBreakerSnapshot {
         matches!(self.state, ProviderBreakerState::Closed)
     }
 
-    /// Whether a **paid call** may start right now (issue #942 W1).
+    /// Whether a **paid call** may start right now from a caller that holds
+    /// the `half_open` trial token iff `holds_trial` (issue #942 W1, issue
+    /// #1190).
     ///
-    /// `closed` admits every job; `half_open` admits the single trial attempt.
-    /// This is the question the in-process gates ask (`admits_billable_request`,
-    /// `ProviderGate::admits`), because they never carry a job id: they run
-    /// inside a job that the claim predicate has already fenced, so admitting
-    /// `half_open` here cannot admit a second caller — no other job of the pair
-    /// is claimable while the breaker is not closed.
+    /// `closed` admits every caller. `half_open` admits only the trial holder:
+    /// the claim predicate fences new claims, but it does not fence a job that
+    /// is already running or an old owner whose lease lapsed, so the attempt
+    /// boundary must consult the token itself.
+    ///
+    /// Gates that run *inside* an attempt this answer already admitted use
+    /// [`Self::admits_in_attempt_request`].
     #[must_use]
-    pub const fn admits_paid_call(&self) -> bool {
+    pub const fn admits_paid_call(&self, holds_trial: bool) -> bool {
+        match self.state {
+            ProviderBreakerState::Closed => true,
+            ProviderBreakerState::HalfOpen => holds_trial,
+            ProviderBreakerState::Open | ProviderBreakerState::Expired => false,
+        }
+    }
+
+    /// Whether an **already-admitted attempt** may issue its next request
+    /// (issues #942 W1, #1190).
+    ///
+    /// Called by the clients' per-request gates (`admits_billable_request`, the
+    /// Ollama text/vision/zoning gates), which run after `ProviderGate::admits`
+    /// let the attempt start and carry no trial token. `open` refuses; `closed`
+    /// and `half_open` admit, because the admission decision — including the
+    /// trial-token fence — belongs to the attempt boundary.
+    #[must_use]
+    pub const fn admits_in_attempt_request(&self) -> bool {
         matches!(
             self.state,
             ProviderBreakerState::Closed | ProviderBreakerState::HalfOpen
