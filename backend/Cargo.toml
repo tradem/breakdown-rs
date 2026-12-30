@@ -8,6 +8,9 @@
 
 [workspace]
 resolver = "2"
+# Spike #1178: the standalone protocol model has its own `[workspace]` and is
+# NOT built by `cargo build/test --workspace`.
+exclude = ["spike"]
 members = [
     "crates/core",              # Domain-Modell, Event-Sourcing-Logik, Ports (Traits)
     "crates/api",               # Axum-Server, HTTP-Grenze
