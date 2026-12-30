@@ -2109,3 +2109,76 @@ async fn restamping_a_user_keeps_pdf_schedule_jobs_on_the_vision_pair() -> Resul
     );
     Ok(())
 }
+
+/// Issue #1190: rows created before the Vision-pair stamp carried the assistant
+/// pair, and the claim filter reads that snapshot before any worker can refresh
+/// it. With the assistant breaker open the job could never be claimed — the
+/// migration repairs the existing stamp before the claim filter sees it.
+#[tokio::test]
+async fn the_migration_repairs_a_stale_assistant_stamp_before_the_claim() -> Result<()> {
+    let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let queue = PgAiImportQueue::new(pool.clone());
+    let health = PgProviderHealth::new(pool.clone());
+    sqlx::query(
+        "INSERT INTO ai_import.projection_ai_config
+             (id, user_id, provider, assistant_model, prompts, vault_key_id,
+              revoked, version, updated_at, vision_provider, vision_model, vision_vault_key_id)
+         VALUES ($1, $2, $3, $4, '{}'::jsonb, 'settings-assistant', FALSE, 1, now(),
+                 $5, $6, 'settings-vision')",
+    )
+    .bind(uuid::Uuid::now_v7())
+    .bind("u1")
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .bind(VISION_PROVIDER.as_str())
+    .bind(VISION_MODEL)
+    .execute(&pool)
+    .await?;
+    let job = seed_job_with(
+        &queue,
+        "u1",
+        "d-stale-stamp",
+        Some((PROVIDER, MODEL)),
+        DocumentKind::Schedule,
+        SourceFormat::Pdf,
+    )
+    .await;
+    open_breaker(&health, 3).await;
+    assert!(
+        queue.claim_next("w1").await?.is_none(),
+        "the open assistant breaker blocks the pre-fix stamp"
+    );
+
+    sqlx::raw_sql(include_str!(
+        "../../infra/migrations/20261230000001_ai_import_vision_breaker_stamp.up.sql"
+    ))
+    .execute(&pool)
+    .await?;
+
+    let claimed = queue
+        .claim_next("w1")
+        .await?
+        .expect("after the repair the Vision pair admits the claim");
+    assert_eq!(claimed.id, job);
+    let row = sqlx::query(
+        "SELECT breaker_provider, breaker_model
+         FROM ai_import.ai_import_job
+         WHERE id = $1",
+    )
+    .bind(job.as_uuid())
+    .fetch_one(&pool)
+    .await?;
+    use sqlx::Row as _;
+    assert_eq!(
+        (
+            row.get::<Option<String>, _>("breaker_provider"),
+            row.get::<Option<String>, _>("breaker_model")
+        ),
+        (
+            Some(VISION_PROVIDER.as_str().to_owned()),
+            Some(VISION_MODEL.to_owned())
+        ),
+        "the repaired row follows the Vision pair"
+    );
+    Ok(())
+}
