@@ -2184,6 +2184,115 @@ async fn a_stale_compare_and_set_cannot_reset_the_flap_count_through_a_moved_clo
     Ok(())
 }
 
+/// Issue #1189 review: a moved `closed_at` must not reject a decision that never
+/// read it.
+///
+/// A healthy success stamps `closed_at = now()` on every paid call without
+/// changing `(state, consecutive_failures, flap_count, retry_at)`. A failure
+/// **below** the threshold only bumps `consecutive_failures`, so it never reads
+/// `closed_at` — the fence belongs to the `closed → open` transition alone.
+/// Fencing the column everywhere would reject this failure; four such
+/// rejections (`CAS_ATTEMPTS`) drop it and open the breaker one failure late.
+///
+/// The counter table + BEFORE INSERT trigger count `read_or_create` calls, i.e.
+/// the compare-and-set attempts: the failure must commit on its **first**
+/// attempt, not after re-reading the row a concurrent success just closed.
+#[tokio::test]
+async fn a_below_threshold_failure_commits_on_its_first_attempt_when_a_success_moves_closed_at()
+-> Result<()> {
+    let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let health = PgProviderHealth::new(pool.clone());
+    ensure_breaker_row(&pool).await?;
+    let scoped = scoped_pool(&pool).await?;
+
+    // Worker A's read: a healthy closed breaker whose last close is an hour old.
+    sqlx::query(
+        "UPDATE ai_import.provider_health \
+         SET state = 'closed', consecutive_failures = 0, flap_count = 0, \
+             retry_at = NULL, closed_at = now() - interval '1 hour' \
+         WHERE provider = $1 AND model = $2",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .execute(&pool)
+    .await?;
+
+    // Count `read_or_create` calls (= compare-and-set attempts). A BEFORE
+    // INSERT trigger fires before PostgreSQL detects the `ON CONFLICT`
+    // duplicate, so each idempotent upsert of `read_or_create` is one count.
+    sqlx::raw_sql(
+        "CREATE TABLE breaker_attempt_probe (attempts bigint NOT NULL); \
+         INSERT INTO breaker_attempt_probe VALUES (0); \
+         CREATE FUNCTION breaker_attempt_probe() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN UPDATE breaker_attempt_probe SET attempts = attempts + 1; RETURN NEW; END $$; \
+         CREATE TRIGGER breaker_attempt_probe_trg BEFORE INSERT ON ai_import.provider_health \
+         FOR EACH ROW EXECUTE FUNCTION breaker_attempt_probe()",
+    )
+    .execute(&pool)
+    .await?;
+    let attempts_before: i64 = sqlx::query_scalar("SELECT attempts FROM breaker_attempt_probe")
+        .fetch_one(&pool)
+        .await?;
+
+    // The barrier holds the row lock only; worker B's committed change is
+    // staged after worker A blocks in its compare-and-set.
+    let mut barrier = lock_breaker_row(&pool).await?;
+    let worker_a = tokio::spawn({
+        let health = PgProviderHealth::new(scoped.clone());
+        async move { health.record_failure(PROVIDER, MODEL, 3, None).await }
+    });
+    await_lock_waiters(&pool, 1, "below threshold, moved closed_at").await?;
+
+    // What a concurrent healthy success commits: `closed_at = now()` and every
+    // other fenced column unchanged.
+    let staged_closed_at: infra::db_time::SqlTimestamp = sqlx::query_scalar(
+        "UPDATE ai_import.provider_health SET closed_at = now() \
+         WHERE provider = $1 AND model = $2 \
+         RETURNING closed_at",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .fetch_one(&mut *barrier)
+    .await?;
+    let staged_closed_at = infra::db_time::ts(staged_closed_at);
+    barrier.commit().await?;
+
+    let decision = worker_a.await??;
+
+    assert_eq!(decision.state, ProviderBreakerState::Closed);
+    assert_eq!(
+        decision.consecutive_failures, 1,
+        "the below-threshold failure must be counted"
+    );
+    let attempts_after: i64 = sqlx::query_scalar("SELECT attempts FROM breaker_attempt_probe")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        attempts_after - attempts_before,
+        1,
+        "the failure must commit on its first compare-and-set attempt: a closed_at \
+         fence on a decision that never read the column would force a re-read, and \
+         CAS_ATTEMPTS such rejections drop the failure"
+    );
+    let snapshot = health.state(PROVIDER, MODEL).await?;
+    assert_eq!(snapshot.state, ProviderBreakerState::Closed);
+    assert_eq!(snapshot.consecutive_failures, 1);
+    // The failure's write must not overwrite the success's close stamp.
+    let stored_closed_at: Option<infra::db_time::SqlTimestamp> = sqlx::query_scalar(
+        "SELECT closed_at FROM ai_import.provider_health \
+         WHERE provider = $1 AND model = $2",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .fetch_one(&pool)
+    .await?;
+    assert_same_instant(
+        stored_closed_at.map(infra::db_time::ts),
+        Some(staged_closed_at),
+    );
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // 1c. Vision-pair trial and stamping (issue #1190)
 // ---------------------------------------------------------------------------

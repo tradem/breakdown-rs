@@ -165,7 +165,7 @@ impl PgProviderHealth {
         observed: BreakerCounters,
         decision: BreakerDecision,
     ) -> Result<bool, DomainError> {
-        let fences_closed_at = observed.state == ProviderBreakerState::Closed && decision.opened;
+        let fences_closed_at = fences_closed_at(&observed, &decision);
         let result = sqlx::query(
             r#"
             UPDATE ai_import.provider_health
@@ -819,6 +819,19 @@ fn parse_state(raw: &str) -> ProviderBreakerState {
     }
 }
 
+/// Whether the compare-and-set must fence `closed_at`.
+///
+/// Only the `closed → open` transition reads the column
+/// ([`flap_count_on_open`]); every other decision writes a value that does not
+/// depend on it, and a healthy success stamps `closed_at = now()` on every paid
+/// call. Fencing the column on a decision that never read it would reject a
+/// below-threshold failure — and a concurrent success — that a moved
+/// `closed_at` did not make stale, and `CAS_ATTEMPTS` such rejections drop the
+/// failure (review of PR #1193).
+fn fences_closed_at(observed: &BreakerCounters, decision: &BreakerDecision) -> bool {
+    observed.state == ProviderBreakerState::Closed && decision.opened
+}
+
 fn parse_provider(raw: &str) -> Option<LlmProvider> {
     serde_json::from_value::<LlmProvider>(serde_json::Value::String(raw.to_string())).ok()
 }
@@ -832,6 +845,67 @@ fn map_sqlx_error(error: sqlx::Error) -> DomainError {
         sqlx::Error::RowNotFound => DomainError::not_found("row not found"),
         sqlx::Error::PoolTimedOut => DomainError::service_unavailable("database pool timed out"),
         other => DomainError::service_unavailable(format!("database error: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod closed_at_fence_tests {
+    use super::*;
+
+    fn counters(state: ProviderBreakerState, consecutive_failures: u32) -> BreakerCounters {
+        BreakerCounters {
+            state,
+            consecutive_failures,
+            flap_count: 2,
+            closed_at: None,
+            retry_at: None,
+        }
+    }
+
+    /// The matrix is `(observed, decision, fence closed_at?)`, and every row
+    /// calls the REAL transition — the same shape as `log_level_tests`, so a
+    /// change to `on_retryable_failure` or `on_success` cannot silently change
+    /// which decisions fence the column (review of PR #1193).
+    #[test]
+    fn only_the_transition_that_reads_closed_at_fences_it() {
+        use ProviderBreakerState::{Closed, HalfOpen, Open};
+        let now = Timestamp::now();
+        let rows: [(BreakerCounters, BreakerDecision, bool); 5] = [
+            // `closed → open`: `flap_count_on_open` measures `STABLE_WINDOW`
+            // against `closed_at` — the one transition that reads it.
+            (
+                counters(Closed, 2),
+                on_retryable_failure(counters(Closed, 2), 3, now, None),
+                true,
+            ),
+            // Below the threshold: only `consecutive_failures` is bumped.
+            (
+                counters(Closed, 0),
+                on_retryable_failure(counters(Closed, 0), 3, now, None),
+                false,
+            ),
+            // A healthy success closes without reading `closed_at`.
+            (counters(Closed, 0), on_success(counters(Closed, 0)), false),
+            // Already open: `probe_at` re-arms from `retry_at`, not `closed_at`.
+            (
+                counters(Open, 3),
+                on_retryable_failure(counters(Open, 3), 3, now, None),
+                false,
+            ),
+            // A failed probe escalates from the counter, not from `closed_at`.
+            (
+                counters(HalfOpen, 3),
+                on_retryable_failure(counters(HalfOpen, 3), 3, now, None),
+                false,
+            ),
+        ];
+        for (observed, decision, expected) in rows {
+            assert_eq!(
+                fences_closed_at(&observed, &decision),
+                expected,
+                "observed={observed:?} decision={decision:?}"
+            );
+        }
     }
 }
 
