@@ -23,8 +23,8 @@ use crate::ai::workers::script_worker::fold::{
     source_text_len, summary_signals,
 };
 use crate::ai::workers::usage::{
-    append_billed_calls_with_retry, attributed, attributed_billable, drain_usage_spool, hold_job,
-    record_attempt_usage, record_decision_usage, trial_pending,
+    append_billed_calls_with_retry, attributed, attributed_billable, combined_decision_usage,
+    drain_usage_spool, hold_job, record_attempt_usage, record_decision_usage, trial_pending,
 };
 use breakdown_core::ai::{
     AiImportJob, AiImportProgress, AiImportQueue, AiImportStage, BilledCall, BilledComponent,
@@ -206,8 +206,13 @@ where
                     })
             });
         extraction_usage.record_all(&BilledCall::usages(&prior_extraction));
+        // The prior Decision-component entries are few and are only merged into
+        // the completion snapshot; `decision_usage` itself stays THIS attempt's
+        // calls, so the failure path never re-persists an earlier attempt's
+        // entries under a fresh key (CodeRabbit review, PR #1201 round 3).
+        let mut prior_decision_usage = UsageAccumulator::default();
+        prior_decision_usage.record_all(&BilledCall::usages(&prior_decision));
         let mut decision_usage = UsageAccumulator::default();
-        decision_usage.record_all(&BilledCall::usages(&prior_decision));
         // Issue #970 round 14: this attempt's OWN requests, priced with this
         // worker's pair at completion. The prior attempts' entries stay
         // attributed to the pair that billed them (a re-drive may run under a
@@ -1770,7 +1775,10 @@ where
                     job.id,
                     worker_id,
                     self.decision.as_ref(),
-                    &decision_usage,
+                    // THIS attempt's calls only: `decision_usage` never carries
+                    // a previous attempt's seeded entries (CodeRabbit review,
+                    // PR #1201 round 3).
+                    &decision_usage.per_call,
                     Uuid::now_v7(),
                 )
                 .await;
@@ -1978,14 +1986,19 @@ where
                             // pair that billed them; this attempt's own
                             // requests are priced with this worker's pair. The
                             // Decision-component prior entries were lifted into
-                            // `decision_usage` above (CodeRabbit review,
+                            // the decision accumulator above (CodeRabbit review,
                             // PR #1201), so they are not priced a second time
                             // here.
                             &prior_extraction,
                             &attributed(self.provider, &self.model, &attempt_calls),
                             // Both components, each with its own rate card
-                            // (issue #768).
-                            decision_cost_input(self.decision.as_ref(), decision_usage),
+                            // (issue #768); the decision accumulator merges the
+                            // calls earlier attempts recorded on the ledger with
+                            // this attempt's own (PR #1201).
+                            decision_cost_input(
+                                self.decision.as_ref(),
+                                combined_decision_usage(&prior_decision_usage, &decision_usage),
+                            ),
                         )
                         .await,
                     ),

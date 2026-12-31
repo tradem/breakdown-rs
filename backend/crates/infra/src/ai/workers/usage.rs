@@ -69,20 +69,15 @@ pub(in crate::ai::workers) fn attributed(
 /// that billed them and marked with the Decision component (CodeRabbit review,
 /// PR #1201).
 ///
-/// Every recorded call becomes one ledger entry, zero-usage answers included: a
-/// call whose provider reported no usage metadata is still a paid request
-/// (issue #768), and dropping it would lose the call count on the retry. Only
-/// an accumulator with no recorded call answers an empty list.
+/// Every call becomes one ledger entry, zero-usage answers included: a call
+/// whose provider reported no usage metadata is still a paid request (issue
+/// #768), and dropping it would lose the call count on the retry.
 pub(in crate::ai::workers) fn decision_billed_calls(
     provider: LlmProvider,
     model: &str,
-    accumulated: &UsageAccumulator,
+    calls: &[LlmCallUsage],
 ) -> Vec<BilledCall> {
-    if accumulated.calls == 0 {
-        return Vec::new();
-    }
-    accumulated
-        .priced_calls()
+    calls
         .iter()
         .map(|usage| BilledCall {
             provider,
@@ -93,8 +88,28 @@ pub(in crate::ai::workers) fn decision_billed_calls(
         .collect()
 }
 
-/// Persist the Decision-Model usage a failing attempt already paid for
-/// (CodeRabbit review, PR #1201).
+/// Merge the Decision-component calls earlier attempts recorded on the ledger
+/// with this attempt's own Decision-Model calls into one accumulator for the
+/// completion cost snapshot (CodeRabbit review, PR #1201).
+///
+/// The attempt accumulator keeps counting ONLY this attempt's calls: the
+/// failure path persists it, and re-persisting a seeded prior would append the
+/// earlier attempt's entries a second time under a fresh key.
+pub(in crate::ai::workers) fn combined_decision_usage(
+    prior: &UsageAccumulator,
+    attempt: &UsageAccumulator,
+) -> UsageAccumulator {
+    let mut total = UsageAccumulator::default();
+    for accumulator in [prior, attempt] {
+        if accumulator.calls > 0 {
+            total.record_all(accumulator.priced_calls());
+        }
+    }
+    total
+}
+
+/// Persist the Decision-Model calls THIS attempt already paid for (CodeRabbit
+/// review, PR #1201).
 ///
 /// The completion telemetry is the only place a job's decision usage is counted
 /// and priced, and it is written on success only — an attempt that fails after
@@ -102,6 +117,10 @@ pub(in crate::ai::workers) fn decision_billed_calls(
 /// local accumulator. Recording it on the job row's ledger with the Decision
 /// component lets the next attempt seed its decision accumulator from it and
 /// price it with the Decision Model's own rate card.
+///
+/// `calls` is the CURRENT attempt's per-request list only: entries a previous
+/// attempt already wrote are seeded into the accumulator for the completion
+/// snapshot and must never be re-persisted here.
 ///
 /// Best-effort like [`record_attempt_usage`]: the failure being propagated
 /// keeps its own classification, and `append_billed_calls_with_retry` parks the
@@ -113,16 +132,16 @@ pub(in crate::ai::workers) async fn record_decision_usage<Q: AiImportQueue + ?Si
     id: AiImportJobId,
     worker_id: &str,
     decision: Option<&DecisionResolution>,
-    accumulated: &UsageAccumulator,
+    calls: &[LlmCallUsage],
     key: Uuid,
 ) {
     let Some(pass) = decision.and_then(DecisionResolution::pass) else {
         return;
     };
-    let calls = decision_billed_calls(pass.provider, &pass.model, accumulated);
     if calls.is_empty() {
         return;
     }
+    let calls = decision_billed_calls(pass.provider, &pass.model, calls);
     if let Err(error) =
         append_billed_calls_with_retry(queue, spool, id, worker_id, &calls, key).await
     {

@@ -8235,9 +8235,10 @@ impl DecisionClient for FailOwnershipReadAfterFirstContinuity {
 /// CodeRabbit review, PR #1201: the failed ownership read propagates, but the
 /// Decision-Model calls the attempt already paid for (both Pass-1 chunk scoring
 /// and the successful Pass-2 requests) are recorded on the ledger with the
-/// Decision component before it does. The retry seeds its decision accumulator
-/// from those entries and prices them with the Decision Model's own rate card —
-/// and never counts them as extraction usage.
+/// Decision component before it does. A SECOND failed attempt records only its
+/// own calls (never the seeded prior entries again), and the successful retry
+/// seeds its decision accumulator from every recorded entry and prices them with
+/// the Decision Model's own rate card — never as extraction usage.
 #[tokio::test]
 async fn a_failed_ownership_read_records_its_decision_usage_and_the_retry_restores_it() {
     let queue = Arc::new(FakeQueue::default());
@@ -8286,6 +8287,37 @@ async fn a_failed_ownership_read_records_its_decision_usage_and_the_retry_restor
         assert_eq!(call.usage.energy_millijoules, 5);
     }
 
+    // A SECOND failed attempt must persist ONLY its own three calls: the three
+    // entries attempt 1 recorded are seeded into the accumulator for telemetry,
+    // and re-writing the accumulator would append them again under a fresh key
+    // (CodeRabbit review, PR #1201 round 3).
+    queue.state.lock().unwrap().fail_claim_read = false;
+    let second_decision = Arc::new(super::DecisionPass {
+        client: Arc::new(FailOwnershipReadAfterFirstContinuity {
+            queue_state: Arc::clone(&queue.state),
+        }),
+        provider: LlmProvider::Neuralwatt,
+        model: "clef-flash".to_owned(),
+    });
+    let second = gap_scoring_worker(Arc::clone(&queue), Arc::clone(&previews), second_decision);
+    second
+        .process_text(&job, "test-worker", script)
+        .await
+        .expect_err("the second attempt fails on its own failed ownership read");
+    let after_two_failures = queue
+        .state
+        .lock()
+        .unwrap()
+        .appended_calls
+        .iter()
+        .filter(|call| call.component == breakdown_core::ai::BilledComponent::Decision)
+        .count();
+    assert_eq!(
+        after_two_failures, 6,
+        "two failed attempts, three Decision-Model calls each — the second attempt must not \
+         re-record attempt 1's three"
+    );
+
     // The retry runs with the ownership read healthy again and its own
     // recording decision client.
     queue.state.lock().unwrap().fail_claim_read = false;
@@ -8312,14 +8344,14 @@ async fn a_failed_ownership_read_records_its_decision_usage_and_the_retry_restor
         .expect("the decision component is recorded");
     assert_eq!(
         decision_component.tokens_in,
-        (3 + fresh_calls) * 11,
-        "the retry's decision component carries the 3 recorded calls AND its own {fresh_calls}"
+        (6 + fresh_calls) * 11,
+        "the retry's decision component carries the 6 recorded calls AND its own {fresh_calls}"
     );
-    assert_eq!(decision_component.energy_millijoules, (3 + fresh_calls) * 5);
+    assert_eq!(decision_component.energy_millijoules, (6 + fresh_calls) * 5);
     assert_eq!(
-        telemetry.tokens_in, 40_000,
-        "the extraction component seeds only Extraction-component entries: the four chunk requests \
-         of the two attempts (10 000 tokens each), none of the 3 Decision entries' 33"
+        telemetry.tokens_in, 60_000,
+        "the extraction component seeds only Extraction-component entries: the six chunk requests \
+         of the three attempts (10 000 tokens each), none of the 6 Decision entries' 66"
     );
 }
 
