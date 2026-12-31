@@ -170,10 +170,21 @@ async fn lock_breaker_row(pool: &PgPool) -> Result<sqlx::Transaction<'static, sq
     Ok(tx)
 }
 
+/// Regex of the blocked statement the barrier probe counts: a write on the
+/// breaker row (`cas`, `try_begin_probe`, `finish_probe`). `pg_stat_activity`
+/// carries the statement text, so this rejects `read_or_create`'s
+/// `INSERT ... ON CONFLICT DO NOTHING` — PostgreSQL parks that INSERT behind an
+/// uncommitted row UPDATE too, and accepting it as the waiter would let a race
+/// test pass without ever exercising the predicate under test (issue #1189
+/// review, PR #1193).
+const BREAKER_WRITE_QUERY: &str = r"^\s*UPDATE\s+ai_import\.provider_health\s";
+
 /// Poll `pg_stat_activity` (scoped to [LOCK_WAIT_APP_NAME]) until at least
-/// `expected` backends are blocked on a lock. The poll sleeps between rounds
-/// so it never hammers `pg_stat_activity` faster than the network allows; the
-/// deadline is a safety bound, never the race trigger.
+/// `expected` backends are blocked in a breaker-row write statement. The poll
+/// sleeps between rounds so it never hammers `pg_stat_activity` faster than the
+/// network allows; the deadline is a safety bound, never the race trigger. When
+/// the deadline expires the observed statements are reported, so a barrier that
+/// parks the worker somewhere else fails with the reason instead of a count.
 async fn await_lock_waiters(pool: &PgPool, expected: i64, context: &str) -> Result<()> {
     let deadline = Instant::now() + LOCK_WAIT_DEADLINE;
     loop {
@@ -182,17 +193,30 @@ async fn await_lock_waiters(pool: &PgPool, expected: i64, context: &str) -> Resu
             SELECT COUNT(*) FROM pg_stat_activity
             WHERE application_name = $1
               AND wait_event_type = 'Lock'
+              AND query ~ $2
             "#,
         )
         .bind(LOCK_WAIT_APP_NAME)
+        .bind(BREAKER_WRITE_QUERY)
         .fetch_one(pool)
         .await?;
         if waiting >= expected {
             return Ok(());
         }
         if Instant::now() >= deadline {
+            let blocked: Vec<String> = sqlx::query_scalar(
+                r#"
+                SELECT COALESCE(left(btrim(query), 80), '<null>')
+                FROM pg_stat_activity
+                WHERE application_name = $1
+                "#,
+            )
+            .bind(LOCK_WAIT_APP_NAME)
+            .fetch_all(pool)
+            .await?;
             anyhow::bail!(
-                "{context}: expected {expected} lock waiters on the breaker row, saw {waiting}"
+                "{context}: expected {expected} blocked breaker writes on the breaker row, saw \
+                 {waiting}; observed statements: {blocked:?}"
             );
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1990,9 +2014,22 @@ async fn a_compare_and_set_never_commits_a_decision_from_an_out_of_date_row() ->
     .execute(&pool)
     .await?;
 
+    // The barrier holds the row lock only. Worker B's committed change is
+    // staged AFTER worker A blocks in its compare-and-set: a staged UPDATE
+    // before the worker starts would park the worker in `read_or_create`'s
+    // `INSERT ... ON CONFLICT DO NOTHING` instead, so A would re-read the fresh
+    // row after the commit and never exercise the stale predicate.
+    let mut barrier = lock_breaker_row(&pool).await?;
+
+    let worker_a = tokio::spawn({
+        let health = PgProviderHealth::new(scoped.clone());
+        async move { health.record_failure(PROVIDER, MODEL, 3, None).await }
+    });
+    // A has read the pre-barrier counters and is blocked in its compare-and-set.
+    await_lock_waiters(&pool, 1, "stale compare-and-set").await?;
+
     // Worker B's committed change, staged inside the barrier transaction: same
     // `(state, consecutive_failures)`, different `flap_count` and `retry_at`.
-    let mut barrier = lock_breaker_row(&pool).await?;
     let staged_retry_at: infra::db_time::SqlTimestamp = sqlx::query_scalar(
         "UPDATE ai_import.provider_health \
          SET flap_count = 3, retry_at = now() + interval '20 minutes' \
@@ -2004,13 +2041,6 @@ async fn a_compare_and_set_never_commits_a_decision_from_an_out_of_date_row() ->
     .fetch_one(&mut *barrier)
     .await?;
     let staged_retry_at = infra::db_time::ts(staged_retry_at);
-
-    let worker_a = tokio::spawn({
-        let health = PgProviderHealth::new(scoped.clone());
-        async move { health.record_failure(PROVIDER, MODEL, 3, None).await }
-    });
-    // A has read the pre-barrier counters and is blocked in its compare-and-set.
-    await_lock_waiters(&pool, 1, "stale compare-and-set").await?;
     barrier.commit().await?;
 
     let decision = worker_a.await??;
@@ -2062,9 +2092,17 @@ async fn a_stale_compare_and_set_cannot_reset_the_flap_count_through_a_moved_clo
     .execute(&pool)
     .await?;
 
-    // Worker B's committed close, staged inside the barrier transaction: only
-    // `closed_at` moves, everything the old predicate compared stays equal.
+    // The barrier holds the row lock only. Worker B's committed close is staged
+    // AFTER worker A blocks in its compare-and-set: only `closed_at` moves, and
+    // everything the old predicate compared stays equal.
     let mut barrier = lock_breaker_row(&pool).await?;
+
+    let worker_a = tokio::spawn({
+        let health = PgProviderHealth::new(scoped.clone());
+        async move { health.record_failure(PROVIDER, MODEL, 1, None).await }
+    });
+    await_lock_waiters(&pool, 1, "stale closed_at").await?;
+
     sqlx::query(
         "UPDATE ai_import.provider_health SET closed_at = now() \
          WHERE provider = $1 AND model = $2",
@@ -2073,12 +2111,6 @@ async fn a_stale_compare_and_set_cannot_reset_the_flap_count_through_a_moved_clo
     .bind(MODEL)
     .execute(&mut *barrier)
     .await?;
-
-    let worker_a = tokio::spawn({
-        let health = PgProviderHealth::new(scoped.clone());
-        async move { health.record_failure(PROVIDER, MODEL, 1, None).await }
-    });
-    await_lock_waiters(&pool, 1, "stale closed_at").await?;
     barrier.commit().await?;
 
     let decision = worker_a.await??;
