@@ -170,10 +170,21 @@ async fn lock_breaker_row(pool: &PgPool) -> Result<sqlx::Transaction<'static, sq
     Ok(tx)
 }
 
+/// Regex of the blocked statement the barrier probe counts: a write on the
+/// breaker row (`cas`, `try_begin_probe`, `finish_probe`). `pg_stat_activity`
+/// carries the statement text, so this rejects `read_or_create`'s
+/// `INSERT ... ON CONFLICT DO NOTHING` — PostgreSQL parks that INSERT behind an
+/// uncommitted row UPDATE too, and accepting it as the waiter would let a race
+/// test pass without ever exercising the predicate under test (issue #1189
+/// review, PR #1193).
+const BREAKER_WRITE_QUERY: &str = r"^\s*UPDATE\s+ai_import\.provider_health\s";
+
 /// Poll `pg_stat_activity` (scoped to [LOCK_WAIT_APP_NAME]) until at least
-/// `expected` backends are blocked on a lock. The poll sleeps between rounds
-/// so it never hammers `pg_stat_activity` faster than the network allows; the
-/// deadline is a safety bound, never the race trigger.
+/// `expected` backends are blocked in a breaker-row write statement. The poll
+/// sleeps between rounds so it never hammers `pg_stat_activity` faster than the
+/// network allows; the deadline is a safety bound, never the race trigger. When
+/// the deadline expires the observed statements are reported, so a barrier that
+/// parks the worker somewhere else fails with the reason instead of a count.
 async fn await_lock_waiters(pool: &PgPool, expected: i64, context: &str) -> Result<()> {
     let deadline = Instant::now() + LOCK_WAIT_DEADLINE;
     loop {
@@ -182,17 +193,30 @@ async fn await_lock_waiters(pool: &PgPool, expected: i64, context: &str) -> Resu
             SELECT COUNT(*) FROM pg_stat_activity
             WHERE application_name = $1
               AND wait_event_type = 'Lock'
+              AND query ~ $2
             "#,
         )
         .bind(LOCK_WAIT_APP_NAME)
+        .bind(BREAKER_WRITE_QUERY)
         .fetch_one(pool)
         .await?;
         if waiting >= expected {
             return Ok(());
         }
         if Instant::now() >= deadline {
+            let blocked: Vec<String> = sqlx::query_scalar(
+                r#"
+                SELECT COALESCE(left(btrim(query), 80), '<null>')
+                FROM pg_stat_activity
+                WHERE application_name = $1
+                "#,
+            )
+            .bind(LOCK_WAIT_APP_NAME)
+            .fetch_all(pool)
+            .await?;
             anyhow::bail!(
-                "{context}: expected {expected} lock waiters on the breaker row, saw {waiting}"
+                "{context}: expected {expected} blocked breaker writes on the breaker row, saw \
+                 {waiting}; observed statements: {blocked:?}"
             );
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1952,6 +1976,320 @@ async fn concurrent_probe_resolution_grants_one_lease_and_counts_one_failure() -
         "concurrent/stale probe failures must not increment flap_count"
     );
     assert_same_instant(snapshot.retry_at, live_decision.retry_at);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Compare-and-set predicate covers every column the decision reads (issue #1189)
+// ---------------------------------------------------------------------------
+
+/// Issue #1189: the breaker compare-and-set must fence on every column the
+/// decision reads, not only `(state, consecutive_failures)`. One race per
+/// column, each moving **only** its own column, so removing a single predicate
+/// fails a named test (review of PR #1193).
+///
+/// `flap_count`: worker A reads an `open / cf=2 / flap=1 / retry_at=+10 min` row
+/// and decides a retryable failure from it. While A's `UPDATE` is blocked
+/// behind the barrier, worker B commits a change with the same `(state,
+/// consecutive_failures, retry_at)` and only a different `flap_count`. A's
+/// compare-and-set must change 0 rows, re-read the fresh counters and write
+/// `flap_count = 3` instead of the `1` it observed.
+#[tokio::test]
+async fn a_compare_and_set_rejects_a_decision_from_a_stale_flap_count() -> Result<()> {
+    let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let health = PgProviderHealth::new(pool.clone());
+    ensure_breaker_row(&pool).await?;
+    let scoped = scoped_pool(&pool).await?;
+
+    // Worker A's read: an open breaker with a 10-minute probe deferral.
+    sqlx::query(
+        "UPDATE ai_import.provider_health \
+         SET state = 'open', consecutive_failures = 2, flap_count = 1, \
+             retry_at = now() + interval '10 minutes' \
+         WHERE provider = $1 AND model = $2",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .execute(&pool)
+    .await?;
+
+    // The barrier holds the row lock only. Worker B's committed change is
+    // staged AFTER worker A blocks in its compare-and-set: a staged UPDATE
+    // before the worker starts would park the worker in `read_or_create`'s
+    // `INSERT ... ON CONFLICT DO NOTHING` instead, so A would re-read the fresh
+    // row after the commit and never exercise the stale predicate.
+    let mut barrier = lock_breaker_row(&pool).await?;
+
+    let worker_a = tokio::spawn({
+        let health = PgProviderHealth::new(scoped.clone());
+        async move { health.record_failure(PROVIDER, MODEL, 3, None).await }
+    });
+    // A has read the pre-barrier counters and is blocked in its compare-and-set.
+    await_lock_waiters(&pool, 1, "stale flap_count").await?;
+
+    // Worker B's committed change, staged inside the barrier transaction: only
+    // `flap_count` moves. State, consecutive_failures and retry_at stay equal.
+    sqlx::query(
+        "UPDATE ai_import.provider_health SET flap_count = 3 \
+         WHERE provider = $1 AND model = $2",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .execute(&mut *barrier)
+    .await?;
+    barrier.commit().await?;
+
+    let decision = worker_a.await??;
+
+    assert_eq!(
+        decision.flap_count, 3,
+        "worker A must re-decide against the fresh row, not commit the flap_count it observed"
+    );
+    let snapshot = health.state(PROVIDER, MODEL).await?;
+    assert_eq!(snapshot.state, ProviderBreakerState::Open);
+    assert_eq!(snapshot.consecutive_failures, 3);
+    assert_eq!(
+        snapshot.flap_count, 3,
+        "worker A's stale compare-and-set must change 0 rows: the fresh flap_count must survive"
+    );
+    Ok(())
+}
+
+/// Issue #1189: a moved `retry_at` alone makes the decision stale.
+///
+/// Worker A reads an `open / cf=2 / flap=1 / retry_at=+10 min` row and decides
+/// a retryable failure from it. Worker B commits a change that only moves
+/// `retry_at` to +20 minutes. The old `(state, consecutive_failures, flap_count)`
+/// predicate matched and pulled the probe schedule back to 10 minutes — the
+/// deferral an earlier provider hint earned (issue #926). With the fence A's
+/// compare-and-set changes 0 rows, re-reads the fresh row and keeps the
+/// 20-minute probe time.
+#[tokio::test]
+async fn a_compare_and_set_rejects_a_decision_from_a_stale_retry_at() -> Result<()> {
+    let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let health = PgProviderHealth::new(pool.clone());
+    ensure_breaker_row(&pool).await?;
+    let scoped = scoped_pool(&pool).await?;
+
+    // Worker A's read: an open breaker with a 10-minute probe deferral.
+    sqlx::query(
+        "UPDATE ai_import.provider_health \
+         SET state = 'open', consecutive_failures = 2, flap_count = 1, \
+             retry_at = now() + interval '10 minutes' \
+         WHERE provider = $1 AND model = $2",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .execute(&pool)
+    .await?;
+
+    // The barrier holds the row lock only; worker B's change is staged after
+    // worker A blocks (see the `flap_count` test above for why).
+    let mut barrier = lock_breaker_row(&pool).await?;
+
+    let worker_a = tokio::spawn({
+        let health = PgProviderHealth::new(scoped.clone());
+        async move { health.record_failure(PROVIDER, MODEL, 3, None).await }
+    });
+    // A has read the pre-barrier counters and is blocked in its compare-and-set.
+    await_lock_waiters(&pool, 1, "stale retry_at").await?;
+
+    // Worker B's committed change, staged inside the barrier transaction: only
+    // `retry_at` moves. State, consecutive_failures and flap_count stay equal.
+    let staged_retry_at: infra::db_time::SqlTimestamp = sqlx::query_scalar(
+        "UPDATE ai_import.provider_health \
+         SET retry_at = now() + interval '20 minutes' \
+         WHERE provider = $1 AND model = $2 \
+         RETURNING retry_at",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .fetch_one(&mut *barrier)
+    .await?;
+    let staged_retry_at = infra::db_time::ts(staged_retry_at);
+    barrier.commit().await?;
+
+    let decision = worker_a.await??;
+
+    assert_same_instant(decision.retry_at, Some(staged_retry_at));
+    let snapshot = health.state(PROVIDER, MODEL).await?;
+    assert_eq!(snapshot.state, ProviderBreakerState::Open);
+    assert_eq!(snapshot.consecutive_failures, 3);
+    assert_same_instant(snapshot.retry_at, Some(staged_retry_at));
+    Ok(())
+}
+
+/// Issue #1189: a moved `closed_at` alone makes the decision stale.
+///
+/// `flap_count_on_open` measures `STABLE_WINDOW` against `closed_at`, so a
+/// failure decided from a stale `closed_at` resets `flap_count` that the fresh
+/// row would escalate. Worker A reads a `closed` row whose `closed_at` is an
+/// hour old (`flap_count = 2`) and decides the reset; worker B commits a close
+/// that only moves `closed_at` (same state, same `consecutive_failures`, same
+/// `flap_count`). With `closed_at` in the predicate A's compare-and-set changes
+/// 0 rows, re-reads the recent close and escalates `flap_count` to `3` instead
+/// of resetting it to `0`.
+#[tokio::test]
+async fn a_stale_compare_and_set_cannot_reset_the_flap_count_through_a_moved_closed_at()
+-> Result<()> {
+    let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let health = PgProviderHealth::new(pool.clone());
+    ensure_breaker_row(&pool).await?;
+    let scoped = scoped_pool(&pool).await?;
+
+    // Worker A's read: a closed breaker whose close lies outside
+    // `STABLE_WINDOW`, so `flap_count_on_open` would reset `flap_count` to 0.
+    sqlx::query(
+        "UPDATE ai_import.provider_health \
+         SET state = 'closed', consecutive_failures = 0, flap_count = 2, \
+             closed_at = now() - interval '1 hour' \
+         WHERE provider = $1 AND model = $2",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .execute(&pool)
+    .await?;
+
+    // The barrier holds the row lock only. Worker B's committed close is staged
+    // AFTER worker A blocks in its compare-and-set: only `closed_at` moves, and
+    // everything the old predicate compared stays equal.
+    let mut barrier = lock_breaker_row(&pool).await?;
+
+    let worker_a = tokio::spawn({
+        let health = PgProviderHealth::new(scoped.clone());
+        async move { health.record_failure(PROVIDER, MODEL, 1, None).await }
+    });
+    await_lock_waiters(&pool, 1, "stale closed_at").await?;
+
+    sqlx::query(
+        "UPDATE ai_import.provider_health SET closed_at = now() \
+         WHERE provider = $1 AND model = $2",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .execute(&mut *barrier)
+    .await?;
+    barrier.commit().await?;
+
+    let decision = worker_a.await??;
+
+    assert_eq!(decision.state, ProviderBreakerState::Open);
+    assert_eq!(
+        decision.flap_count, 3,
+        "the recent close must escalate flap_count, not reset it from the stale closed_at"
+    );
+    let snapshot = health.state(PROVIDER, MODEL).await?;
+    assert_eq!(snapshot.flap_count, 3);
+    assert_eq!(snapshot.consecutive_failures, 1);
+    Ok(())
+}
+
+/// Issue #1189 review: a moved `closed_at` must not reject a decision that never
+/// read it.
+///
+/// A healthy success stamps `closed_at = now()` on every paid call without
+/// changing `(state, consecutive_failures, flap_count, retry_at)`. A failure
+/// **below** the threshold only bumps `consecutive_failures`, so it never reads
+/// `closed_at` — the fence belongs to the `closed → open` transition alone.
+/// Fencing the column everywhere would reject this failure; four such
+/// rejections (`CAS_ATTEMPTS`) drop it and open the breaker one failure late.
+///
+/// The counter table + BEFORE INSERT trigger count `read_or_create` calls, i.e.
+/// the compare-and-set attempts: the failure must commit on its **first**
+/// attempt, not after re-reading the row a concurrent success just closed.
+#[tokio::test]
+async fn a_below_threshold_failure_commits_on_its_first_attempt_when_a_success_moves_closed_at()
+-> Result<()> {
+    let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let health = PgProviderHealth::new(pool.clone());
+    ensure_breaker_row(&pool).await?;
+    let scoped = scoped_pool(&pool).await?;
+
+    // Worker A's read: a healthy closed breaker whose last close is an hour old.
+    sqlx::query(
+        "UPDATE ai_import.provider_health \
+         SET state = 'closed', consecutive_failures = 0, flap_count = 0, \
+             retry_at = NULL, closed_at = now() - interval '1 hour' \
+         WHERE provider = $1 AND model = $2",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .execute(&pool)
+    .await?;
+
+    // Count `read_or_create` calls (= compare-and-set attempts). A BEFORE
+    // INSERT trigger fires before PostgreSQL detects the `ON CONFLICT`
+    // duplicate, so each idempotent upsert of `read_or_create` is one count.
+    sqlx::raw_sql(
+        "CREATE TABLE breaker_attempt_probe (attempts bigint NOT NULL); \
+         INSERT INTO breaker_attempt_probe VALUES (0); \
+         CREATE FUNCTION breaker_attempt_probe() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN UPDATE breaker_attempt_probe SET attempts = attempts + 1; RETURN NEW; END $$; \
+         CREATE TRIGGER breaker_attempt_probe_trg BEFORE INSERT ON ai_import.provider_health \
+         FOR EACH ROW EXECUTE FUNCTION breaker_attempt_probe()",
+    )
+    .execute(&pool)
+    .await?;
+    let attempts_before: i64 = sqlx::query_scalar("SELECT attempts FROM breaker_attempt_probe")
+        .fetch_one(&pool)
+        .await?;
+
+    // The barrier holds the row lock only; worker B's committed change is
+    // staged after worker A blocks in its compare-and-set.
+    let mut barrier = lock_breaker_row(&pool).await?;
+    let worker_a = tokio::spawn({
+        let health = PgProviderHealth::new(scoped.clone());
+        async move { health.record_failure(PROVIDER, MODEL, 3, None).await }
+    });
+    await_lock_waiters(&pool, 1, "below threshold, moved closed_at").await?;
+
+    // What a concurrent healthy success commits: `closed_at = now()` and every
+    // other fenced column unchanged.
+    let staged_closed_at: infra::db_time::SqlTimestamp = sqlx::query_scalar(
+        "UPDATE ai_import.provider_health SET closed_at = now() \
+         WHERE provider = $1 AND model = $2 \
+         RETURNING closed_at",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .fetch_one(&mut *barrier)
+    .await?;
+    let staged_closed_at = infra::db_time::ts(staged_closed_at);
+    barrier.commit().await?;
+
+    let decision = worker_a.await??;
+
+    assert_eq!(decision.state, ProviderBreakerState::Closed);
+    assert_eq!(
+        decision.consecutive_failures, 1,
+        "the below-threshold failure must be counted"
+    );
+    let attempts_after: i64 = sqlx::query_scalar("SELECT attempts FROM breaker_attempt_probe")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        attempts_after - attempts_before,
+        1,
+        "the failure must commit on its first compare-and-set attempt: a closed_at \
+         fence on a decision that never read the column would force a re-read, and \
+         CAS_ATTEMPTS such rejections drop the failure"
+    );
+    let snapshot = health.state(PROVIDER, MODEL).await?;
+    assert_eq!(snapshot.state, ProviderBreakerState::Closed);
+    assert_eq!(snapshot.consecutive_failures, 1);
+    // The failure's write must not overwrite the success's close stamp.
+    let stored_closed_at: Option<infra::db_time::SqlTimestamp> = sqlx::query_scalar(
+        "SELECT closed_at FROM ai_import.provider_health \
+         WHERE provider = $1 AND model = $2",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .fetch_one(&pool)
+    .await?;
+    assert_same_instant(
+        stored_closed_at.map(infra::db_time::ts),
+        Some(staged_closed_at),
+    );
     Ok(())
 }
 
