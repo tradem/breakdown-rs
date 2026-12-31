@@ -265,6 +265,7 @@ mod usage_spool_tests {
                 tokens_in,
                 ..LlmCallUsage::default()
             },
+            component: breakdown_core::ai::BilledComponent::Extraction,
         }
     }
 

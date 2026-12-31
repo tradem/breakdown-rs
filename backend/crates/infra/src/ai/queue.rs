@@ -43,8 +43,10 @@ use crate::queries::PgAppliedEpisodeSummaryQuery;
 ///
 /// The key is a storage concern, so it is added here instead of on
 /// [`breakdown_core::ai::BilledCall`] — the domain DTO stays attribution +
-/// usage, and the read path is unchanged because serde ignores the extra field
-/// when it decodes an entry back into the DTO.
+/// component + usage (the component is what restores a failed attempt's
+/// Decision-Model calls into the decision cost component, CodeRabbit review
+/// PR #1201), and the read path is unchanged because serde ignores the extra
+/// field when it decodes an entry back into the DTO.
 #[derive(serde::Serialize)]
 struct LedgerEntry<'a> {
     #[serde(flatten)]

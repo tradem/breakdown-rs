@@ -24,13 +24,13 @@ use crate::ai::workers::script_worker::fold::{
 };
 use crate::ai::workers::usage::{
     append_billed_calls_with_retry, attributed, attributed_billable, drain_usage_spool, hold_job,
-    record_attempt_usage, trial_pending,
+    record_attempt_usage, record_decision_usage, trial_pending,
 };
 use breakdown_core::ai::{
-    AiImportJob, AiImportProgress, AiImportQueue, AiImportStage, BilledCall, DocumentKind,
-    DocumentStructureExtractor, DraftScene, ExistingSeasonCharacter, LlmCallUsage, LlmChatRequest,
-    LlmClient, SceneNeighbors, ScriptContext, SegmentedScript, StoredChunk, Telemetry,
-    TelemetryApplyState, UNCERTAINTY_FIELD_CHARACTERS, UNCERTAINTY_FIELD_SCENE_NUMBER,
+    AiImportJob, AiImportProgress, AiImportQueue, AiImportStage, BilledCall, BilledComponent,
+    DocumentKind, DocumentStructureExtractor, DraftScene, ExistingSeasonCharacter, LlmCallUsage,
+    LlmChatRequest, LlmClient, SceneNeighbors, ScriptContext, SegmentedScript, StoredChunk,
+    Telemetry, TelemetryApplyState, UNCERTAINTY_FIELD_CHARACTERS, UNCERTAINTY_FIELD_SCENE_NUMBER,
     UNCERTAINTY_FIELD_SUMMARY, Uncertainty, UncertaintyKind, UsageAccumulator,
     block_body_states_action, block_body_states_prose, category_conflict_uncertainties,
     ensure_unique_draft_refs, has_summary, neighbor_brackets, normalize_kerning,
@@ -186,8 +186,28 @@ where
         )
         .await?;
         let prior_calls = self.queue.recorded_billed_calls(job.id).await?;
-        extraction_usage.record_all(&BilledCall::usages(&prior_calls));
+        // CodeRabbit review, PR #1201: a failed earlier attempt records the
+        // Decision-Model calls it already paid for on the ledger with the
+        // Decision component. Those entries belong to the decision accumulator
+        // (and its own rate card), never to the extraction seed — but only while
+        // the same decision pair is still configured to price them; an entry
+        // from a changed or now-unavailable Decision Model stays in the
+        // extraction groups, priced by the pair that actually billed it.
+        let decision_pair = self
+            .decision
+            .as_ref()
+            .and_then(DecisionResolution::pass)
+            .map(|pass| (pass.provider, pass.model.clone()));
+        let (prior_decision, prior_extraction): (Vec<BilledCall>, Vec<BilledCall>) =
+            prior_calls.into_iter().partition(|call| {
+                call.component == BilledComponent::Decision
+                    && decision_pair.as_ref().is_some_and(|(provider, model)| {
+                        call.provider == *provider && call.model == *model
+                    })
+            });
+        extraction_usage.record_all(&BilledCall::usages(&prior_extraction));
         let mut decision_usage = UsageAccumulator::default();
+        decision_usage.record_all(&BilledCall::usages(&prior_decision));
         // Issue #970 round 14: this attempt's OWN requests, priced with this
         // worker's pair at completion. The prior attempts' entries stay
         // attributed to the pair that billed them (a re-drive may run under a
@@ -1703,7 +1723,7 @@ where
         // is stored either way (the extraction is already paid for). It runs
         // BEFORE the storing announcement so the progress stage never claims
         // "storing" while a paid request is still outstanding.
-        let continuity = crate::ai::outfit_continuity::run_outfit_continuity_pass(
+        let continuity = match crate::ai::outfit_continuity::run_outfit_continuity_pass(
             // No Decision Model configured (or its resolution failed) still
             // runs deterministic gap reporting, so the reviewer can resolve
             // the offers completeness advertises (issue #1108).
@@ -1731,7 +1751,32 @@ where
                 ))
             },
         )
-        .await?;
+        .await
+        {
+            Ok(report) => report,
+            Err(error) => {
+                // CodeRabbit review, PR #1201: the failed ownership read is
+                // retryable, but this attempt has already paid for
+                // Decision-Model calls — the chunk scoring requests and the
+                // Pass-2 requests that succeeded before the read failed. Those
+                // live only in `decision_usage`, so record them on the ledger
+                // with the Decision component BEFORE propagating: the next
+                // attempt seeds its decision accumulator from them and prices
+                // them with the Decision Model's own rate card instead of
+                // dropping the paid calls for good.
+                record_decision_usage(
+                    self.queue.as_ref(),
+                    self.previews.usage_spool(),
+                    job.id,
+                    worker_id,
+                    self.decision.as_ref(),
+                    &decision_usage,
+                    Uuid::now_v7(),
+                )
+                .await;
+                return Err(error);
+            }
+        };
 
         // Storing boundary (issue #664): the last visibility gap is the
         // preview upload, not a silent stall at "extracting".
@@ -1931,8 +1976,12 @@ where
                             self.pricing.as_deref(),
                             // Issue #970 round 14: the prior requests keep the
                             // pair that billed them; this attempt's own
-                            // requests are priced with this worker's pair.
-                            &prior_calls,
+                            // requests are priced with this worker's pair. The
+                            // Decision-component prior entries were lifted into
+                            // `decision_usage` above (CodeRabbit review,
+                            // PR #1201), so they are not priced a second time
+                            // here.
+                            &prior_extraction,
                             &attributed(self.provider, &self.model, &attempt_calls),
                             // Both components, each with its own rate card
                             // (issue #768).

@@ -547,6 +547,7 @@ impl FakeQueue {
                 provider,
                 model: model.to_owned(),
                 usage,
+                component: breakdown_core::ai::BilledComponent::Extraction,
             });
     }
 
@@ -8120,6 +8121,208 @@ impl DecisionClient for RecordingDecisionClient {
     }
 }
 
+/// Script LLM client for the decision-usage persistence test (CodeRabbit
+/// review, PR #1201): chunk `n` yields one scene for BEN with a plausible
+/// summary and NO outfit, so Pass 2 has one paid decision request per chunk.
+struct TwoChunkGapClient {
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl LlmClient for TwoChunkGapClient {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let scene_number = u32::try_from(call + 1).unwrap_or(1);
+        Ok(LlmCallOutcome::new(
+            ScriptContext {
+                title: Some("fixture".to_owned()),
+                scenes: vec![DraftScene {
+                    draft_ref: format!("chunk-{scene_number}"),
+                    scene_number: Some(scene_number),
+                    mood: Some("I/T".into()),
+                    summary: Some("Ben trägt einen Schutzhelm.".to_owned()),
+                    characters: vec![DraftCharacter::from("BEN")],
+                    outfits: Vec::new(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            LlmCallUsage {
+                tokens_in: 10_000,
+                tokens_out: 2_000,
+                cached_tokens_in: 0,
+                energy_millijoules: 18_000,
+            },
+        ))
+    }
+
+    async fn extract_schedule(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ShootingSchedule>, DomainError> {
+        Err(DomainError::validation(
+            "TwoChunkGapClient only extracts scripts",
+        ))
+    }
+}
+
+fn gap_scoring_worker(
+    queue: Arc<FakeQueue>,
+    previews: Arc<MemoryAiPreviewStore>,
+    decision: Arc<super::DecisionPass>,
+) -> ScriptImportWorker<FakeQueue, TwoChunkGapClient> {
+    ScriptImportWorker {
+        chunks: None,
+        queue,
+        client: Arc::new(TwoChunkGapClient {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        }),
+        previews: previews as Arc<dyn AiPreviewStore>,
+        extractor: PdfInspectorExtractor::default(),
+        provider: LlmProvider::Neuralwatt,
+        model: "deepseek-v4-flash".to_owned(),
+        prompt: "fixture prompt".to_owned(),
+        reasoning_effort: breakdown_core::ai::ReasoningEffortChoice::Auto,
+        bounds: AiImportBounds::default(),
+        pricing: None,
+        decision: Some(super::DecisionResolution::Available(decision)),
+        vision: None,
+    }
+}
+
+/// Answers every decision request like [`RecordingDecisionClient`], and flips
+/// the fake queue's ownership read into a failure on the FIRST Pass-2 continuity
+/// request (CodeRabbit review, PR #1201): that paid request returns, and the
+/// NEXT gap's pre-call guard is the one that fails.
+#[derive(Clone)]
+struct FailOwnershipReadAfterFirstContinuity {
+    queue_state: Arc<Mutex<FakeQueueState>>,
+}
+
+#[async_trait::async_trait]
+impl DecisionClient for FailOwnershipReadAfterFirstContinuity {
+    async fn decide(&self, req: DecisionRequest) -> Result<DecisionCallOutcome, DomainError> {
+        let is_continuity = req.questions.contains_key(question_keys::OUTFIT_CONTINUITY);
+        let mut answers = std::collections::BTreeMap::new();
+        for name in req.questions.keys() {
+            answers.insert(
+                name.clone(),
+                DecisionAnswer {
+                    noul: Some(0.9),
+                    choice: None,
+                    score: Some(vec![0.0, 0.0, 0.0, 0.0, 1.0]),
+                },
+            );
+        }
+        if is_continuity {
+            self.queue_state.lock().unwrap().fail_claim_read = true;
+        }
+        Ok(DecisionCallOutcome {
+            answers,
+            usage: LlmCallUsage {
+                tokens_in: 11,
+                tokens_out: 0,
+                cached_tokens_in: 0,
+                energy_millijoules: 5,
+            },
+        })
+    }
+}
+
+/// CodeRabbit review, PR #1201: the failed ownership read propagates, but the
+/// Decision-Model calls the attempt already paid for (both Pass-1 chunk scoring
+/// and the successful Pass-2 requests) are recorded on the ledger with the
+/// Decision component before it does. The retry seeds its decision accumulator
+/// from those entries and prices them with the Decision Model's own rate card —
+/// and never counts them as extraction usage.
+#[tokio::test]
+async fn a_failed_ownership_read_records_its_decision_usage_and_the_retry_restores_it() {
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let decision = Arc::new(super::DecisionPass {
+        client: Arc::new(FailOwnershipReadAfterFirstContinuity {
+            queue_state: Arc::clone(&queue.state),
+        }),
+        provider: LlmProvider::Neuralwatt,
+        model: "clef-flash".to_owned(),
+    });
+    let worker = gap_scoring_worker(Arc::clone(&queue), Arc::clone(&previews), decision);
+    let job = script_job(AiImportJobId::new());
+    let script = "1. INT. WERKSTATT - TAG\nBen trägt einen Schutzhelm.\n\n2. INT. GARAGE - TAG\nBen repariert das Auto.";
+
+    let error = worker
+        .process_text(&job, "test-worker", script)
+        .await
+        .expect_err("a failed ownership read fails the attempt retryably");
+    assert!(
+        matches!(error, DomainError::ServiceUnavailable { .. }),
+        "the read error keeps its own classification: {error:?}"
+    );
+
+    // The attempt paid for 2 chunk-scoring calls + 1 continuity request before
+    // the next gap's ownership read failed: every one of them is on the ledger,
+    // attributed to the Decision Model with the Decision component.
+    let recorded = {
+        let state = queue.state.lock().unwrap();
+        state
+            .appended_calls
+            .iter()
+            .filter(|call| call.component == breakdown_core::ai::BilledComponent::Decision)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        recorded.len(),
+        3,
+        "two Pass-1 scoring requests and the one paid Pass-2 request that succeeded"
+    );
+    for call in &recorded {
+        assert_eq!(call.provider, LlmProvider::Neuralwatt);
+        assert_eq!(call.model, "clef-flash");
+        assert_eq!(call.usage.tokens_in, 11);
+        assert_eq!(call.usage.energy_millijoules, 5);
+    }
+
+    // The retry runs with the ownership read healthy again and its own
+    // recording decision client.
+    queue.state.lock().unwrap().fail_claim_read = false;
+    let recorder = RecordingDecisionClient::default();
+    let retry_decision = Arc::new(super::DecisionPass {
+        client: Arc::new(recorder.clone()),
+        provider: LlmProvider::Neuralwatt,
+        model: "clef-flash".to_owned(),
+    });
+    let retry = gap_scoring_worker(Arc::clone(&queue), Arc::clone(&previews), retry_decision);
+    retry
+        .process_text(&job, "test-worker", script)
+        .await
+        .expect("the retry completes once the ownership read recovers");
+    let fresh_calls = recorder.states.lock().unwrap().len() as u64;
+    assert!(fresh_calls > 0, "the retry made its own decision calls");
+
+    let state = queue.state.lock().unwrap();
+    let telemetry = state.telemetry.first().expect("telemetry recorded");
+    let decision_component = telemetry
+        .cost
+        .as_ref()
+        .and_then(|cost| cost.decision.as_ref())
+        .expect("the decision component is recorded");
+    assert_eq!(
+        decision_component.tokens_in,
+        (3 + fresh_calls) * 11,
+        "the retry's decision component carries the 3 recorded calls AND its own {fresh_calls}"
+    );
+    assert_eq!(decision_component.energy_millijoules, (3 + fresh_calls) * 5);
+    assert_eq!(
+        telemetry.tokens_in, 40_000,
+        "the extraction component seeds only Extraction-component entries: the four chunk requests \
+         of the two attempts (10 000 tokens each), none of the 3 Decision entries' 33"
+    );
+}
+
 /// Two scripted calls: the FIRST chunk's scene carries a meta summary
 /// (the #668 guard rewrites it to `null`) and an ungrounded costume (the
 /// grounding check drops it); the SECOND chunk's scene is clean.
@@ -12652,6 +12855,7 @@ async fn each_zoning_page_reaches_the_ledger_with_the_vision_pair() {
             provider: LlmProvider::Ovhcloud,
             model: "qwen3-vl-30b-a3b".to_owned(),
             usage,
+            component: breakdown_core::ai::BilledComponent::Extraction,
         }],
         "the page's usage is on the ledger, attributed to the pair that billed it"
     );
@@ -12718,6 +12922,7 @@ async fn a_zero_usage_zoning_answer_still_reaches_the_ledger() {
             provider: LlmProvider::Ovhcloud,
             model: "qwen3-vl-30b-a3b".to_owned(),
             usage: LlmCallUsage::default(),
+            component: breakdown_core::ai::BilledComponent::Extraction,
         }],
         "a zero-usage answer is a recorded call, not an absent one"
     );

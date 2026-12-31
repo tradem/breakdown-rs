@@ -477,6 +477,33 @@ pub struct BilledCall {
     pub provider: LlmProvider,
     pub model: String,
     pub usage: LlmCallUsage,
+    /// Which cost component the request belongs to (issue #1188, CodeRabbit
+    /// review PR #1201).
+    ///
+    /// The completion cost snapshot prices every ledger entry with the
+    /// `(provider, model)` pair it carries; the component records WHICH side of
+    /// the import paid for it, so an attempt that records the Decision-Model
+    /// calls it already bought before a retryable failure can seed the next
+    /// attempt's decision accumulator instead of counting them as extraction
+    /// usage. `#[serde(default)]`: every entry written before this field existed
+    /// is an extraction request.
+    #[serde(default)]
+    pub component: BilledComponent,
+}
+
+/// The cost component one ledger entry belongs to (issue #1188, CodeRabbit
+/// review PR #1201).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BilledComponent {
+    /// Extraction requests — chunk, schedule page and zoning page calls. The
+    /// default for every entry written before the field existed.
+    #[default]
+    Extraction,
+    /// Decision-Model requests — chunk scoring (issue #722) and the Pass-2
+    /// outfit-continuity pass (issue #768). Kept apart so a later attempt can
+    /// restore them into the decision cost component with its own rate card.
+    Decision,
 }
 
 impl BilledCall {

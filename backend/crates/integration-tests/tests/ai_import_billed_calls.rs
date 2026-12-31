@@ -90,6 +90,7 @@ fn call(tokens_in: u64, energy_millijoules: u64) -> BilledCall {
             cached_tokens_in: 0,
             energy_millijoules,
         },
+        component: breakdown_core::ai::BilledComponent::Extraction,
     }
 }
 
