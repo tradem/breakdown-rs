@@ -677,10 +677,31 @@ struct FakeQueueState {
     /// `apply_claim_at` column (issues #863, #911). Run-scoped progress writes
     /// deliberately do NOT re-stamp it, exactly like the adapter.
     apply_run_claimed_at: Option<jiff::Timestamp>,
+    /// Test switch (issue #1188, CodeRabbit review PR #1201): `claim_is_held`
+    /// answers a failed ownership read instead of a verdict.
+    fail_claim_read: bool,
+    /// Arms [`Self::fail_claim_read`] on the FIRST accepted ledger append —
+    /// page 1 is already billed and persisted when page 2's guard asks.
+    fail_claim_after_append: bool,
 }
 
 #[async_trait]
 impl AiImportQueue for FakeQueue {
+    async fn claim_is_held(
+        &self,
+        _id: breakdown_core::ai::AiImportJobId,
+        _worker_id: &str,
+    ) -> Result<bool, DomainError> {
+        // Test switch (issue #1188, CodeRabbit review PR #1201): a failed
+        // ownership read instead of a verdict.
+        if self.state.lock().unwrap().fail_claim_read {
+            return Err(DomainError::service_unavailable(
+                "the ownership read failed (test switch)",
+            ));
+        }
+        Ok(true)
+    }
+
     async fn recorded_billed_calls(
         &self,
         _id: breakdown_core::ai::AiImportJobId,
@@ -734,6 +755,12 @@ impl AiImportQueue for FakeQueue {
             state.appended_calls.extend(calls.iter().cloned());
             state.partial_usage_key = Some(key);
             state.appended_keys.push(key);
+            // CodeRabbit review, PR #1201: arm the ownership-read failure only
+            // AFTER a paid request is on the ledger, so the next page's pre-call
+            // guard is the one that fails.
+            if state.fail_claim_after_append {
+                state.fail_claim_read = true;
+            }
         }
         if lost_ack {
             // Committed, but the caller never learns it.
@@ -11146,6 +11173,98 @@ async fn a_breaker_hold_persists_the_billed_pages_usage() {
         "the pages billed before the hold are persisted once"
     );
     assert_eq!(recorded[0].tokens_in, 100, "page 1's billed usage");
+    assert_eq!(recorded[0].tokens_out, 40);
+}
+
+/// Vision client for the failed-ownership-read ledger test: every page answers
+/// a valid extraction WITH usage, so a duplicated ledger append is observable.
+struct BilledPageVisionClient;
+
+#[async_trait]
+impl LlmClient for BilledPageVisionClient {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        Err(DomainError::validation(
+            "BilledPageVisionClient only extracts schedule pages",
+        ))
+    }
+
+    async fn chat_vision_constrained(
+        &self,
+        request: &breakdown_core::ai::LlmVisionRequest,
+    ) -> Result<LlmCallOutcome<breakdown_core::ai::SchedulePageExtraction>, DomainError> {
+        Ok(LlmCallOutcome::new(
+            breakdown_core::ai::SchedulePageExtraction {
+                legend_entries: Vec::new(),
+                rows: vec![breakdown_core::ai::SchedulePageRow {
+                    row_ref: format!("page-{}", request.page.page_number),
+                    scene_ref: Some(format!("294.{}", request.page.page_number)),
+                    shooting_day_label: Some("1. Drehtag: Mo. 18.10.2021".to_owned()),
+                    date: None,
+                    location: Some("KLINIKUM".to_owned()),
+                    order: Some(1),
+                    cast_codes: Vec::new(),
+                }],
+                end_of_page_shooting_day_label: None,
+                end_of_page_date: None,
+            },
+            breakdown_core::ai::LlmCallUsage {
+                tokens_in: 100,
+                tokens_out: 40,
+                cached_tokens_in: 0,
+                energy_millijoules: 0,
+            },
+        ))
+    }
+}
+
+/// CodeRabbit review, PR #1201 (issue #1188): when the ownership read fails
+/// after page 1 was billed and its ledger append landed, the failure must NOT
+/// carry page 1's usage again. The failure handler appends whatever it is
+/// handed under a FRESH key, so re-carrying `page_calls` would record page 1
+/// twice and every later cost snapshot of the job would inherit the duplicate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_guards_failed_ownership_read_carries_no_already_persisted_usage() {
+    let queue = Arc::new(FakeQueue::default());
+    // Flip `claim_is_held` into a failed read on the FIRST accepted ledger
+    // append: page 1 is paid for and persisted before page 2's guard asks.
+    queue.state.lock().unwrap().fail_claim_after_append = true;
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let worker = ScheduleImportWorker {
+        queue: Arc::clone(&queue),
+        client: Arc::new(BilledPageVisionClient),
+        previews: previews as Arc<dyn AiPreviewStore>,
+        extractor: PdfInspectorExtractor::default(),
+        provider: LlmProvider::Neuralwatt,
+        model: "qwen3-vl".to_owned(),
+        prompt: "fixture prompt".to_owned(),
+        flat_prompt: "fixture prompt".to_owned(),
+        reasoning_effort: breakdown_core::ai::ReasoningEffortChoice::Auto,
+        bounds: AiImportBounds::default(),
+        pricing: None,
+        decision: None,
+        vision: None,
+        zdr_attested: false,
+    };
+    let job = schedule_job(SourceFormat::Pdf);
+
+    let error = worker
+        .process(&job, "test-worker", &two_page_pdf())
+        .await
+        .expect_err("a failed ownership read must fail the attempt, not complete it");
+    assert!(
+        matches!(error, DomainError::ServiceUnavailable { .. }),
+        "the read error keeps its own classification: {error:?}"
+    );
+    let recorded = queue.partial_usage();
+    assert_eq!(
+        recorded.len(),
+        1,
+        "page 1's paid request was already on the ledger — the guard failure must not append it a second time"
+    );
+    assert_eq!(recorded[0].tokens_in, 100);
     assert_eq!(recorded[0].tokens_out, 40);
 }
 

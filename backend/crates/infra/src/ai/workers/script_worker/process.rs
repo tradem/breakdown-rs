@@ -1717,21 +1717,21 @@ where
             &mut decision_usage,
             &scene_neighbors,
             // Issue #1188: the same ownership question as every other paid call
-            // — the job row decides, not the stale heartbeat flag.
+            // — the job row decides, not the stale heartbeat flag. The guard's
+            // verdict travels as its own result (CodeRabbit review, PR #1201):
+            // a confirmed lost claim stops the pass, while a failed ownership
+            // read fails the attempt retryably instead of masquerading as a
+            // lost claim.
             || {
-                Box::pin(async {
-                    crate::ai::workers::retry::ensure_claim_holds(
-                        self.queue.as_ref(),
-                        heartbeat.as_ref(),
-                        job.id,
-                        worker_id,
-                    )
-                    .await
-                    .is_err()
-                })
+                Box::pin(crate::ai::workers::retry::ensure_claim_holds(
+                    self.queue.as_ref(),
+                    heartbeat.as_ref(),
+                    job.id,
+                    worker_id,
+                ))
             },
         )
-        .await;
+        .await?;
 
         // Storing boundary (issue #664): the last visibility gap is the
         // preview upload, not a silent stall at "extracting".

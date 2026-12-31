@@ -741,9 +741,18 @@ where
             // Issue #970 round 14: `render_page` awaited, so another worker may
             // own the job by now — stop BEFORE the paid request instead of
             // paying for a page the new owner is already extracting.
+            //
+            // No usage rides along: `page_calls` holds the EARLIER pages'
+            // requests, and each one was already appended to the job row's
+            // ledger when its page succeeded (`append_billed_calls_with_retry`
+            // below). Carrying them here would make the caller's failure handler
+            // append them a second time under a fresh key — the ledger
+            // deduplicates by key, not by payload — and every cost snapshot of
+            // the job would inherit the duplicate (CodeRabbit review, PR #1201).
+            // Nothing has been bought for THIS page yet.
             ensure_claim_holds(self.queue.as_ref(), heartbeat, job.id, worker_id)
                 .await
-                .map_err(|error| CallFailure::guard_failed(error, &page_calls))?;
+                .map_err(|error| CallFailure::guard_failed(error, &[]))?;
             if rendered_total > max_rendered_total {
                 return Err(CallFailure::from(DomainError::validation(format!(
                     "rendered schedule pages exceed the document-wide byte ceiling \

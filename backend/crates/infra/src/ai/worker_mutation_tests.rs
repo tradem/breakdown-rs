@@ -22,9 +22,12 @@ use tokio::sync::Mutex;
 
 use crate::ai::pdf_inspector::PdfInspectorExtractor;
 use crate::ai::workers::{
-    ScheduleImportWorker, ScriptImportWorker, claim_lost_error, ensure_claim_holds,
+    ScheduleImportWorker, ScheduleVision, ScriptImportWorker, claim_lost_error, ensure_claim_holds,
 };
-use breakdown_core::ai::{AiDocumentSource, AiPreviewStore};
+use breakdown_core::ai::{
+    AiDocumentSource, AiPreviewStore, DocumentStructureExtractor, ExtractionOptions, RenderOptions,
+    RenderedPage, StructuredDocument, StructuredPage,
+};
 
 // ===========================================================================
 // Mock queue for unit tests
@@ -43,6 +46,9 @@ struct MockQueue {
     /// that names another owner while the local heartbeat flag is still
     /// `false`).
     claim_verdict: Mutex<Option<bool>>,
+    /// When set, `claim_is_held` fails with this error once (CodeRabbit review,
+    /// PR #1201: a failed ownership read, not a verdict).
+    claim_error: Mutex<Option<DomainError>>,
 }
 
 impl MockQueue {
@@ -54,6 +60,7 @@ impl MockQueue {
             claimed_by: Mutex::new(None),
             progress_error: Mutex::new(None),
             claim_verdict: Mutex::new(None),
+            claim_error: Mutex::new(None),
         }
     }
 
@@ -193,6 +200,9 @@ impl AiImportQueue for MockQueue {
         _id: AiImportJobId,
         _worker_id: &str,
     ) -> Result<bool, DomainError> {
+        if let Some(error) = self.claim_error.lock().await.take() {
+            return Err(error);
+        }
         Ok(self.claim_verdict.lock().await.unwrap_or(true))
     }
 
@@ -601,6 +611,86 @@ impl LlmClient for BlockFallbackMockClient {
             LlmCallUsage::default(),
         ))
     }
+}
+
+/// Structure extractor for the zoning-guard test: one empty page, one tiny
+/// "PNG" per render — enough to reach the ownership guard without a real PDF.
+struct StubStructureExtractor;
+
+impl DocumentStructureExtractor for StubStructureExtractor {
+    fn parser_fingerprint(&self) -> &'static str {
+        "stub-v1"
+    }
+
+    async fn extract(
+        &self,
+        _bytes: &[u8],
+        _options: ExtractionOptions,
+    ) -> Result<StructuredDocument, DomainError> {
+        Ok(StructuredDocument::new(
+            "stub-v1",
+            vec![StructuredPage::new(1, 0.0, 0.0)],
+        ))
+    }
+
+    async fn render_page(
+        &self,
+        _bytes: &[u8],
+        page_number: u32,
+        _options: RenderOptions,
+    ) -> Result<RenderedPage, DomainError> {
+        Ok(RenderedPage::new(page_number, vec![1, 2, 3]))
+    }
+}
+
+/// CodeRabbit review, PR #1201: an ownership read that fails inside the VLM
+/// structural-zoning pass is a database error to retry, never "the zoning
+/// helper is unavailable" — `segment_with_optional_zones` must propagate it
+/// instead of absorbing it into the widened deterministic segmentation.
+#[tokio::test]
+async fn zoning_propagates_a_failed_ownership_read_instead_of_widening() {
+    let queue = Arc::new(MockQueue::new());
+    queue.enqueue_job(DocumentKind::Script).await;
+    let job = queue
+        .claim_next_kind("worker-1", DocumentKind::Script)
+        .await
+        .expect("claim should succeed")
+        .expect("fixture enqueued one script job");
+    *queue.claim_error.lock().await = Some(DomainError::service_unavailable(
+        "the ownership read failed (fixture)",
+    ));
+    let worker = ScriptImportWorker {
+        chunks: None,
+        queue,
+        client: Arc::new(MockClient),
+        previews: Arc::new(MockPreviewStore),
+        extractor: StubStructureExtractor,
+        provider: LlmProvider::OpenAI,
+        model: "gpt-4o".into(),
+        prompt: "test".into(),
+        reasoning_effort: breakdown_core::ai::ReasoningEffortChoice::Auto,
+        bounds: AiImportBounds::default(),
+        pricing: None,
+        decision: None,
+        vision: Some(ScheduleVision {
+            client: Arc::new(MockClient),
+            provider: LlmProvider::OpenAI,
+            model: "gpt-4o".into(),
+            zdr_attested: false,
+        }),
+    };
+    // One empty page: the deterministic Pass 0 recognises no script body, so
+    // the zoning pass (and its ownership guard) is reached.
+    let document = StructuredDocument::new("stub-v1", vec![StructuredPage::new(1, 0.0, 0.0)]);
+
+    let error = worker
+        .segment_with_optional_zones(&job, "worker-1", &[], &document, None)
+        .await
+        .expect_err("a failed ownership read must not fall back to widened segmentation");
+    assert!(
+        matches!(error, DomainError::ServiceUnavailable { .. }),
+        "the read failure keeps its own classification: {error:?}"
+    );
 }
 
 fn script_worker<C: LlmClient + 'static>(
