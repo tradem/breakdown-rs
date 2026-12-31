@@ -150,6 +150,14 @@ impl PgProviderHealth {
     /// decision stale — accepting it would move the `STABLE_WINDOW` reference
     /// or shorten a deferral an earlier failure earned. `IS NOT DISTINCT FROM`
     /// keeps `NULL` matching `NULL` for the two nullable timestamps.
+    ///
+    /// `closed_at` is fenced **only** on the `closed → open` transition, the
+    /// one transition that reads it (`flap_count_on_open`, review of PR #1193):
+    /// every other decision writes a value that does not depend on it, and a
+    /// healthy success stamps `closed_at = now()` on every paid call. Fencing
+    /// the column unconditionally would reject a below-threshold failure — and
+    /// a concurrent success — that a moved `closed_at` never made stale, and
+    /// four such rejections drop the failure (`CAS_ATTEMPTS`).
     async fn cas(
         &self,
         provider: LlmProvider,
@@ -157,6 +165,7 @@ impl PgProviderHealth {
         observed: BreakerCounters,
         decision: BreakerDecision,
     ) -> Result<bool, DomainError> {
+        let fences_closed_at = observed.state == ProviderBreakerState::Closed && decision.opened;
         let result = sqlx::query(
             r#"
             UPDATE ai_import.provider_health
@@ -181,7 +190,7 @@ impl PgProviderHealth {
               AND consecutive_failures = $11
               AND flap_count = $12
               AND retry_at IS NOT DISTINCT FROM $13
-              AND closed_at IS NOT DISTINCT FROM $14
+              AND (NOT $15 OR closed_at IS NOT DISTINCT FROM $14)
             "#,
         )
         .bind(provider.as_str())
@@ -198,6 +207,7 @@ impl PgProviderHealth {
         .bind(observed.flap_count as i32)
         .bind(sql_ts_opt(observed.retry_at))
         .bind(sql_ts_opt(observed.closed_at))
+        .bind(fences_closed_at)
         .execute(&self.pool)
         .await
         .map_err(map_sqlx_error)?;

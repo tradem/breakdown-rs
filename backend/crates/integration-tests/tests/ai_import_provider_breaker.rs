@@ -1984,19 +1984,18 @@ async fn concurrent_probe_resolution_grants_one_lease_and_counts_one_failure() -
 // ---------------------------------------------------------------------------
 
 /// Issue #1189: the breaker compare-and-set must fence on every column the
-/// decision reads, not only `(state, consecutive_failures)`.
+/// decision reads, not only `(state, consecutive_failures)`. One race per
+/// column, each moving **only** its own column, so removing a single predicate
+/// fails a named test (review of PR #1193).
 ///
-/// Worker A reads an `open / cf=2 / flap=1 / retry_at=+10 min` row and decides
-/// a retryable failure from it. While A's `UPDATE` is blocked behind the
-/// barrier, worker B commits a change with the same
-/// `(state, consecutive_failures)` and a different `flap_count` and `retry_at`.
-/// A's compare-and-set must change 0 rows, re-read the fresh counters and
-/// commit the decision computed from them. The old `(state, cf)`-only
-/// predicate matched: it wrote `flap_count` back to `1` and pulled the probe
-/// schedule back from 20 to 10 minutes — the deferral an earlier hint earned
-/// (issue #926).
+/// `flap_count`: worker A reads an `open / cf=2 / flap=1 / retry_at=+10 min` row
+/// and decides a retryable failure from it. While A's `UPDATE` is blocked
+/// behind the barrier, worker B commits a change with the same `(state,
+/// consecutive_failures, retry_at)` and only a different `flap_count`. A's
+/// compare-and-set must change 0 rows, re-read the fresh counters and write
+/// `flap_count = 3` instead of the `1` it observed.
 #[tokio::test]
-async fn a_compare_and_set_never_commits_a_decision_from_an_out_of_date_row() -> Result<()> {
+async fn a_compare_and_set_rejects_a_decision_from_a_stale_flap_count() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;
     let health = PgProviderHealth::new(pool.clone());
     ensure_breaker_row(&pool).await?;
@@ -2026,13 +2025,80 @@ async fn a_compare_and_set_never_commits_a_decision_from_an_out_of_date_row() ->
         async move { health.record_failure(PROVIDER, MODEL, 3, None).await }
     });
     // A has read the pre-barrier counters and is blocked in its compare-and-set.
-    await_lock_waiters(&pool, 1, "stale compare-and-set").await?;
+    await_lock_waiters(&pool, 1, "stale flap_count").await?;
 
-    // Worker B's committed change, staged inside the barrier transaction: same
-    // `(state, consecutive_failures)`, different `flap_count` and `retry_at`.
+    // Worker B's committed change, staged inside the barrier transaction: only
+    // `flap_count` moves. State, consecutive_failures and retry_at stay equal.
+    sqlx::query(
+        "UPDATE ai_import.provider_health SET flap_count = 3 \
+         WHERE provider = $1 AND model = $2",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .execute(&mut *barrier)
+    .await?;
+    barrier.commit().await?;
+
+    let decision = worker_a.await??;
+
+    assert_eq!(
+        decision.flap_count, 3,
+        "worker A must re-decide against the fresh row, not commit the flap_count it observed"
+    );
+    let snapshot = health.state(PROVIDER, MODEL).await?;
+    assert_eq!(snapshot.state, ProviderBreakerState::Open);
+    assert_eq!(snapshot.consecutive_failures, 3);
+    assert_eq!(
+        snapshot.flap_count, 3,
+        "worker A's stale compare-and-set must change 0 rows: the fresh flap_count must survive"
+    );
+    Ok(())
+}
+
+/// Issue #1189: a moved `retry_at` alone makes the decision stale.
+///
+/// Worker A reads an `open / cf=2 / flap=1 / retry_at=+10 min` row and decides
+/// a retryable failure from it. Worker B commits a change that only moves
+/// `retry_at` to +20 minutes. The old `(state, consecutive_failures, flap_count)`
+/// predicate matched and pulled the probe schedule back to 10 minutes — the
+/// deferral an earlier provider hint earned (issue #926). With the fence A's
+/// compare-and-set changes 0 rows, re-reads the fresh row and keeps the
+/// 20-minute probe time.
+#[tokio::test]
+async fn a_compare_and_set_rejects_a_decision_from_a_stale_retry_at() -> Result<()> {
+    let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let health = PgProviderHealth::new(pool.clone());
+    ensure_breaker_row(&pool).await?;
+    let scoped = scoped_pool(&pool).await?;
+
+    // Worker A's read: an open breaker with a 10-minute probe deferral.
+    sqlx::query(
+        "UPDATE ai_import.provider_health \
+         SET state = 'open', consecutive_failures = 2, flap_count = 1, \
+             retry_at = now() + interval '10 minutes' \
+         WHERE provider = $1 AND model = $2",
+    )
+    .bind(PROVIDER.as_str())
+    .bind(MODEL)
+    .execute(&pool)
+    .await?;
+
+    // The barrier holds the row lock only; worker B's change is staged after
+    // worker A blocks (see the `flap_count` test above for why).
+    let mut barrier = lock_breaker_row(&pool).await?;
+
+    let worker_a = tokio::spawn({
+        let health = PgProviderHealth::new(scoped.clone());
+        async move { health.record_failure(PROVIDER, MODEL, 3, None).await }
+    });
+    // A has read the pre-barrier counters and is blocked in its compare-and-set.
+    await_lock_waiters(&pool, 1, "stale retry_at").await?;
+
+    // Worker B's committed change, staged inside the barrier transaction: only
+    // `retry_at` moves. State, consecutive_failures and flap_count stay equal.
     let staged_retry_at: infra::db_time::SqlTimestamp = sqlx::query_scalar(
         "UPDATE ai_import.provider_health \
-         SET flap_count = 3, retry_at = now() + interval '20 minutes' \
+         SET retry_at = now() + interval '20 minutes' \
          WHERE provider = $1 AND model = $2 \
          RETURNING retry_at",
     )
@@ -2045,18 +2111,10 @@ async fn a_compare_and_set_never_commits_a_decision_from_an_out_of_date_row() ->
 
     let decision = worker_a.await??;
 
-    assert_eq!(
-        decision.flap_count, 3,
-        "worker A must re-decide against the fresh row, not commit the flap_count it observed"
-    );
     assert_same_instant(decision.retry_at, Some(staged_retry_at));
     let snapshot = health.state(PROVIDER, MODEL).await?;
     assert_eq!(snapshot.state, ProviderBreakerState::Open);
     assert_eq!(snapshot.consecutive_failures, 3);
-    assert_eq!(
-        snapshot.flap_count, 3,
-        "worker A's stale compare-and-set must change 0 rows: the fresh flap_count must survive"
-    );
     assert_same_instant(snapshot.retry_at, Some(staged_retry_at));
     Ok(())
 }
