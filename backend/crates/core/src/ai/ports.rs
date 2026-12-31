@@ -1040,6 +1040,32 @@ pub trait AiImportQueue: Send + Sync {
         None
     }
 
+    /// Whether `worker_id` still owns the claim on job `id`, read from the
+    /// authoritative job row (issue #1188).
+    ///
+    /// This is the **read-side** counterpart of the owner-fenced lifecycle
+    /// writes below. The worker's own heartbeat flag is only a cache of what a
+    /// renewal observed on an earlier tick, so it can be up to one renewal
+    /// interval stale — long enough for a new owner to have reclaimed the row
+    /// while the old owner still believes it holds the claim. Workers therefore
+    /// ask this before every paid request, next to the heartbeat flag.
+    ///
+    /// `Ok(false)` means the row names another owner, or the job left
+    /// `running`, or it is gone: the caller abandons the job instead of spending
+    /// on work it no longer owns. An `Err` is a **failed read**, not a lost
+    /// claim — the caller must propagate it as the read error it is, never
+    /// treat it as proof of ownership or of loss.
+    ///
+    /// The default returns `Ok(true)` for backends without a lease: in-memory
+    /// and test queues never expire a claim, so there is nothing to fence.
+    async fn claim_is_held(
+        &self,
+        _id: AiImportJobId,
+        _worker_id: &str,
+    ) -> Result<bool, DomainError> {
+        Ok(true)
+    }
+
     /// Re-affirm `running` and extend the claim lease (heartbeat).
     async fn mark_running(&self, id: AiImportJobId, worker_id: &str) -> Result<(), DomainError>;
     async fn mark_succeeded(

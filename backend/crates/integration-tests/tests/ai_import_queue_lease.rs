@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: longcat-2.0-free (opencode)
 // Co-authored-by: deepseek-v4-flash (opencode-go)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Worker-lease recovery contract for the AI import queue (issue #177).
 //!
@@ -130,6 +131,53 @@ async fn claim_records_worker_id_and_lease_expiry() -> Result<()> {
     assert!(
         lease_expires_at.is_some(),
         "a claim must set a lease deadline"
+    );
+    Ok(())
+}
+
+/// The read side of the pre-call ownership guard (issue #1188):
+/// `claim_is_held` answers for the row's **current** owner only, so a stale
+/// owner is refused the moment another worker reclaimed the job — without
+/// waiting for the heartbeat task to tick.
+#[tokio::test]
+async fn claim_is_held_follows_the_row_owner() -> Result<()> {
+    let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let crashing = PgAiImportQueue::new(pool.clone()).with_lease(Duration::ZERO);
+    let recovering = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_mins(15));
+    let id = seed_job(&crashing, "guard-user", "guard-row", DocumentKind::Script).await;
+
+    assert!(
+        !crashing.claim_is_held(id, "worker-a").await?,
+        "an unclaimed job is held by nobody"
+    );
+
+    let claimed = crashing.claim_next("worker-a").await?.expect("claimable");
+    assert_eq!(claimed.id, id);
+    assert!(crashing.claim_is_held(id, "worker-a").await?);
+    assert!(
+        !crashing.claim_is_held(id, "worker-b").await?,
+        "a foreign worker must never be told it holds the claim"
+    );
+
+    let reclaimed = recovering
+        .claim_next("worker-b")
+        .await?
+        .expect("an expired lease must be reclaimable");
+    assert_eq!(reclaimed.id, id);
+    assert!(
+        !crashing.claim_is_held(id, "worker-a").await?,
+        "the previous owner must be refused after the reclaim"
+    );
+    assert!(recovering.claim_is_held(id, "worker-b").await?);
+
+    // A terminal transition releases the claim, so the row stops speaking for
+    // the worker it still names as its last owner.
+    recovering
+        .mark_succeeded(id, "worker-b", "preview-handle")
+        .await?;
+    assert!(
+        !recovering.claim_is_held(id, "worker-b").await?,
+        "a completed job holds no claim"
     );
     Ok(())
 }

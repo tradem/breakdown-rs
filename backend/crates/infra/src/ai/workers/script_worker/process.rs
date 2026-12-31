@@ -15,7 +15,7 @@ use crate::ai::workers::decision::{
 };
 use crate::ai::workers::job_ops::resolved_reasoning_effort;
 use crate::ai::workers::provider_gate::ProviderGate;
-use crate::ai::workers::retry::{ensure_claim_holds, retry_chat};
+use crate::ai::workers::retry::{JobClaimGuard, ensure_claim_holds, retry_chat};
 use crate::ai::workers::script_worker::ScriptImportWorker;
 use crate::ai::workers::script_worker::fold::{
     RepairableField, bounded_dropped_name, fill_repairable_fields, fold_chunk_rows,
@@ -349,9 +349,14 @@ where
         // Issue #1092: the claim guard every paid call of this attempt consults
         // between its tries — the same question the loop already asks before
         // each chunk (`ensure_claim_holds`), asked at the seam that owns the
-        // retries. Built once and borrowed: it reads the live heartbeat flag, so
-        // the answer is always the current one.
-        let claim = || ensure_claim_holds(heartbeat.as_ref(), job.id, worker_id);
+        // retries. Built once and borrowed: it reads the live heartbeat flag and
+        // the job row (issue #1188), so the answer is always the current one.
+        let claim = JobClaimGuard {
+            queue: self.queue.as_ref(),
+            heartbeat: heartbeat.as_ref(),
+            job_id: job.id,
+            worker_id,
+        };
         for (chunk_index, chunk) in chunks.iter().enumerate() {
             // Issue #942 W1 follow-up: trial ownership is a fact about the NEXT
             // paid call, not about the whole attempt. A successful first chunk
@@ -414,7 +419,7 @@ where
             // experiment, not a repair.
             let summary_retry_request = request.clone();
             // Stop before the next paid call: another worker owns the job.
-            ensure_claim_holds(heartbeat.as_ref(), job.id, worker_id)?;
+            ensure_claim_holds(self.queue.as_ref(), heartbeat.as_ref(), job.id, worker_id).await?;
             let index = u32::try_from(chunk_index).map_err(|error| {
                 DomainError::validation(format!("script chunk index exceeds range: {error}"))
             })?;
@@ -491,7 +496,13 @@ where
                         // Re-check the claim right before the write: the store's
                         // row lock is the real fence, but stopping here keeps a
                         // displaced worker from even attempting it.
-                        ensure_claim_holds(heartbeat.as_ref(), job.id, worker_id)?;
+                        ensure_claim_holds(
+                            self.queue.as_ref(),
+                            heartbeat.as_ref(),
+                            job.id,
+                            worker_id,
+                        )
+                        .await?;
                         // The stored unit is one paid call, so its usage is the
                         // summed counters. The job row's ledger keeps the
                         // per-request entries the pricing needs.
@@ -674,7 +685,13 @@ where
                                 .await;
                                 gate = ProviderGate { trial, ..gate };
                             }
-                            ensure_claim_holds(heartbeat.as_ref(), job.id, worker_id)?;
+                            ensure_claim_holds(
+                                self.queue.as_ref(),
+                                heartbeat.as_ref(),
+                                job.id,
+                                worker_id,
+                            )
+                            .await?;
                             match retry_chat(
                                 self.client.as_ref(),
                                 summary_retry_request,
@@ -737,7 +754,13 @@ where
                                             .map(|stored| &stored.payload)
                                             .or(stored_parse.as_ref())
                                     {
-                                        ensure_claim_holds(heartbeat.as_ref(), job.id, worker_id)?;
+                                        ensure_claim_holds(
+                                            self.queue.as_ref(),
+                                            heartbeat.as_ref(),
+                                            job.id,
+                                            worker_id,
+                                        )
+                                        .await?;
                                         store
                                             .put(
                                                 job.id,
@@ -1693,7 +1716,20 @@ where
             // the decision component.
             &mut decision_usage,
             &scene_neighbors,
-            || crate::ai::heartbeat::claim_lost(heartbeat.as_ref()),
+            // Issue #1188: the same ownership question as every other paid call
+            // — the job row decides, not the stale heartbeat flag.
+            || {
+                Box::pin(async {
+                    crate::ai::workers::retry::ensure_claim_holds(
+                        self.queue.as_ref(),
+                        heartbeat.as_ref(),
+                        job.id,
+                        worker_id,
+                    )
+                    .await
+                    .is_err()
+                })
+            },
         )
         .await;
 

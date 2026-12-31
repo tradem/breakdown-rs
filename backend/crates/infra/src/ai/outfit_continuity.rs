@@ -30,6 +30,7 @@
 //! already paid for its extraction.
 
 use std::collections::HashMap;
+use std::pin::Pin;
 
 use breakdown_core::ai::{
     ContinuityOutcome, DecisionRequest, DraftOutfit, DraftOutfitCandidate, DraftOutfitOrigin,
@@ -88,12 +89,25 @@ enum PaidGapOutcome {
     },
 }
 
+/// The awaited pre-call ownership question this pass asks before every paid
+/// request (issue #1188).
+///
+/// Boxed and `Send` because the pass runs inside the worker's spawned task: an
+/// async closure cannot promise a `Send` future on its own, and the answer is
+/// the owner-fenced job-row read of `workers::retry::ensure_claim_holds`, not
+/// the stale heartbeat flag alone. `true` (lost claim, or a failed ownership
+/// read) stops the paid half of the pass — it is best-effort by contract.
+pub type ClaimCheck<'a> = Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>;
+
 /// Run Pass 2 over the merged preview.
 ///
 /// `claim_lost` is polled before every paid request: a worker whose lease lapsed
-/// must stop rather than spend on a job another worker now owns. The pass never
-/// returns an error — the caller stores the preview either way.
-pub async fn run_outfit_continuity_pass(
+/// must stop rather than spend on a job another worker now owns. It awaits the
+/// production guard (issue #1188), which reads the job row rather than trusting
+/// the heartbeat flag alone — this pass spends money like any other, so it gets
+/// the same authoritative answer. The pass never returns an error — the caller
+/// stores the preview either way.
+pub async fn run_outfit_continuity_pass<'a>(
     // `None` when no Decision Model is configured or its resolution failed:
     // deterministic gap reporting still runs so the picker matches the apply's
     // candidates (issue #1108).
@@ -107,7 +121,7 @@ pub async fn run_outfit_continuity_pass(
     // An empty slice is the honest degradation when no segmentation metadata
     // is available; the decision then sees `null` neighbours.
     neighbors: &[SceneNeighbors],
-    claim_lost: impl Fn() -> bool,
+    claim_lost: impl Fn() -> ClaimCheck<'a>,
 ) -> ContinuityPassReport {
     let gaps = undressed_cast_gaps(preview);
     let mut report = ContinuityPassReport {
@@ -135,7 +149,7 @@ pub async fn run_outfit_continuity_pass(
             continue;
         }
         let prior = prior_outfit(preview, gap.scene_index, &gap.character_identity);
-        if claim_lost() {
+        if claim_lost().await {
             tracing::warn!(
                 remaining = gaps.len() - position,
                 "ai outfit-continuity: claim lost, Pass 2 stops"

@@ -452,7 +452,7 @@ where
             // `render_page` awaited, so another worker may own the job by now —
             // stop BEFORE the paid request instead of buying a page for a job
             // this worker no longer holds (same rule as the schedule path).
-            ensure_claim_holds(heartbeat, job.id, worker_id)?;
+            ensure_claim_holds(self.queue.as_ref(), heartbeat, job.id, worker_id).await?;
             let hint = render_schedule_page_spatial_hint(page);
             let request = breakdown_core::ai::LlmVisionRequest {
                 provider: vision.provider,

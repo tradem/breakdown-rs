@@ -39,6 +39,10 @@ struct MockQueue {
     claimed_by: Mutex<Option<String>>,
     /// When set, `mark_progress` fails with this error (fault injection).
     progress_error: Mutex<Option<DomainError>>,
+    /// When set, `claim_is_held` answers this verdict (issue #1188: a job row
+    /// that names another owner while the local heartbeat flag is still
+    /// `false`).
+    claim_verdict: Mutex<Option<bool>>,
 }
 
 impl MockQueue {
@@ -49,6 +53,7 @@ impl MockQueue {
             progress_log: Mutex::new(Vec::new()),
             claimed_by: Mutex::new(None),
             progress_error: Mutex::new(None),
+            claim_verdict: Mutex::new(None),
         }
     }
 
@@ -181,6 +186,14 @@ impl AiImportQueue for MockQueue {
             *self.claimed_by.lock().await = Some(worker_id.to_owned());
         }
         Ok(claimed)
+    }
+
+    async fn claim_is_held(
+        &self,
+        _id: AiImportJobId,
+        _worker_id: &str,
+    ) -> Result<bool, DomainError> {
+        Ok(self.claim_verdict.lock().await.unwrap_or(true))
     }
 
     async fn mark_progress(
@@ -1074,13 +1087,28 @@ async fn claim_resets_progress_from_a_prior_attempt() {
 async fn a_lost_claim_refuses_further_billable_work() {
     let lost = crate::ai::heartbeat::LeaseHeartbeat::with_lost_claim();
     let id = AiImportJobId::new();
+    let queue = MockQueue::new();
 
-    let refused = ensure_claim_holds(Some(&lost), id, "worker-a");
+    let refused = ensure_claim_holds(&queue, Some(&lost), id, "worker-a").await;
     assert!(
         matches!(refused, Err(DomainError::Conflict { .. })),
         "an orphaned worker must be refused before the paid call: {refused:?}"
     );
 
     // No heartbeat = no lease (in-memory queue): never a lost claim.
-    assert!(ensure_claim_holds(None, id, "worker-a").is_ok());
+    assert!(
+        ensure_claim_holds(&queue, None, id, "worker-a")
+            .await
+            .is_ok()
+    );
+
+    // Issue #1188: the flag can stay `false` (the renewal task has not ticked
+    // since the reclaim), so the guard must also read the job row. A `false`
+    // verdict from `claim_is_held` refuses the call even with no flag set.
+    *queue.claim_verdict.lock().await = Some(false);
+    let stale = ensure_claim_holds(&queue, None, id, "worker-a").await;
+    assert!(
+        matches!(stale, Err(DomainError::Conflict { .. })),
+        "a row that names another owner must refuse the paid call: {stale:?}"
+    );
 }

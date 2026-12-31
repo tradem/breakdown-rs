@@ -134,7 +134,7 @@ async fn a_continuation_attaches_a_continued_from_scene_outfit() {
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { false }),
     )
     .await;
     assert_eq!(report.gaps, 1);
@@ -170,7 +170,7 @@ async fn an_inference_attaches_a_context_look_and_a_review_entry() {
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { false }),
     )
     .await;
     assert_eq!(report.inferred, 1);
@@ -200,7 +200,7 @@ async fn a_gap_answer_records_the_script_derivable_candidates_only() {
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { false }),
     )
     .await;
     assert_eq!(report.gaps_reported, 1);
@@ -229,7 +229,7 @@ async fn a_first_appearance_offers_no_candidates() {
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { false }),
     )
     .await;
     assert_eq!(report.gaps_reported, 1);
@@ -245,7 +245,7 @@ async fn a_decision_failure_keeps_extraction_and_offers_deterministic_candidates
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { false }),
     )
     .await;
     assert_eq!(report.undecided, 1);
@@ -290,7 +290,7 @@ async fn a_lost_claim_stops_before_the_next_paid_request() {
         &mut preview,
         &mut usage,
         &[],
-        || true,
+        || Box::pin(async { true }),
     )
     .await;
     assert_eq!(report.gaps, 2);
@@ -320,7 +320,7 @@ async fn a_preview_without_gaps_is_a_no_op() {
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { false }),
     )
     .await;
     assert_eq!(report, ContinuityPassReport::default());
@@ -341,7 +341,7 @@ async fn pass_two_telemetry_accumulates_into_the_job_usage() {
         &mut preview,
         &mut usage,
         &[],
-        || false,
+        || Box::pin(async { false }),
     )
     .await;
     assert_eq!(usage.usage.tokens_in, 11);
@@ -361,7 +361,7 @@ async fn a_stub_scenes_cast_member_is_offered_a_context_candidate_without_a_paid
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { false }),
     )
     .await;
     assert_eq!(report.gaps, 1);
@@ -394,7 +394,7 @@ async fn a_first_appearance_gap_offers_its_scene_context_candidate() {
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { false }),
     )
     .await;
     assert_eq!(report.gaps_reported, 1);
@@ -422,7 +422,7 @@ async fn an_inferred_look_carries_the_gap_figures_identity() {
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { false }),
     )
     .await;
     assert_eq!(
@@ -442,7 +442,10 @@ async fn deterministic_offers_are_reported_without_a_decision_model() {
     stub.summary = None;
     let mut preview = preview(vec![scene("action", "FLUR", &["ANNA"]), stub]);
     let mut usage = UsageAccumulator::default();
-    let report = run_outfit_continuity_pass(None, &mut preview, &mut usage, &[], || false).await;
+    let report = run_outfit_continuity_pass(None, &mut preview, &mut usage, &[], || {
+        Box::pin(async { false })
+    })
+    .await;
     assert_eq!(report.gaps, 2);
     assert_eq!(report.gaps_reported, 2);
     assert_eq!(report.undecided, 0);
@@ -483,7 +486,7 @@ async fn a_failed_paid_request_still_offers_a_later_actionless_gap() {
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { false }),
     )
     .await;
     assert_eq!(report.gaps, 2);
@@ -525,7 +528,7 @@ async fn offers_are_rebuilt_against_the_final_preview_after_an_inferred_outfit_a
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { false }),
     )
     .await;
     assert_eq!(report.inferred, 1);

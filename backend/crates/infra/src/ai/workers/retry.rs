@@ -8,6 +8,7 @@
 // Co-authored-by: glm-5.3-flash (neuralwatt)
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
+use crate::ai::heartbeat::LeaseHeartbeat;
 use crate::ai::provider_health::breaker_open_error;
 use crate::ai::workers::provider_gate::ProviderGate;
 use crate::ai::workers::usage::orphaned_usage;
@@ -19,22 +20,51 @@ use breakdown_core::ai::{
     LlmVisionRequest, ScriptContext, ShootingSchedule,
 };
 use breakdown_core::error::DomainError;
+use std::future::Future;
+use std::pin::Pin;
 use std::time::Duration;
 
-/// Refuse further billable work when the heartbeat observed a lost claim
-/// (issue #970 round 14, CodeRabbit review PR #967).
+/// Refuse further billable work when this worker no longer holds the claim
+/// (issue #970 round 14, CodeRabbit review PR #967; issue #1188).
 ///
 /// Every paid call is preceded by this check: a worker whose lease lapsed has
 /// no right to spend the user's money on work the new owner is already redoing,
-/// and the ledger fence would only reject the write *after* the request. A
-/// missing heartbeat (`None`) is the no-lease (in-memory/test) configuration,
-/// never a lost claim.
-pub(in crate::ai::workers) fn ensure_claim_holds(
-    heartbeat: Option<&crate::ai::heartbeat::LeaseHeartbeat>,
+/// and the ledger fence would only reject the write *after* the request.
+///
+/// Since issue #1188 the guard reads the **job row**, not only the local flag.
+/// The heartbeat task learns about a lost claim on its next renewal tick, so the
+/// flag can stay `false` for up to one renewal interval (300 s at the default
+/// 900 s lease) after the lease expired and another worker reclaimed the row —
+/// the window the protocol model of issue #1178 falsified P1/P2 in. The flag is
+/// asked first because it is free and already decisive when set; the owner-fenced
+/// read ([`AiImportQueue::claim_is_held`]) is the authority, so the window ends
+/// at the first guard check after the reclaim, one round trip before the paid
+/// request instead of one heartbeat interval.
+///
+/// A missing heartbeat (`None`) is the no-lease (in-memory/test) configuration,
+/// never a lost claim; the row read still runs and answers `Ok(true)` for a
+/// queue without a lease (the port's default).
+///
+/// A failed read is propagated as the read error it is, never as a lost claim:
+/// see [`CallFailure::guard_failed`].
+pub(in crate::ai::workers) async fn ensure_claim_holds<Q>(
+    queue: &Q,
+    heartbeat: Option<&LeaseHeartbeat>,
     id: AiImportJobId,
     worker_id: &str,
-) -> Result<(), DomainError> {
+) -> Result<(), DomainError>
+where
+    Q: AiImportQueue + ?Sized,
+{
     if crate::ai::heartbeat::claim_lost(heartbeat) {
+        return Err(claim_lost_error(id, worker_id));
+    }
+    if !queue.claim_is_held(id, worker_id).await? {
+        tracing::warn!(
+            job_id = %id.as_uuid(),
+            worker_id,
+            "AI import worker no longer owns the job row; refusing further paid work"
+        );
         return Err(claim_lost_error(id, worker_id));
     }
     Ok(())
@@ -142,6 +172,34 @@ impl CallFailure {
             claim_lost: true,
         }
     }
+
+    /// A failed claim-guard check (issue #1188).
+    ///
+    /// A `Conflict` is the guard's own verdict that the claim is gone, so it is
+    /// a claim loss and nothing else rides along. Any other error is a **failed
+    /// ownership read** (the database was unreachable): that is neither proof of
+    /// the claim nor proof of its loss, so it stays a plain failure — the caller
+    /// fails the job retryably with the read error, and the requests this
+    /// invocation already billed (`billed`) ride along so a hold or re-drive
+    /// keeps the accounting.
+    pub(in crate::ai::workers) fn guard_failed(
+        error: DomainError,
+        billed: &[LlmCallUsage],
+    ) -> Self {
+        if matches!(error, DomainError::Conflict { .. }) {
+            return Self::claim_lost(error);
+        }
+        Self {
+            error,
+            evidence: None,
+            usage: if billed.is_empty() {
+                None
+            } else {
+                Some(billed.to_vec())
+            },
+            claim_lost: false,
+        }
+    }
 }
 
 /// The bounded evidence of one failed provider call (issue #942 W2).
@@ -171,17 +229,65 @@ pub(in crate::ai::workers) const MAX_HOLD_SUMMARY_CHARS: usize = 1000;
 ///
 /// `None` means "no lease to check" — the in-memory queue used by tests and by a
 /// deployment without a heartbeat — never "the claim is held". The production
-/// answer is one call, [`ensure_claim_holds`] over the attempt's heartbeat, so the
-/// primary extraction, the schedule path (flat and page-streaming) and the #1081
-/// summary repair all ask the same question at the same seam.
+/// answer is a [`JobClaimGuard`], so the primary extraction, the schedule path
+/// (flat and page-streaming), the #1081 summary repair and the Pass-2 decision
+/// pass all ask the same question at the same seam.
 ///
 /// A borrowed trait object rather than a generic parameter: the three retry
 /// helpers are already generic over the client and the queue, and a fourth type
 /// parameter would leak into every call site without buying anything. The `Sync`
 /// bound is what keeps `retry_bounded`'s future `Send`, which the worker spawn
 /// requires.
-pub(in crate::ai::workers) type ClaimHook<'a> =
-    Option<&'a (dyn Fn() -> Result<(), DomainError> + Sync)>;
+///
+/// Since issue #1188 the answer is **asynchronous**: the authoritative half is an
+/// owner-fenced read of the job row. The blanket impl below still lets a plain
+/// `Fn() -> Result<(), DomainError>` be a guard, which is what the tests that
+/// answer from an `AtomicBool` use.
+pub(in crate::ai::workers) trait ClaimGuard: Sync {
+    /// `Ok(())` while this worker holds the claim, the claim-lost `Conflict`
+    /// once it does not, or the read error if the owner read itself failed.
+    fn holds(&self) -> Pin<Box<dyn Future<Output = Result<(), DomainError>> + Send + '_>>;
+}
+
+/// A synchronous guard is a whole verdict on its own, so it needs no await.
+impl<F> ClaimGuard for F
+where
+    F: Fn() -> Result<(), DomainError> + Sync,
+{
+    fn holds(&self) -> Pin<Box<dyn Future<Output = Result<(), DomainError>> + Send + '_>> {
+        Box::pin(async move { self() })
+    }
+}
+
+/// The production ownership guard: the local heartbeat flag **and** an
+/// owner-fenced read of the job row (issue #1188).
+///
+/// The flag alone cannot answer the question. It is set by the heartbeat task on
+/// its next renewal tick, so an old owner whose lease lapsed keeps `false` for up
+/// to one renewal interval — the precise window issue #1178's protocol model
+/// found (properties P1, P2, P7), in which a reclaiming worker owns the row while
+/// the old owner still starts paid calls. The row read closes it; the flag stays
+/// the cheap first half of the answer.
+pub(in crate::ai::workers) struct JobClaimGuard<'a, Q: AiImportQueue + ?Sized> {
+    pub(in crate::ai::workers) queue: &'a Q,
+    pub(in crate::ai::workers) heartbeat: Option<&'a LeaseHeartbeat>,
+    pub(in crate::ai::workers) job_id: AiImportJobId,
+    pub(in crate::ai::workers) worker_id: &'a str,
+}
+
+impl<Q: AiImportQueue + ?Sized> ClaimGuard for JobClaimGuard<'_, Q> {
+    fn holds(&self) -> Pin<Box<dyn Future<Output = Result<(), DomainError>> + Send + '_>> {
+        Box::pin(ensure_claim_holds(
+            self.queue,
+            self.heartbeat,
+            self.job_id,
+            self.worker_id,
+        ))
+    }
+}
+
+/// The optional guard a retry loop consults between its tries.
+pub(in crate::ai::workers) type ClaimHook<'a> = Option<&'a dyn ClaimGuard>;
 
 /// Retry a transient LLM provider failure at most `max_retries` times with
 /// backoff, then return the last error. The shared saga retry helper loops
@@ -251,9 +357,9 @@ where
         // of the two, and it is asked first: a worker that lost the job has no
         // right to spend anything, whatever the breaker says.
         if let Some(claim) = claim
-            && let Err(error) = claim()
+            && let Err(error) = claim.holds().await
         {
-            return Err(CallFailure::claim_lost(error));
+            return Err(CallFailure::guard_failed(error, carried_usage.as_slice()));
         }
         if !gate.admits().await {
             return Err(CallFailure {
@@ -265,15 +371,14 @@ where
         }
         // Issue #1092 (CodeRabbit review PR #1103): ask again, because
         // `gate.admits()` is itself an await — a breaker read against
-        // PostgreSQL. The heartbeat sets the lost-claim flag from its own task,
-        // so the verdict above can be stale by the time the breaker answers; the
-        // client's own pre-flight check inspects provider health, never job
+        // PostgreSQL, long enough for another worker to reclaim the job row;
+        // the client's own pre-flight check inspects provider health, never job
         // ownership. This is the LAST point at which a lost claim still costs
         // nothing, so it is checked here, immediately before the request.
         if let Some(claim) = claim
-            && let Err(error) = claim()
+            && let Err(error) = claim.holds().await
         {
-            return Err(CallFailure::claim_lost(error));
+            return Err(CallFailure::guard_failed(error, carried_usage.as_slice()));
         }
         match op().await {
             Ok(value) => {
@@ -347,9 +452,9 @@ where
                 // from happening at all; the ledger fence would otherwise reject
                 // its write after the provider had charged it.
                 if let Some(claim) = claim
-                    && let Err(error) = claim()
+                    && let Err(error) = claim.holds().await
                 {
-                    return Err(CallFailure::claim_lost(error));
+                    return Err(CallFailure::guard_failed(error, carried_usage.as_slice()));
                 }
                 // Re-check before the sleep: the verdict we read a moment ago can
                 // already be stale, and sleeping on a dead endpoint holds the
