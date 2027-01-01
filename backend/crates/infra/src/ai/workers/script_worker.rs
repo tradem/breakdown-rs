@@ -80,6 +80,34 @@ pub struct ScriptImportWorker<Q, C, E = PdfInspectorExtractor> {
     pub vision: Option<ScheduleVision>,
 }
 
+/// Why the bounded VLM structural-zoning pass produced no answer
+/// (issue #1013, issue #1188).
+///
+/// The two kinds cannot share one error: the fail-open fallback is allowed to
+/// absorb an unavailable helper, never an ownership answer (a lost claim or a
+/// failed ownership read) — CodeRabbit review, PR #1201.
+pub(in crate::ai::workers) enum ZoningFailure {
+    /// The worker has no right to spend on this job: the claim is gone
+    /// (`Conflict`) or the ownership read itself failed (any other error).
+    /// `segment_with_optional_zones` propagates it as the error it is.
+    Ownership(DomainError),
+    /// The pass itself is unavailable — rendering, provider, budget, or a
+    /// rejected answer. Fail-open by contract.
+    Unavailable(DomainError),
+}
+
+/// Classify an error the zoning pass got from anything BESIDES the ownership
+/// guard: a `Conflict` is the adapter's own lost-claim verdict and stays
+/// non-fail-open (CodeRabbit review, PR #1018); everything else is "the helper
+/// is unavailable".
+fn zoning_failure(error: DomainError) -> ZoningFailure {
+    if matches!(&error, DomainError::Conflict { .. }) {
+        ZoningFailure::Ownership(error)
+    } else {
+        ZoningFailure::Unavailable(error)
+    }
+}
+
 impl<Q, C, E> ScriptImportWorker<Q, C, E>
 where
     Q: AiImportQueue + 'static,
@@ -328,10 +356,13 @@ where
     /// refuses `render_page` by name, so attempting it would only produce a
     /// noisy error per page.
     ///
-    /// Fail-open has exactly ONE exception: a lost claim. Another worker owns
-    /// the job then, so the `Conflict` of [`ensure_claim_holds`] propagates
-    /// instead of being absorbed by the widened fallback (CodeRabbit review, PR
-    /// #1018).
+    /// Fail-open has exactly ONE exception: the ownership guard. A lost claim
+    /// (`Conflict`) or a **failed ownership read** — the queue contract says an
+    /// `Err` from `claim_is_held` is neither proof of the claim nor proof of
+    /// its loss — propagates instead of being absorbed by the widened fallback
+    /// (CodeRabbit review, PR #1018 and PR #1201). Misreading a database error
+    /// as "the zoning helper is unavailable" would complete the import with
+    /// widened segmentation instead of retrying the read.
     pub(in crate::ai::workers) async fn segment_with_optional_zones(
         &self,
         job: &AiImportJob,
@@ -377,11 +408,12 @@ where
                     );
                 }
             },
-            // A lost claim is NOT a fail-open condition (CodeRabbit review, PR
-            // #1018): the new owner is already redoing the work, so falling
-            // back would let this worker keep going with no right to the result.
-            Err(error) if matches!(error, DomainError::Conflict { .. }) => return Err(error),
-            Err(error) => {
+            // An ownership failure is NOT a fail-open condition (CodeRabbit
+            // review, PR #1018 and PR #1201): a lost claim means the new owner
+            // is already redoing the work, and a failed ownership read is a
+            // database error to retry — not evidence the helper is unavailable.
+            Err(ZoningFailure::Ownership(error)) => return Err(error),
+            Err(ZoningFailure::Unavailable(error)) => {
                 tracing::warn!(
                     worker_id,
                     job_id = %job.id.as_uuid(),
@@ -413,18 +445,20 @@ where
         pdf_bytes: &[u8],
         document: &breakdown_core::ai::StructuredDocument,
         heartbeat: Option<&crate::ai::heartbeat::LeaseHeartbeat>,
-    ) -> Result<breakdown_core::ai::ZoneLabelAnswer, DomainError> {
+    ) -> Result<breakdown_core::ai::ZoneLabelAnswer, ZoningFailure> {
         let Some(vision) = self.vision.as_ref() else {
-            return Err(DomainError::validation(
+            return Err(ZoningFailure::Unavailable(DomainError::validation(
                 "no vision slot configured for the structural-zoning pass",
-            ));
+            )));
         };
         let page_count = document.page_count();
         let max_pages = max_zoning_pages_from_env();
         if page_count > max_pages {
-            return Err(DomainError::validation(format!(
-                "document has {page_count} pages, more than AI_IMPORT_MAX_ZONING_PAGES ({max_pages}); \
+            return Err(ZoningFailure::Unavailable(DomainError::validation(
+                format!(
+                    "document has {page_count} pages, more than AI_IMPORT_MAX_ZONING_PAGES ({max_pages}); \
                  the VLM zoning pass is skipped"
+                ),
             )));
         }
         let max_rendered_total = max_rendered_total_bytes_from_env();
@@ -441,18 +475,26 @@ where
                         DEFAULT_MAX_RENDER_BYTES,
                     ),
                 )
-                .await?;
+                .await
+                .map_err(zoning_failure)?;
             rendered_total = rendered_total.saturating_add(rendered.png_bytes.len());
             if rendered_total > max_rendered_total {
-                return Err(DomainError::validation(format!(
-                    "rendered zoning pages exceed the document-wide byte ceiling \
+                return Err(ZoningFailure::Unavailable(DomainError::validation(
+                    format!(
+                        "rendered zoning pages exceed the document-wide byte ceiling \
                      ({rendered_total} > {max_rendered_total})"
+                    ),
                 )));
             }
             // `render_page` awaited, so another worker may own the job by now —
             // stop BEFORE the paid request instead of buying a page for a job
             // this worker no longer holds (same rule as the schedule path).
-            ensure_claim_holds(heartbeat, job.id, worker_id)?;
+            // The guard's failure is NOT absorbed by the zoning fallback: a lost
+            // claim or a failed ownership read both mean this worker may not
+            // continue with the document (issue #1188, PR #1201 review).
+            ensure_claim_holds(self.queue.as_ref(), heartbeat, job.id, worker_id)
+                .await
+                .map_err(ZoningFailure::Ownership)?;
             let hint = render_schedule_page_spatial_hint(page);
             let request = breakdown_core::ai::LlmVisionRequest {
                 provider: vision.provider,
@@ -492,7 +534,7 @@ where
                         )
                         .await;
                     }
-                    return Err(error);
+                    return Err(zoning_failure(error));
                 }
             };
             // The ledger append comes BEFORE the loop continues: a later page's

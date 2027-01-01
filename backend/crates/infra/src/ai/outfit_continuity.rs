@@ -30,6 +30,7 @@
 //! already paid for its extraction.
 
 use std::collections::HashMap;
+use std::pin::Pin;
 
 use breakdown_core::ai::{
     ContinuityOutcome, DecisionRequest, DraftOutfit, DraftOutfitCandidate, DraftOutfitOrigin,
@@ -39,6 +40,8 @@ use breakdown_core::ai::{
     has_plausible_action, prior_outfit, question_keys, resolve_continuity_outcome,
     undressed_cast_gaps,
 };
+
+use breakdown_core::error::DomainError;
 
 use super::workers::DecisionPass;
 
@@ -88,12 +91,33 @@ enum PaidGapOutcome {
     },
 }
 
+/// The awaited pre-call ownership question this pass asks before every paid
+/// request (issue #1188).
+///
+/// Boxed and `Send` because the pass runs inside the worker's spawned task: an
+/// async closure cannot promise a `Send` future on its own. The answer is the
+/// owner-fenced job-row read of `workers::retry::ensure_claim_holds`, not the
+/// stale heartbeat flag alone: `Ok(())` while this worker holds the claim, a
+/// `Conflict` once it does not, and any other error when the ownership read
+/// itself failed.
+pub type ClaimCheck<'a> =
+    Pin<Box<dyn std::future::Future<Output = Result<(), DomainError>> + Send + 'a>>;
+
 /// Run Pass 2 over the merged preview.
 ///
-/// `claim_lost` is polled before every paid request: a worker whose lease lapsed
-/// must stop rather than spend on a job another worker now owns. The pass never
-/// returns an error — the caller stores the preview either way.
-pub async fn run_outfit_continuity_pass(
+/// `claim` is awaited before every paid request: a worker whose lease lapsed
+/// must stop rather than spend on a job another worker now owns. It asks the
+/// production guard (issue #1188), which reads the job row rather than trusting
+/// the heartbeat flag alone — this pass spends money like any other, so it gets
+/// the same authoritative answer.
+///
+/// A confirmed lost claim ends the paid half of the pass (the deterministic
+/// offers below still run, so the preview the caller stores carries them). A
+/// **failed ownership read** is not proof of either the claim or its loss, so it
+/// propagates instead of being misread as a lost claim (CodeRabbit review,
+/// PR #1201) — best-effort covers provider failures, never a database error the
+/// caller must retry.
+pub async fn run_outfit_continuity_pass<'a>(
     // `None` when no Decision Model is configured or its resolution failed:
     // deterministic gap reporting still runs so the picker matches the apply's
     // candidates (issue #1108).
@@ -107,15 +131,15 @@ pub async fn run_outfit_continuity_pass(
     // An empty slice is the honest degradation when no segmentation metadata
     // is available; the decision then sees `null` neighbours.
     neighbors: &[SceneNeighbors],
-    claim_lost: impl Fn() -> bool,
-) -> ContinuityPassReport {
+    claim: impl Fn() -> ClaimCheck<'a>,
+) -> Result<ContinuityPassReport, DomainError> {
     let gaps = undressed_cast_gaps(preview);
     let mut report = ContinuityPassReport {
         gaps: gaps.len(),
         ..Default::default()
     };
     if gaps.is_empty() {
-        return report;
+        return Ok(report);
     }
     let questions = continuity_questions();
     // Rows and uncertainties are collected first and written afterwards: every
@@ -135,12 +159,20 @@ pub async fn run_outfit_continuity_pass(
             continue;
         }
         let prior = prior_outfit(preview, gap.scene_index, &gap.character_identity);
-        if claim_lost() {
-            tracing::warn!(
-                remaining = gaps.len() - position,
-                "ai outfit-continuity: claim lost, Pass 2 stops"
-            );
-            break;
+        match claim().await {
+            Ok(()) => {}
+            Err(DomainError::Conflict { .. }) => {
+                tracing::warn!(
+                    remaining = gaps.len() - position,
+                    "ai outfit-continuity: claim lost, Pass 2 stops"
+                );
+                break;
+            }
+            // CodeRabbit review, PR #1201: a failed ownership read is neither
+            // proof of the claim nor proof of its loss — propagate it as the
+            // read error it is instead of logging "claim lost" and completing
+            // the job on the deterministic fallback.
+            Err(error) => return Err(error),
         }
         let request = DecisionRequest {
             provider: pass.provider,
@@ -338,7 +370,7 @@ pub async fn run_outfit_continuity_pass(
             "ai outfit-continuity: Pass 2 finished"
         );
     }
-    report
+    Ok(report)
 }
 
 /// The script-grounded candidates for one gap in the FINAL preview, stamped

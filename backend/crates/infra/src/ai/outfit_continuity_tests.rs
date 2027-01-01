@@ -134,9 +134,10 @@ async fn a_continuation_attaches_a_continued_from_scene_outfit() {
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { Ok(()) }),
     )
-    .await;
+    .await
+    .expect("the pass returns its report");
     assert_eq!(report.gaps, 1);
     assert_eq!(report.continued, 1);
     let attached = &preview.scenes[1].outfits;
@@ -170,9 +171,10 @@ async fn an_inference_attaches_a_context_look_and_a_review_entry() {
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { Ok(()) }),
     )
-    .await;
+    .await
+    .expect("the pass returns its report");
     assert_eq!(report.inferred, 1);
     let attached = &preview.scenes[1].outfits;
     assert_eq!(attached.len(), 1);
@@ -200,9 +202,10 @@ async fn a_gap_answer_records_the_script_derivable_candidates_only() {
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { Ok(()) }),
     )
-    .await;
+    .await
+    .expect("the pass returns its report");
     assert_eq!(report.gaps_reported, 1);
     assert!(preview.scenes[1].outfits.is_empty(), "nothing was invented");
     let uncertainty = &preview.uncertainties[0];
@@ -229,9 +232,10 @@ async fn a_first_appearance_offers_no_candidates() {
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { Ok(()) }),
     )
-    .await;
+    .await
+    .expect("the pass returns its report");
     assert_eq!(report.gaps_reported, 1);
     assert!(preview.uncertainties[0].candidates.is_empty());
 }
@@ -245,9 +249,10 @@ async fn a_decision_failure_keeps_extraction_and_offers_deterministic_candidates
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { Ok(()) }),
     )
-    .await;
+    .await
+    .expect("the pass returns its report");
     assert_eq!(report.undecided, 1);
     assert_eq!(report.gaps_reported, 1);
     assert_eq!(report.unresolved(), 0);
@@ -290,9 +295,10 @@ async fn a_lost_claim_stops_before_the_next_paid_request() {
         &mut preview,
         &mut usage,
         &[],
-        || true,
+        || Box::pin(async { Err(DomainError::conflict("worker lost its claim")) }),
     )
-    .await;
+    .await
+    .expect("the pass returns its report");
     assert_eq!(report.gaps, 2);
     assert_eq!(report.continued, 0);
     assert_eq!(report.gaps_reported, 2);
@@ -312,6 +318,35 @@ async fn a_lost_claim_stops_before_the_next_paid_request() {
     );
 }
 
+/// CodeRabbit review, PR #1201: a failed ownership read is neither proof of
+/// the claim nor proof of its loss, so Pass 2 propagates the read error instead
+/// of logging "claim lost" and completing the job on the deterministic fallback.
+#[tokio::test]
+async fn a_failed_ownership_read_propagates_instead_of_stopping_as_claim_loss() {
+    let mut preview = continuous_preview();
+    let mut usage = UsageAccumulator::default();
+    let error = run_outfit_continuity_pass(
+        Some(&pass(Arc::new(ChoiceClient {
+            distribution: vec![
+                (question_keys::CONTINUITY_CONTINUE_PREVIOUS, 0.9),
+                (question_keys::CONTINUITY_INFER_NEW_OUTFIT, 0.05),
+                (question_keys::CONTINUITY_REPORT_GAP, 0.05),
+            ],
+        }))),
+        &mut preview,
+        &mut usage,
+        &[],
+        || Box::pin(async { Err(DomainError::service_unavailable("ownership read failed")) }),
+    )
+    .await
+    .expect_err("a failed ownership read must not be swallowed as a lost claim");
+    assert!(
+        matches!(error, DomainError::ServiceUnavailable { .. }),
+        "the read error keeps its own classification: {error:?}"
+    );
+    assert_eq!(usage.calls, 0, "no paid decision was started");
+}
+
 #[tokio::test]
 async fn a_preview_without_gaps_is_a_no_op() {
     let mut preview = preview(vec![scene("s1", "OP", &[])]);
@@ -320,9 +355,10 @@ async fn a_preview_without_gaps_is_a_no_op() {
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { Ok(()) }),
     )
-    .await;
+    .await
+    .expect("the pass returns its report");
     assert_eq!(report, ContinuityPassReport::default());
 }
 
@@ -341,9 +377,10 @@ async fn pass_two_telemetry_accumulates_into_the_job_usage() {
         &mut preview,
         &mut usage,
         &[],
-        || false,
+        || Box::pin(async { Ok(()) }),
     )
-    .await;
+    .await
+    .expect("the pass returns its report");
     assert_eq!(usage.usage.tokens_in, 11);
     assert_eq!(usage.usage.energy_millijoules, 3);
     assert_eq!(usage.calls, 1, "one recorded Decision-Model call");
@@ -361,9 +398,10 @@ async fn a_stub_scenes_cast_member_is_offered_a_context_candidate_without_a_paid
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { Ok(()) }),
     )
-    .await;
+    .await
+    .expect("the pass returns its report");
     assert_eq!(report.gaps, 1);
     assert_eq!(report.gaps_reported, 1);
     assert_eq!(report.undecided, 0, "no paid request was made");
@@ -394,9 +432,10 @@ async fn a_first_appearance_gap_offers_its_scene_context_candidate() {
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { Ok(()) }),
     )
-    .await;
+    .await
+    .expect("the pass returns its report");
     assert_eq!(report.gaps_reported, 1);
     assert!(preview.scenes[0].outfits.is_empty(), "nothing was invented");
     let uncertainty = &preview.uncertainties[0];
@@ -422,9 +461,10 @@ async fn an_inferred_look_carries_the_gap_figures_identity() {
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { Ok(()) }),
     )
-    .await;
+    .await
+    .expect("the pass returns its report");
     assert_eq!(
         preview.uncertainties[0].candidates[0]
             .character_identity
@@ -442,7 +482,11 @@ async fn deterministic_offers_are_reported_without_a_decision_model() {
     stub.summary = None;
     let mut preview = preview(vec![scene("action", "FLUR", &["ANNA"]), stub]);
     let mut usage = UsageAccumulator::default();
-    let report = run_outfit_continuity_pass(None, &mut preview, &mut usage, &[], || false).await;
+    let report = run_outfit_continuity_pass(None, &mut preview, &mut usage, &[], || {
+        Box::pin(async { Ok(()) })
+    })
+    .await
+    .expect("the pass returns its report");
     assert_eq!(report.gaps, 2);
     assert_eq!(report.gaps_reported, 2);
     assert_eq!(report.undecided, 0);
@@ -483,9 +527,10 @@ async fn a_failed_paid_request_still_offers_a_later_actionless_gap() {
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { Ok(()) }),
     )
-    .await;
+    .await
+    .expect("the pass returns its report");
     assert_eq!(report.gaps, 2);
     assert_eq!(report.undecided, 1);
     assert_eq!(report.gaps_reported, 2);
@@ -525,9 +570,10 @@ async fn offers_are_rebuilt_against_the_final_preview_after_an_inferred_outfit_a
         &mut preview,
         &mut UsageAccumulator::default(),
         &[],
-        || false,
+        || Box::pin(async { Ok(()) }),
     )
-    .await;
+    .await
+    .expect("the pass returns its report");
     assert_eq!(report.inferred, 1);
     assert_eq!(report.gaps_reported, 1);
     assert_eq!(preview.scenes[0].outfits.len(), 1);

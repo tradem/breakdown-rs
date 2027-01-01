@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Copyright (C) 2024-2026 Breakdown RS Contributors
 // Co-authored-by: longcat-2.0-free (opencode)
+// Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 //! Lease heartbeat for claimed AI import jobs (issue #177, review round 2).
 //!
@@ -123,8 +124,15 @@ impl LeaseHeartbeat {
         Some(Self { handle, lost_claim })
     }
 
-    /// Whether the heartbeat observed that the claim was lost. Workers check
-    /// this before doing further billable work.
+    /// Whether the heartbeat observed that the claim was lost.
+    ///
+    /// A fast local **cache** of a renewal tick, never the authority: the
+    /// renewal task only learns about a reclaim on its next tick, so this stays
+    /// `false` for up to one renewal interval after the lease lapsed. The
+    /// authoritative answer is the owner-fenced job-row read in
+    /// `workers::retry::ensure_claim_holds` (issue #1188), which every paid call
+    /// passes; it asks this flag first because it is free and already decisive
+    /// when set.
     pub fn claim_lost(&self) -> bool {
         self.lost_claim.load(Ordering::Acquire)
     }

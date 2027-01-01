@@ -477,6 +477,33 @@ pub struct BilledCall {
     pub provider: LlmProvider,
     pub model: String,
     pub usage: LlmCallUsage,
+    /// Which cost component the request belongs to (issue #1188, CodeRabbit
+    /// review PR #1201).
+    ///
+    /// The completion cost snapshot prices every ledger entry with the
+    /// `(provider, model)` pair it carries; the component records WHICH side of
+    /// the import paid for it, so an attempt that records the Decision-Model
+    /// calls it already bought before a retryable failure can seed the next
+    /// attempt's decision accumulator instead of counting them as extraction
+    /// usage. `#[serde(default)]`: every entry written before this field existed
+    /// is an extraction request.
+    #[serde(default)]
+    pub component: BilledComponent,
+}
+
+/// The cost component one ledger entry belongs to (issue #1188, CodeRabbit
+/// review PR #1201).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BilledComponent {
+    /// Extraction requests — chunk, schedule page and zoning page calls. The
+    /// default for every entry written before the field existed.
+    #[default]
+    Extraction,
+    /// Decision-Model requests — chunk scoring (issue #722) and the Pass-2
+    /// outfit-continuity pass (issue #768). Kept apart so a later attempt can
+    /// restore them into the decision cost component with its own rate card.
+    Decision,
 }
 
 impl BilledCall {
@@ -1038,6 +1065,32 @@ pub trait AiImportQueue: Send + Sync {
     /// test queues never expire a claim, so they need no heartbeat.
     fn lease_window(&self) -> Option<std::time::Duration> {
         None
+    }
+
+    /// Whether `worker_id` still owns the claim on job `id`, read from the
+    /// authoritative job row (issue #1188).
+    ///
+    /// This is the **read-side** counterpart of the owner-fenced lifecycle
+    /// writes below. The worker's own heartbeat flag is only a cache of what a
+    /// renewal observed on an earlier tick, so it can be up to one renewal
+    /// interval stale — long enough for a new owner to have reclaimed the row
+    /// while the old owner still believes it holds the claim. Workers therefore
+    /// ask this before every paid request, next to the heartbeat flag.
+    ///
+    /// `Ok(false)` means the row names another owner, or the job left
+    /// `running`, or it is gone: the caller abandons the job instead of spending
+    /// on work it no longer owns. An `Err` is a **failed read**, not a lost
+    /// claim — the caller must propagate it as the read error it is, never
+    /// treat it as proof of ownership or of loss.
+    ///
+    /// The default returns `Ok(true)` for backends without a lease: in-memory
+    /// and test queues never expire a claim, so there is nothing to fence.
+    async fn claim_is_held(
+        &self,
+        _id: AiImportJobId,
+        _worker_id: &str,
+    ) -> Result<bool, DomainError> {
+        Ok(true)
     }
 
     /// Re-affirm `running` and extend the claim lease (heartbeat).

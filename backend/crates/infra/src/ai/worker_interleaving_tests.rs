@@ -46,6 +46,11 @@ struct InterleaveQueue {
     lease: Duration,
     /// `(method, worker_id)` for every lifecycle write that reached the queue.
     writes: Mutex<Vec<(&'static str, String)>>,
+    /// When set, the next accepted `mark_progress` hands the job to this owner
+    /// — the deterministic stand-in for "Worker B reclaimed the job while A was
+    /// still working" (issue #1188): the flip lands after A's last fenced write
+    /// and before its next paid call.
+    handover_on_progress: Mutex<Option<String>>,
 }
 
 impl InterleaveQueue {
@@ -89,6 +94,7 @@ impl InterleaveQueue {
             owner: Mutex::new(owner.to_owned()),
             lease,
             writes: Mutex::new(Vec::new()),
+            handover_on_progress: Mutex::new(None),
         }
     }
 
@@ -96,6 +102,11 @@ impl InterleaveQueue {
     /// PostgreSQL reclaim does after a lapsed lease.
     async fn reclaim_as(&self, new_owner: &str) {
         *self.owner.lock().await = new_owner.to_owned();
+    }
+
+    /// Hand the job to `new_owner` after the next accepted `mark_progress`.
+    async fn hand_over_on_progress(&self, new_owner: &str) {
+        *self.handover_on_progress.lock().await = Some(new_owner.to_owned());
     }
 
     async fn record(&self, method: &'static str, worker_id: &str) {
@@ -146,13 +157,25 @@ impl AiImportQueue for InterleaveQueue {
         Ok(None)
     }
 
+    async fn claim_is_held(
+        &self,
+        _id: AiImportJobId,
+        worker_id: &str,
+    ) -> Result<bool, DomainError> {
+        Ok(*self.owner.lock().await == worker_id)
+    }
+
     async fn mark_progress(
         &self,
         _id: AiImportJobId,
         worker_id: &str,
         _progress: &AiImportProgress,
     ) -> Result<(), DomainError> {
-        self.fenced("mark_progress", worker_id).await
+        self.fenced("mark_progress", worker_id).await?;
+        if let Some(next) = self.handover_on_progress.lock().await.take() {
+            *self.owner.lock().await = next;
+        }
+        Ok(())
     }
 
     async fn get(&self, _id: AiImportJobId) -> Result<Option<AiImportJob>, DomainError> {
@@ -367,5 +390,65 @@ async fn lease_loss_during_retry_backoff_keeps_worker_a_out_of_worker_b_state() 
             .iter()
             .any(|(method, worker)| *method == "mark_succeeded" && worker == "worker-b"),
         "Worker B's completion is recorded under its own ownership"
+    );
+}
+
+/// Issue #1188: the pre-call guard reads the job row, not the stale heartbeat
+/// flag.
+///
+/// Worker B owns the job row (`worker_id = B`): the handover lands after A's
+/// last fenced write and before its next paid call — the gap the heartbeat flag
+/// cannot close, because the renewal task only learns about the reclaim on its
+/// next tick. The guard must ask the row instead: Worker A aborts with
+/// `Conflict` and starts **zero** paid calls, while its local `claim_lost` flag
+/// is still `false`.
+#[tokio::test(start_paused = true)]
+async fn a_reclaimed_job_row_refuses_a_worker_whose_heartbeat_flag_is_stale() {
+    // Lease 15 min (900 s) => renewal interval 300 s. The paused clock never
+    // advances that far, so the heartbeat task cannot have ticked and A's local
+    // flag is provably still `false` when the guard runs.
+    let queue = Arc::new(InterleaveQueue::new(Duration::from_mins(15), "worker-a"));
+    queue.hand_over_on_progress("worker-b").await;
+    let job = queue.job.clone();
+    let client = Arc::new(ReclaimingRetryableClient {
+        queue: Arc::clone(&queue),
+        paid_calls: AtomicUsize::new(0),
+    });
+    let worker_a = script_worker(Arc::clone(&queue), Arc::clone(&client));
+
+    let outcome = worker_a
+        .process_text(&job, "worker-a", ONE_SCENE_SCRIPT)
+        .await;
+
+    let error = outcome.expect_err("a worker that does not own the job row must abort");
+    assert!(
+        matches!(error, DomainError::Conflict { .. }),
+        "the stale owner must see Conflict: {error:?}"
+    );
+    let expected = claim_lost_error(job.id, "worker-a");
+    assert_eq!(
+        error.code().code,
+        expected.code().code,
+        "the error must carry the claim-lost code"
+    );
+
+    assert_eq!(
+        client.paid_calls.load(Ordering::SeqCst),
+        0,
+        "the guard must refuse the paid call before it is started"
+    );
+
+    let writes = queue.writes().await;
+    assert!(
+        !writes
+            .iter()
+            .any(|(method, worker)| *method == "mark_running" && worker == "worker-a"),
+        "the heartbeat cannot have observed the reclaim: {writes:?}"
+    );
+    assert!(
+        !writes
+            .iter()
+            .any(|(method, _)| *method == "mark_failed" || *method == "mark_held"),
+        "Worker A must not fail or hold a job it no longer owns: {writes:?}"
     );
 }

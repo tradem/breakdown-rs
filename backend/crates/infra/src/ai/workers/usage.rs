@@ -8,11 +8,13 @@
 // Co-authored-by: glm-5.3-flash (neuralwatt)
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
+use crate::ai::workers::decision::DecisionResolution;
 use crate::ai::workers::provider_gate::ProviderGate;
 use anyhow::Error as AnyhowError;
 use breakdown_core::ai::{
-    AiImportBounds, AiImportJobId, AiImportQueue, AiUsageSpool, BilledCall, HoldEvidence,
-    LlmCallUsage, LlmProvider, ProviderBreakerSnapshot, ProviderHold, SpooledUsage,
+    AiImportBounds, AiImportJobId, AiImportQueue, AiUsageSpool, BilledCall, BilledComponent,
+    HoldEvidence, LlmCallUsage, LlmProvider, ProviderBreakerSnapshot, ProviderHold, SpooledUsage,
+    UsageAccumulator,
 };
 use breakdown_core::error::DomainError;
 use uuid::Uuid;
@@ -58,8 +60,99 @@ pub(in crate::ai::workers) fn attributed(
             provider,
             model: model.to_owned(),
             usage: *usage,
+            component: BilledComponent::Extraction,
         })
         .collect()
+}
+
+/// The Decision-Model requests an attempt has paid for, attributed to the pair
+/// that billed them and marked with the Decision component (CodeRabbit review,
+/// PR #1201).
+///
+/// Every call becomes one ledger entry, zero-usage answers included: a call
+/// whose provider reported no usage metadata is still a paid request (issue
+/// #768), and dropping it would lose the call count on the retry.
+pub(in crate::ai::workers) fn decision_billed_calls(
+    provider: LlmProvider,
+    model: &str,
+    calls: &[LlmCallUsage],
+) -> Vec<BilledCall> {
+    calls
+        .iter()
+        .map(|usage| BilledCall {
+            provider,
+            model: model.to_owned(),
+            usage: *usage,
+            component: BilledComponent::Decision,
+        })
+        .collect()
+}
+
+/// Merge the Decision-component calls earlier attempts recorded on the ledger
+/// with this attempt's own Decision-Model calls into one accumulator for the
+/// completion cost snapshot (CodeRabbit review, PR #1201).
+///
+/// The attempt accumulator keeps counting ONLY this attempt's calls: the
+/// failure path persists it, and re-persisting a seeded prior would append the
+/// earlier attempt's entries a second time under a fresh key.
+pub(in crate::ai::workers) fn combined_decision_usage(
+    prior: &UsageAccumulator,
+    attempt: &UsageAccumulator,
+) -> UsageAccumulator {
+    let mut total = UsageAccumulator::default();
+    for accumulator in [prior, attempt] {
+        if accumulator.calls > 0 {
+            total.record_all(accumulator.priced_calls());
+        }
+    }
+    total
+}
+
+/// Persist the Decision-Model calls THIS attempt already paid for (CodeRabbit
+/// review, PR #1201).
+///
+/// The completion telemetry is the only place a job's decision usage is counted
+/// and priced, and it is written on success only — an attempt that fails after
+/// a paid scoring or Pass-2 request would otherwise drop that usage with its
+/// local accumulator. Recording it on the job row's ledger with the Decision
+/// component lets the next attempt seed its decision accumulator from it and
+/// price it with the Decision Model's own rate card.
+///
+/// `calls` is the CURRENT attempt's per-request list only: entries a previous
+/// attempt already wrote are seeded into the accumulator for the completion
+/// snapshot and must never be re-persisted here.
+///
+/// Best-effort like [`record_attempt_usage`]: the failure being propagated
+/// keeps its own classification, and `append_billed_calls_with_retry` parks the
+/// calls in the durable spool when the ledger write itself fails, so the next
+/// attempt drains them.
+pub(in crate::ai::workers) async fn record_decision_usage<Q: AiImportQueue + ?Sized>(
+    queue: &Q,
+    spool: &dyn AiUsageSpool,
+    id: AiImportJobId,
+    worker_id: &str,
+    decision: Option<&DecisionResolution>,
+    calls: &[LlmCallUsage],
+    key: Uuid,
+) {
+    let Some(pass) = decision.and_then(DecisionResolution::pass) else {
+        return;
+    };
+    if calls.is_empty() {
+        return;
+    }
+    let calls = decision_billed_calls(pass.provider, &pass.model, calls);
+    if let Err(error) =
+        append_billed_calls_with_retry(queue, spool, id, worker_id, &calls, key).await
+    {
+        tracing::warn!(
+            job_id = %id.as_uuid(),
+            %error,
+            calls = calls.len(),
+            "could not record the Decision-Model usage this attempt already paid for; the spool \
+             verdict above decides whether a later attempt still counts it"
+        );
+    }
 }
 
 /// The billable calls of a failed attempt or a hold, attributed to the pair that

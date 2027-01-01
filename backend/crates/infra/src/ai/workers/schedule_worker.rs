@@ -22,7 +22,7 @@ use crate::ai::workers::job_ops::{
 };
 use crate::ai::workers::provider_gate::ProviderGate;
 use crate::ai::workers::retry::{
-    CallFailure, ensure_claim_holds, retry_schedule, retry_schedule_page,
+    CallFailure, JobClaimGuard, ensure_claim_holds, retry_schedule, retry_schedule_page,
 };
 use crate::ai::workers::usage::{
     append_billed_calls_with_retry, attributed, attributed_billable, drain_usage_spool, hold_job,
@@ -434,7 +434,12 @@ where
                 // same in-attempt retries as a script chunk, so it consults the
                 // same claim guard — a lease that lapses during a backoff must
                 // not buy a second request.
-                let claim = || ensure_claim_holds(heartbeat.as_ref(), job.id, worker_id);
+                let claim = JobClaimGuard {
+                    queue: self.queue.as_ref(),
+                    heartbeat: heartbeat.as_ref(),
+                    job_id: job.id,
+                    worker_id,
+                };
                 let (parsed, call_calls) = match retry_schedule(
                     self.client.as_ref(),
                     request,
@@ -687,7 +692,12 @@ where
         // in-attempt retries sit inside `retry_bounded` — a lease that lapses
         // during that backoff would otherwise buy a second image request with a
         // claim this worker no longer holds.
-        let claim = || ensure_claim_holds(heartbeat, job.id, worker_id);
+        let claim = JobClaimGuard {
+            queue: self.queue.as_ref(),
+            heartbeat,
+            job_id: job.id,
+            worker_id,
+        };
 
         for (index, page) in document.pages.iter().enumerate() {
             let page_number = page.page_number;
@@ -731,7 +741,18 @@ where
             // Issue #970 round 14: `render_page` awaited, so another worker may
             // own the job by now — stop BEFORE the paid request instead of
             // paying for a page the new owner is already extracting.
-            ensure_claim_holds(heartbeat, job.id, worker_id).map_err(CallFailure::from)?;
+            //
+            // No usage rides along: `page_calls` holds the EARLIER pages'
+            // requests, and each one was already appended to the job row's
+            // ledger when its page succeeded (`append_billed_calls_with_retry`
+            // below). Carrying them here would make the caller's failure handler
+            // append them a second time under a fresh key — the ledger
+            // deduplicates by key, not by payload — and every cost snapshot of
+            // the job would inherit the duplicate (CodeRabbit review, PR #1201).
+            // Nothing has been bought for THIS page yet.
+            ensure_claim_holds(self.queue.as_ref(), heartbeat, job.id, worker_id)
+                .await
+                .map_err(|error| CallFailure::guard_failed(error, &[]))?;
             if rendered_total > max_rendered_total {
                 return Err(CallFailure::from(DomainError::validation(format!(
                     "rendered schedule pages exceed the document-wide byte ceiling \

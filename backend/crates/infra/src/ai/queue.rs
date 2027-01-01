@@ -43,8 +43,10 @@ use crate::queries::PgAppliedEpisodeSummaryQuery;
 ///
 /// The key is a storage concern, so it is added here instead of on
 /// [`breakdown_core::ai::BilledCall`] — the domain DTO stays attribution +
-/// usage, and the read path is unchanged because serde ignores the extra field
-/// when it decodes an entry back into the DTO.
+/// component + usage (the component is what restores a failed attempt's
+/// Decision-Model calls into the decision cost component, CodeRabbit review
+/// PR #1201), and the read path is unchanged because serde ignores the extra
+/// field when it decodes an entry back into the DTO.
 #[derive(serde::Serialize)]
 struct LedgerEntry<'a> {
     #[serde(flatten)]
@@ -687,6 +689,29 @@ impl AiImportQueue for PgAiImportQueue {
 
     fn lease_window(&self) -> Option<Duration> {
         Some(self.lease)
+    }
+
+    /// Owner-fenced read of the job row (issue #1188).
+    ///
+    /// The predicate mirrors the write fence (`mark_running`): a row answers
+    /// "held" only while it is still `running` and still names this worker.
+    /// The table is tiny and the lookup is by primary key, so the cost is one
+    /// indexed read per paid request — far below the request it guards, and the
+    /// only authoritative answer to "may this worker spend money right now?"
+    async fn claim_is_held(&self, id: AiImportJobId, worker_id: &str) -> Result<bool, DomainError> {
+        let held = sqlx::query(
+            r#"
+            SELECT 1
+            FROM ai_import.ai_import_job
+            WHERE id = $1 AND status = 'running' AND worker_id = $2
+            "#,
+        )
+        .bind(id.as_uuid())
+        .bind(worker_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| map_sqlx_error(&error))?;
+        Ok(held.is_some())
     }
 
     /// Claim the next runnable job and release the permit orphaned by the
