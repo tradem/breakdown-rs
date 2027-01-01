@@ -529,10 +529,29 @@ where
                 .client
                 .chat_vision_zone_labels_guarded(&request, Some(&claim))
                 .await
-                .map_err(GuardedCallError::into_domain)
             {
                 Ok(outcome) => outcome,
-                Err(error) => {
+                // Issue #1202 review: a guard error is NOT a provider error.
+                // A failed ownership read (`ServiceUnavailable` et al.) must
+                // propagate through `ZoningFailure::Ownership`, never widen the
+                // deterministic segmentation as an unavailable helper would.
+                // Its separately carried usage is still persisted first.
+                Err(GuardedCallError::Guard { error, usage }) => {
+                    if !usage.is_empty() {
+                        append_zoning_usage(
+                            self.queue.as_ref(),
+                            self.previews.usage_spool(),
+                            job,
+                            worker_id,
+                            vision.provider,
+                            &vision.model,
+                            &usage,
+                        )
+                        .await;
+                    }
+                    return Err(ZoningFailure::Ownership(error));
+                }
+                Err(GuardedCallError::Provider(error)) => {
                     // A rejected answer may still have been billed (the adapter
                     // attaches the usage of a decoded-but-invalid response), so
                     // persist what it carries before the fail-open fallback.

@@ -1386,12 +1386,20 @@ async fn a_reclaimed_job_starts_no_second_paid_call() {
         }
     };
     let mut billed: Vec<breakdown_core::ai::LlmCallUsage> = Vec::new();
+    let usage = breakdown_core::ai::LlmCallUsage {
+        tokens_in: 77,
+        tokens_out: 13,
+        cached_tokens_in: 0,
+        energy_millijoules: 0,
+    };
     let failure = retry_bounded(
         || async {
             calls.fetch_add(1, Ordering::SeqCst);
             // The reclaim happens while this paid request is in flight.
             claimed_here.store(false, Ordering::SeqCst);
-            Err::<(), _>(transient())
+            Err::<(), _>(anyhow::Error::new(
+                DomainError::llm_provider_unavailable("HTTP 503").with_billed_usage(vec![usage]),
+            ))
         },
         // Three retries are on offer: only the lost claim may end the loop.
         3,
@@ -1422,6 +1430,11 @@ async fn a_reclaimed_job_starts_no_second_paid_call() {
     assert!(
         failure.evidence.is_none(),
         "a claim loss is our own state — no provider narrative may be attached to it"
+    );
+    assert_eq!(
+        failure.usage.as_deref(),
+        Some([usage].as_slice()),
+        "the requests billed by the earlier attempt survive the claim loss so the caller can record them"
     );
 }
 
@@ -1651,5 +1664,96 @@ async fn a_guard_read_failure_inside_the_client_is_not_a_claim_loss_or_a_retry()
             .unwrap_or_default()
             .is_empty(),
         "no provider request is sent after the failed ownership read"
+    );
+}
+
+/// CodeRabbit review, PR #1206: a guard refusal AFTER a billed response keeps
+/// that response's usage even when the refusal is a `Conflict` (which cannot
+/// hold usage in `DomainError`). The client carries it separately; the retry
+/// loop extends its sink from that payload and reports it on the claim-lost
+/// failure so the caller records it before abandoning.
+#[tokio::test]
+async fn a_claim_loss_after_a_billed_response_keeps_that_usage_on_the_failure() {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/chat/completions"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+            serde_json::json!({
+                "id": "chatcmpl-empty",
+                "model": "glm-5.3-flash",
+                "choices": [{
+                    "message": {"role": "assistant", "content": null, "reasoning_content": "thinking"},
+                    "finish_reason": "length"
+                }],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 8192}
+            }),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut client = crate::ai::client::OpenAiCompatibleChatClient::with_http(
+        reqwest::Client::new(),
+        LlmProvider::Neuralwatt,
+        "test-key".into(),
+        std::time::Duration::from_secs(10),
+    )
+    .expect("with_http builds a client for a hosted provider");
+    client.endpoint = format!("{}/chat/completions", server.uri());
+
+    let queue = BreakerQueue::new(ProviderBreakerState::Closed);
+    let gate = ProviderGate {
+        queue: queue.as_ref(),
+        provider: LlmProvider::Neuralwatt,
+        model: "glm-5.3",
+        threshold: 99,
+        enabled: true,
+        trial: Some(false),
+    };
+    // Two retry-loop guards, then the client's first pre-send guard; the
+    // client's second pre-send guard (before the truncation retry) refuses.
+    let asks = AtomicUsize::new(0);
+    let job_id = AiImportJobId::new();
+    let claim = || {
+        if asks.fetch_add(1, Ordering::SeqCst) < 3 {
+            Ok(())
+        } else {
+            Err(claim_lost_error(job_id, "worker-a"))
+        }
+    };
+
+    let failure = super::retry_chat(&client, chat_request_for("glm-5.3"), 1, &gate, Some(&claim))
+        .await
+        .expect_err("the lost claim must stop the truncation retry");
+
+    assert!(
+        failure.claim_lost,
+        "the in-client Conflict is a claim loss, not a provider failure: {failure:?}"
+    );
+    assert_eq!(failure.error.code().code, "domain.conflict");
+    assert_eq!(
+        asks.load(Ordering::SeqCst),
+        4,
+        "two retry-loop guards, one pre-send guard, then the refusing pre-retry guard"
+    );
+    assert_eq!(
+        server
+            .received_requests()
+            .await
+            .expect("wiremock records the requests")
+            .len(),
+        1,
+        "the refused truncation retry must not reach the provider"
+    );
+    assert_eq!(
+        failure
+            .usage
+            .as_ref()
+            .map(|calls| breakdown_core::ai::LlmCallUsage::total(calls).tokens_in),
+        Some(100),
+        "the billed response's usage survives the Conflict on the failure: {failure:?}"
+    );
+    assert!(
+        queue.recorded().is_empty(),
+        "a claim loss must never move the provider breaker counter"
     );
 }

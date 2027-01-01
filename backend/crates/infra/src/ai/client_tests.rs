@@ -2618,10 +2618,17 @@ async fn a_pre_send_guard_refusal_costs_zero_provider_requests() {
 
     assert!(
         matches!(
-            error,
-            GuardedCallError::Guard(breakdown_core::error::DomainError::Conflict { .. })
+            &error,
+            GuardedCallError::Guard {
+                error: breakdown_core::error::DomainError::Conflict { .. },
+                ..
+            }
         ),
         "a claim refusal stays a guard error: {error:?}"
+    );
+    assert!(
+        error.billed_usage().is_none(),
+        "a guard refusal before the first request carries no billed usage"
     );
     assert_eq!(
         guard.calls.load(std::sync::atomic::Ordering::SeqCst),
@@ -2665,16 +2672,83 @@ async fn a_guard_refusal_before_a_truncation_retry_sends_no_second_request() {
         .await
         .expect_err("the guard refusal must stop the truncation retry");
 
-    let domain = match error {
-        GuardedCallError::Guard(domain) => domain,
-        other => panic!("expected a guard error, got {other:?}"),
-    };
+    assert!(
+        matches!(
+            &error,
+            GuardedCallError::Guard {
+                error: breakdown_core::error::DomainError::ServiceUnavailable { .. },
+                ..
+            }
+        ),
+        "a failed ownership read stays a guard error: {error:?}"
+    );
     assert_eq!(
-        domain
+        error
             .billed_usage()
-            .map(|calls| { breakdown_core::ai::LlmCallUsage::total(calls).tokens_in }),
+            .map(|calls| breakdown_core::ai::LlmCallUsage::total(calls).tokens_in),
         Some(100),
-        "the first (billed) response's usage rides the failed guard read: {domain}"
+        "the first (billed) response's usage rides the failed guard read: {error:?}"
+    );
+    assert_eq!(
+        guard.calls.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "the guard is asked before the first request and before the retry"
+    );
+    let requests = server
+        .received_requests()
+        .await
+        .expect("wiremock records the requests");
+    assert_eq!(
+        requests.len(),
+        1,
+        "the refused truncation retry must not reach the provider"
+    );
+}
+
+/// CodeRabbit review, PR #1206: a `Conflict` cannot hold usage in
+/// `DomainError::with_billed_usage`, so the guarded client must carry the
+/// already-billed responses separately from the guard error instead of losing
+/// them on a claim loss before a truncation retry.
+#[tokio::test]
+async fn a_claim_loss_before_a_truncation_retry_keeps_the_billed_usage() {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/chat/completions"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(empty_completion_body()))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = mock_client(&server);
+    let guard = CountingGuard {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+        refuse_at: 2,
+        error: breakdown_core::error::DomainError::conflict(
+            "worker-a lost its claim (issue #1202 review test)",
+        ),
+    };
+
+    let error = client
+        .chat_constrained_guarded(chat_request(8_192), Some(&guard))
+        .await
+        .expect_err("the lost claim must stop the truncation retry");
+
+    assert!(
+        matches!(
+            &error,
+            GuardedCallError::Guard {
+                error: breakdown_core::error::DomainError::Conflict { .. },
+                ..
+            }
+        ),
+        "the claim loss stays a guard error: {error:?}"
+    );
+    assert_eq!(
+        error
+            .billed_usage()
+            .map(|calls| breakdown_core::ai::LlmCallUsage::total(calls).tokens_in),
+        Some(100),
+        "the first (billed) response's usage survives the Conflict: {error:?}"
     );
     assert_eq!(
         guard.calls.load(std::sync::atomic::Ordering::SeqCst),

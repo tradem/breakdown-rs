@@ -265,13 +265,14 @@ impl OpenAiCompatibleChatClient {
             }
             // Issue #1205: the LAST ownership read sits here — after the awaited
             // breaker read and immediately before the send, with no `await` in
-            // between. A guard refusal therefore costs no provider request; a
-            // guard read failure keeps the usage of the responses already billed
-            // in this attempt.
+            // between. A guard refusal therefore costs no provider request. The
+            // responses already billed in this attempt travel SEPARATELY from the
+            // guard error, so they survive a `Conflict` (issue #1202 review).
             if let Some(guard) = guard {
-                guard.holds().await.map_err(|error| {
-                    GuardedCallError::Guard(with_attempt_usage(error, billed.clone()))
-                })?;
+                guard
+                    .holds()
+                    .await
+                    .map_err(|error| GuardedCallError::guard(error, billed.clone()))?;
             }
             let body = ChatCompletionRequest {
                 model: req.model.clone(),
@@ -468,11 +469,13 @@ impl OpenAiCompatibleChatClient {
                 ));
             }
             // Issue #1205: the last ownership read sits immediately before the
-            // send — see `request_decoded`.
+            // send — see `request_decoded`. Billed usage travels separately from
+            // the guard error so a `Conflict` keeps it (issue #1202 review).
             if let Some(guard) = guard {
-                guard.holds().await.map_err(|error| {
-                    GuardedCallError::Guard(with_attempt_usage(error, billed.clone()))
-                })?;
+                guard
+                    .holds()
+                    .await
+                    .map_err(|error| GuardedCallError::guard(error, billed.clone()))?;
             }
             let body = VisionChatCompletionRequest {
                 model: req.model.clone(),

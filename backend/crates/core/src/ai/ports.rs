@@ -792,17 +792,51 @@ where
 #[derive(Debug)]
 pub enum GuardedCallError {
     /// The pre-send ownership guard refused the request, or its read failed.
-    Guard(DomainError),
+    Guard {
+        /// The guard's own domain error: `Conflict` for a lost claim, any
+        /// other error for a failed ownership read.
+        error: DomainError,
+        /// The requests already **billed** before the guard refused (issue
+        /// #1202 review). Carried separately because a `Conflict` cannot hold
+        /// usage in [`DomainError`]; the retry loop forwards this usage to
+        /// accounting before the job is abandoned, without sending another
+        /// provider request.
+        usage: Box<[LlmCallUsage]>,
+    },
     /// The provider call itself failed (the unguarded classification).
     Provider(DomainError),
 }
 
 impl GuardedCallError {
+    /// Build a guard error carrying the requests already billed before the
+    /// refusal (issues #1202, #1205).
+    #[must_use]
+    pub fn guard(error: DomainError, usage: Vec<LlmCallUsage>) -> Self {
+        Self::Guard {
+            error,
+            usage: usage.into_boxed_slice(),
+        }
+    }
+
     /// The underlying domain error, whatever its origin.
     #[must_use]
     pub fn into_domain(self) -> DomainError {
         match self {
-            Self::Guard(error) | Self::Provider(error) => error,
+            Self::Guard { error, .. } | Self::Provider(error) => error,
+        }
+    }
+
+    /// The requests already billed before this error, when it carries any.
+    ///
+    /// For [`Self::Guard`] this is the separate usage payload (which survives
+    /// a `Conflict`); for [`Self::Provider`] it is the domain error's own
+    /// billed-usage payload.
+    #[must_use]
+    pub fn billed_usage(&self) -> Option<&[LlmCallUsage]> {
+        match self {
+            Self::Guard { usage, .. } if !usage.is_empty() => Some(usage),
+            Self::Guard { .. } => None,
+            Self::Provider(error) => error.billed_usage(),
         }
     }
 }

@@ -48,10 +48,15 @@ owner-fenced, lease-fenced job-row read (`AiImportQueue::claim_is_held`,
 IS NOT NULL AND lease_expires_at > now()`). `Loop → GuardOk` is the
 attempt-boundary read and retains its result in `GuardPassed`; `PaidCallStart`
 is the **fused** last read and send — the LLM client awaits the breaker read,
-then the claim guard, then sends the HTTP request with no `await` in between,
-so no other actor can interleave in the model either. A refused guard abandons
-the job without a write; a **failed** read is a plain failure (`mark_failed`),
-never a claim loss.
+then the claim guard, then sends the HTTP request with no application `await`
+in between, so no other modelled actor can interleave. The fusion **abstracts
+the delivery of the read result**; it is not atomicity between the database
+observation and the HTTP send across replicas (PostgreSQL can evaluate the
+query while the lease is live, then the lease expires and another worker
+reclaims before the client receives `true`). That residual window is bounded
+by the query round-trip latency and falls within the accepted P7 one-chunk
+overspend bound. A refused guard abandons the job without a lifecycle write; a
+**failed** read is a plain failure (`mark_failed`), never a claim loss.
 
 ## Run
 
@@ -75,6 +80,11 @@ in 10 s DFS / 20 s BFS and violated P1, P2 and P7. The historical spike
 measurements (issue #1178, before the fixes) are recorded in ADR-046: 13,873,718
 unique states / 45,085,807 transitions / 10 s, with P1, P2, P5, P7 and P9
 violated.
+
+The P1/P2 "hold" verdicts describe this model's fused abstraction, not a
+cross-replica guarantee: the residual read-result delivery window is bounded by
+the database query round-trip latency and covered by the accepted P7
+one-chunk overspend bound.
 
 ## Findings
 
@@ -113,4 +123,6 @@ violated.
    read) between the last `claim_is_held` read and the billable request. Fixed:
    the guarded LLM client methods await the claim guard after the per-request
    breaker read and immediately before the HTTP send, with no `await` in
-   between; the model fuses that last read with `PaidCallStart`. P1 holds.
+   between; the model fuses that last read with `PaidCallStart` as an
+   abstraction of read-result delivery. P1 holds in that abstraction; the
+   residual database-query round-trip window is bounded and accepted under P7.

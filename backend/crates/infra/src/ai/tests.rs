@@ -13,15 +13,16 @@ use anyhow::anyhow;
 use async_trait::async_trait;
 use breakdown_core::ai::{
     AiImportBounds, AiImportEnqueueRequest, AiImportEnqueueResult, AiImportJob, AiImportJobId,
-    AiImportMapping, AiImportMappingRepository, AiImportQueue, ApplyMapping, CompletenessField,
-    DecisionAnswer, DecisionCallOutcome, DecisionClient, DecisionRequest, DocumentKind,
-    DraftCharacter, DraftEpisode, DraftOutfit, DraftOutfitOrigin, DraftScene, DraftShootingDay,
-    EpisodeGroupPlan, EpisodeTarget, JobStatus, JobTelemetrySummary, LlmCallOutcome, LlmCallUsage,
-    LlmChatRequest, LlmClient, LlmProvider, OutfitDecision, PRIMARY_ORDINAL, ScriptContext,
-    ShootingDayPlan, ShootingSchedule, ShootingScheduleRow, SourceFormat, Telemetry,
-    TelemetryApplyState, UNCERTAINTY_FIELD_CHARACTERS, UnappliedOutfitReason, Uncertainty,
-    UncertaintyKind, character_identity, character_mapping_ref, mapping_kind,
-    merge_schedule_to_scenes, question_keys,
+    AiImportMapping, AiImportMappingRepository, AiImportQueue, ApplyMapping, ClaimGuard,
+    CompletenessField, DecisionAnswer, DecisionCallOutcome, DecisionClient, DecisionRequest,
+    DocumentKind, DraftCharacter, DraftEpisode, DraftOutfit, DraftOutfitOrigin, DraftScene,
+    DraftShootingDay, EpisodeGroupPlan, EpisodeTarget, GuardedCallError, JobStatus,
+    JobTelemetrySummary, LlmCallOutcome, LlmCallUsage, LlmChatRequest, LlmClient, LlmProvider,
+    OutfitDecision, PRIMARY_ORDINAL, ScriptContext, ShootingDayPlan, ShootingSchedule,
+    ShootingScheduleRow, SourceFormat, Telemetry, TelemetryApplyState,
+    UNCERTAINTY_FIELD_CHARACTERS, UnappliedOutfitReason, Uncertainty, UncertaintyKind,
+    character_identity, character_mapping_ref, mapping_kind, merge_schedule_to_scenes,
+    question_keys,
 };
 use breakdown_core::character::category::CharacterCategory;
 use breakdown_core::error::DomainError;
@@ -1145,6 +1146,9 @@ struct RecordingScheduleClient {
     /// fields the WORKER built — notably `reasoning_effort`, whose resolution
     /// lives in the request builder and is invisible to a `seen`-texts check.
     requests: Arc<std::sync::Mutex<Vec<LlmChatRequest>>>,
+    /// When set, the guarded schedule call answers a claim loss carrying this
+    /// usage (CodeRabbit review, PR #1206).
+    guarded_claim_loss: Option<LlmCallUsage>,
 }
 
 #[async_trait]
@@ -1156,6 +1160,22 @@ impl LlmClient for RecordingScheduleClient {
         Err(DomainError::validation(
             "RecordingScheduleClient only extracts schedules",
         ))
+    }
+
+    async fn extract_schedule_guarded(
+        &self,
+        request: LlmChatRequest,
+        _guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<ShootingSchedule>, GuardedCallError> {
+        if let Some(usage) = self.guarded_claim_loss {
+            return Err(GuardedCallError::guard(
+                DomainError::conflict("worker lost its claim before the schedule call (test)"),
+                vec![usage],
+            ));
+        }
+        self.extract_schedule(request)
+            .await
+            .map_err(GuardedCallError::Provider)
     }
 
     async fn extract_schedule(
@@ -1297,6 +1317,45 @@ async fn schedule_worker_parses_csv_natively_without_the_llm() {
 
 /// Issue #221: a plain-text job is routed through the LLM extraction path
 /// with the raw document text.
+/// CodeRabbit review, PR #1206: the flat schedule path records the
+/// completed-call usage carried by a claim-lost failure before abandoning the
+/// job — the same rule as the script chunk path.
+#[tokio::test]
+async fn a_schedule_claim_lost_failure_records_its_billed_usage_before_abandoning() {
+    let usage = LlmCallUsage {
+        tokens_in: 55,
+        tokens_out: 25,
+        cached_tokens_in: 0,
+        energy_millijoules: 3,
+    };
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let client = Arc::new(RecordingScheduleClient {
+        guarded_claim_loss: Some(usage),
+        ..RecordingScheduleClient::default()
+    });
+    let worker = schedule_worker(Arc::clone(&queue), Arc::clone(&previews), client);
+    let job = schedule_job(SourceFormat::PlainText);
+    let error = worker
+        .process(&job, "test-worker", b"T1 - scene 1: kitchen\n".as_slice())
+        .await
+        .expect_err("a lost claim must abandon the job");
+    assert!(
+        matches!(error, DomainError::Conflict { .. }),
+        "the claim loss surfaces as Conflict: {error:?}"
+    );
+    assert_eq!(
+        queue.state.lock().unwrap().appended_calls,
+        vec![breakdown_core::ai::BilledCall {
+            provider: LlmProvider::Neuralwatt,
+            model: "deepseek-v4-flash".to_owned(),
+            usage,
+            component: breakdown_core::ai::BilledComponent::Extraction,
+        }],
+        "the usage billed before the claim loss reaches the ledger before abandoning"
+    );
+}
+
 #[tokio::test]
 async fn schedule_worker_routes_plain_text_through_the_llm() {
     let queue = Arc::new(FakeQueue::default());
@@ -12690,6 +12749,9 @@ struct RecordingZoneClient {
     /// When set, the answer is refused with a LOST CLAIM — the one refusal that
     /// must NOT be fail-open (CodeRabbit review, PR #1018).
     lost_claim: bool,
+    /// When set, the GUARDED call answers a failed ownership read carrying
+    /// `usage` (CodeRabbit review, PR #1206): must propagate, not fail open.
+    guard_read_failure: bool,
     /// The usage each answer reports — non-zero so the billed-call ledger keeps
     /// the entry (a zero-usage entry is dropped by `record_attempt_usage`).
     usage: LlmCallUsage,
@@ -12702,6 +12764,23 @@ impl LlmClient for RecordingZoneClient {
         _request: LlmChatRequest,
     ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
         Err(DomainError::validation("zone client only labels zones"))
+    }
+
+    async fn chat_vision_zone_labels_guarded(
+        &self,
+        request: &breakdown_core::ai::LlmVisionRequest,
+        _guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<breakdown_core::ai::ZoneLabelAnswer>, GuardedCallError> {
+        if self.guard_read_failure {
+            *self.calls.lock().unwrap() += 1;
+            return Err(GuardedCallError::guard(
+                DomainError::service_unavailable("the ownership read failed (test)"),
+                vec![self.usage],
+            ));
+        }
+        self.chat_vision_zone_labels(request)
+            .await
+            .map_err(GuardedCallError::Provider)
     }
 
     async fn chat_vision_zone_labels(
@@ -12919,6 +12998,59 @@ async fn a_lost_claim_is_never_absorbed_by_the_fail_open_fallback() {
     assert!(
         !error.to_string().contains("scene heading"),
         "the deterministic fallback must not have run: {error}"
+    );
+}
+
+/// CodeRabbit review, PR #1206: a failed ownership read from the guarded
+/// zoning call is a `GuardedCallError::Guard`, not a provider error — it must
+/// propagate through `ZoningFailure::Ownership` instead of widening
+/// segmentation as an unavailable helper would. Its separately carried billed
+/// usage is persisted before propagating.
+#[tokio::test]
+async fn an_ownership_read_failure_in_guarded_zoning_propagates_and_records_usage() {
+    let usage = LlmCallUsage {
+        tokens_in: 12,
+        tokens_out: 3,
+        cached_tokens_in: 0,
+        energy_millijoules: 2,
+    };
+    let zone_client = Arc::new(RecordingZoneClient {
+        guard_read_failure: true,
+        usage,
+        ..RecordingZoneClient::default()
+    });
+    let worker = zone_worker(
+        Arc::new(RecordingZoneClient::default()),
+        Some(zone_vision(Arc::clone(&zone_client))),
+    );
+    let queue = Arc::clone(&worker.queue);
+    let job = zone_script_job();
+    let error = worker
+        .process(&job, "test-worker", b"pdf-bytes".as_slice())
+        .await
+        .expect_err("a failed ownership read must not be absorbed by the fallback");
+    assert!(
+        matches!(error, DomainError::ServiceUnavailable { .. }),
+        "the ownership read failure propagates as itself: {error:?}"
+    );
+    assert!(
+        !error.to_string().contains("scene heading"),
+        "the deterministic fallback must not have run: {error}"
+    );
+    assert_eq!(
+        *zone_client.calls.lock().unwrap(),
+        1,
+        "one page → one guarded zoning question"
+    );
+    assert_eq!(
+        queue.state.lock().unwrap().appended_calls,
+        vec![breakdown_core::ai::BilledCall {
+            provider: LlmProvider::Ovhcloud,
+            model: "qwen3-vl-30b-a3b".to_owned(),
+            usage,
+            component: breakdown_core::ai::BilledComponent::Extraction,
+        }],
+        "the guard's separately carried usage is persisted before propagating"
     );
 }
 
@@ -13430,4 +13562,83 @@ impl LlmClient for FakeLlmClientWithLocation {
             LlmCallUsage::default(),
         ))
     }
+}
+
+// ===========================================================================
+// Claim-loss usage preservation (CodeRabbit review, PR #1206)
+// ===========================================================================
+
+/// Provider whose guarded call reports a claim loss together with the usage of
+/// a response already billed — the shape the hosted client produces when its
+/// final guard refuses before a truncation retry.
+#[derive(Clone, Default)]
+struct GuardedClaimLossClient {
+    usage: LlmCallUsage,
+}
+
+#[async_trait]
+impl LlmClient for GuardedClaimLossClient {
+    async fn chat_constrained(
+        &self,
+        _request: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        Err(DomainError::validation(
+            "GuardedClaimLossClient only answers guarded calls",
+        ))
+    }
+
+    async fn chat_constrained_guarded(
+        &self,
+        _request: LlmChatRequest,
+        _guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<ScriptContext>, GuardedCallError> {
+        Err(GuardedCallError::guard(
+            DomainError::conflict("worker lost its claim before the retry (test)"),
+            vec![self.usage],
+        ))
+    }
+}
+
+/// CodeRabbit review, PR #1206: the script caller records the completed-call
+/// usage carried by a claim-lost failure before abandoning the job. An expired
+/// lease that still names this worker accepts the owner-fenced ledger append;
+/// a reclaimed row parks the same entry in the durable usage spool.
+#[tokio::test]
+async fn a_claim_lost_failure_records_its_billed_usage_before_abandoning() {
+    let usage = LlmCallUsage {
+        tokens_in: 70,
+        tokens_out: 30,
+        cached_tokens_in: 0,
+        energy_millijoules: 5,
+    };
+    let queue = Arc::new(FakeQueue::default());
+    let previews = Arc::new(MemoryAiPreviewStore::default());
+    let worker = script_worker_with_client(
+        Arc::clone(&queue),
+        Arc::clone(&previews),
+        GuardedClaimLossClient { usage },
+    );
+    let job = script_job(AiImportJobId::new());
+    let error = worker
+        .process_text(
+            &job,
+            "test-worker",
+            "1. INT. KITCHEN - DAY\nA\n2. EXT. PARK - NIGHT\nB",
+        )
+        .await
+        .expect_err("a lost claim must abandon the job");
+    assert!(
+        matches!(error, DomainError::Conflict { .. }),
+        "the claim loss surfaces as Conflict: {error:?}"
+    );
+    assert_eq!(
+        queue.state.lock().unwrap().appended_calls,
+        vec![breakdown_core::ai::BilledCall {
+            provider: LlmProvider::Neuralwatt,
+            model: "deepseek-v4-flash".to_owned(),
+            usage,
+            component: breakdown_core::ai::BilledComponent::Extraction,
+        }],
+        "the usage billed before the claim loss reaches the ledger before abandoning"
+    );
 }

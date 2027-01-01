@@ -121,8 +121,16 @@ Issues #1202 and #1205 close both gaps. `claim_is_held` now also compares
 `lease_expires_at > now()`, and the clients await the ownership guard after the
 per-request breaker read and immediately before the HTTP request (no `await` in
 between; `LlmClient::chat_constrained_guarded` and its siblings). The model
-fuses that last read with `PaidCallStart` and re-run shows P1 and P2 hold. P7
-remains violated by design (the accepted two-in-flight overspend bound).
+fuses that last read with `PaidCallStart` and re-run shows P1 and P2 hold **in
+that abstraction**. The fused step abstracts the **delivery of the read result**
+into the send; it is not atomicity between the database observation and the HTTP
+send across replicas. PostgreSQL can evaluate `claim_is_held` while the lease is
+live, then the lease can expire and another worker can reclaim the row before
+the client receives `true`. This residual window is bounded by the database
+query round-trip latency and falls within the accepted P7 one-chunk overspend
+bound; the P1/P2 verdicts are not a cross-replica guarantee that no paid call
+can start after a reclaim. P7 remains violated by design (the accepted
+two-in-flight overspend bound).
 
 ### 4. What the Model Does Not Cover
 
@@ -137,7 +145,12 @@ The model is a bounded abstraction. These items are out of its scope:
   `retry_at`);
 - the duration of a paid call — a call is an atomic start/return pair, so only
   the fact that time can pass (and the lease can expire) while it is in flight
-  matters.
+  matters;
+- the **read-result delivery window** between PostgreSQL evaluating
+  `claim_is_held` (a non-locking `SELECT`) and the client receiving its answer.
+  The fused `PaidCallStart` abstracts that delivery as one step; the window is
+  bounded by the query round-trip latency and covered by the accepted P7
+  one-chunk overspend bound.
 
 ## Decision
 
@@ -263,7 +276,11 @@ the guard reads the job row and compares its lease deadline, and the client
 awaits the guard after its per-request breaker read and immediately before the
 HTTP request, with no `await` in between. The result of the exhaustive run:
 
-- **Hold:** P1, P2, P3, P4, P5, P6, P8, P9.
+- **Hold in the model's fused abstraction:** P1, P2, P3, P4, P5, P6, P8, P9.
+  P1 and P2 hold because `PaidCallStart` abstracts the delivery of the last
+  guard read's result; the residual database-query round-trip window (a result
+  delivered after expiry or a reclaim) is outside the model and bounded by the
+  accepted P7 overspend bound.
 - **P7 has a counterexample (by design):** a call that started on a live lease
   is not cancelled when the lease expires and another worker reclaims the row;
   the accepted overspend bound is one chunk per worker
@@ -281,9 +298,10 @@ model again, and must keep P1 and P2 passing.
   the model verifies that the #1188, #1189 and #1190 fixes close them: the stale
   local guard flag is gone, the CAS fences every column the decision reads
   (P5) and `half_open` admits the trial holder only (P9). Issues #1202 and
-  #1205 close the remaining P1 and P2 windows: the row read compares the lease
-  deadline, and the client awaits that read immediately before the billable
-  request.
+  #1205 close the remaining P1 and P2 windows within the model's fused
+  abstraction: the row read compares the lease deadline, and the client awaits
+  that read immediately before the billable request. The residual query
+  round-trip delivery window stays bounded by the accepted P7 overspend bound.
 - The model has no effect on normal builds, CI time or the workspace
   dependency graph.
 - The model is deterministic: one thread, one fixed parameter set, no clock.
@@ -340,7 +358,8 @@ model again, and must keep P1 and P2 passing.
 - Issue #1205 — the guard result was not a lock: a paid call could start after
   another worker claimed the job (P1). Fixed: the guarded LLM clients await the
   claim guard after their per-request breaker read and immediately before the
-  HTTP send; P1 holds.
+  HTTP send; P1 holds in the model's fused abstraction (the residual query
+  round-trip delivery window is bounded by the accepted P7 overspend bound).
 
 ### Model History
 
@@ -351,7 +370,7 @@ model again, and must keep P1 and P2 passing.
 | `0d8f31e1` (spike branch) | Models the #1189 CAS predicate; P5 holds |
 | issue #1191 | Models the #1188 job-row guard; P1 holds; TLA+ copy deleted; model in the repository |
 | issue #1191, review round | Guard read separated from the call start; P3/P4/P8 monitors and the conditional `closed_at` fence made real; P1 now has a counterexample (issue #1205) |
-| issues #1202, #1205 | Lease deadline in `claim_is_held`; model fuses the client's last guard read with `PaidCallStart`; P1 and P2 hold, P7 remains by design |
+| issues #1202, #1205 | Lease deadline in `claim_is_held`; model fuses the client's last guard read with `PaidCallStart` as an abstraction of read-result delivery; P1 and P2 hold in that abstraction (residual query round-trip window bounded by P7), P7 remains by design |
 
 ### Local Project Sources
 

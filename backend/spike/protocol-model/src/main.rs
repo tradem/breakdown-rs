@@ -49,13 +49,22 @@
 //! the billable HTTP request.
 //!
 //! `Loop → GuardOk` is the attempt-boundary row read. `GuardPassed →
-//! PaidCallStart` is the **fused** last contract: the client's last ownership
-//! read (with the lease deadline) and the send happen with no `await` in
-//! between, so no other actor (`Tick`, another worker's `Claim`) can interleave
-//! in the model either. A `Conflict` from the guard abandons the job without a
-//! write (`AbandonLost` / `PaidCallStart` → `Done`); a failed ownership **read**
-//! is a plain failure (`GuardReadFailed` → `mark_failed`), never a claim loss
-//! and never a paid call.
+//! PaidCallStart` is the **fused** last step: it abstracts the **delivery of
+//! the guard read's result** into the send. Production runs the client's last
+//! ownership read (with the lease deadline) and then sends with no application
+//! `await` in between, so no other modelled actor (`Tick`, another worker's
+//! `Claim`) can interleave. That fusion is an abstraction of read-result
+//! delivery, not atomicity between the database observation and the HTTP send:
+//! PostgreSQL can evaluate `claim_is_held` while the lease is live and the
+//! client can receive its `true` after the lease expired and another worker
+//! reclaimed the row. The residual window is bounded by the database query's
+//! round-trip latency and falls within the accepted P7 one-chunk overspend
+//! bound. P1 and P2 therefore hold in the model's abstraction, not as a
+//! cross-replica guarantee that no paid call can ever start after a reclaim.
+//! A `Conflict` from the guard abandons the job without a lifecycle write
+//! (`AbandonLost` / `PaidCallStart` → `Done`); a failed ownership **read** is a
+//! plain failure (`GuardReadFailed` → `mark_failed`), never a claim loss and
+//! never a paid call.
 
 use breakdown_core::ai::provider_health::{
     BreakerCounters, on_probe_failure, on_probe_success, on_retryable_failure, on_success,
@@ -307,7 +316,9 @@ enum Phase {
     /// `ensure_claim_holds` answered "held" at the attempt boundary. The paid
     /// call is then issued by `PaidCallStart`, which fuses the client's last
     /// ownership read (after the breaker read, with no `await` before the send)
-    /// with the call start itself (issues #1202, #1205).
+    /// with the call start itself (issues #1202, #1205). The fused step
+    /// abstracts read-result delivery; the database-query round-trip window is
+    /// outside the model and bounded by the accepted P7 overspend bound.
     GuardPassed { attempt: u8 },
     /// A paid provider call is in flight.
     InFlight { attempt: u8 },
@@ -551,8 +562,10 @@ impl Model for M {
                 Phase::GuardPassed { .. } => {
                     // The breaker read admits, then the client's last ownership
                     // read is fused with the send (issues #1202, #1205): no
-                    // other action can interleave between that read and the
-                    // billable request.
+                    // other modelled action can interleave between that read
+                    // and the billable request. The fusion abstracts the
+                    // delivery of the read result; the residual database-query
+                    // round-trip window is outside the model (see module docs).
                     if s.br.admits_paid_call(w.trial) {
                         actions.push(Act::PaidCallStart(id));
                         actions.push(Act::GuardReadFailed(id));
@@ -719,10 +732,17 @@ impl Model for M {
                 // Production awaits the client's breaker read, then the claim
                 // guard (`claim_is_held`, whose predicate now compares
                 // `lease_expires_at > now()`), then sends the HTTP request
-                // with no further `await` in between. This single transition is
-                // that atomic pair: a row that no longer names this worker, or
-                // whose lease deadline has passed, refuses the send (Conflict →
-                // abandon, no write) instead of starting a paid call.
+                // with no further `await` in between. This single transition
+                // abstracts the DELIVERY of that read result into the send; it
+                // does NOT make the database observation and the HTTP send
+                // atomic across replicas. The residual window (PostgreSQL
+                // evaluates the query while the lease is live; another worker
+                // reclaims before the client receives `true`) is bounded by the
+                // query round-trip latency and covered by the accepted P7
+                // one-chunk overspend bound. Within that abstraction, a row
+                // that no longer names this worker, or whose lease deadline has
+                // passed, refuses the send (Conflict → abandon, no lifecycle
+                // write) instead of starting a paid call.
                 if s.w[idx].lost || !s.job.owned_by(id, s.now) {
                     n.w[idx].phase = Phase::Done;
                     return Some(n);

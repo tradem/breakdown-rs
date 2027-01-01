@@ -277,11 +277,13 @@ impl LlmClient for OllamaChatClient {
                 ));
             }
             // Issue #1205: the last ownership read sits immediately before the
-            // billable request (no `await` in between).
+            // billable request (no `await` in between). Billed usage travels
+            // separately so a `Conflict` keeps it (issue #1202 review).
             if let Some(guard) = guard {
-                guard.holds().await.map_err(|error| {
-                    GuardedCallError::Guard(error.with_billed_usage(billed.clone()))
-                })?;
+                guard
+                    .holds()
+                    .await
+                    .map_err(|error| GuardedCallError::guard(error, billed.clone()))?;
             }
             // Issue #970 (CodeRabbit review PR #967 round 9): prior billed
             // responses of this attempt ride the error instead of being
@@ -357,7 +359,10 @@ impl LlmClient for OllamaChatClient {
             ));
         }
         if let Some(guard) = guard {
-            guard.holds().await.map_err(GuardedCallError::Guard)?;
+            guard
+                .holds()
+                .await
+                .map_err(|error| GuardedCallError::guard(error, Vec::new()))?;
         }
         let (content, usage) = self.request_vision_once(req).await?;
         let answer = serde_json::from_str::<crate::ai::client::ZoneLabelAnswerSchema>(&content)
@@ -411,9 +416,10 @@ impl LlmClient for OllamaChatClient {
                 ));
             }
             if let Some(guard) = guard {
-                guard.holds().await.map_err(|error| {
-                    GuardedCallError::Guard(error.with_billed_usage(billed.clone()))
-                })?;
+                guard
+                    .holds()
+                    .await
+                    .map_err(|error| GuardedCallError::guard(error, billed.clone()))?;
             }
             // Issue #970 (CodeRabbit review PR #967 round 9): see the text path.
             let (content, usage) = self

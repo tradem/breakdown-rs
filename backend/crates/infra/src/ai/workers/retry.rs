@@ -146,6 +146,12 @@ pub(in crate::ai::workers) struct CallFailure {
     /// re-drive a retry for a job it never lost, and both writes are refused by
     /// the ledger fence anyway (`ensure_claim_owned`) — but only *after* the
     /// request, which is exactly what the guard prevents.
+    ///
+    /// `usage` can still ride along (issue #1202 review): a completed paid
+    /// response must be forwarded to accounting before the job is abandoned.
+    /// The ledger append is owner-fenced, so an expired-but-unreclaimed row
+    /// accepts it and a reclaimed row parks it in the durable spool for the new
+    /// owner's next attempt to drain.
     pub(in crate::ai::workers) claim_lost: bool,
 }
 
@@ -163,16 +169,19 @@ impl From<DomainError> for CallFailure {
 impl CallFailure {
     /// The loop's own verdict that the claim is gone (issue #1092).
     ///
-    /// No usage rides along: the requests this invocation billed are exactly the
-    /// ones the job row's ledger can no longer accept (its fence answers
-    /// `Conflict` once another worker owns the row), so carrying them would only
-    /// promise a write that cannot land. The re-drive re-pays and re-counts, which
-    /// is honest — the provider billed it twice.
-    pub(in crate::ai::workers) const fn claim_lost(error: DomainError) -> Self {
+    /// Completed requests that were already billed still ride along (issue
+    /// #1202 review): the callers record them before abandoning. An expired
+    /// lease that still names this worker can append to its own row; if another
+    /// worker already reclaimed the row the append is fence-rejected and the
+    /// durable usage spool keeps the entry for the new owner's next attempt.
+    pub(in crate::ai::workers) fn claim_lost(
+        error: DomainError,
+        usage: Option<Vec<LlmCallUsage>>,
+    ) -> Self {
         Self {
             error,
             evidence: None,
-            usage: None,
+            usage,
             claim_lost: true,
         }
     }
@@ -180,27 +189,28 @@ impl CallFailure {
     /// A failed claim-guard check (issue #1188).
     ///
     /// A `Conflict` is the guard's own verdict that the claim is gone, so it is
-    /// a claim loss and nothing else rides along. Any other error is a **failed
-    /// ownership read** (the database was unreachable): that is neither proof of
-    /// the claim nor proof of its loss, so it stays a plain failure — the caller
-    /// fails the job retryably with the read error, and the requests this
-    /// invocation already billed (`billed`) ride along so a hold or re-drive
-    /// keeps the accounting.
+    /// a claim loss; a failed ownership read stays a plain failure. In both
+    /// cases the requests this invocation already billed (`billed`) ride along
+    /// so the caller can forward them to accounting before abandoning or
+    /// failing the job (issue #1202 review). `DomainError::Conflict` cannot hold
+    /// usage itself, which is why the guarded clients carry it separately and
+    /// this function takes it as a parameter.
     pub(in crate::ai::workers) fn guard_failed(
         error: DomainError,
         billed: &[LlmCallUsage],
     ) -> Self {
+        let usage = if billed.is_empty() {
+            None
+        } else {
+            Some(billed.to_vec())
+        };
         if matches!(error, DomainError::Conflict { .. }) {
-            return Self::claim_lost(error);
+            return Self::claim_lost(error, usage);
         }
         Self {
             error,
             evidence: None,
-            usage: if billed.is_empty() {
-                None
-            } else {
-                Some(billed.to_vec())
-            },
+            usage,
             claim_lost: false,
         }
     }
@@ -272,6 +282,9 @@ pub(in crate::ai::workers) type ClaimHook<'a> = Option<&'a dyn ClaimGuard>;
 #[derive(Debug)]
 struct GuardRefusal {
     error: DomainError,
+    /// The requests already billed before the guard refused (issue #1202
+    /// review). Kept separately because a `Conflict` cannot carry usage.
+    usage: Box<[LlmCallUsage]>,
 }
 
 impl std::fmt::Display for GuardRefusal {
@@ -285,7 +298,7 @@ impl std::error::Error for GuardRefusal {}
 /// Map a guarded LLM client's error onto `anyhow` for [`retry_bounded`].
 fn guarded_call_error(error: GuardedCallError) -> AnyhowError {
     match error {
-        GuardedCallError::Guard(domain) => AnyhowError::new(GuardRefusal { error: domain }),
+        GuardedCallError::Guard { error, usage } => AnyhowError::new(GuardRefusal { error, usage }),
         GuardedCallError::Provider(domain) => AnyhowError::new(domain),
     }
 }
@@ -398,10 +411,14 @@ where
                 // a failed read fails the job with the read error, and neither
                 // reaches the provider-failure or breaker path.
                 let error = match error.downcast::<GuardRefusal>() {
-                    Ok(GuardRefusal { error: domain }) => {
-                        if let Some(calls) = domain.billed_usage() {
-                            carried_usage.extend_from_slice(calls);
-                        }
+                    Ok(GuardRefusal {
+                        error: domain,
+                        usage,
+                    }) => {
+                        // Issue #1202 review: the in-client guard carries the
+                        // usage of the responses already billed separately from
+                        // its `Conflict`, so it survives and reaches accounting.
+                        carried_usage.extend_from_slice(&usage);
                         return Err(CallFailure::guard_failed(domain, carried_usage.as_slice()));
                     }
                     Err(error) => error,
