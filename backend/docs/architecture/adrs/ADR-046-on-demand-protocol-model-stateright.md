@@ -272,7 +272,12 @@ that P1 and P2 pass.
 ### Positive
 
 - The three concurrent defects that no test could list were found in 10 s, and
-  the model verifies that the fixes close them (P1, P5, P9).
+  the model verifies that the #1188, #1189 and #1190 fixes close them: the stale
+  local guard flag is gone (P1 no longer fails on that path), the CAS fences
+  every column the decision reads (P5) and `half_open` admits the trial holder
+  only (P9). The model also shows what remains open: P1 still has a
+  counterexample through the retained guard read (issue #1205), and P2 through
+  the missing lease-deadline check (issue #1202).
 - The model has no effect on normal builds, CI time or the workspace
   dependency graph.
 - The model is deterministic: one thread, one fixed parameter set, no clock.
@@ -317,7 +322,9 @@ that P1 and P2 pass.
 
 - Issue #1178 — the spike that built the model (TLA+ and stateright).
 - Issue #1188 — the pre-call guard read a stale local flag, not the job row
-  (P1, P2, P7). Fixed.
+  (P1, P2, P7). Fixed: the guard now reads the job row, so that path cannot
+  start a paid call. The remaining P1 window — the retained read is not a lock —
+  is issue #1205.
 - Issue #1189 — the breaker CAS did not compare `flap_count`, `retry_at` and
   `closed_at` (P5). Fixed.
 - Issue #1190 — `half_open` admitted callers without the trial token (P9).
