@@ -43,19 +43,25 @@
 //! `LeaseHeartbeat` flag **and** the owner-fenced job-row read
 //! (`AiImportQueue::claim_is_held`, `WHERE id = $1 AND status = 'running' AND
 //! worker_id = $2`). The guard sits at the top of the `retry_bounded` loop and
-//! again after `gate.admits()`, immediately before the request; the model
-//! collapses those two reads with the breaker read into the single atomic
-//! `Loop → PaidCallStart` step, which only over-approximates (a reclaim inside
-//! the collapsed step would still be refused by the second read). A `Conflict`
-//! from the guard abandons the job without a write (`AbandonLost`); a failed
-//! ownership **read** is a plain failure (`GuardReadFailed` → `mark_failed`),
-//! never a claim loss and never a paid call. Note that `claim_is_held`
-//! compares no lease deadline — it reads the owner column, so property P2 (a
-//! call on an expired, reclaimable lease) is still reachable.
+//! again after `gate.admits()`, immediately before the request.
+//!
+//! The model keeps the read and the call start **separate**, as production
+//! does. `Loop → GuardOk` is the owner-fenced row read and retains its result;
+//! `GuardPassed → PaidCallStart` starts the paid call without reading the row
+//! again. Production has no ownership lock between the two: the read takes
+//! none (`claim_is_held`), and the billable request sits behind further `await`
+//! points (`admits_billable_request` inside
+//! `LlmClient::request_decoded`). Other actors — a `Tick` that lets the lease
+//! expire, another worker's `Claim` — can therefore run between the last read
+//! and the call. A `Conflict` from the guard abandons the job without a write
+//! (`AbandonLost`); a failed ownership **read** is a plain failure
+//! (`GuardReadFailed` → `mark_failed`), never a claim loss and never a paid
+//! call. Note that `claim_is_held` compares no lease deadline — it reads the
+//! owner column, so property P2 (a call on an expired, reclaimable lease) is
+//! still reachable, and P1 is reachable through the same window.
 
 use breakdown_core::ai::provider_health::{
-    BreakerCounters, BreakerDecision, on_probe_failure, on_probe_success, on_retryable_failure,
-    on_success,
+    BreakerCounters, on_probe_failure, on_probe_success, on_retryable_failure, on_success,
 };
 use breakdown_core::ai::views::ProviderBreakerState;
 use jiff::{SignedDuration, Timestamp};
@@ -297,6 +303,11 @@ enum Phase {
     Idle,
     /// Top of the `retry_bounded` loop.
     Loop { attempt: u8 },
+    /// `ensure_claim_holds` answered "held": the owner-fenced row read
+    /// succeeded and its result is **retained**. The paid call starts from
+    /// here without a second read, so another actor may still reclaim the job
+    /// before `PaidCallStart` — the read is not a lock.
+    GuardPassed { attempt: u8 },
     /// A paid provider call is in flight.
     InFlight { attempt: u8 },
     /// Sleeping between in-attempt retries (`ATTEMPT_BACKOFF`).
@@ -328,6 +339,9 @@ struct W {
     /// `ProviderGate.trial`: whether this attempt's gate holds the half-open
     /// trial token (issue #942 W1, read by the gate since issue #1190).
     trial: bool,
+    /// This worker's last paid call returned `Out::Permanent` (`!is_transient`,
+    /// issue #637). Any breaker write that follows it is a P4 violation.
+    permanent: bool,
 }
 
 impl W {
@@ -335,6 +349,7 @@ impl W {
         phase: Phase::Idle,
         lost: false,
         trial: false,
+        permanent: false,
     };
 
     /// The heartbeat task exists while the worker holds a phase of the job.
@@ -414,24 +429,28 @@ impl M {
     /// live probe, must always have a way forward: a probe to begin, a trial to
     /// grant, or a claimable job (the trial holder). If none of those holds the
     /// breaker is wedged — the "permanently stuck open" failure mode.
-    fn breaker_wedged(&self) -> bool {
-        if self.br.state == BState::Closed {
+    ///
+    /// The check reads the **enabled action set** of this state, not a
+    /// predicate that repeats the guards of `actions()`: a predicate that
+    /// restates them is true by construction, so disabling `BeginProbe` would
+    /// leave it passing. Asking `actions()` means a removed or disabled
+    /// progress transition fails P8.
+    fn breaker_wedged(&self, s: &M) -> bool {
+        if s.br.state == BState::Closed {
             return false;
         }
-        let due = self.br.retry_at.is_some_and(|at| at <= self.now);
-        if !due || !self.job.is_donor() {
+        let due = s.br.retry_at.is_some_and(|at| at <= s.now);
+        if !due || !s.job.is_donor() {
             return false;
         }
-        if self.probe.is_some() || self.br.probe_lease_live(self.now) {
+        if s.probe.is_some() || s.br.probe_lease_live(s.now) {
             return false;
         }
-        let probe_possible = self.br.state == BState::Open
-            || (self.br.state == BState::HalfOpen && (!self.br.trial_job || due));
-        let trial_possible = self.br.state == BState::HalfOpen
-            && !self.br.trial_job
-            && self.br.probe_lease.is_none();
-        let claimable = self.job.runnable(self.now) && self.br.admits_claim();
-        !probe_possible && !trial_possible && !claimable
+        let mut enabled = Vec::new();
+        self.actions(s, &mut enabled);
+        !enabled
+            .iter()
+            .any(|act| matches!(act, Act::BeginProbe | Act::GrantTrial | Act::Claim(_)))
     }
 
     fn inflight_count(&self) -> usize {
@@ -455,6 +474,10 @@ enum Act {
     /// owner-fenced row read refused, so the loop ends with `domain.conflict`
     /// and writes nothing (issue #1092, #1188).
     AbandonLost(u8),
+    /// `ensure_claim_holds`: the owner-fenced row read answered "held". The
+    /// result is retained in `Phase::GuardPassed` — it is not a lock, so other
+    /// actors may run before the paid call starts.
+    GuardOk(u8),
     /// The owner-fenced row read itself failed (database unavailable): a plain
     /// failure, never a claim loss and never a paid call (issue #1188).
     GuardReadFailed(u8),
@@ -514,17 +537,25 @@ impl Model for M {
                         // a plain failure, not a claim loss (issue #1188)
                         actions.push(Act::GuardReadFailed(id));
                         if s.job.owned_by(id) {
-                            if s.br.admits_paid_call(w.trial) {
-                                actions.push(Act::PaidCallStart(id));
-                            } else {
-                                // `gate.admits()` refuses → the breaker-open
-                                // sentinel → `hold_job` (`mark_held`).
-                                actions.push(Act::AdmitRefused(id));
-                            }
+                            // the row still names this worker: the read result
+                            // is retained in `GuardPassed`.
+                            actions.push(Act::GuardOk(id));
                         } else {
                             // the row names another worker: Conflict → abandon
                             actions.push(Act::AbandonLost(id));
                         }
+                    }
+                }
+                Phase::GuardPassed { .. } => {
+                    // The retained guard result, then the breaker read. No
+                    // ownership re-read: production performs none at call
+                    // start, so a reclaim in between is reachable.
+                    if s.br.admits_paid_call(w.trial) {
+                        actions.push(Act::PaidCallStart(id));
+                    } else {
+                        // `gate.admits()` refuses → the breaker-open sentinel →
+                        // `hold_job` (`mark_held`).
+                        actions.push(Act::AdmitRefused(id));
                     }
                 }
                 Phase::InFlight { .. } => {
@@ -615,6 +646,7 @@ impl Model for M {
                     lost: false,
                     // `trial_pending` / `ProviderGate.trial` at attempt start.
                     trial: n.br.state == BState::HalfOpen && n.br.trial_job,
+                    permanent: false,
                 };
                 Some(n)
             }
@@ -629,6 +661,20 @@ impl Model for M {
                 n.w[idx].phase = Phase::Done;
                 Some(n)
             }
+            Act::GuardOk(id) => {
+                let idx = usize::from(id);
+                let attempt = match s.w[idx].phase {
+                    Phase::Loop { attempt } => attempt,
+                    _ => return None,
+                };
+                // `ensure_claim_holds`: the local flag and the owner-fenced row
+                // read both hold. The result is RETAINED — it is not a lock.
+                if s.w[idx].lost || !s.job.owned_by(id) {
+                    return None;
+                }
+                n.w[idx].phase = Phase::GuardPassed { attempt };
+                Some(n)
+            }
             Act::GuardReadFailed(id) => {
                 let idx = usize::from(id);
                 if !matches!(s.w[idx].phase, Phase::Loop { .. }) || s.w[idx].lost {
@@ -640,9 +686,10 @@ impl Model for M {
             }
             Act::AdmitRefused(id) => {
                 let idx = usize::from(id);
-                if !matches!(s.w[idx].phase, Phase::Loop { .. })
-                    || s.w[idx].lost
-                    || !s.job.owned_by(id)
+                // The gate refuses off the retained guard result; the hold it
+                // writes is owner-fenced (`mark_held` → `TerminalWrite`), so a
+                // worker that lost the row meanwhile is refused there.
+                if !matches!(s.w[idx].phase, Phase::GuardPassed { .. })
                     || s.br.admits_paid_call(s.w[idx].trial)
                 {
                     return None;
@@ -653,16 +700,18 @@ impl Model for M {
             Act::PaidCallStart(id) => {
                 let idx = usize::from(id);
                 let attempt = match s.w[idx].phase {
-                    Phase::Loop { attempt } => attempt,
+                    Phase::GuardPassed { attempt } => attempt,
                     _ => return None,
                 };
-                // the guard passed: the local flag is unset and the row still
-                // names this worker (issue #1188)
-                if s.w[idx].lost || !s.job.owned_by(id) || !s.br.admits_paid_call(s.w[idx].trial) {
+                // The retained guard result, NOT a fresh ownership check: the
+                // row is not re-read here (issue #1188's guard is an `await`,
+                // and `admits_billable_request` awaits again before the
+                // billable request).
+                if !s.br.admits_paid_call(s.w[idx].trial) {
                     return None;
                 }
-                // monitors: is this call started while this worker holds a live
-                // ownership?
+                // monitors: the ownership the retained guard saw against the
+                // row as it stands now.
                 if s.job.status != JobStatus::Running || s.job.owner != Some(id) {
                     n.paid_after_loss = true;
                 } else if s.job.lease_expires.is_none_or(|at| at <= s.now) {
@@ -671,6 +720,7 @@ impl Model for M {
                 if s.br.state == BState::HalfOpen && !s.w[idx].trial {
                     n.paid_half_open_non_owner = true;
                 }
+                n.w[idx].permanent = false;
                 n.w[idx].phase = Phase::InFlight { attempt };
                 if n.inflight_count() > 1 {
                     n.inflight_overlap = true;
@@ -702,7 +752,17 @@ impl Model for M {
                     }
                     // permanent 4xx: `!is_transient` → the breaker is never
                     // touched, the job fails through mark_failed (#637).
+                    //
+                    // P4 monitor: the outcome is recorded on the worker and the
+                    // breaker is compared pre/post — not a flag that is merely
+                    // set. Routing `Out::Permanent` through the breaker CAS
+                    // would make `CasApply` see `permanent == true` on a breaker
+                    // change and fail P4.
                     Out::Permanent => {
+                        n.w[idx].permanent = true;
+                        if n.br != s.br {
+                            n.permanent_opened = true;
+                        }
                         n.w[idx].phase = Phase::Terminal { kind: Term::Failed };
                     }
                 }
@@ -750,19 +810,31 @@ impl Model for M {
                 // `cas` WHERE state = $10 AND consecutive_failures = $11
                 //   AND flap_count = $12
                 //   AND retry_at IS NOT DISTINCT FROM $13
-                //   AND closed_at IS NOT DISTINCT FROM $14 (issue #1189)
+                //   AND (NOT $15 OR closed_at IS NOT DISTINCT FROM $14)
+                //   (issue #1189).
+                //
+                // `$15` is production's `fences_closed_at`: ONLY the
+                // `closed → open` decision reads the column
+                // (`flap_count_on_open`). Every other decision writes a value
+                // that does not depend on it, and a healthy success stamps
+                // `closed_at = now()` on every paid call — so fencing it there
+                // rejects a below-threshold failure or a concurrent success
+                // that the moved stamp did not make stale.
+                let fences_closed_at = observed.state == BState::Closed && decision.opened;
                 let cas_won = s.br.state == observed.state
                     && s.br.cf == observed.cf
                     && s.br.flap == observed.flap
-                    && s.br.closed_at == observed.closed_at
-                    && s.br.retry_at == observed.retry_at;
+                    && s.br.retry_at == observed.retry_at
+                    && (!fences_closed_at || s.br.closed_at == observed.closed_at);
                 if cas_won {
                     // -- monitor: the row moved under the decision? ----------
                     // Unreachable once the predicate fences on every column the
                     // decision reads (issue #1189); kept as the P5 tripwire, so
                     // dropping a column from `cas_won` fails the model again.
+                    // `closed_at` only counts when the decision reads it — the
+                    // same condition production fences on.
                     if s.br.flap != observed.flap
-                        || s.br.closed_at != observed.closed_at
+                        || (fences_closed_at && s.br.closed_at != observed.closed_at)
                         || s.br.retry_at != observed.retry_at
                     {
                         n.stale_cas_committed = true;
@@ -796,6 +868,14 @@ impl Model for M {
                     }
                     if new_state != BState::HalfOpen {
                         n.br.trial_job = false;
+                    }
+                    // -- P4 monitor: did a permanent outcome's breaker write ---
+                    // land here? `Out::Permanent` must never touch the breaker
+                    // (#637); observed as a pre/post difference driven by the
+                    // worker whose last outcome was permanent, so routing that
+                    // outcome through `CasKind::Failure` fails P4.
+                    if s.w[idx].permanent && n.br != s.br {
+                        n.permanent_opened = true;
                     }
                     // -- what the caller does with the decision ---------------
                     match kind {
@@ -905,6 +985,13 @@ impl Model for M {
                         }
                     }
                 }
+                // P3 monitor, computed from the two states and NOT from `fence`:
+                // whichever worker changed the job row must have been named by
+                // its owner column in the pre-state. Dropping the fence
+                // therefore fails P3 instead of leaving it silently green.
+                if n.job != s.job && s.job.owner != Some(id) {
+                    n.stale_overwrite = true;
+                }
                 // a rejected write is a Conflict: the worker abandons the job
                 n.w[idx].phase = Phase::Done;
                 Some(n)
@@ -1001,7 +1088,9 @@ impl Model for M {
                 "P7 at most one paid call in flight at a time",
                 |_, s: &M| !s.inflight_overlap,
             ),
-            Property::always("P8 breaker is never wedged", |_, s: &M| !s.breaker_wedged()),
+            Property::always("P8 breaker is never wedged", |model, s: &M| {
+                !model.breaker_wedged(s)
+            }),
             Property::always("P9 half_open admits only the trial holder", |_, s: &M| {
                 !s.paid_half_open_non_owner
             }),

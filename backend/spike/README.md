@@ -44,9 +44,12 @@ this crate's build: that is the drift rule of ADR-046, not a bug.
 The pre-call ownership guard is modelled as production implements it since
 issue #1188: the local `LeaseHeartbeat` flag first, then the owner-fenced
 job-row read (`AiImportQueue::claim_is_held`, `WHERE id = $1 AND status =
-'running' AND worker_id = $2`). A refused guard abandons the job without a
-write; a **failed** read is a plain failure (`mark_failed`), never a claim loss.
-The read compares no lease deadline — see finding 4.
+'running' AND worker_id = $2`). The read and the call start are **separate**
+steps, as in production: `GuardOk` retains the read result in `GuardPassed`,
+and `PaidCallStart` starts the call without reading the row again — the result
+is not a lock. A refused guard abandons the job without a write; a **failed**
+read is a plain failure (`mark_failed`), never a claim loss. The read compares
+no lease deadline — see findings 4 and 6.
 
 ## Run
 
@@ -62,8 +65,8 @@ cargo run --release -- --coverage   # exhaust the space, count states
 
 | run | reachable states | transitions | runtime | verdict |
 |---|---|---|---|---|
-| DFS | 5,467,540 unique | 18,053,994 | **5 s** (exhaustive) | P2 and P7 violated; P1/P3/P4/P5/P6/P8/P9 hold over the whole space |
-| BFS | same space | same | **10 s** | shortest counterexamples: depth 44 |
+| DFS | 9,893,404 unique | 32,331,145 | **10 s** (exhaustive) | P1, P2 and P7 violated; P3/P4/P5/P6/P8/P9 hold over the whole space |
+| BFS | same space | same | **20 s** | shortest counterexamples: depth 47 |
 
 The historical spike measurements (issue #1178, before the fixes) are recorded
 in ADR-046: 13,873,718 unique states / 45,085,807 transitions / 10 s, with P1,
@@ -75,7 +78,7 @@ P2, P5, P7 and P9 violated.
    `ensure_claim_holds` tested `LeaseHeartbeat::claim_lost()` only. The heartbeat
    task sets it on its *next* renewal tick, so an old owner could start a paid
    call after its lease expired and another worker reclaimed the row. Fixed: the
-   guard now reads the job row; P1 holds over the whole space.
+   guard now reads the job row. P1 still has a counterexample — see finding 6.
 2. **`PgProviderHealth::cas` compared only `(state, consecutive_failures)`
    (issue #1189, fixed).** A decision computed from a stale snapshot
    (`flap_count`, `retry_at`, `closed_at`) still committed. Fixed: the predicate
@@ -97,3 +100,9 @@ P2, P5, P7 and P9 violated.
    cancelled when the lease expires and another worker reclaims the row; the new
    owner starts its own call. `ai-import.instructions.md` accepts this: the
    overspend bound is one chunk per worker.
+6. **P1 is reachable again once the guard read is separated from the call start
+   (issue #1205, open).** The guard result is retained, not locked: after three
+   failed renewals the lease lapses, another worker claims the row, and the old
+   owner starts its paid call from the retained result. Production has the same
+   window — `LlmClient::request_decoded` awaits `admits_billable_request` (a
+   breaker read) between the last `claim_is_held` read and the billable request.

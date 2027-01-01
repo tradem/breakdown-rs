@@ -72,6 +72,20 @@ in-attempt retry budget. It found three defects.
 The other properties held over the complete reachable state space (P3, P4, P6,
 P8).
 
+The review of PR #1203 found that three of those results did not prove what
+they claimed, and that the model collapsed two production steps into one. The
+model now:
+
+- separates the owner-fenced row read (`GuardOk` → `GuardPassed`) from the paid
+  call start, as production does — the retained guard result is not a lock;
+- reads the **enabled action set** for P8, so a disabled `BeginProbe` fails P8;
+- records P3 from the pre-state owner against the worker that changed the job
+  row, so a removed write fence fails P3;
+- records P4 from the pre/post breaker row of a worker whose last outcome was
+  `Out::Permanent`, so routing that outcome through the breaker CAS fails P4;
+- fences `closed_at` in the CAS only for the `closed → open` decision, as
+  `fences_closed_at` in `PgProviderHealth::cas` does.
+
 Measured runs (release build, one thread, 2026-12-27 to 2027-01-01):
 
 | Model state | Reachable states | Transitions | Runtime | Verdict |
@@ -79,7 +93,8 @@ Measured runs (release build, one thread, 2026-12-27 to 2027-01-01):
 | Spike, before the fixes | 13,873,718 unique | 45,085,807 | 10.0 s | P1, P2, P5, P7, P9 violated; P3, P4, P6, P8 hold |
 | After the #1190 trial-token gate model | 10,283,444 unique | 33,369,293 | 15.0 s | P9 holds |
 | After the #1189 CAS predicate model | 9,508,220 unique | 31,162,465 | 10.0 s | P5 holds; P6 still holds |
-| **After the #1188 job-row guard model** (this ADR) | **5,467,540 unique** | **18,053,994** | **5 s DFS, 10 s BFS** | **P2 and P7 violated; P1, P3, P4, P5, P6, P8, P9 hold** |
+| After the #1188 job-row guard model (before the review round) | 5,467,540 unique | 18,053,994 | 5 s DFS, 10 s BFS | P2 and P7 violated; P1, P3, P4, P5, P6, P8, P9 hold |
+| **After the review-round model** (this ADR) | **9,893,404 unique** | **32,331,145** | **10 s DFS, 20 s BFS** | **P1, P2 and P7 violated; P3, P4, P5, P6, P8, P9 hold** |
 
 The TLA+/TLC cross-check copy reached 198,770 distinct states in 322 s with
 `-workers 4` (about 620 states/s), stopped before the end of the state space,
@@ -92,6 +107,14 @@ it does not compare `lease_expires_at`. Therefore property P2 still has a
 counterexample: a worker whose lease expired (three failed renewals, 900 s at
 the default) but whose row still names it starts paid calls until another
 worker claims the row.
+
+The separated guard read shows a second gap, recorded as issue #1205: the guard
+result is retained, but it is not a lock. A worker whose last row read answered
+"held" can start its paid call after three failed renewals let the lease lapse
+and another worker claimed the row. Production has the same window: after the
+last `claim_is_held` read, `LlmClient::request_decoded` awaits
+`admits_billable_request` (a breaker read) before the billable request. P1
+therefore has a counterexample: 47 steps in the BFS run.
 
 ### 4. What the Model Does Not Cover
 
@@ -188,9 +211,10 @@ add a second copy of the arithmetic to the model.
 
 The other production facts the model mirrors are not compile-checked: the SQL
 fence columns of `mark_running`, `ensure_claim_owned`, `claim_is_held` and
-`PgProviderHealth::cas`, the lease arithmetic, and the order of the guard and
-breaker checks in `retry_bounded`. When the worker protocol changes, compare
-the model comments with the code.
+`PgProviderHealth::cas` (including `fences_closed_at`, which fences
+`closed_at` only for the `closed → open` decision), the lease arithmetic, and
+the order of the guard and breaker checks in `retry_bounded`. When the worker
+protocol changes, compare the model comments with the code.
 
 ### 6. Boundary: On-Demand Tool Only
 
@@ -225,9 +249,13 @@ The measurements of the TLA+ run stay recorded in this ADR (§3).
 ### 8. Status of the Properties After This ADR
 
 The model is updated to the code that issue #1188 shipped (the guard reads the
-job row). The result of the exhaustive run:
+job row) and to the separated guard read that production performs. The result
+of the exhaustive run:
 
-- **Hold:** P1, P3, P4, P5, P6, P8, P9.
+- **Hold:** P3, P4, P5, P6, P8, P9.
+- **P1 has a counterexample:** the guard result is retained, not locked. After
+  the last row read, a lease that lapses (three failed renewals) and another
+  worker's claim leave the old owner starting a paid call (issue #1205).
 - **P2 has a counterexample:** the row read does not compare
   `lease_expires_at` (issue #1202).
 - **P7 has a counterexample:** a call that started on a live lease is not
@@ -236,8 +264,8 @@ job row). The result of the exhaustive run:
   (`ai-import.instructions.md`). Issue #1202 adds a second, avoidable path to
   P7.
 
-A future fix for issue #1202 must run the model again and must show that P2
-passes and that P1 still passes.
+A future fix for issues #1202 and #1205 must run the model again and must show
+that P1 and P2 pass.
 
 ## Consequences
 
@@ -258,9 +286,9 @@ passes and that P1 still passes.
   arithmetic can drift silently until a person runs the model.
 - A run uses about 5.5 million states and several GB of memory at `MAX_NOW = 12`.
   A larger clock bound is not practical on a developer machine.
-- Two properties (P2, P7) are violated by design or by an open defect (issue
-  #1202), so a default run is not "green". Read the property list, not only the
-  exit.
+- Three properties (P1, P2, P7) are violated by design or by an open defect
+  (issues #1202, #1205), so a default run is not "green". Read the property
+  list, not only the exit.
 - The property set covers one job and one breaker row only. A multi-job
   interleaving needs a model change.
 
@@ -296,6 +324,8 @@ passes and that P1 still passes.
   Fixed.
 - Issue #1191 — this ADR and the landing of the model in the repository.
 - Issue #1202 — the guard does not compare `lease_expires_at` (P2, P7). Open.
+- Issue #1205 — the guard result is not a lock: a paid call can start after
+  another worker claimed the job (P1). Open.
 
 ### Model History
 
@@ -305,6 +335,7 @@ passes and that P1 still passes.
 | `229b5c23` (spike branch) | Models the #1190 trial-token gate; P9 holds |
 | `0d8f31e1` (spike branch) | Models the #1189 CAS predicate; P5 holds |
 | issue #1191 | Models the #1188 job-row guard; P1 holds; TLA+ copy deleted; model in the repository |
+| issue #1191, review round | Guard read separated from the call start; P3/P4/P8 monitors and the conditional `closed_at` fence made real; P1 now has a counterexample (issue #1205) |
 
 ### Local Project Sources
 
