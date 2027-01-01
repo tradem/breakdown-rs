@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
-<!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
+<!-- Copyright (C) 2026-2027 Breakdown RS Contributors -->
 <!-- Co-authored-by: hy3 (opencode-go) -->
 <!-- Co-authored-by: qwen3.8-flash (opencode-go) -->
 <!-- Co-authored-by: omen-alpha (opencode-go) -->
@@ -619,11 +619,12 @@ CI runs:
 
 - **License:** AGPL-3.0 (same as the backend).
 - **SPDX headers:** `// SPDX-License-Identifier: AGPL-3.0` +
-  `// Copyright (C) 2024-2026 Breakdown RS Contributors` on every `.dart`,
-  `.feature`, `.yaml` file. Run `task dev:spdx -- [path ...]` (or `devtool
-  spdx`) to add headers; `task dev:spdx-check` verifies without writing and
-  is what the `spdx-headers` CI job runs. Never hand-edit the tree to satisfy
-  the check.
+  `// Copyright (C) 2026-2027 Breakdown RS Contributors` on every `.dart`,
+  `.feature`, `.yaml` file. The copyright range ends in the **current year**
+  (`2026-2027` today): `task dev:spdx -- [path ...]` (or `devtool spdx`) adds
+  headers and rolls an outdated copyright line forward in every header block,
+  and `task dev:spdx-check` — what the `spdx-headers` CI job runs — also exits
+  1 on a stale year. Never hand-edit the tree to satisfy the check.
 - **Header-exempt trees (by design, issue #814):**
   `lib/l10n/generated/**` is `flutter gen-l10n` output — the generator cannot
   emit a header, so adding one by hand breaks the gen-l10n drift gate; the

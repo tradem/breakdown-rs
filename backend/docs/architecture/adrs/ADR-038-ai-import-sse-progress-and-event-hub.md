@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
-<!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
+<!-- Copyright (C) 2026-2027 Breakdown RS Contributors -->
 <!-- Co-authored-by: gemini-4-argon (google) -->
 
 # ADR-038: AI Import Push-Based Job Progress — SSE Snapshot+Deltas, Hexagonal Event Hub (Postgres `NOTIFY` + SQLite Seam), and Client Battery Contract

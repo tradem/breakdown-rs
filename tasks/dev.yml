@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0
-# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Copyright (C) 2026-2027 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 # Developer-system commands (ADR-043, issue #1116).
@@ -217,8 +217,10 @@ tasks:
       - python3 -m devtool build-tokens {{.CLI_ARGS}}
 
   # SPDX header tooling (replaces scripts/add-spdx-headers.sh, issue #814).
+  # `spdx` also rolls an outdated copyright year forward (the line carries the
+  # current year; the yearly rollover is this one command plus a commit).
   spdx:
-    desc: 'Add or verify SPDX headers (use: task dev:spdx -- --check [path ...])'
+    desc: 'Add SPDX headers or roll a stale copyright year (use: task dev:spdx -- --check [path ...])'
     dir: '{{.ROOT_DIR}}'
     env:
       PYTHONPATH: '{{.ROOT_DIR}}/scripts'
@@ -226,7 +228,7 @@ tasks:
       - python3 -m devtool spdx {{.CLI_ARGS}}
 
   spdx-check:
-    desc: Verify SPDX headers over the whole tree (read-only)
+    desc: Verify SPDX headers and the current copyright year over the whole tree (read-only)
     dir: '{{.ROOT_DIR}}'
     env:
       PYTHONPATH: '{{.ROOT_DIR}}/scripts'

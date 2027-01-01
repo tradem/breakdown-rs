@@ -5,7 +5,7 @@ allowed-tools: Bash(task dev:build-tokens:*), Bash(node design/validate-tokens.m
 ---
 
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
-<!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
+<!-- Copyright (C) 2026-2027 Breakdown RS Contributors -->
 <!-- Co-authored-by: omen-alpha (opencode-go) -->
 
 # Design Tokens (W3C-DTCG)

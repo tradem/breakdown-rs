@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0
-# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Copyright (C) 2026-2027 Breakdown RS Contributors
 # Co-authored-by: space-bunny-free (opencode)
 #
 # Static gate for Issue #518: no user-facing inline copy may remain in

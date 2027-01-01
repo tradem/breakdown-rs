@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0
-# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Copyright (C) 2026-2027 Breakdown RS Contributors
 # Co-authored-by: kimi-k3 (neuralwatt)
 
 # Build the arc42 architecture documentation (PDF + HTML) with PlantUML diagrams.

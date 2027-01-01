@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0
--- Copyright (C) 2024-2026 Breakdown RS Contributors
+-- Copyright (C) 2026-2027 Breakdown RS Contributors
 -- Co-authored-by: pi-agent (pi-coding-agent)
 
 DROP INDEX IF EXISTS ai_import.idx_ai_payload_gc_run_started;

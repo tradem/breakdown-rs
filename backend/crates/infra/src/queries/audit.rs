@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Co-authored-by: qwen3.6-35b (neuralwatt)
-// Copyright (C) 2024-2026 Breakdown RS Contributors
+// Copyright (C) 2026-2027 Breakdown RS Contributors
 
 //! PostgreSQL read adapter for the audit / journal projection.
 

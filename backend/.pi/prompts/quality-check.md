@@ -3,7 +3,7 @@ description: Run cargo mutants and integration-tests, report results and survivi
 ---
 
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
-<!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
+<!-- Copyright (C) 2026-2027 Breakdown RS Contributors -->
 
 Run mutation testing and integration tests for the breakdown-rs workspace.
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0
-// Copyright (C) 2024-2026 Breakdown RS Contributors
+// Copyright (C) 2026-2027 Breakdown RS Contributors
 // Co-authored-by: muse-spark-1.3-contributor (opencode-go)
 // Co-authored-by: deepseek-v4.1-flash (opencode-go)
 #![allow(
@@ -11,7 +11,6 @@
     clippy::dbg_macro,
     reason = "test binary: unwrap/expect/panic (and stdout/eprintln where listed) are the assertion mechanism, AGENTS.md §3"
 )]
-// Copyright (C) 2024-2026 Breakdown RS Contributors
 
 use api::handlers::get_block_audit;
 use api::problems::Json; // test-only alias for the wrapper extractor (ADR-031)

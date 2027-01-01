@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
-<!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
+<!-- Copyright (C) 2026-2027 Breakdown RS Contributors -->
 
 # ADR-004: Use UUIDv7 for all Entities and Events
 

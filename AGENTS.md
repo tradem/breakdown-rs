@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
-<!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
+<!-- Copyright (C) 2026-2027 Breakdown RS Contributors -->
 <!-- Co-authored-by: glm-5.3 (neuralwatt) -->
 <!-- Co-authored-by: deepseek-v4.1-flash (opencode-go) -->
 
@@ -34,7 +34,9 @@ the authoritative copy and is edited in place.
   mirrors them). The rule is enforced, not just stated, since issue #814:
   `task dev:spdx-check` (wired into `ci.yml`'s `spdx-headers` job and the pre-commit hook,
   staged files only) fails with the offender list, and regenerated/frozen artifacts are
-  exempt by design (skip list in `scripts/devtool/spdx.py`).
+  exempt by design (skip list in `scripts/devtool/spdx.py`). The copyright line's range
+  runs from the project year to the **current year** (`2026-2027` today): `task dev:spdx` rolls an outdated year
+  forward in every header block, and `task dev:spdx-check` fails on a stale year.
 - **API contract:** `backend/openapi.yaml` is the single wire-contract review
   artifact (authored code-first via `utoipa` in `backend/`); CI fails on drift.
 - **Secrets:** never commit secrets anywhere in the monorepo — `gitleaks` enforces.

@@ -6,7 +6,7 @@ compatibility: Requires `python3` and a pi model catalog at `~/.pi/agent/models-
 ---
 
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
-<!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
+<!-- Copyright (C) 2026-2027 Breakdown RS Contributors -->
 
 `task dev:model-value` is the mechanical half of the answer: it reads the local
 pi model catalog and ranks models by the cost of one reference session. This

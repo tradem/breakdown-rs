@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0
-# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Copyright (C) 2026-2027 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
 """Ported guard tests for Flutter review/release devtool commands."""
 
@@ -172,7 +172,7 @@ class FlutterReleaseGuardTest(unittest.TestCase):
         make_artifacts("0.4.0")
         (base / "RELEASE-NOTES" / "v0.4.0.md").write_text(
             "<!-- SPDX-License-Identifier: AGPL-3.0 -->\n"
-            "<!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->\n"
+            "<!-- Copyright (C) 2026-2027 Breakdown RS Contributors -->\n"
             "<!-- Co-authored-by: someone (somewhere) -->\n\n"
             "## Breakdown 0.4.0\n\nCURATED-MARKER: the owner's reviewed prose.\n",
             encoding="utf-8",
