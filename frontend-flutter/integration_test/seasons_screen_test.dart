@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0
-// Copyright (C) 2024-2026 Breakdown RS Contributors
+// Copyright (C) 2026-2027 Breakdown RS Contributors
 // Co-authored-by: qwen3.8-flash (opencode-go)
 // Co-authored-by: muse-spark (opencode-go)
 // Co-authored-by: muse-spark-1.3-contributor (opencode-go)

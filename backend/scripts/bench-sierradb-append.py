@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0
-# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Copyright (C) 2026-2027 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
 
 """Append-latency baseline for the pinned SierraDB image (issue #901).

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0
--- Copyright (C) 2024-2026 Breakdown RS Contributors
+-- Copyright (C) 2026-2027 Breakdown RS Contributors
 -- Co-authored-by: longcat-2.0-free (opencode)
 
 -- Issue #181, step 2 of 2: validate the widened constraint and swap it in.

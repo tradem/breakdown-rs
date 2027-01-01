@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
-<!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
+<!-- Copyright (C) 2026-2027 Breakdown RS Contributors -->
 <!-- Co-authored-by: deepseek-v4.1-flash (opencode-go) -->
 
 # Proposal — every cast figure is dressed, offered a candidate, or named by the gap (issue #1108, ASD-ST100)

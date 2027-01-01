@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0
-# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Copyright (C) 2026-2027 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
 """Unit/parity tests for ``devtool spdx`` (issues #345, #814, #1116).
 
@@ -21,6 +21,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from harness import SCRIPTS_DIR, sha256_file  # noqa: E402
+
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+# The copyright year rolls on 1 January (``COPYRIGHT`` derives it from today), so
+# the tests assert against the tool's own line instead of a literal year.
+from devtool.spdx import COPYRIGHT, START_YEAR, YEAR  # noqa: E402
 
 
 class SpdxTest(unittest.TestCase):
@@ -134,7 +140,7 @@ class SpdxTest(unittest.TestCase):
         for path in self.authored_files:
             text = path.read_text(encoding="utf-8")
             self.assertIn("SPDX-License-Identifier", text, f"{path} missing header")
-            self.assertIn("Copyright (C) 2024-", text)
+            self.assertIn(COPYRIGHT, text)
 
         self.assertIn("Added SPDX headers to 8 file(s)", result.stdout)
         # Scoped openapi exclusion: docs/openapi.yaml gained a header, the
@@ -164,9 +170,7 @@ class SpdxTest(unittest.TestCase):
             else:
                 self.assertEqual(lines[0], "#!/usr/bin/env bash")
                 self.assertEqual(lines[1], "# SPDX-License-Identifier: AGPL-3.0")
-                self.assertEqual(
-                    lines[2], "# Copyright (C) 2024-2026 Breakdown RS Contributors"
-                )
+                self.assertEqual(lines[2], f"# {COPYRIGHT}")
                 # Header is followed by a blank line, then original content.
                 self.assertEqual(lines[3], "")
                 self.assertEqual(lines[4], "echo hi")
@@ -178,7 +182,7 @@ class SpdxTest(unittest.TestCase):
         lines = path.read_text(encoding="utf-8").splitlines()
         self.assertEqual(lines[0], "#!/usr/bin/env bash")
         self.assertEqual(lines[1], "# SPDX-License-Identifier: AGPL-3.0")
-        self.assertEqual(lines[2], "# Copyright (C) 2024-2026 Breakdown RS Contributors")
+        self.assertEqual(lines[2], f"# {COPYRIGHT}")
         self.assertEqual(lines[3], "")
         self.assertEqual(lines[4], "echo hi")
 
@@ -192,9 +196,7 @@ class SpdxTest(unittest.TestCase):
         self.assertEqual(lines[2], "---")
         self.assertEqual(lines[3], "")
         self.assertEqual(lines[4], "<!-- SPDX-License-Identifier: AGPL-3.0 -->")
-        self.assertEqual(
-            lines[5], "<!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->"
-        )
+        self.assertEqual(lines[5], f"<!-- {COPYRIGHT} -->")
         self.assertEqual(lines[6], "")
         self.assertEqual(lines[7], "# Rule")
         self.assertEqual(lines[9], "Body.")
@@ -209,6 +211,146 @@ class SpdxTest(unittest.TestCase):
         self.assertIn("Skipping (already has header)", second.stdout)
         for path, digest in digests.items():
             self.assertEqual(sha256_file(path), digest)
+
+    # -- the copyright year is the current year ---------------------------
+    def _stale_copyright(self) -> str:
+        """A copyright line from a previous year (the pre-rollover shape)."""
+        previous = int(YEAR) - 1
+        if previous <= int(START_YEAR):
+            return f"Copyright (C) {START_YEAR} Breakdown RS Contributors"
+        return f"Copyright (C) {START_YEAR}-{previous} Breakdown RS Contributors"
+
+    def test_check_and_apply_roll_a_stale_copyright_line_forward(self) -> None:
+        stale = self._stale_copyright()
+        path = self._write(
+            "backend/src/stale.rs",
+            "// SPDX-License-Identifier: AGPL-3.0\n"
+            f"// {stale}\n"
+            "// Co-authored-by: someone (somewhere)\n\n"
+            "fn main() {}\n",
+        )
+        before = sha256_file(path)
+
+        check = self._run("--check", str(path))
+        self.assertEqual(check.returncode, 1)
+        output = check.stdout + check.stderr
+        self.assertIn("outdated copyright line", output)
+        self.assertIn("stale.rs", output)
+        self.assertEqual(sha256_file(path), before)
+
+        dry = self._run("--dry-run", str(path))
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertIn("Would update copyright line in", dry.stdout + dry.stderr)
+        self.assertEqual(sha256_file(path), before)
+
+        applied = self._run(str(path))
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertIn("Updated the copyright line in 1 file(s)", applied.stdout)
+        lines = path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[0], "// SPDX-License-Identifier: AGPL-3.0")
+        self.assertEqual(lines[1], f"// {COPYRIGHT}")
+        # The co-author line and the body are untouched by the year roll.
+        self.assertEqual(lines[2], "// Co-authored-by: someone (somewhere)")
+        self.assertEqual(lines[4], "fn main() {}")
+
+        clean = self._run("--check", str(path))
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        self.assertIn(COPYRIGHT, clean.stdout)
+        second = self._run(str(path))
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("Updated the copyright line in 0 file(s)", second.stdout)
+
+    def test_year_roll_reaches_a_header_below_frontmatter(self) -> None:
+        stale = self._stale_copyright()
+        path = self._write(
+            ".github/instructions/rule.md",
+            "---\nglobs: [\"**/*.dart\"]\n---\n\n"
+            "<!-- SPDX-License-Identifier: AGPL-3.0 -->\n"
+            f"<!-- {stale} -->\n\n# Rule\n",
+        )
+        applied = self._run(str(path))
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        lines = path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[4], "<!-- SPDX-License-Identifier: AGPL-3.0 -->")
+        self.assertEqual(lines[5], f"<!-- {COPYRIGHT} -->")
+        self.assertEqual(lines[7], "# Rule")
+
+    def test_year_roll_reaches_header_bearing_files_outside_header_extensions(
+        self,
+    ) -> None:
+        stale = self._stale_copyright()
+        migration = self._write(
+            "db/migrations/0001_init.sql",
+            f"-- SPDX-License-Identifier: AGPL-3.0\n-- {stale}\n\nCREATE TABLE t ();\n",
+        )
+        plain = self._write("db/migrations/0002_plain.sql", "SELECT 1;\n")
+        before = sha256_file(plain)
+
+        applied = self._run(str(self.fixture))
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertEqual(
+            migration.read_text(encoding="utf-8").splitlines()[1],
+            f"-- {COPYRIGHT}",
+        )
+        # `.sql` is not a header-gaining extension: presence stays unenforced.
+        self.assertEqual(sha256_file(plain), before)
+        check = self._run("--check", str(self.fixture))
+        self.assertEqual(check.returncode, 0, check.stderr)
+
+    def test_year_roll_handles_coauthor_order_and_every_block_in_a_file(
+        self,
+    ) -> None:
+        stale = self._stale_copyright()
+        path = self._write(
+            "backend/src/merged.rs",
+            "// SPDX-License-Identifier: AGPL-3.0\n"
+            f"// {stale}\n"
+            "// Co-authored-by: one (x)\n\n"
+            "// SPDX-License-Identifier: AGPL-3.0\n"
+            "// Co-authored-by: two (y)\n"
+            f"// {stale}\n\n"
+            "fn main() {}\n",
+        )
+        applied = self._run(str(path))
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        lines = path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[1], f"// {COPYRIGHT}")
+        self.assertEqual(lines[2], "// Co-authored-by: one (x)")
+        self.assertEqual(lines[6], f"// {COPYRIGHT}")
+        clean = self._run("--check", str(path))
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+
+    def test_year_roll_fixes_a_wrong_start_year(self) -> None:
+        path = self._write(
+            "backend/src/wrong_start.rs",
+            "// SPDX-License-Identifier: AGPL-3.0\n"
+            f"// Copyright (C) 2024-{YEAR} Breakdown RS Contributors\n\n"
+            "fn main() {}\n",
+        )
+        check = self._run("--check", str(path))
+        self.assertEqual(check.returncode, 1)
+        applied = self._run(str(path))
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        lines = path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[1], f"// {COPYRIGHT}")
+        self.assertTrue(lines[1].startswith("// Copyright (C) 2026-"))
+        self.assertEqual(self._run("--check", str(path)).returncode, 0)
+
+    def test_year_roll_only_touches_the_line_below_the_spdx_line(self) -> None:
+        stale = self._stale_copyright()
+        path = self._write(
+            "docs/prose.md",
+            "<!-- SPDX-License-Identifier: AGPL-3.0 -->\n"
+            f"<!-- {COPYRIGHT} -->\n\n"
+            "# Doc\n\n"
+            f"The example header shows `{stale}`.\n",
+        )
+        before = path.read_text(encoding="utf-8")
+        check = self._run("--check", str(path))
+        self.assertEqual(check.returncode, 0, check.stderr)
+        applied = self._run(str(path))
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertEqual(path.read_text(encoding="utf-8"), before)
 
     # -- --check -----------------------------------------------------------
     def test_check_reports_offenders_read_only_and_exits_1(self) -> None:

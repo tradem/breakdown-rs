@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0
-# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Copyright (C) 2026-2027 Breakdown RS Contributors
 # Co-authored-by: kimi-k3 (neuralwatt)
 
 """Refresh Google Drive OAuth refresh token for the breakdown-rs GDrive test.

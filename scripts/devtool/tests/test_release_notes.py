@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0
-# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Copyright (C) 2026-2027 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
 """Unit/parity tests for ``devtool release-notes`` (ADR-020 D9)."""
 
@@ -78,7 +78,7 @@ class ReleaseNotesTest(unittest.TestCase):
         notes.mkdir()
         (notes / "api-v9.9.9.md").write_text(
             "<!-- SPDX-License-Identifier: AGPL-3.0 -->\n"
-            "<!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->\n"
+            "<!-- Copyright (C) 2026-2027 Breakdown RS Contributors -->\n"
             "\n"
             "## Backend API image release `api-v9.9.9`\n"
             "\n"
