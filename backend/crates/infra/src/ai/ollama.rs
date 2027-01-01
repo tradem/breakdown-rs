@@ -9,8 +9,8 @@
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use breakdown_core::ai::{
-    LlmCallOutcome, LlmCallUsage, LlmChatRequest, LlmClient, LlmProvider, LlmVisionRequest,
-    SchedulePageExtraction, ScriptContext,
+    ClaimGuard, GuardedCallError, LlmCallOutcome, LlmCallUsage, LlmChatRequest, LlmClient,
+    LlmProvider, LlmVisionRequest, SchedulePageExtraction, ScriptContext,
 };
 use breakdown_core::error::DomainError;
 use serde::{Deserialize, Serialize};
@@ -238,10 +238,20 @@ impl LlmClient for OllamaChatClient {
         &self,
         req: LlmChatRequest,
     ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        self.chat_constrained_guarded(req, None)
+            .await
+            .map_err(GuardedCallError::into_domain)
+    }
+
+    async fn chat_constrained_guarded(
+        &self,
+        req: LlmChatRequest,
+        guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<ScriptContext>, GuardedCallError> {
         if req.provider != LlmProvider::Ollama {
-            return Err(DomainError::validation(
-                "Ollama client received a non-Ollama request",
-            ));
+            return Err(
+                DomainError::validation("Ollama client received a non-Ollama request").into(),
+            );
         }
         let mut last_parse_error = None;
         // The per-request ledger of every paid call, including the discarded
@@ -262,9 +272,16 @@ impl LlmClient for OllamaChatClient {
             {
                 // Issue #970 (CodeRabbit review PR #967): prior billed
                 // responses of this attempt travel on the sentinel.
-                return Err(super::provider_health::breaker_open_error_with_usage(
-                    billed.clone(),
+                return Err(GuardedCallError::Provider(
+                    super::provider_health::breaker_open_error_with_usage(billed.clone()),
                 ));
+            }
+            // Issue #1205: the last ownership read sits immediately before the
+            // billable request (no `await` in between).
+            if let Some(guard) = guard {
+                guard.holds().await.map_err(|error| {
+                    GuardedCallError::Guard(error.with_billed_usage(billed.clone()))
+                })?;
             }
             // Issue #970 (CodeRabbit review PR #967 round 9): prior billed
             // responses of this attempt ride the error instead of being
@@ -285,10 +302,12 @@ impl LlmClient for OllamaChatClient {
         );
         // Issue #970 (CodeRabbit review PR #967 round 10): the responses of
         // this attempt billed SO FAR travel on the terminal error.
-        Err(DomainError::validation(format!(
-            "Ollama returned invalid ScriptContext after bounded retries: {detail}"
+        Err(GuardedCallError::from(
+            DomainError::validation(format!(
+                "Ollama returned invalid ScriptContext after bounded retries: {detail}"
+            ))
+            .with_billed_usage(billed),
         ))
-        .with_billed_usage(billed))
     }
 
     /// Zone labels for one rendered page (issue #1013).
@@ -302,10 +321,21 @@ impl LlmClient for OllamaChatClient {
         &self,
         req: &LlmVisionRequest,
     ) -> Result<LlmCallOutcome<breakdown_core::ai::ZoneLabelAnswer>, DomainError> {
+        self.chat_vision_zone_labels_guarded(req, None)
+            .await
+            .map_err(GuardedCallError::into_domain)
+    }
+
+    async fn chat_vision_zone_labels_guarded(
+        &self,
+        req: &LlmVisionRequest,
+        guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<breakdown_core::ai::ZoneLabelAnswer>, GuardedCallError> {
         if req.provider != LlmProvider::Ollama {
             return Err(DomainError::validation(
                 "Ollama client received a non-Ollama vision request",
-            ));
+            )
+            .into());
         }
         // Issue #1013 (CodeRabbit review, PR #1018): a zone question is a paid
         // page-image call like any other, so the breaker gate of the vision and
@@ -322,9 +352,12 @@ impl LlmClient for OllamaChatClient {
                 // admits (`unwrap_or(true)`), i.e. the pre-breaker behaviour.
                 .map_or(true, |snapshot| snapshot.admits_in_attempt_request())
         {
-            return Err(super::provider_health::breaker_open_error_with_usage(
-                Vec::new(),
+            return Err(GuardedCallError::Provider(
+                super::provider_health::breaker_open_error_with_usage(Vec::new()),
             ));
+        }
+        if let Some(guard) = guard {
+            guard.holds().await.map_err(GuardedCallError::Guard)?;
         }
         let (content, usage) = self.request_vision_once(req).await?;
         let answer = serde_json::from_str::<crate::ai::client::ZoneLabelAnswerSchema>(&content)
@@ -339,13 +372,24 @@ impl LlmClient for OllamaChatClient {
         &self,
         req: &LlmVisionRequest,
     ) -> Result<LlmCallOutcome<SchedulePageExtraction>, DomainError> {
+        self.chat_vision_constrained_guarded(req, None)
+            .await
+            .map_err(GuardedCallError::into_domain)
+    }
+
+    async fn chat_vision_constrained_guarded(
+        &self,
+        req: &LlmVisionRequest,
+        guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<SchedulePageExtraction>, GuardedCallError> {
         // Local-only transport: no pre-egress policy gate is needed because no
         // bytes leave the host (ADR-041 `D2`), but a misrouted request must
         // still fail closed.
         if req.provider != LlmProvider::Ollama {
             return Err(DomainError::validation(
                 "Ollama client received a non-Ollama vision request",
-            ));
+            )
+            .into());
         }
         let mut last_parse_error: Option<String> = None;
         // Issue #970 (CodeRabbit review PR #967 round 13): see the text path.
@@ -362,9 +406,14 @@ impl LlmClient for OllamaChatClient {
             {
                 // Issue #970 (CodeRabbit review PR #967): prior billed
                 // responses of this attempt travel on the sentinel.
-                return Err(super::provider_health::breaker_open_error_with_usage(
-                    billed.clone(),
+                return Err(GuardedCallError::Provider(
+                    super::provider_health::breaker_open_error_with_usage(billed.clone()),
                 ));
+            }
+            if let Some(guard) = guard {
+                guard.holds().await.map_err(|error| {
+                    GuardedCallError::Guard(error.with_billed_usage(billed.clone()))
+                })?;
             }
             // Issue #970 (CodeRabbit review PR #967 round 9): see the text path.
             let (content, usage) = self
@@ -388,10 +437,12 @@ impl LlmClient for OllamaChatClient {
         }
         let detail = last_parse_error.unwrap_or_else(|| "unknown JSON parse error".to_owned());
         // Issue #970 (CodeRabbit review PR #967 round 10): see the text path.
-        Err(DomainError::validation(format!(
-            "Ollama returned invalid SchedulePageExtraction after bounded retries: {detail}"
+        Err(GuardedCallError::from(
+            DomainError::validation(format!(
+                "Ollama returned invalid SchedulePageExtraction after bounded retries: {detail}"
+            ))
+            .with_billed_usage(billed),
         ))
-        .with_billed_usage(billed))
     }
 }
 

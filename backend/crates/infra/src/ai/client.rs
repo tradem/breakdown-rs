@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use breakdown_core::ai::{
-    LlmCallOutcome, LlmCallUsage, LlmChatRequest, LlmClient, LlmProvider, LlmVisionRequest,
-    SchedulePageExtraction, ScriptContext, ShootingSchedule, ShootingScheduleRow,
-    parse_schedule_scene_ref, vision_egress_compliant, vision_egress_policy_for_config,
+    ClaimGuard, GuardedCallError, LlmCallOutcome, LlmCallUsage, LlmChatRequest, LlmClient,
+    LlmProvider, LlmVisionRequest, SchedulePageExtraction, ScriptContext, ShootingSchedule,
+    ShootingScheduleRow, parse_schedule_scene_ref, vision_egress_compliant,
+    vision_egress_policy_for_config,
 };
 use breakdown_core::error::DomainError;
 use breakdown_core::settings::SecretValue;
@@ -213,7 +214,8 @@ impl OpenAiCompatibleChatClient {
     async fn request(
         &self,
         req: &LlmChatRequest,
-    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<ScriptContext>, GuardedCallError> {
         // Strict Structured Outputs (issue #726): the script path sends the
         // same `strict: true` response format as the schedule path, so its
         // schema must pass through the same post-processing — including a
@@ -223,7 +225,8 @@ impl OpenAiCompatibleChatClient {
             Some(schema) => strict_compatible(schema),
             None => strict_schema::<ScriptContextSchema>(),
         };
-        self.request_decoded(req, schema, "ScriptContext").await
+        self.request_decoded(req, schema, "ScriptContext", guard)
+            .await
     }
 
     /// One constrained `/chat/completions` round-trip against a JSON schema,
@@ -235,7 +238,8 @@ impl OpenAiCompatibleChatClient {
         req: &LlmChatRequest,
         schema: serde_json::Value,
         schema_name: &str,
-    ) -> Result<LlmCallOutcome<T>, DomainError> {
+        guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<T>, GuardedCallError> {
         // Retry policy (issue #925): this loop grants a bounded number of
         // **re-requests**, not timed retries — there is no inter-attempt pause,
         // so it consumes no `retry::Backoff`; what it does share with every
@@ -255,9 +259,19 @@ impl OpenAiCompatibleChatClient {
             // included. An open breaker costs no request and no delay.
             if !self.admits_billable_request(&req.model).await {
                 // Issue #970 (CodeRabbit review PR #967): see the vision path.
-                return Err(super::provider_health::breaker_open_error_with_usage(
-                    billed.clone(),
+                return Err(GuardedCallError::Provider(
+                    super::provider_health::breaker_open_error_with_usage(billed.clone()),
                 ));
+            }
+            // Issue #1205: the LAST ownership read sits here — after the awaited
+            // breaker read and immediately before the send, with no `await` in
+            // between. A guard refusal therefore costs no provider request; a
+            // guard read failure keeps the usage of the responses already billed
+            // in this attempt.
+            if let Some(guard) = guard {
+                guard.holds().await.map_err(|error| {
+                    GuardedCallError::Guard(with_attempt_usage(error, billed.clone()))
+                })?;
             }
             let body = ChatCompletionRequest {
                 model: req.model.clone(),
@@ -317,10 +331,10 @@ impl OpenAiCompatibleChatClient {
                 let verdict = body.verdict(self.provider);
                 // Issue #926: the hint travels in the error payload, so the retry
                 // scheduler upstream honours it without a second header read.
-                return Err(with_attempt_usage(
+                return Err(GuardedCallError::Provider(with_attempt_usage(
                     classify_http_status_rich(status, &body.text, hint.wait, verdict),
                     billed.clone(),
-                ));
+                )));
             }
             // Empty-completion fix (2026-11-20 incident): the identifying
             // response headers must be read BEFORE `.json()` consumes the
@@ -374,7 +388,10 @@ impl OpenAiCompatibleChatClient {
                         %error,
                         "LLM provider returned no usable content — failing the attempt"
                     );
-                    return Err(with_attempt_usage(error, billed.clone()));
+                    return Err(GuardedCallError::Provider(with_attempt_usage(
+                        error,
+                        billed.clone(),
+                    )));
                 }
             };
             match serde_json::from_str(content) {
@@ -400,12 +417,12 @@ impl OpenAiCompatibleChatClient {
                             " (after bounded retries with a grown output-token \
                              budget)"
                         };
-                        return Err(with_attempt_usage(
+                        return Err(GuardedCallError::Provider(with_attempt_usage(
                             DomainError::validation(format!(
                                 "LLM JSON did not match {schema_name}: {error}{suffix}"
                             )),
                             billed.clone(),
-                        ));
+                        )));
                     }
                 }
             }
@@ -429,7 +446,8 @@ impl OpenAiCompatibleChatClient {
         // and a zone-label plan), so a hardcoded fallback would send the wrong
         // schema and the model would answer the wrong question.
         fallback_schema: fn() -> serde_json::Value,
-    ) -> Result<LlmCallOutcome<T>, DomainError> {
+        guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<T>, GuardedCallError> {
         let schema = req.response_schema.clone().unwrap_or_else(fallback_schema);
         let data_uri = format!(
             "data:image/png;base64,{}",
@@ -445,9 +463,16 @@ impl OpenAiCompatibleChatClient {
                 // Issue #970 (CodeRabbit review PR #967): the responses of
                 // this attempt billed SO FAR travel on the sentinel, so the
                 // hold persists them instead of dropping them here.
-                return Err(super::provider_health::breaker_open_error_with_usage(
-                    billed.clone(),
+                return Err(GuardedCallError::Provider(
+                    super::provider_health::breaker_open_error_with_usage(billed.clone()),
                 ));
+            }
+            // Issue #1205: the last ownership read sits immediately before the
+            // send — see `request_decoded`.
+            if let Some(guard) = guard {
+                guard.holds().await.map_err(|error| {
+                    GuardedCallError::Guard(with_attempt_usage(error, billed.clone()))
+                })?;
             }
             let body = VisionChatCompletionRequest {
                 model: req.model.clone(),
@@ -531,10 +556,10 @@ impl OpenAiCompatibleChatClient {
                     continue;
                 }
                 let verdict = body.verdict(self.provider);
-                return Err(with_attempt_usage(
+                return Err(GuardedCallError::Provider(with_attempt_usage(
                     classify_http_status_rich(status, &body.text, hint.wait, verdict),
                     billed.clone(),
-                ));
+                )));
             }
             let meta = ResponseMeta::capture(response.headers());
             let envelope = response
@@ -578,7 +603,10 @@ impl OpenAiCompatibleChatClient {
                         %error,
                         "vision provider returned no usable content — failing the attempt"
                     );
-                    return Err(with_attempt_usage(error, billed.clone()));
+                    return Err(GuardedCallError::Provider(with_attempt_usage(
+                        error,
+                        billed.clone(),
+                    )));
                 }
             };
             match serde_json::from_str(content) {
@@ -593,68 +621,23 @@ impl OpenAiCompatibleChatClient {
                             truncation_retries -= 1;
                         }
                         None => {
-                            return Err(with_attempt_usage(
+                            return Err(GuardedCallError::Provider(with_attempt_usage(
                                 DomainError::validation(format!(
                                     "vision LLM JSON did not match {schema_name}: {error}"
                                 )),
                                 billed.clone(),
-                            ));
+                            )));
                         }
                     }
                 }
             }
         }
     }
-}
-
-#[async_trait]
-impl LlmClient for OpenAiCompatibleChatClient {
-    async fn chat_constrained(
-        &self,
-        req: LlmChatRequest,
-    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
-        if req.provider != self.provider {
-            return Err(DomainError::validation(
-                "LLM request provider does not match configured client",
-            ));
-        }
-        self.request(&req).await
-    }
-
-    async fn extract_schedule(
-        &self,
-        req: LlmChatRequest,
-    ) -> Result<LlmCallOutcome<ShootingSchedule>, DomainError> {
-        if req.provider != self.provider {
-            return Err(DomainError::validation(
-                "LLM request provider does not match configured client",
-            ));
-        }
-        let schema = strict_schema::<ShootingScheduleSchema>();
-        let decoded = self
-            .request_decoded::<ShootingScheduleSchema>(&req, schema, "ShootingSchedule")
-            .await?;
-        let calls = decoded.calls().to_vec();
-        let finish_reason = decoded.finish_reason().map(str::to_owned);
-        Ok(
-            LlmCallOutcome::from_calls(decoded.output.into_core(), calls)
-                .with_finish_reason(finish_reason),
-        )
-    }
-
-    async fn chat_vision_constrained(
-        &self,
-        req: &LlmVisionRequest,
-    ) -> Result<LlmCallOutcome<SchedulePageExtraction>, DomainError> {
-        // Pre-egress provider-policy gate (ADR-041 `D2`): runs BEFORE any base64
-        // encoding or HTTP call, so a rejected call performs zero egress and
-        // cannot be retried into a leak by the circuit-breaker/retry loop.
-        //
-        // Issue #968: the policy is resolved from the AI CONFIG's attestation,
-        // not from the provider alone — a provider whose zero-data-retention
-        // guarantee is an account switch (Nebius) is only compliant once the
-        // operator attests that switch, and the attestation can never lift the
-        // no-training/EU-residency requirements.
+    /// Pre-egress provider-policy gate shared by both vision calls (ADR-041
+    /// `D2`, issue #968): runs BEFORE any base64 encoding or HTTP call, so a
+    /// rejected call performs zero egress and cannot be retried into a leak by
+    /// the circuit-breaker/retry loop.
+    fn ensure_vision_egress(&self, req: &LlmVisionRequest) -> Result<(), DomainError> {
         if !vision_egress_compliant(vision_egress_policy_for_config(
             self.provider,
             req.zdr_attested,
@@ -672,17 +655,136 @@ impl LlmClient for OpenAiCompatibleChatClient {
                 "LLM request provider does not match configured client",
             ));
         }
+        Ok(())
+    }
+
+    /// Schedule extraction with an optional last-moment ownership guard
+    /// (issue #1205).
+    async fn extract_schedule_request(
+        &self,
+        req: &LlmChatRequest,
+        guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<ShootingSchedule>, GuardedCallError> {
+        if req.provider != self.provider {
+            return Err(DomainError::validation(
+                "LLM request provider does not match configured client",
+            )
+            .into());
+        }
+        let schema = strict_schema::<ShootingScheduleSchema>();
+        let decoded = self
+            .request_decoded::<ShootingScheduleSchema>(req, schema, "ShootingSchedule", guard)
+            .await?;
+        let calls = decoded.calls().to_vec();
+        let finish_reason = decoded.finish_reason().map(str::to_owned);
+        Ok(
+            LlmCallOutcome::from_calls(decoded.output.into_core(), calls)
+                .with_finish_reason(finish_reason),
+        )
+    }
+
+    /// Multimodal schedule-page extraction with an optional last-moment
+    /// ownership guard (issue #1205).
+    async fn vision_schedule_request(
+        &self,
+        req: &LlmVisionRequest,
+        guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<SchedulePageExtraction>, GuardedCallError> {
+        self.ensure_vision_egress(req)?;
         let decoded = self
             .request_vision_decoded::<SchedulePageExtractionSchema>(
                 req,
                 "schedule_page",
                 strict_schema::<SchedulePageExtractionSchema>,
+                guard,
             )
             .await?;
         let calls = decoded.calls().to_vec();
         let finish_reason = decoded.finish_reason().map(str::to_owned);
         let output = decoded.output.into_core()?;
         Ok(LlmCallOutcome::from_calls(output, calls).with_finish_reason(finish_reason))
+    }
+
+    /// Zone labelling with an optional last-moment ownership guard (issue
+    /// #1205).
+    async fn vision_zone_labels_request(
+        &self,
+        req: &LlmVisionRequest,
+        guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<breakdown_core::ai::ZoneLabelAnswer>, GuardedCallError> {
+        self.ensure_vision_egress(req)?;
+        let decoded = self
+            .request_vision_decoded::<ZoneLabelAnswerSchema>(
+                req,
+                "zone_labels",
+                strict_schema::<ZoneLabelAnswerSchema>,
+                guard,
+            )
+            .await?;
+        let calls = decoded.calls().to_vec();
+        let finish_reason = decoded.finish_reason().map(str::to_owned);
+        let output = decoded.output.into_core();
+        Ok(LlmCallOutcome::from_calls(output, calls).with_finish_reason(finish_reason))
+    }
+}
+
+#[async_trait]
+impl LlmClient for OpenAiCompatibleChatClient {
+    async fn chat_constrained(
+        &self,
+        req: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ScriptContext>, DomainError> {
+        self.chat_constrained_guarded(req, None)
+            .await
+            .map_err(GuardedCallError::into_domain)
+    }
+
+    async fn chat_constrained_guarded(
+        &self,
+        req: LlmChatRequest,
+        guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<ScriptContext>, GuardedCallError> {
+        if req.provider != self.provider {
+            return Err(DomainError::validation(
+                "LLM request provider does not match configured client",
+            )
+            .into());
+        }
+        self.request(&req, guard).await
+    }
+
+    async fn extract_schedule(
+        &self,
+        req: LlmChatRequest,
+    ) -> Result<LlmCallOutcome<ShootingSchedule>, DomainError> {
+        self.extract_schedule_guarded(req, None)
+            .await
+            .map_err(GuardedCallError::into_domain)
+    }
+
+    async fn extract_schedule_guarded(
+        &self,
+        req: LlmChatRequest,
+        guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<ShootingSchedule>, GuardedCallError> {
+        self.extract_schedule_request(&req, guard).await
+    }
+
+    async fn chat_vision_constrained(
+        &self,
+        req: &LlmVisionRequest,
+    ) -> Result<LlmCallOutcome<SchedulePageExtraction>, DomainError> {
+        self.chat_vision_constrained_guarded(req, None)
+            .await
+            .map_err(GuardedCallError::into_domain)
+    }
+
+    async fn chat_vision_constrained_guarded(
+        &self,
+        req: &LlmVisionRequest,
+        guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<SchedulePageExtraction>, GuardedCallError> {
+        self.vision_schedule_request(req, guard).await
     }
 
     /// Zone labels for one rendered page (issue #1013, ADR-041 `D3`).
@@ -696,34 +798,17 @@ impl LlmClient for OpenAiCompatibleChatClient {
         &self,
         req: &LlmVisionRequest,
     ) -> Result<LlmCallOutcome<breakdown_core::ai::ZoneLabelAnswer>, DomainError> {
-        if !vision_egress_compliant(vision_egress_policy_for_config(
-            self.provider,
-            req.zdr_attested,
-        )) {
-            return Err(DomainError::validation(format!(
-                "provider {:?} does not declare Zero Data Retention, no training \
-                 on inputs, and EU data residency (or is missing the AI config's \
-                 ZDR attestation); multimodal page-image egress is refused \
-                 (ADR-041 D2)",
-                self.provider
-            )));
-        }
-        if req.provider != self.provider {
-            return Err(DomainError::validation(
-                "LLM request provider does not match configured client",
-            ));
-        }
-        let decoded = self
-            .request_vision_decoded::<ZoneLabelAnswerSchema>(
-                req,
-                "zone_labels",
-                strict_schema::<ZoneLabelAnswerSchema>,
-            )
-            .await?;
-        let calls = decoded.calls().to_vec();
-        let finish_reason = decoded.finish_reason().map(str::to_owned);
-        let output = decoded.output.into_core();
-        Ok(LlmCallOutcome::from_calls(output, calls).with_finish_reason(finish_reason))
+        self.chat_vision_zone_labels_guarded(req, None)
+            .await
+            .map_err(GuardedCallError::into_domain)
+    }
+
+    async fn chat_vision_zone_labels_guarded(
+        &self,
+        req: &LlmVisionRequest,
+        guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<breakdown_core::ai::ZoneLabelAnswer>, GuardedCallError> {
+        self.vision_zone_labels_request(req, guard).await
     }
 }
 

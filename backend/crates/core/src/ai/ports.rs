@@ -750,12 +750,95 @@ pub struct LlmVisionRequest {
     pub zdr_attested: bool,
 }
 
+/// The last-moment ownership check a billable LLM call awaits immediately
+/// before it sends a provider request (issue #1205).
+///
+/// [`LlmClient`]'s `*_guarded` methods await this guard **after** the
+/// per-request breaker read and **before** the HTTP request, with no further
+/// `await` between the guard and the send: the ownership read is therefore the
+/// last observable step before the provider is paid. A guard result retained
+/// from an earlier check is not a lock (ADR-046 P1): the lease can lapse and
+/// another worker can reclaim the job row while the attempt waits for the
+/// breaker.
+///
+/// This is the same question as `AiImportQueue::claim_is_held`, asked at the
+/// seam that actually spends the money. Test/in-memory closures that return
+/// `Ok(())` or `Err(DomainError::conflict(..))` implement it through the
+/// blanket `Fn` impl below.
+#[async_trait]
+pub trait ClaimGuard: Send + Sync {
+    /// `Ok(())` while the worker still holds the claim; the claim-lost
+    /// `Conflict` once it does not, or the failed-read error if the ownership
+    /// read itself failed.
+    async fn holds(&self) -> Result<(), DomainError>;
+}
+
+/// A synchronous guard is a whole verdict on its own, so it needs no await.
+#[async_trait]
+impl<F> ClaimGuard for F
+where
+    F: Fn() -> Result<(), DomainError> + Send + Sync,
+{
+    async fn holds(&self) -> Result<(), DomainError> {
+        self()
+    }
+}
+
+/// Error of a guarded billable LLM call (issue #1205).
+///
+/// Kept separate so the retry loop can tell a **guard** refusal (claim lost or
+/// failed ownership read — never treated as a provider failure) from the
+/// provider call's own failure, which keeps its classification unchanged.
+#[derive(Debug)]
+pub enum GuardedCallError {
+    /// The pre-send ownership guard refused the request, or its read failed.
+    Guard(DomainError),
+    /// The provider call itself failed (the unguarded classification).
+    Provider(DomainError),
+}
+
+impl GuardedCallError {
+    /// The underlying domain error, whatever its origin.
+    #[must_use]
+    pub fn into_domain(self) -> DomainError {
+        match self {
+            Self::Guard(error) | Self::Provider(error) => error,
+        }
+    }
+}
+
+/// The provider's failure keeps its classification when a guarded call assigns
+/// it to [`GuardedCallError::Provider`].
+impl From<DomainError> for GuardedCallError {
+    fn from(error: DomainError) -> Self {
+        Self::Provider(error)
+    }
+}
+
 #[async_trait]
 pub trait LlmClient: Send + Sync {
     async fn chat_constrained(
         &self,
         req: LlmChatRequest,
     ) -> Result<LlmCallOutcome<ScriptContext>, DomainError>;
+
+    /// [`Self::chat_constrained`] with a last-moment ownership guard the client
+    /// awaits immediately before every billable request (issue #1205).
+    ///
+    /// The default forwards to [`Self::chat_constrained`] so every existing
+    /// test/in-memory client keeps its behaviour; production transports
+    /// override it and call the guard after their per-request breaker read and
+    /// before the HTTP send.
+    async fn chat_constrained_guarded(
+        &self,
+        req: LlmChatRequest,
+        guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<ScriptContext>, GuardedCallError> {
+        let _ = guard;
+        self.chat_constrained(req)
+            .await
+            .map_err(GuardedCallError::Provider)
+    }
 
     async fn extract_schedule(
         &self,
@@ -765,6 +848,19 @@ pub trait LlmClient: Send + Sync {
         Err(DomainError::validation(
             "schedule extraction is not supported by this client",
         ))
+    }
+
+    /// [`Self::extract_schedule`] with a last-moment ownership guard
+    /// (issue #1205).
+    async fn extract_schedule_guarded(
+        &self,
+        req: LlmChatRequest,
+        guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<ShootingSchedule>, GuardedCallError> {
+        let _ = guard;
+        self.extract_schedule(req)
+            .await
+            .map_err(GuardedCallError::Provider)
     }
 
     async fn chat_vision_constrained(
@@ -781,11 +877,34 @@ pub trait LlmClient: Send + Sync {
         ))
     }
 
+    /// [`Self::chat_vision_constrained`] with a last-moment ownership guard
+    /// (issue #1205).
+    async fn chat_vision_constrained_guarded(
+        &self,
+        req: &LlmVisionRequest,
+        guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<SchedulePageExtraction>, GuardedCallError> {
+        let _ = guard;
+        self.chat_vision_constrained(req)
+            .await
+            .map_err(GuardedCallError::Provider)
+    }
+
     async fn extract_schedule_page(
         &self,
         req: &LlmVisionRequest,
     ) -> Result<LlmCallOutcome<SchedulePageExtraction>, DomainError> {
         self.chat_vision_constrained(req).await
+    }
+
+    /// [`Self::extract_schedule_page`] with a last-moment ownership guard
+    /// (issue #1205).
+    async fn extract_schedule_page_guarded(
+        &self,
+        req: &LlmVisionRequest,
+        guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<SchedulePageExtraction>, GuardedCallError> {
+        self.chat_vision_constrained_guarded(req, guard).await
     }
 
     /// Ask the model for **zone labels only** on one rendered page (issue
@@ -808,6 +927,19 @@ pub trait LlmClient: Send + Sync {
         Err(DomainError::validation(
             "vision zone labelling is not supported by this client",
         ))
+    }
+
+    /// [`Self::chat_vision_zone_labels`] with a last-moment ownership guard
+    /// (issue #1205).
+    async fn chat_vision_zone_labels_guarded(
+        &self,
+        req: &LlmVisionRequest,
+        guard: Option<&dyn ClaimGuard>,
+    ) -> Result<LlmCallOutcome<crate::ai::document::ZoneLabelAnswer>, GuardedCallError> {
+        let _ = guard;
+        self.chat_vision_zone_labels(req)
+            .await
+            .map_err(GuardedCallError::Provider)
     }
 }
 
@@ -1068,7 +1200,7 @@ pub trait AiImportQueue: Send + Sync {
     }
 
     /// Whether `worker_id` still owns the claim on job `id`, read from the
-    /// authoritative job row (issue #1188).
+    /// authoritative job row (issues #1188, #1202).
     ///
     /// This is the **read-side** counterpart of the owner-fenced lifecycle
     /// writes below. The worker's own heartbeat flag is only a cache of what a
@@ -1078,10 +1210,11 @@ pub trait AiImportQueue: Send + Sync {
     /// ask this before every paid request, next to the heartbeat flag.
     ///
     /// `Ok(false)` means the row names another owner, or the job left
-    /// `running`, or it is gone: the caller abandons the job instead of spending
-    /// on work it no longer owns. An `Err` is a **failed read**, not a lost
-    /// claim — the caller must propagate it as the read error it is, never
-    /// treat it as proof of ownership or of loss.
+    /// `running`, or its lease deadline has passed (the job is reclaimable), or
+    /// it is gone: the caller abandons the job instead of spending on work it
+    /// no longer owns. An `Err` is a **failed read**, not a lost claim — the
+    /// caller must propagate it as the read error it is, never treat it as
+    /// proof of ownership or of loss.
     ///
     /// The default returns `Ok(true)` for backends without a lease: in-memory
     /// and test queues never expire a claim, so there is nothing to fence.

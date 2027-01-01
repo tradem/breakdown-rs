@@ -1520,3 +1520,136 @@ async fn a_claim_lost_after_the_breaker_read_costs_zero_paid_calls() {
     assert!(failure.claim_lost);
     assert_eq!(failure.error.code().code, "domain.conflict");
 }
+
+// ---------------------------------------------------------------------------
+// Issue #1205: the LAST ownership guard lives inside the guarded LLM client,
+// after its per-request breaker read and immediately before the HTTP send.
+// `retry_bounded` must route a guard error through `CallFailure::guard_failed`
+// exactly like the pre-op guard: a lost claim abandons, a failed ownership read
+// fails the job retryably, and neither counts as a provider failure.
+// ---------------------------------------------------------------------------
+
+/// A lost claim reported by the in-client guard arrives as a claim loss (not a
+/// provider failure, not a breaker record, and zero paid requests).
+#[tokio::test(start_paused = true)]
+async fn a_guard_refusal_inside_the_client_abandons_without_a_provider_request() {
+    let server = wiremock::MockServer::start().await;
+    let mut client = crate::ai::client::OpenAiCompatibleChatClient::with_http(
+        reqwest::Client::new(),
+        LlmProvider::Neuralwatt,
+        "test-key".into(),
+        std::time::Duration::from_secs(10),
+    )
+    .expect("with_http builds a client for a hosted provider");
+    client.endpoint = format!("{}/chat/completions", server.uri());
+
+    let queue = BreakerQueue::new(ProviderBreakerState::Closed);
+    let gate = ProviderGate {
+        queue: queue.as_ref(),
+        provider: LlmProvider::Neuralwatt,
+        model: "glm-5.3",
+        threshold: 1,
+        enabled: true,
+        trial: Some(false),
+    };
+    // First two asks are retry_bounded's pre-op checks (before and after
+    // `gate.admits`), the third is the client's last-moment guard before send.
+    let asks = AtomicUsize::new(0);
+    let job_id = AiImportJobId::new();
+    let claim = || {
+        if asks.fetch_add(1, Ordering::SeqCst) < 2 {
+            Ok(())
+        } else {
+            Err(claim_lost_error(job_id, "worker-a"))
+        }
+    };
+
+    let failure = super::retry_chat(&client, chat_request_for("glm-5.3"), 1, &gate, Some(&claim))
+        .await
+        .expect_err("the lost claim must refuse the paid request");
+
+    assert!(
+        failure.claim_lost,
+        "a Conflict from the in-client guard is a claim loss, not a provider failure: {failure:?}"
+    );
+    assert_eq!(failure.error.code().code, "domain.conflict");
+    assert_eq!(
+        asks.load(Ordering::SeqCst),
+        3,
+        "the guard is asked at the two pre-op points and once inside the client"
+    );
+    assert!(
+        queue.recorded().is_empty(),
+        "a claim loss must never move the provider breaker counter"
+    );
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty(),
+        "the lost claim is detected before the billable HTTP request"
+    );
+}
+
+/// A failed ownership read inside the client is a plain retryable failure, not
+/// a claim loss, and does not burn the in-attempt provider retry budget.
+#[tokio::test(start_paused = true)]
+async fn a_guard_read_failure_inside_the_client_is_not_a_claim_loss_or_a_retry() {
+    let server = wiremock::MockServer::start().await;
+    let mut client = crate::ai::client::OpenAiCompatibleChatClient::with_http(
+        reqwest::Client::new(),
+        LlmProvider::Neuralwatt,
+        "test-key".into(),
+        std::time::Duration::from_secs(10),
+    )
+    .expect("with_http builds a client for a hosted provider");
+    client.endpoint = format!("{}/chat/completions", server.uri());
+
+    let queue = BreakerQueue::new(ProviderBreakerState::Closed);
+    let gate = ProviderGate {
+        queue: queue.as_ref(),
+        provider: LlmProvider::Neuralwatt,
+        model: "glm-5.3",
+        threshold: 1,
+        enabled: true,
+        trial: Some(false),
+    };
+    let asks = AtomicUsize::new(0);
+    let claim = || {
+        if asks.fetch_add(1, Ordering::SeqCst) < 2 {
+            Ok(())
+        } else {
+            Err(DomainError::service_unavailable(
+                "the ownership read failed (issue #1205 test)",
+            ))
+        }
+    };
+
+    let failure = super::retry_chat(&client, chat_request_for("glm-5.3"), 2, &gate, Some(&claim))
+        .await
+        .expect_err("the failed ownership read must fail the attempt");
+
+    assert!(
+        !failure.claim_lost,
+        "a failed ownership read is neither proof of the claim nor proof of its loss"
+    );
+    assert_eq!(failure.error.code().code, "domain.service-unavailable");
+    assert_eq!(
+        asks.load(Ordering::SeqCst),
+        3,
+        "one attempt only: the guard read failure is not retried as a provider failure"
+    );
+    assert!(
+        queue.recorded().is_empty(),
+        "an ownership read failure must not move the provider breaker counter"
+    );
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty(),
+        "no provider request is sent after the failed ownership read"
+    );
+}

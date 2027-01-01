@@ -16,14 +16,14 @@ use crate::ai::workers::decision::{DecisionResolution, ScheduleVision};
 use crate::ai::workers::job_ops::{
     acquire_for_claim, append_zoning_usage, fail_payload_load, release_permit_logging_errors,
 };
-use crate::ai::workers::retry::ensure_claim_holds;
+use crate::ai::workers::retry::{JobClaimGuard, ensure_claim_holds};
 use crate::ai::workers::schedule_worker::{ZONING_PROMPT, max_zoning_pages_from_env};
 use breakdown_core::ai::{
     AiDocumentSource, AiImportBounds, AiImportChunkStore, AiImportJob, AiImportJobId,
     AiImportQueue, AiModelPricingRepository, AiPreviewStore, ChunkSetState,
     DEFAULT_MAX_RENDER_BYTES, DocumentKind, DocumentStructureExtractor, ExistingSeasonCharacter,
-    ExtractionFingerprint, LlmClient, RenderOptions, SegmentedScript, StoredChunk,
-    extract_scenes_with_zones, is_scene_heading, max_rendered_total_bytes_from_env,
+    ExtractionFingerprint, GuardedCallError, LlmClient, RenderOptions, SegmentedScript,
+    StoredChunk, extract_scenes_with_zones, is_scene_heading, max_rendered_total_bytes_from_env,
     render_schedule_page_spatial_hint,
 };
 use breakdown_core::error::DomainError;
@@ -516,7 +516,21 @@ where
                 reasoning_effort: None,
                 zdr_attested: vision.zdr_attested,
             };
-            let outcome = match vision.client.chat_vision_zone_labels(&request).await {
+            // Issue #1205: the client awaits the last ownership guard after
+            // its breaker read and immediately before the billable request, so
+            // a lease that lapsed during that wait costs no page.
+            let claim = JobClaimGuard {
+                queue: self.queue.as_ref(),
+                heartbeat,
+                job_id: job.id,
+                worker_id,
+            };
+            let outcome = match vision
+                .client
+                .chat_vision_zone_labels_guarded(&request, Some(&claim))
+                .await
+                .map_err(GuardedCallError::into_domain)
+            {
                 Ok(outcome) => outcome,
                 Err(error) => {
                     // A rejected answer may still have been billed (the adapter

@@ -15,13 +15,13 @@ use crate::ai::workers::usage::orphaned_usage;
 use crate::photo::sagas::is_transient;
 use crate::retry::{effective_in_attempt_delay, retry_hint_of};
 use anyhow::Error as AnyhowError;
+use async_trait::async_trait;
 use breakdown_core::ai::{
-    AiImportJobId, AiImportQueue, HoldEvidence, LlmCallUsage, LlmChatRequest, LlmClient,
-    LlmVisionRequest, ScriptContext, ShootingSchedule,
+    AiImportJobId, AiImportQueue, ClaimGuard, GuardedCallError, HoldEvidence, LlmCallUsage,
+    LlmChatRequest, LlmClient, LlmVisionRequest, ScriptContext, ShootingSchedule,
 };
 use breakdown_core::error::DomainError;
 use std::future::Future;
-use std::pin::Pin;
 use std::time::Duration;
 
 /// Refuse further billable work when this worker no longer holds the claim
@@ -38,8 +38,12 @@ use std::time::Duration;
 /// the window the protocol model of issue #1178 falsified P1/P2 in. The flag is
 /// asked first because it is free and already decisive when set; the owner-fenced
 /// read ([`AiImportQueue::claim_is_held`]) is the authority, so the window ends
-/// at the first guard check after the reclaim, one round trip before the paid
-/// request instead of one heartbeat interval.
+/// at the first guard check after the reclaim. Since issue #1202 the row read
+/// also compares the lease deadline (`lease_expires_at > now()`), so an expired
+/// lease refuses its old owner even before another worker reclaims the row.
+/// Since issue #1205 the guarded LLM clients await this same guard again after
+/// their per-request breaker read and immediately before the HTTP request; that
+/// last read is what the protocol model fuses with the call start (P1).
 ///
 /// A missing heartbeat (`None`) is the no-lease (in-memory/test) configuration,
 /// never a lost claim; the row read still runs and answers `Ok(true)` for a
@@ -225,49 +229,23 @@ pub(in crate::ai::workers) fn hold_evidence(error: &AnyhowError) -> HoldEvidence
 /// keeps a pathological error chain from bloating the attempt row.
 pub(in crate::ai::workers) const MAX_HOLD_SUMMARY_CHARS: usize = 1000;
 
-/// The pre-call ownership guard every paid call passes through (issue #1092).
-///
-/// `None` means "no lease to check" — the in-memory queue used by tests and by a
-/// deployment without a heartbeat — never "the claim is held". The production
-/// answer is a [`JobClaimGuard`], so the primary extraction, the schedule path
-/// (flat and page-streaming), the #1081 summary repair and the Pass-2 decision
-/// pass all ask the same question at the same seam.
-///
-/// A borrowed trait object rather than a generic parameter: the three retry
-/// helpers are already generic over the client and the queue, and a fourth type
-/// parameter would leak into every call site without buying anything. The `Sync`
-/// bound is what keeps `retry_bounded`'s future `Send`, which the worker spawn
-/// requires.
-///
-/// Since issue #1188 the answer is **asynchronous**: the authoritative half is an
-/// owner-fenced read of the job row. The blanket impl below still lets a plain
-/// `Fn() -> Result<(), DomainError>` be a guard, which is what the tests that
-/// answer from an `AtomicBool` use.
-pub(in crate::ai::workers) trait ClaimGuard: Sync {
-    /// `Ok(())` while this worker holds the claim, the claim-lost `Conflict`
-    /// once it does not, or the read error if the owner read itself failed.
-    fn holds(&self) -> Pin<Box<dyn Future<Output = Result<(), DomainError>> + Send + '_>>;
-}
-
-/// A synchronous guard is a whole verdict on its own, so it needs no await.
-impl<F> ClaimGuard for F
-where
-    F: Fn() -> Result<(), DomainError> + Sync,
-{
-    fn holds(&self) -> Pin<Box<dyn Future<Output = Result<(), DomainError>> + Send + '_>> {
-        Box::pin(async move { self() })
-    }
-}
-
 /// The production ownership guard: the local heartbeat flag **and** an
-/// owner-fenced read of the job row (issue #1188).
+/// owner-fenced, lease-fenced read of the job row (issues #1188, #1202).
 ///
 /// The flag alone cannot answer the question. It is set by the heartbeat task on
 /// its next renewal tick, so an old owner whose lease lapsed keeps `false` for up
 /// to one renewal interval — the precise window issue #1178's protocol model
 /// found (properties P1, P2, P7), in which a reclaiming worker owns the row while
 /// the old owner still starts paid calls. The row read closes it; the flag stays
-/// the cheap first half of the answer.
+/// the cheap first half of the answer. Since issue #1202 the row read also
+/// compares `lease_expires_at`, so an expired lease refuses its old owner at the
+/// guard even before another worker reclaims the row.
+///
+/// The trait itself lives in `core` (`breakdown_core::ai::ClaimGuard`) because
+/// the production `LlmClient` implementations await it immediately before every
+/// billable HTTP request (issue #1205). The blanket `Fn` impl there still lets a
+/// plain `Fn() -> Result<(), DomainError>` be a guard, which is what the tests
+/// that answer from an `AtomicBool` use.
 pub(in crate::ai::workers) struct JobClaimGuard<'a, Q: AiImportQueue + ?Sized> {
     pub(in crate::ai::workers) queue: &'a Q,
     pub(in crate::ai::workers) heartbeat: Option<&'a LeaseHeartbeat>,
@@ -275,19 +253,42 @@ pub(in crate::ai::workers) struct JobClaimGuard<'a, Q: AiImportQueue + ?Sized> {
     pub(in crate::ai::workers) worker_id: &'a str,
 }
 
+#[async_trait]
 impl<Q: AiImportQueue + ?Sized> ClaimGuard for JobClaimGuard<'_, Q> {
-    fn holds(&self) -> Pin<Box<dyn Future<Output = Result<(), DomainError>> + Send + '_>> {
-        Box::pin(ensure_claim_holds(
-            self.queue,
-            self.heartbeat,
-            self.job_id,
-            self.worker_id,
-        ))
+    async fn holds(&self) -> Result<(), DomainError> {
+        ensure_claim_holds(self.queue, self.heartbeat, self.job_id, self.worker_id).await
     }
 }
 
 /// The optional guard a retry loop consults between its tries.
 pub(in crate::ai::workers) type ClaimHook<'a> = Option<&'a dyn ClaimGuard>;
+
+/// A refusal from the pre-send ownership guard inside a guarded LLM client call
+/// (issue #1205).
+///
+/// Wrapped as its own error type so `retry_bounded` routes it through
+/// [`CallFailure::guard_failed`] — claim lost or failed ownership read, never a
+/// provider failure and never an in-attempt provider retry.
+#[derive(Debug)]
+struct GuardRefusal {
+    error: DomainError,
+}
+
+impl std::fmt::Display for GuardRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.error, formatter)
+    }
+}
+
+impl std::error::Error for GuardRefusal {}
+
+/// Map a guarded LLM client's error onto `anyhow` for [`retry_bounded`].
+fn guarded_call_error(error: GuardedCallError) -> AnyhowError {
+    match error {
+        GuardedCallError::Guard(domain) => AnyhowError::new(GuardRefusal { error: domain }),
+        GuardedCallError::Provider(domain) => AnyhowError::new(domain),
+    }
+}
 
 /// Retry a transient LLM provider failure at most `max_retries` times with
 /// backoff, then return the last error. The shared saga retry helper loops
@@ -309,9 +310,11 @@ pub(in crate::ai::workers) type ClaimHook<'a> = Option<&'a dyn ClaimGuard>;
 /// answer it — and the ledger fence (`ensure_claim_owned`) only refuses the
 /// *write*, i.e. after the provider has been paid. Because `gate.admits()` is an
 /// await of its own (a breaker read against PostgreSQL), the guard is asked a
-/// **third** time after it admits and immediately before the request: that is the
-/// last moment at which a lost claim still costs nothing (CodeRabbit review PR
-/// #1103). A lost claim is therefore reported as [`CallFailure::claim_lost`],
+/// **third** time after it admits and before the client call (CodeRabbit review
+/// PR #1103); since issue #1205 the guarded client methods ask it once more
+/// after their own per-request breaker read and immediately before the billable
+/// send, with no `await` in between. A lost claim is therefore reported as
+/// [`CallFailure::claim_lost`],
 /// never as a retryable provider failure: the loop stops at once, and the call
 /// sites abandon the job instead of holding or failing it.
 pub(in crate::ai::workers) async fn retry_bounded<F, Fut, T>(
@@ -319,8 +322,9 @@ pub(in crate::ai::workers) async fn retry_bounded<F, Fut, T>(
     max_retries: usize,
     gate: &ProviderGate<'_, impl AiImportQueue + ?Sized>,
     // Issue #1092: the pre-call ownership guard, checked at the top of every
-    // iteration, again immediately before the request (after the awaited breaker
-    // read) and again before each backoff sleep. `None` is the no-lease
+    // iteration, again after the awaited breaker read and again before each
+    // backoff sleep; the guarded clients re-check it immediately before the send
+    // (issue #1205). `None` is the no-lease
     // (in-memory/test) configuration, never a lost claim. A plain `Fn` rather
     // than a state object: the guard is a *question about now*, and a closure
     // keeps the answer where it is owned (`ensure_claim_holds` over the
@@ -388,6 +392,20 @@ where
                 return Ok(value);
             }
             Err(error) => {
+                // Issue #1205: a refusal from the LAST ownership guard (the one
+                // the client awaited immediately before the billable send) is
+                // handled exactly like the pre-op guard: a lost claim abandons,
+                // a failed read fails the job with the read error, and neither
+                // reaches the provider-failure or breaker path.
+                let error = match error.downcast::<GuardRefusal>() {
+                    Ok(GuardRefusal { error: domain }) => {
+                        if let Some(calls) = domain.billed_usage() {
+                            carried_usage.extend_from_slice(calls);
+                        }
+                        return Err(CallFailure::guard_failed(domain, carried_usage.as_slice()));
+                    }
+                    Err(error) => error,
+                };
                 // Record EVERY retryable provider failure, including the one that
                 // exhausts the budget — recording only inside the retry arm made
                 // the last failure of every chunk invisible, and a deployment with
@@ -515,9 +533,9 @@ where
     let outcome = retry_bounded(
         || async {
             client
-                .chat_constrained(request.clone())
+                .chat_constrained_guarded(request.clone(), claim)
                 .await
-                .map_err(AnyhowError::new)
+                .map_err(guarded_call_error)
         },
         max_retries,
         gate,
@@ -548,9 +566,9 @@ where
     let outcome = retry_bounded(
         || async {
             client
-                .extract_schedule(request.clone())
+                .extract_schedule_guarded(request.clone(), claim)
                 .await
-                .map_err(AnyhowError::new)
+                .map_err(guarded_call_error)
         },
         max_retries,
         gate,
@@ -591,9 +609,9 @@ where
     let outcome = retry_bounded(
         || async {
             client
-                .chat_vision_constrained(&request)
+                .chat_vision_constrained_guarded(&request, claim)
                 .await
-                .map_err(AnyhowError::new)
+                .map_err(guarded_call_error)
         },
         max_retries,
         gate,

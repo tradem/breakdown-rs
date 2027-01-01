@@ -42,14 +42,16 @@ change to that state machine (or to `ProviderBreakerState`) therefore breaks
 this crate's build: that is the drift rule of ADR-046, not a bug.
 
 The pre-call ownership guard is modelled as production implements it since
-issue #1188: the local `LeaseHeartbeat` flag first, then the owner-fenced
-job-row read (`AiImportQueue::claim_is_held`, `WHERE id = $1 AND status =
-'running' AND worker_id = $2`). The read and the call start are **separate**
-steps, as in production: `GuardOk` retains the read result in `GuardPassed`,
-and `PaidCallStart` starts the call without reading the row again — the result
-is not a lock. A refused guard abandons the job without a write; a **failed**
-read is a plain failure (`mark_failed`), never a claim loss. The read compares
-no lease deadline — see findings 4 and 6.
+issues #1188, #1202 and #1205: the local `LeaseHeartbeat` flag first, then the
+owner-fenced, lease-fenced job-row read (`AiImportQueue::claim_is_held`,
+`WHERE id = $1 AND status = 'running' AND worker_id = $2 AND lease_expires_at
+IS NOT NULL AND lease_expires_at > now()`). `Loop → GuardOk` is the
+attempt-boundary read and retains its result in `GuardPassed`; `PaidCallStart`
+is the **fused** last read and send — the LLM client awaits the breaker read,
+then the claim guard, then sends the HTTP request with no `await` in between,
+so no other actor can interleave in the model either. A refused guard abandons
+the job without a write; a **failed** read is a plain failure (`mark_failed`),
+never a claim loss.
 
 ## Run
 
@@ -61,16 +63,18 @@ cargo run --release -- --bfs        # BFS: shortest counterexample per property
 cargo run --release -- --coverage   # exhaust the space, count states
 ```
 
-## Measured (2027-01-01, release build, 1 thread; post-#1188/#1189/#1190)
+## Measured (2027-01-01, release build, 1 thread; post-#1188/#1189/#1190/#1202/#1205)
 
 | run | reachable states | transitions | runtime | verdict |
 |---|---|---|---|---|
-| DFS | 9,893,404 unique | 32,331,145 | **10 s** (exhaustive) | P1, P2 and P7 violated; P3/P4/P5/P6/P8/P9 hold over the whole space |
-| BFS | same space | same | **20 s** | shortest counterexamples: depth 47 |
+| DFS | 2,977,669 unique | 9,729,118 | **5 s** (exhaustive) | P7 violated by design; P1/P2/P3/P4/P5/P6/P8/P9 hold over the whole space |
+| BFS | same space | same | **5 s** | shortest counterexample: P7, depth 47 |
 
-The historical spike measurements (issue #1178, before the fixes) are recorded
-in ADR-046: 13,873,718 unique states / 45,085,807 transitions / 10 s, with P1,
-P2, P5, P7 and P9 violated.
+The preceding model (after #1188/#1189/#1190) exhausted 9,893,404 unique states
+in 10 s DFS / 20 s BFS and violated P1, P2 and P7. The historical spike
+measurements (issue #1178, before the fixes) are recorded in ADR-046: 13,873,718
+unique states / 45,085,807 transitions / 10 s, with P1, P2, P5, P7 and P9
+violated.
 
 ## Findings
 
@@ -78,7 +82,8 @@ P2, P5, P7 and P9 violated.
    `ensure_claim_holds` tested `LeaseHeartbeat::claim_lost()` only. The heartbeat
    task sets it on its *next* renewal tick, so an old owner could start a paid
    call after its lease expired and another worker reclaimed the row. Fixed: the
-   guard now reads the job row. P1 still has a counterexample — see finding 6.
+   guard now reads the job row. The remaining P1/P2 gaps are findings 4 and 6,
+   closed by issues #1202 and #1205.
 2. **`PgProviderHealth::cas` compared only `(state, consecutive_failures)`
    (issue #1189, fixed).** A decision computed from a stale snapshot
    (`flap_count`, `retry_at`, `closed_at`) still committed. Fixed: the predicate
@@ -87,22 +92,25 @@ P2, P5, P7 and P9 violated.
    fixed).** `ProviderGate` carried `trial: bool` but did not consult it, so a
    stale worker's retryable failure escalated `flap_count` as a trial flap.
    Fixed: P9 holds.
-4. **P2 is still reachable: the guard reads the owner column, not the lease
-   deadline.** `claim_is_held` answers `Ok(true)` while the row still names this
+4. **The guard read the owner column, not the lease deadline (issue #1202,
+   fixed).** `claim_is_held` answered `Ok(true)` while the row still named this
    worker, even after the lease expired (three failed renewals = 900 s at the
-   default). The worker then starts paid calls on a reclaimable lease until
-   another worker claims the row, and each such call can overlap the new owner's
-   call (P7's monitor). The exposure is one paid call per loop iteration for the
-   window between lease expiry and the next claim. A lease-deadline comparison
-   in the guard (or a local deadline check) would close it.
+   default). The worker then started paid calls on a reclaimable lease until
+   another worker claimed the row, and each such call could overlap the new
+   owner's call (P7's monitor). Fixed: `claim_is_held` now requires
+   `lease_expires_at IS NOT NULL AND lease_expires_at > now()`; P2 holds and the
+   avoidable path to P7 is gone.
 5. **P7 (at most one paid call in flight) is violated by design, not by a stale
    owner.** A call started while the worker still held a live lease is not
    cancelled when the lease expires and another worker reclaims the row; the new
    owner starts its own call. `ai-import.instructions.md` accepts this: the
    overspend bound is one chunk per worker.
-6. **P1 is reachable again once the guard read is separated from the call start
-   (issue #1205, open).** The guard result is retained, not locked: after three
-   failed renewals the lease lapses, another worker claims the row, and the old
-   owner starts its paid call from the retained result. Production has the same
-   window — `LlmClient::request_decoded` awaits `admits_billable_request` (a
-   breaker read) between the last `claim_is_held` read and the billable request.
+6. **The retained guard result is not a lock (issue #1205, fixed).** The guard
+   result was retained, not locked: after three failed renewals the lease
+   lapsed, another worker claimed the row, and the old owner started its paid
+   call from the retained result. Production had the same window —
+   `LlmClient::request_decoded` awaited `admits_billable_request` (a breaker
+   read) between the last `claim_is_held` read and the billable request. Fixed:
+   the guarded LLM client methods await the claim guard after the per-request
+   breaker read and immediately before the HTTP send, with no `await` in
+   between; the model fuses that last read with `PaidCallStart`. P1 holds.
