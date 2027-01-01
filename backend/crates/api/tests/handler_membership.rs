@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0
-// Copyright (C) 2024-2026 Breakdown RS Contributors
+// Copyright (C) 2026-2027 Breakdown RS Contributors
 // Co-authored-by: muse-spark-1.3-contributor (opencode-go)
 #![allow(
     clippy::unwrap_used,
@@ -12,7 +12,7 @@
 )]
 use crate::common;
 // SPDX-License-Identifier: AGPL-3.0
-// Copyright (C) 2024-2026 Breakdown RS Contributors
+// Copyright (C) 2026-2027 Breakdown RS Contributors
 
 use api::auth::CurrentUser;
 use api::problems::Json; // test-only alias for the wrapper extractor (ADR-031)

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0
-// Copyright (C) 2024 Breakdown RS Contributors
+// Copyright (C) 2026-2027 Breakdown RS Contributors
 
 //! Fuzz target for hierarchy creation request deserialization:
 //! `CreateSeasonRequest`, `CreateBlockRequest`, `CreateEpisodeRequest`.

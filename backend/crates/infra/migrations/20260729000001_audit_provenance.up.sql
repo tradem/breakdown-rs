@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0
--- Copyright (C) 2024-2026 Breakdown RS Contributors
+-- Copyright (C) 2026-2027 Breakdown RS Contributors
 --
 -- Add `provenance` column to `projection_audit` so cross-cutting audit rows
 -- carry the origin discriminator (Human / Saga(...) / System).

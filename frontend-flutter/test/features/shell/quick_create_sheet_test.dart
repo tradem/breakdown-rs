@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0
-// Copyright (C) 2024-2026 Breakdown RS Contributors
+// Copyright (C) 2026-2027 Breakdown RS Contributors
 // Co-authored-by: glm-5.3-flash (opencode-go)
 
 // Widget tests for the shell quick-create sheet (issue #612): the sheet

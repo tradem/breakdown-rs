@@ -3,7 +3,7 @@ description: Implement tasks from an OpenSpec change (Experimental)
 ---
 
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
-<!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
+<!-- Copyright (C) 2026-2027 Breakdown RS Contributors -->
 
 Implement tasks from an OpenSpec change.
 

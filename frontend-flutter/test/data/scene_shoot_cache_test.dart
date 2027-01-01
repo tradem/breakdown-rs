@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0
-// Copyright (C) 2024-2026 Breakdown RS Contributors
+// Copyright (C) 2026-2027 Breakdown RS Contributors
 // Co-authored-by: muse-spark-1.3 (opencode)
 
 // Tier-1 unit tests (`flutter-shoot-day-execution` 1.2): the day-board

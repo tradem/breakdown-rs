@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0
-# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Copyright (C) 2026-2027 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4.1-flash (opencode-go)
 """``devtool spdx`` — add, or verify, SPDX license headers (issue #814).
 
@@ -18,23 +18,39 @@ Modes:
 A ``path`` may be a directory (recursed) or a single file (evaluated directly);
 it defaults to ``.`` when no path is given, so CI's check is just
 ``task dev:spdx-check``.
+
+The copyright line is a range from the project year to the **current** year
+(``COPYRIGHT``, ``2026-2027`` today): an existing header whose line differs (a
+year rolled over, or an old wrong start year) is rewritten in place by an
+apply run and reported by ``--check``, so the yearly roll is one command
+(``task dev:spdx``) and CI fails on a stale year instead of on a date.
 """
 
 from __future__ import annotations
 
 import datetime
 import os
+import re
 import shutil
 import sys
 import tempfile
 from typing import Iterable, Sequence
 
 LICENSE = "AGPL-3.0"
+# The project year: ADR-001 is dated 2026-06-16 and the OpenSpec archive starts
+# at 2026-06-18. The range in the copyright line starts here.
+START_YEAR = "2026"
 YEAR = str(datetime.date.today().year)
 COPYRIGHT = (
-    f"Copyright (C) 2024-{YEAR} Breakdown RS Contributors"
-    if YEAR != "2024"
-    else "Copyright (C) 2024 Breakdown RS Contributors"
+    f"Copyright (C) {START_YEAR}-{YEAR} Breakdown RS Contributors"
+    if YEAR != START_YEAR
+    else f"Copyright (C) {START_YEAR} Breakdown RS Contributors"
+)
+
+# The copyright line of a header block. The line carries the current year, so a
+# stale one is rewritten in place.
+_COPYRIGHT_TEXT = re.compile(
+    rb"Copyright \(C\) \d{4}(?:-\d{4})? Breakdown RS Contributors"
 )
 
 HEADER_EXTENSIONS = (
@@ -49,12 +65,16 @@ HEADER_EXTENSIONS = (
 )
 
 USAGE = """Usage:
-  devtool spdx [--apply] [path ...]   add headers (default; idempotent)
+  devtool spdx [--apply] [path ...]   add headers, roll a stale year (default; idempotent)
   devtool spdx --check [path ...]     verify only, exit 1 on offenders
   devtool spdx --dry-run [path ...]   list what would change, exit 0
 
 A path may be a directory (recursed) or a single file (evaluated directly).
 Defaults to `.` when no path is given.
+
+The copyright line is a range from the project year to the current year
+(`2026-2027` today; task dev:spdx rolls an outdated one forward and fixes an
+old start year, task dev:spdx-check fails on it).
 
 Header rule: AGENTS.md §2 ("License") / backend/AGENTS.md §7 /
 frontend-flutter/AGENTS.md §10. The skip list lives in scripts/devtool/spdx.py
@@ -129,32 +149,117 @@ def header_block(file_path: str) -> str | None:
 
 def has_header(file_path: str) -> bool:
     try:
-        data = open(file_path, "rb").read()
+        with open(file_path, "rb") as handle:
+            data = handle.read(65536)
     except OSError:
         return False
     return b"SPDX-License-Identifier" in data
 
 
+def header_copyright_indices(lines: Sequence[bytes]) -> list[int]:
+    """Index of every copyright line that belongs to an SPDX header block.
+
+    A header block is an `SPDX-License-Identifier` line plus the copyright line
+    below it. The line is normally directly below, but a few files carry
+    `Co-authored-by:` lines between the two (issue #1181 merge leftovers), so the
+    probe walks the contiguous co-author run and stops at the first line that is
+    neither. Every block in the file counts, not only the first: a merged module
+    can hold more than one header block, a document can quote the header in an
+    example with the SPDX line on the same line (`backend/AGENTS.md` §7), and
+    both must show the current year.
+    """
+    indices: list[int] = []
+    for index, line in enumerate(lines):
+        if b"SPDX-License-Identifier" not in line:
+            continue
+        if _COPYRIGHT_TEXT.search(line):
+            indices.append(index)
+            continue
+        for probe in range(index + 1, min(len(lines), index + 33)):
+            candidate = lines[probe]
+            if b"Co-authored-by:" in candidate:
+                continue
+            if b"Copyright (C)" in candidate:
+                indices.append(probe)
+            break
+    return indices
+
+
+def stale_copyright_lines(file_path: str) -> list[tuple[int, bytes]]:
+    """Return ``(line index, replacement line)`` for every outdated block."""
+    try:
+        with open(file_path, "rb") as handle:
+            data = handle.read()
+    except OSError:
+        return []
+    lines = _split_lines(data)
+    stale: list[tuple[int, bytes]] = []
+    for index in header_copyright_indices(lines):
+        current = lines[index]
+        updated = _COPYRIGHT_TEXT.sub(COPYRIGHT.encode("utf-8"), current, count=1)
+        if updated != current:
+            stale.append((index, updated))
+    return stale
+
+
+def apply_copyright_lines(
+    file_path: str, updates: Sequence[tuple[int, bytes]]
+) -> None:
+    """Rewrite the given lines, leaving every other byte untouched."""
+    with open(file_path, "rb") as handle:
+        data = handle.read()
+    lines = _split_lines(data)
+    for index, line in updates:
+        lines[index] = line
+    atomic_write(file_path, b"".join(lines))
+
+
 def collect_files(search_paths: Sequence[str]) -> Iterable[str]:
+    """Yield the candidate files under ``search_paths``.
+
+    Every file is a candidate because the year roll applies to any file that
+    already carries a header (a ``.sql`` migration, a ``.toml``, a ``.py``),
+    not only to the extensions that gain one. Skipped trees are pruned before
+    they are walked (``backend/target``, ``frontend-flutter/vendor``,
+    ``openspec/changes/archive``, ...), so the wider net costs nothing.
+    """
     for p in search_paths:
         if os.path.isdir(p):
             for root, dirs, files in os.walk(p):
-                # `find` excluded .git and node_modules subtrees.
                 dirs[:] = sorted(
-                    d for d in dirs if d not in (".git", "node_modules")
+                    d
+                    for d in dirs
+                    if d not in (".git", "node_modules")
+                    and skip_reason(os.path.join(root, d, "file")) is None
                 )
                 for name in sorted(files):
-                    if not name.endswith(HEADER_EXTENSIONS):
-                        continue
                     full = os.path.join(root, name)
                     if os.path.islink(full) or not os.path.isfile(full):
                         continue
                     yield full
         elif os.path.isfile(p):
-            if p.endswith(HEADER_EXTENSIONS):
-                yield p
+            yield p
         else:
             print(f"⚠️  Not a file or directory: {p}", file=sys.stderr)
+
+
+def atomic_write(file_path: str, data: bytes) -> None:
+    directory = os.path.dirname(os.path.abspath(file_path))
+    fd, temp_path = tempfile.mkstemp(dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        try:
+            shutil.copymode(file_path, temp_path)
+        except OSError:
+            pass
+        os.replace(temp_path, file_path)
+    except BaseException:
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
+        raise
 
 
 def apply_header(file_path: str, header: str) -> None:
@@ -199,22 +304,7 @@ def apply_header(file_path: str, header: str) -> None:
     else:
         output += data
 
-    directory = os.path.dirname(os.path.abspath(file_path))
-    fd, temp_path = tempfile.mkstemp(dir=directory)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(bytes(output))
-        try:
-            shutil.copymode(file_path, temp_path)
-        except OSError:
-            pass
-        os.replace(temp_path, file_path)
-    except BaseException:
-        try:
-            os.unlink(temp_path)
-        except OSError:
-            pass
-        raise
+    atomic_write(file_path, bytes(output))
 
 
 class SpdxRunner:
@@ -223,7 +313,9 @@ class SpdxRunner:
         self.mode = "apply"
         self.search_paths: list[str] = []
         self.failures: list[str] = []
+        self.stale: list[str] = []
         self.added = 0
+        self.updated = 0
 
     def _parse_args(self) -> int | None:
         for arg in self.args:
@@ -253,6 +345,27 @@ class SpdxRunner:
                 return 2
         return None
 
+    def _roll_year(self, file_path: str, display: str) -> str:
+        """Handle an outdated copyright line.
+
+        Returns ``"rolled"`` (the year is outdated and was rewritten, would be
+        rewritten, or was reported), ``"current"`` (a header with the current
+        year) or ``"none"`` (no header).
+        """
+        stale = stale_copyright_lines(file_path)
+        if stale:
+            if self.mode == "check":
+                self.stale.append(display)
+            elif self.mode == "dry-run":
+                self.stale.append(display)
+                print(f"🔄 Would update copyright line in: {display}")
+            else:
+                apply_copyright_lines(file_path, stale)
+                self.updated += 1
+                print(f"🔄 Updated copyright line in: {display}")
+            return "rolled"
+        return "current" if has_header(file_path) else "none"
+
     def _process_file(self, file_path: str) -> None:
         display = display_path(file_path)
         reason = skip_reason(file_path)
@@ -271,14 +384,15 @@ class SpdxRunner:
                 print(f"⏭️  Skipping (generated file): {display}")
             return
 
-        if has_header(file_path):
-            if self.mode == "apply":
+        state = self._roll_year(file_path, display)
+        if state != "none":
+            if state == "current" and self.mode == "apply":
                 print(f"⏭️  Skipping (already has header): {display}")
             return
 
         header = header_block(file_path)
         if header is None:
-            print(f"⚠️  Unsupported file type: {display}", file=sys.stderr)
+            # Not a header-bearing extension: presence is not enforced here.
             return
 
         if self.mode == "check":
@@ -294,13 +408,23 @@ class SpdxRunner:
     def _summary(self) -> int:
         print("")
         if self.mode == "check":
-            if self.failures:
-                print(
-                    f"❌ {len(self.failures)} file(s) missing an SPDX header:",
-                    file=sys.stderr,
-                )
-                for offender in self.failures:
-                    print(f"   {offender}", file=sys.stderr)
+            if self.failures or self.stale:
+                if self.failures:
+                    print(
+                        f"❌ {len(self.failures)} file(s) missing an SPDX "
+                        "header:",
+                        file=sys.stderr,
+                    )
+                    for offender in self.failures:
+                        print(f"   {offender}", file=sys.stderr)
+                if self.stale:
+                    print(
+                        f"❌ {len(self.stale)} file(s) carry an outdated "
+                        f"copyright line (expected: {COPYRIGHT}):",
+                        file=sys.stderr,
+                    )
+                    for offender in self.stale:
+                        print(f"   {offender}", file=sys.stderr)
                 print("", file=sys.stderr)
                 print(
                     "Fix with: task dev:spdx -- "
@@ -318,13 +442,20 @@ class SpdxRunner:
                 )
                 return 1
             print("✅ All checked files carry an SPDX header.")
+            print(f"✅ All checked headers carry the current line: {COPYRIGHT}")
             return 0
         if self.mode == "dry-run":
-            if self.failures:
-                print(
-                    f"ℹ️  {len(self.failures)} file(s) would gain a header "
-                    "(nothing was written)."
-                )
+            if self.failures or self.stale:
+                if self.failures:
+                    print(
+                        f"ℹ️  {len(self.failures)} file(s) would gain a header "
+                        "(nothing was written)."
+                    )
+                if self.stale:
+                    print(
+                        f"ℹ️  {len(self.stale)} file(s) would get the current "
+                        "copyright line (nothing was written)."
+                    )
             else:
                 print(
                     "✅ Nothing to do — every checked file already carries a "
@@ -332,6 +463,7 @@ class SpdxRunner:
                 )
             return 0
         print(f"✅ Done! Added SPDX headers to {self.added} file(s).")
+        print(f"🔄 Updated the copyright line in {self.updated} file(s).")
         print(f"📋 License: {LICENSE}")
         print(f"📋 Copyright: {COPYRIGHT}")
         return 0

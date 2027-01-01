@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0
--- Copyright (C) 2024-2026 Breakdown RS Contributors
+-- Copyright (C) 2026-2027 Breakdown RS Contributors
 
 -- Recreate the orphaned projection tables exactly as they were in
 -- 20250623000001_projection_schema.up.sql, so the migration-reversibility

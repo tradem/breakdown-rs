@@ -16,7 +16,7 @@ metadata:
 ---
 
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
-<!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
+<!-- Copyright (C) 2026-2027 Breakdown RS Contributors -->
 <!-- Co-authored-by: hy3 (opencode-go) -->
 
 # Flutter Issue Implementation Workflow
@@ -192,7 +192,7 @@ openspec/changes/{issue}-{description}/proposal.md
 
 ```dart
 // SPDX-License-Identifier: AGPL-3.0
-// Copyright (C) 2024-2026 Breakdown RS Contributors
+// Copyright (C) 2026-2027 Breakdown RS Contributors
 // Co-authored-by: [model] ([provider])
 ```
 
@@ -200,7 +200,7 @@ openspec/changes/{issue}-{description}/proposal.md
 
 ```yaml
 # SPDX-License-Identifier: AGPL-3.0
-# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Copyright (C) 2026-2027 Breakdown RS Contributors
 # Co-authored-by: [model] ([provider])
 ```
 
@@ -208,7 +208,7 @@ openspec/changes/{issue}-{description}/proposal.md
 
 ```markdown
 <!-- SPDX-License-Identifier: AGPL-3.0 -->
-<!-- Copyright (C) 2024-2026 Breakdown RS Contributors -->
+<!-- Copyright (C) 2026-2027 Breakdown RS Contributors -->
 <!-- Co-authored-by: [model] ([provider]) -->
 ```
 

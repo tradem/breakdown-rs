@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0
--- Copyright (C) 2024-2026 Breakdown RS Contributors
+-- Copyright (C) 2026-2027 Breakdown RS Contributors
 
 -- Block-scoped membership projection (CQRS read model for the `membership`
 -- Bounded Context). One row per (block_id, user_id). `user_id` is the opaque

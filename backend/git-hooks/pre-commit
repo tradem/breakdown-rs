@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0
-# Copyright (C) 2024-2026 Breakdown RS Contributors
+# Copyright (C) 2026-2027 Breakdown RS Contributors
 # Co-authored-by: deepseek-v4-flash (opencode-go)
 # Co-authored-by: gpt-5.6-luna (opencode-go)
 
@@ -54,11 +54,14 @@ echo ""
 # 1b. SPDX header on staged files (AGENTS.md §2 / backend AGENTS §7, issue #814)
 # Read-only: `--check` never writes, it only fails the commit with the offender
 # list. Staged files only — the whole-tree check is the `spdx-headers` CI job.
+# Every staged file is passed: the tool adds headers only for its extension
+# list, but it checks the copyright year of every header-bearing file (a `.sql`
+# migration, a `.py` script, a `.toml`), and it ignores a file without a header.
 # Paths here must be repo-root relative, so no `--relative` (the hook has
 # cd'ed into backend/, and devtool resolves its skip list in scripts/devtool/spdx.py).
 echo "🏷️  Checking SPDX headers on staged files..."
 REPO_ROOT=$(git rev-parse --show-toplevel)
-STAGED_HEADER_FILES=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.(rs|typ|sh|dart|feature|yaml|yml|md)$' || true)
+STAGED_HEADER_FILES=$(git diff --cached --name-only --diff-filter=ACMR || true)
 if [ -n "$STAGED_HEADER_FILES" ]; then
     mapfile -t SPDX_PATHS <<< "$STAGED_HEADER_FILES"
     # Run from the repo root: the paths above are root-relative while this hook

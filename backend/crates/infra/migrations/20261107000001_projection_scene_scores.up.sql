@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0
--- Copyright (C) 2024-2026 Breakdown RS Contributors
+-- Copyright (C) 2026-2027 Breakdown RS Contributors
 
 -- Decision-Model quality scores on the scene projection (issue #834).
 -- `SceneDetails` carries `scene_score` / `synopsis_score` (issue #722's

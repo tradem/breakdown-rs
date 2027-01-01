@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0
--- Copyright (C) 2024-2026 Breakdown RS Contributors
+-- Copyright (C) 2026-2027 Breakdown RS Contributors
 
 -- Repoint the Scene projection from `project_id` to `episode_id`.
 -- A Scene is scoped to exactly one Episode (work-unit scope), not to a

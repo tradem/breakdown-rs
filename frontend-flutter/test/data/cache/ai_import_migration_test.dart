@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0
-// Copyright (C) 2024-2026 Breakdown RS Contributors
+// Copyright (C) 2026-2027 Breakdown RS Contributors
 // Co-authored-by: omen-alpha (opencode-go)
 
 // Migration probe for the `flutter-ai-import` v5 → v6 upgrade (task 1.4):

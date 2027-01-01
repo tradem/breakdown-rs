@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0
--- Copyright (C) 2024-2026 Breakdown RS Contributors
+-- Copyright (C) 2026-2027 Breakdown RS Contributors
 -- Co-authored-by: space-bunny (opencode-go)
 
 -- Layer 3 of the `SeriesId` → `ProjectId` rename (issue #599, ADR-035 S1/B4/B5,
