@@ -8,6 +8,10 @@
 
 [workspace]
 resolver = "2"
+# ADR-046: the standalone protocol model (`spike/protocol-model`) has its own
+# `[workspace]` table and is NOT built by `cargo build/test --workspace`. It is
+# an on-demand tool, never a PR check or CI workflow.
+exclude = ["spike"]
 members = [
     "crates/core",              # Domain-Modell, Event-Sourcing-Logik, Ports (Traits)
     "crates/api",               # Axum-Server, HTTP-Grenze
