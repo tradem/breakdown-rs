@@ -52,7 +52,7 @@ environment:
 dependencies:
   # PKCE S256 code challenge (lib/auth/pkce.dart) — pure Dart, no Flutter deps.
   crypto: ^3.0.8
-  dio: ^5.11.1
+  dio: ^5.12.0
   drift: ^2.36.0
   flutter:
     sdk: flutter
@@ -73,7 +73,7 @@ dependencies:
   # Phase 2 photo pipeline (flutter-costume-domains D4): `image` is pure-Dart
   # decode/encode for background-isolate resizing; `image_picker` captures
   # via the system camera/gallery at point of use only (both FOSS).
-  image: ^4.13.1
+  image: ^4.15.1
   image_picker: ^1.2.4
   json_annotation: ^4.12.0
   riverpod_annotation: ^4.0.6
@@ -94,6 +94,7 @@ dependencies:
   # (`package:breakdown_api/...`) are unaffected.
   breakdown_api:
     path: vendor/breakdown_api
+    version: 1.16.2
   built_value: ^8.13.1
   built_collection: ^5.1.2
   # Direct use in hand-written code (ShootingDaySource construction,
