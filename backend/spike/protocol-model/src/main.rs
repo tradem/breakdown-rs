@@ -39,26 +39,32 @@
 //! * `retry_after` hints are always `None` (they only lengthen `retry_at`).
 //! * The projector interleaving (issue #1178 §6, optional) is NOT modelled.
 //!
-//! Ownership guard (issue #1188): `ensure_claim_holds` is the local
-//! `LeaseHeartbeat` flag **and** the owner-fenced job-row read
-//! (`AiImportQueue::claim_is_held`, `WHERE id = $1 AND status = 'running' AND
-//! worker_id = $2`). The guard sits at the top of the `retry_bounded` loop and
-//! again after `gate.admits()`, immediately before the request.
+//! Ownership guard (issues #1188, #1202, #1205): `ensure_claim_holds` is the
+//! local `LeaseHeartbeat` flag **and** the owner-fenced, lease-fenced job-row
+//! read (`AiImportQueue::claim_is_held`, `WHERE id = $1 AND status = 'running'
+//! AND worker_id = $2 AND lease_expires_at IS NOT NULL AND lease_expires_at >
+//! now()`). The guard sits at the top of the `retry_bounded` loop, again after
+//! `gate.admits()`, and — since issue #1205 — the LLM client's guarded call
+//! awaits it again after its per-request breaker read and immediately before
+//! the billable HTTP request.
 //!
-//! The model keeps the read and the call start **separate**, as production
-//! does. `Loop → GuardOk` is the owner-fenced row read and retains its result;
-//! `GuardPassed → PaidCallStart` starts the paid call without reading the row
-//! again. Production has no ownership lock between the two: the read takes
-//! none (`claim_is_held`), and the billable request sits behind further `await`
-//! points (`admits_billable_request` inside
-//! `LlmClient::request_decoded`). Other actors — a `Tick` that lets the lease
-//! expire, another worker's `Claim` — can therefore run between the last read
-//! and the call. A `Conflict` from the guard abandons the job without a write
-//! (`AbandonLost`); a failed ownership **read** is a plain failure
-//! (`GuardReadFailed` → `mark_failed`), never a claim loss and never a paid
-//! call. Note that `claim_is_held` compares no lease deadline — it reads the
-//! owner column, so property P2 (a call on an expired, reclaimable lease) is
-//! still reachable, and P1 is reachable through the same window.
+//! `Loop → GuardOk` is the attempt-boundary row read. `GuardPassed →
+//! PaidCallStart` is the **fused** last step: it abstracts the **delivery of
+//! the guard read's result** into the send. Production runs the client's last
+//! ownership read (with the lease deadline) and then sends with no application
+//! `await` in between, so no other modelled actor (`Tick`, another worker's
+//! `Claim`) can interleave. That fusion is an abstraction of read-result
+//! delivery, not atomicity between the database observation and the HTTP send:
+//! PostgreSQL can evaluate `claim_is_held` while the lease is live and the
+//! client can receive its `true` after the lease expired and another worker
+//! reclaimed the row. The residual window is bounded by the database query's
+//! round-trip latency and falls within the accepted P7 one-chunk overspend
+//! bound. P1 and P2 therefore hold in the model's abstraction, not as a
+//! cross-replica guarantee that no paid call can ever start after a reclaim.
+//! A `Conflict` from the guard abandons the job without a lifecycle write
+//! (`AbandonLost` / `PaidCallStart` → `Done`); a failed ownership **read** is a
+//! plain failure (`GuardReadFailed` → `mark_failed`), never a claim loss and
+//! never a paid call.
 
 use breakdown_core::ai::provider_health::{
     BreakerCounters, on_probe_failure, on_probe_success, on_retryable_failure, on_success,
@@ -248,13 +254,17 @@ impl Job {
         retries: 0,
     };
 
-    /// `AiImportQueue::claim_is_held` (issue #1188): the owner-fenced row read
-    /// `WHERE id = $1 AND status = 'running' AND worker_id = $2`.
+    /// `AiImportQueue::claim_is_held` (issues #1188, #1202): the
+    /// owner-fenced, lease-fenced row read
+    /// `WHERE id = $1 AND status = 'running' AND worker_id = $2
+    ///  AND lease_expires_at IS NOT NULL AND lease_expires_at > now()`.
     ///
-    /// It compares the owner column, **not** the lease deadline: a worker whose
-    /// lease lapsed but whose row still names it reads as the holder.
-    fn owned_by(&self, id: u8) -> bool {
-        self.status == JobStatus::Running && self.owner == Some(id)
+    /// A row whose lease deadline has passed is reclaimable and refuses its old
+    /// owner at the guard, even while it still names that worker.
+    fn owned_by(&self, id: u8, now: u32) -> bool {
+        self.status == JobStatus::Running
+            && self.owner == Some(id)
+            && self.lease_expires.is_some_and(|at| at > now)
     }
 
     /// `claim_next`'s runnable predicate.
@@ -303,10 +313,12 @@ enum Phase {
     Idle,
     /// Top of the `retry_bounded` loop.
     Loop { attempt: u8 },
-    /// `ensure_claim_holds` answered "held": the owner-fenced row read
-    /// succeeded and its result is **retained**. The paid call starts from
-    /// here without a second read, so another actor may still reclaim the job
-    /// before `PaidCallStart` — the read is not a lock.
+    /// `ensure_claim_holds` answered "held" at the attempt boundary. The paid
+    /// call is then issued by `PaidCallStart`, which fuses the client's last
+    /// ownership read (after the breaker read, with no `await` before the send)
+    /// with the call start itself (issues #1202, #1205). The fused step
+    /// abstracts read-result delivery; the database-query round-trip window is
+    /// outside the model and bounded by the accepted P7 overspend bound.
     GuardPassed { attempt: u8 },
     /// A paid provider call is in flight.
     InFlight { attempt: u8 },
@@ -474,12 +486,13 @@ enum Act {
     /// owner-fenced row read refused, so the loop ends with `domain.conflict`
     /// and writes nothing (issue #1092, #1188).
     AbandonLost(u8),
-    /// `ensure_claim_holds`: the owner-fenced row read answered "held". The
-    /// result is retained in `Phase::GuardPassed` — it is not a lock, so other
-    /// actors may run before the paid call starts.
+    /// `ensure_claim_holds`: the owner-fenced, lease-fenced row read answered
+    /// "held". `Phase::GuardPassed` only records that the attempt-boundary gate
+    /// passed; the paid call itself re-reads in `PaidCallStart`.
     GuardOk(u8),
     /// The owner-fenced row read itself failed (database unavailable): a plain
-    /// failure, never a claim loss and never a paid call (issue #1188).
+    /// failure, never a claim loss and never a paid call (issue #1188). Also an
+    /// outcome of the client's last guard read right before the send (#1205).
     GuardReadFailed(u8),
     /// `gate.admits()` refused: the breaker-open sentinel → `hold_job`.
     AdmitRefused(u8),
@@ -536,22 +549,26 @@ impl Model for M {
                         // the read can fail whatever the row holds; a failure is
                         // a plain failure, not a claim loss (issue #1188)
                         actions.push(Act::GuardReadFailed(id));
-                        if s.job.owned_by(id) {
-                            // the row still names this worker: the read result
-                            // is retained in `GuardPassed`.
+                        if s.job.owned_by(id, s.now) {
+                            // the row is still held with a live lease
                             actions.push(Act::GuardOk(id));
                         } else {
-                            // the row names another worker: Conflict → abandon
+                            // the row names another worker or its lease expired:
+                            // Conflict → abandon
                             actions.push(Act::AbandonLost(id));
                         }
                     }
                 }
                 Phase::GuardPassed { .. } => {
-                    // The retained guard result, then the breaker read. No
-                    // ownership re-read: production performs none at call
-                    // start, so a reclaim in between is reachable.
+                    // The breaker read admits, then the client's last ownership
+                    // read is fused with the send (issues #1202, #1205): no
+                    // other modelled action can interleave between that read
+                    // and the billable request. The fusion abstracts the
+                    // delivery of the read result; the residual database-query
+                    // round-trip window is outside the model (see module docs).
                     if s.br.admits_paid_call(w.trial) {
                         actions.push(Act::PaidCallStart(id));
+                        actions.push(Act::GuardReadFailed(id));
                     } else {
                         // `gate.admits()` refuses → the breaker-open sentinel →
                         // `hold_job` (`mark_held`).
@@ -652,9 +669,10 @@ impl Model for M {
             }
             Act::AbandonLost(id) => {
                 let idx = usize::from(id);
-                // the guard refused: either the local flag or the row read
+                // the attempt-boundary guard refused: either the local flag
+                // or the row read (owner or lease deadline)
                 if !matches!(s.w[idx].phase, Phase::Loop { .. })
-                    || (!s.w[idx].lost && s.job.owned_by(id))
+                    || (!s.w[idx].lost && s.job.owned_by(id, s.now))
                 {
                     return None;
                 }
@@ -667,9 +685,9 @@ impl Model for M {
                     Phase::Loop { attempt } => attempt,
                     _ => return None,
                 };
-                // `ensure_claim_holds`: the local flag and the owner-fenced row
-                // read both hold. The result is RETAINED — it is not a lock.
-                if s.w[idx].lost || !s.job.owned_by(id) {
+                // `ensure_claim_holds`: the local flag and the owner-fenced,
+                // lease-fenced row read both hold.
+                if s.w[idx].lost || !s.job.owned_by(id, s.now) {
                     return None;
                 }
                 n.w[idx].phase = Phase::GuardPassed { attempt };
@@ -677,7 +695,11 @@ impl Model for M {
             }
             Act::GuardReadFailed(id) => {
                 let idx = usize::from(id);
-                if !matches!(s.w[idx].phase, Phase::Loop { .. }) || s.w[idx].lost {
+                if !matches!(
+                    s.w[idx].phase,
+                    Phase::Loop { .. } | Phase::GuardPassed { .. }
+                ) || s.w[idx].lost
+                {
                     return None;
                 }
                 // `CallFailure::guard_failed` (non-Conflict) → `mark_failed`
@@ -703,15 +725,30 @@ impl Model for M {
                     Phase::GuardPassed { attempt } => attempt,
                     _ => return None,
                 };
-                // The retained guard result, NOT a fresh ownership check: the
-                // row is not re-read here (issue #1188's guard is an `await`,
-                // and `admits_billable_request` awaits again before the
-                // billable request).
                 if !s.br.admits_paid_call(s.w[idx].trial) {
                     return None;
                 }
-                // monitors: the ownership the retained guard saw against the
-                // row as it stands now.
+                // Issues #1202, #1205 — the FUSED last guard read + send.
+                // Production awaits the client's breaker read, then the claim
+                // guard (`claim_is_held`, whose predicate now compares
+                // `lease_expires_at > now()`), then sends the HTTP request
+                // with no further `await` in between. This single transition
+                // abstracts the DELIVERY of that read result into the send; it
+                // does NOT make the database observation and the HTTP send
+                // atomic across replicas. The residual window (PostgreSQL
+                // evaluates the query while the lease is live; another worker
+                // reclaims before the client receives `true`) is bounded by the
+                // query round-trip latency and covered by the accepted P7
+                // one-chunk overspend bound. Within that abstraction, a row
+                // that no longer names this worker, or whose lease deadline has
+                // passed, refuses the send (Conflict → abandon, no lifecycle
+                // write) instead of starting a paid call.
+                if s.w[idx].lost || !s.job.owned_by(id, s.now) {
+                    n.w[idx].phase = Phase::Done;
+                    return Some(n);
+                }
+                // Monitors kept as tripwires: a future edit that weakens the
+                // fused pre-send check fails P1/P2 here.
                 if s.job.status != JobStatus::Running || s.job.owner != Some(id) {
                     n.paid_after_loss = true;
                 } else if s.job.lease_expires.is_none_or(|at| at <= s.now) {
