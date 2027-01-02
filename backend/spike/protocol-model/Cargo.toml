@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2026-2027 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# Spike #1178 — standalone protocol model. Own `[workspace]` table on purpose:
+# it is NOT a member of the backend workspace, so `cargo build/test --workspace`
+# never compiles it. `exclude = ["spike"]` in `backend/Cargo.toml` keeps it out
+# of the parent workspace.
+[workspace]
+
+[package]
+name = "spike-1178-protocol-model"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# The model checker (exhaustive BFS/DFS over the interleavings).
+stateright = "0.31"
+# The **production** pure breaker state machine is the model's transition
+# function, so the model cannot drift from `core`.
+breakdown_core = { path = "../../crates/core" }
+jiff = "1"

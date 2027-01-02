@@ -8,7 +8,9 @@
 
 use std::time::Duration;
 
-use breakdown_core::ai::{CuratedLlmProvider, LlmChatRequest, LlmClient, LlmProvider};
+use breakdown_core::ai::{
+    ClaimGuard, CuratedLlmProvider, GuardedCallError, LlmChatRequest, LlmClient, LlmProvider,
+};
 use reqwest::StatusCode;
 
 use super::{
@@ -2563,4 +2565,203 @@ async fn a_quota_failure_after_a_billed_response_carries_the_usage() {
         "the billed response's usage travels on the quota error: {error}"
     );
     server.verify().await;
+}
+
+// ===========================================================================
+// The pre-send ownership guard (issue #1205)
+//
+// `request_decoded` awaits the breaker read, then the claim guard, then sends
+// the HTTP request with no further `await` in between. These tests drive the
+// production client against the mock server and count the requests, so the
+// guard cannot silently start after (or be skipped before) a billable send.
+// ===========================================================================
+
+/// A guard that refuses its Nth ask, so the test can place the refusal before
+/// the first request or before a truncation-retry request.
+struct CountingGuard {
+    calls: std::sync::atomic::AtomicUsize,
+    refuse_at: usize,
+    error: breakdown_core::error::DomainError,
+}
+
+#[async_trait::async_trait]
+impl ClaimGuard for CountingGuard {
+    async fn holds(&self) -> Result<(), breakdown_core::error::DomainError> {
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        if call == self.refuse_at {
+            Err(self.error.clone())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Issue #1205 (ADR-046 P1): a guard refusal AFTER the breaker read and before
+/// the send must cost zero provider requests — the guard is the last await, so
+/// no reclaimed lease can still buy a billed call.
+#[tokio::test]
+async fn a_pre_send_guard_refusal_costs_zero_provider_requests() {
+    let server = wiremock::MockServer::start().await;
+    let client = mock_client(&server);
+    let guard = CountingGuard {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+        refuse_at: 1,
+        error: breakdown_core::error::DomainError::conflict(
+            "worker-a lost its claim (issue #1205 test)",
+        ),
+    };
+
+    let error = client
+        .chat_constrained_guarded(chat_request(8_192), Some(&guard))
+        .await
+        .expect_err("the guard refusal must refuse the request");
+
+    assert!(
+        matches!(
+            &error,
+            GuardedCallError::Guard {
+                error: breakdown_core::error::DomainError::Conflict { .. },
+                ..
+            }
+        ),
+        "a claim refusal stays a guard error: {error:?}"
+    );
+    assert!(
+        error.billed_usage().is_none(),
+        "a guard refusal before the first request carries no billed usage"
+    );
+    assert_eq!(
+        guard.calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the guard is asked once, immediately before the would-be send"
+    );
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty(),
+        "a refused guard must not send a billable provider request"
+    );
+}
+
+/// The guard is asked before EVERY billable request, truncation retries
+/// included (issue #1205): when it refuses before the retry, that retry is not
+/// sent and the first response's usage still rides the guard error.
+#[tokio::test]
+async fn a_guard_refusal_before_a_truncation_retry_sends_no_second_request() {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/chat/completions"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(empty_completion_body()))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = mock_client(&server);
+    let guard = CountingGuard {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+        refuse_at: 2,
+        error: breakdown_core::error::DomainError::service_unavailable(
+            "the ownership read failed (issue #1205 test)",
+        ),
+    };
+
+    let error = client
+        .chat_constrained_guarded(chat_request(8_192), Some(&guard))
+        .await
+        .expect_err("the guard refusal must stop the truncation retry");
+
+    assert!(
+        matches!(
+            &error,
+            GuardedCallError::Guard {
+                error: breakdown_core::error::DomainError::ServiceUnavailable { .. },
+                ..
+            }
+        ),
+        "a failed ownership read stays a guard error: {error:?}"
+    );
+    assert_eq!(
+        error
+            .billed_usage()
+            .map(|calls| breakdown_core::ai::LlmCallUsage::total(calls).tokens_in),
+        Some(100),
+        "the first (billed) response's usage rides the failed guard read: {error:?}"
+    );
+    assert_eq!(
+        guard.calls.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "the guard is asked before the first request and before the retry"
+    );
+    let requests = server
+        .received_requests()
+        .await
+        .expect("wiremock records the requests");
+    assert_eq!(
+        requests.len(),
+        1,
+        "the refused truncation retry must not reach the provider"
+    );
+}
+
+/// CodeRabbit review, PR #1206: a `Conflict` cannot hold usage in
+/// `DomainError::with_billed_usage`, so the guarded client must carry the
+/// already-billed responses separately from the guard error instead of losing
+/// them on a claim loss before a truncation retry.
+#[tokio::test]
+async fn a_claim_loss_before_a_truncation_retry_keeps_the_billed_usage() {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/chat/completions"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(empty_completion_body()))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = mock_client(&server);
+    let guard = CountingGuard {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+        refuse_at: 2,
+        error: breakdown_core::error::DomainError::conflict(
+            "worker-a lost its claim (issue #1202 review test)",
+        ),
+    };
+
+    let error = client
+        .chat_constrained_guarded(chat_request(8_192), Some(&guard))
+        .await
+        .expect_err("the lost claim must stop the truncation retry");
+
+    assert!(
+        matches!(
+            &error,
+            GuardedCallError::Guard {
+                error: breakdown_core::error::DomainError::Conflict { .. },
+                ..
+            }
+        ),
+        "the claim loss stays a guard error: {error:?}"
+    );
+    assert_eq!(
+        error
+            .billed_usage()
+            .map(|calls| breakdown_core::ai::LlmCallUsage::total(calls).tokens_in),
+        Some(100),
+        "the first (billed) response's usage survives the Conflict: {error:?}"
+    );
+    assert_eq!(
+        guard.calls.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "the guard is asked before the first request and before the retry"
+    );
+    let requests = server
+        .received_requests()
+        .await
+        .expect("wiremock records the requests");
+    assert_eq!(
+        requests.len(),
+        1,
+        "the refused truncation retry must not reach the provider"
+    );
 }
