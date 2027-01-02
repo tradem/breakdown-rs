@@ -45,6 +45,16 @@ valid:
     fn build_message(x: i32) -> String {
         other::run(&format!("SELECT {x}"))
     }
+  - |
+    // A static sqlx call inside a macro token tree stays valid.
+    async fn static_in_macro(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
+        let (a, b) = tokio::try_join!(
+            async { sqlx::query("SELECT 1").fetch_one(pool).await },
+            other()
+        )?;
+        let _ = (a, b);
+        Ok(())
+    }
 invalid:
   - |
     // `format!` behind a reference.
@@ -92,5 +102,52 @@ invalid:
         sqlx::query_scalar::<_, i64>(format!("SELECT {x}"))
             .fetch_one(pool)
             .await?;
+        Ok(())
+    }
+  - |
+    // Multiline turbofish generic arguments.
+    async fn multiline_turbofish(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {
+        sqlx::query_as::<
+            _,
+            (i32,),
+        >(&format!("SELECT {x}"))
+            .fetch_one(pool)
+            .await?;
+        Ok(())
+    }
+  - |
+    // Qualified `std::format!` inside the SQL argument.
+    async fn qualified_format(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {
+        sqlx::query(&std::format!("SELECT {x}")).execute(pool).await?;
+        Ok(())
+    }
+  - |
+    // `format!` with brace delimiters.
+    async fn brace_format(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {
+        sqlx::query(&format!{"SELECT {x}"}).execute(pool).await?;
+        Ok(())
+    }
+  - |
+    // `format!` with bracket delimiters.
+    async fn bracket_format(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {
+        sqlx::query(&format!["SELECT {x}"]).execute(pool).await?;
+        Ok(())
+    }
+  - |
+    // Query inside macro arguments (opaque token tree).
+    async fn query_in_macro(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {
+        let _ = tokio::try_join!(
+            async { sqlx::query(&format!("SELECT {x}")).fetch_one(pool).await },
+            other()
+        );
+        Ok(())
+    }
+  - |
+    // Concatenation inside macro arguments (opaque token tree).
+    async fn concat_in_macro(pool: &sqlx::PgPool, x: &str) -> Result<(), sqlx::Error> {
+        let _ = tokio::try_join!(
+            async { sqlx::query("SELECT 1 WHERE x = '" + x + "'").fetch_one(pool).await },
+            other()
+        );
         Ok(())
     }
