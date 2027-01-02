@@ -142,21 +142,65 @@ async fn claim_records_worker_id_and_lease_expiry() -> Result<()> {
 #[tokio::test]
 async fn claim_is_held_follows_the_row_owner() -> Result<()> {
     let (pool, _container) = crate::fixtures::spawn_postgres().await?;
-    let crashing = PgAiImportQueue::new(pool.clone()).with_lease(Duration::ZERO);
-    let recovering = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_mins(15));
-    let id = seed_job(&crashing, "guard-user", "guard-row", DocumentKind::Script).await;
+    let live = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_mins(15));
+    let id = seed_job(&live, "guard-user", "guard-row", DocumentKind::Script).await;
 
     assert!(
-        !crashing.claim_is_held(id, "worker-a").await?,
+        !live.claim_is_held(id, "worker-a").await?,
         "an unclaimed job is held by nobody"
     );
 
-    let claimed = crashing.claim_next("worker-a").await?.expect("claimable");
+    let claimed = live.claim_next("worker-a").await?.expect("claimable");
     assert_eq!(claimed.id, id);
-    assert!(crashing.claim_is_held(id, "worker-a").await?);
+    assert!(live.claim_is_held(id, "worker-a").await?);
     assert!(
-        !crashing.claim_is_held(id, "worker-b").await?,
+        !live.claim_is_held(id, "worker-b").await?,
         "a foreign worker must never be told it holds the claim"
+    );
+
+    // A terminal transition releases the claim, so the row stops speaking for
+    // the worker it still names as its last owner.
+    live.mark_succeeded(id, "worker-a", "preview-handle")
+        .await?;
+    assert!(
+        !live.claim_is_held(id, "worker-a").await?,
+        "a completed job holds no claim"
+    );
+    Ok(())
+}
+
+/// The lease-deadline half of the pre-call guard (issue #1202, ADR-046 P2):
+/// a job row that still names this worker is NOT held once its lease
+/// deadline has passed — the job is reclaimable, so the old owner must be
+/// refused before another worker even claims it.
+///
+/// A zero-length lease is the deterministic expired-lease fixture used by this
+/// file: `lease_expires_at = now() + 0`, and the guard's own transaction runs
+/// with a `now()` at or after that instant, so no wall-clock sleep is needed.
+#[tokio::test]
+async fn claim_is_held_refuses_an_expired_lease_naming_this_worker() -> Result<()> {
+    let (pool, _container) = crate::fixtures::spawn_postgres().await?;
+    let expired = PgAiImportQueue::new(pool.clone()).with_lease(Duration::ZERO);
+    let recovering = PgAiImportQueue::new(pool.clone()).with_lease(Duration::from_mins(15));
+    let id = seed_job(
+        &expired,
+        "guard-user",
+        "guard-expired-lease",
+        DocumentKind::Script,
+    )
+    .await;
+
+    let claimed = expired.claim_next("worker-a").await?.expect("claimable");
+    assert_eq!(claimed.id, id);
+    let (worker_id, _) = read_claim(&pool, id).await;
+    assert_eq!(
+        worker_id.as_deref(),
+        Some("worker-a"),
+        "the row still names this worker"
+    );
+    assert!(
+        !expired.claim_is_held(id, "worker-a").await?,
+        "an expired lease is reclaimable and must refuse its old owner"
     );
 
     let reclaimed = recovering
@@ -165,20 +209,10 @@ async fn claim_is_held_follows_the_row_owner() -> Result<()> {
         .expect("an expired lease must be reclaimable");
     assert_eq!(reclaimed.id, id);
     assert!(
-        !crashing.claim_is_held(id, "worker-a").await?,
+        !expired.claim_is_held(id, "worker-a").await?,
         "the previous owner must be refused after the reclaim"
     );
     assert!(recovering.claim_is_held(id, "worker-b").await?);
-
-    // A terminal transition releases the claim, so the row stops speaking for
-    // the worker it still names as its last owner.
-    recovering
-        .mark_succeeded(id, "worker-b", "preview-handle")
-        .await?;
-    assert!(
-        !recovering.claim_is_held(id, "worker-b").await?,
-        "a completed job holds no claim"
-    );
     Ok(())
 }
 
