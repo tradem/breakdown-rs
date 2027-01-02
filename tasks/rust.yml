@@ -101,6 +101,13 @@ tasks:
       PYTHONPATH: '{{.ROOT_DIR}}/scripts'
     cmds:
       - "python3 -m devtool ci ast-grep-projection-read-boundary"
+  schema-ownership:
+    desc: "Forbid cross-owner schema table SQL access (ast-grep)"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      PYTHONPATH: '{{.ROOT_DIR}}/scripts'
+    cmds:
+      - "python3 -m devtool ci ast-grep-schema-ownership"
   test-shim-leak:
     desc: "Forbid test-only helpers in production API code (ast-grep)"
     dir: '{{.ROOT_DIR}}'

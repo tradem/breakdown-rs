@@ -24,6 +24,20 @@ applyTo:
   `backend/rules/no-string-interpolation-sql.yml` (issue #1194) over every production
   `crates/**/src/**` file (test files excluded): no `format!` or `+` in the SQL argument of
   `sqlx::query` / `sqlx::query_as` / `sqlx::query_scalar`, including turbofish call shapes.
+  The `schema-ownership` job runs the ast-grep rule
+  `backend/rules/schema-ownership.yml` (issue #1195) over every production
+  `crates/**/src/**` file (test files excluded): SQL may only name an
+  `ai_import`, `event_store` or `report_ops` table from the schema's owner
+  modules (`crates/infra/src/ai/` + `projectors/ai_config.rs`,
+  `crates/infra/src/reporting/`, `crates/infra/src/pg_event_store/` +
+  `crates/infra/src/pg_projectors/`). The owner map lives in the rule's
+  `metadata.owner_paths` and is applied by `devtool check-schema-ownership`
+  (`task rust:schema-ownership`, also run by the pre-commit hook), because
+  ast-grep's `ignores` is file-scoped for one rule and cannot express
+  per-schema ownership; `crates/infra/src/queries/` and
+  `crates/infra/src/dev_reset/` are path-allowlisted for every schema, as are
+  the documented exception files (`projectors/shooting_day.rs`,
+  `photo/sagas/mod.rs`, `api/src/composition.rs`).
   The `error-hygiene` job additionally enforces, on all production `crates/*/src` files
   (test modules excluded), that no fallible result is discarded with `let _ = <call>`
   (`backend/rules/discard-result.yml`) and that `*_for_test` helpers are gated behind

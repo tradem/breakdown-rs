@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2026-2027 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# Rule tests for `schema-ownership` (issue #1195). Run via
+# `ast-grep test -c sgconfig.yml -t rules-tests`.
+#
+# The rule flags SQL text that names an `ai_import`, `event_store` or
+# `report_ops` table; the per-schema owner path check reads
+# `metadata.owner_paths` in `devtool check-schema-ownership`.
+#
+# `valid` cases must NOT match (prose in doc comments, unqualified tables,
+# other schemas, look-alike identifiers without a word boundary);
+# `invalid` cases MUST match (plain and raw strings naming a covered schema,
+# for SELECT/JOIN/DELETE/INSERT/UPDATE and the REVOKE bootstrap).
+id: schema-ownership
+language: Rust
+valid:
+  - |
+    // A doc comment naming a schema-qualified table is not SQL.
+    /// Reads `event_store.es_events` behind a query adapter.
+    fn documented() {}
+  - |
+    // An unqualified table name carries no schema ownership claim.
+    fn unqualified() -> &'static str {
+        "SELECT id FROM ai_import_job WHERE id = $1"
+    }
+  - |
+    // A schema outside the covered set (`public`) is not this rule's concern.
+    fn other_schema() -> &'static str {
+        "SELECT id FROM public.some_table WHERE id = $1"
+    }
+  - |
+    // A schema name without a table qualifier is not a table access.
+    fn search_path() -> &'static str {
+        "SET search_path TO ai_import"
+    }
+  - |
+    // Look-alike prefixes are not the schema: the boundary needs a non-word char.
+    fn look_alikes() -> &'static str {
+        "SELECT 1 FROM my_ai_import.table JOIN event_store_dump.table ON true"
+    }
+invalid:
+  - |
+    // A plain schema-qualified SELECT.
+    fn read_job() -> &'static str {
+        "SELECT id FROM ai_import.ai_import_job WHERE id = $1"
+    }
+  - |
+    // A multi-line raw SELECT over the event store.
+    fn read_stream() -> &'static str {
+        r#"
+        SELECT stream_id, current_version
+        FROM event_store.es_streams
+        WHERE stream_id = $1
+        "#
+    }
+  - |
+    // A DELETE against the reporting job table.
+    fn delete_job() -> &'static str {
+        "DELETE FROM report_ops.report_job WHERE shooting_day_id = $1"
+    }
+  - |
+    // An INSERT into an ai_import table.
+    fn insert_health() -> &'static str {
+        "INSERT INTO ai_import.provider_health (provider, model) VALUES ($1, $2)"
+    }
+  - |
+    // An UPDATE against an event_store table.
+    fn update_stream() -> &'static str {
+        "UPDATE event_store.es_streams SET current_version = $1 WHERE stream_id = $2"
+    }
+  - |
+    // The ops REVOKE bootstrap naming event_store.es_events.
+    fn revoke_events() -> &'static str {
+        "REVOKE UPDATE, DELETE ON event_store.es_events FROM breakdown_app"
+    }
