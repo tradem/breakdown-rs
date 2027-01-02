@@ -137,7 +137,8 @@ if [ -n "$STAGED_RS_FILES" ]; then
         # and breaks the generated Dart client) + membership-gate (issue
         # #537: a membership predicate's error must not be swallowed with
         # `.unwrap_or(false)` — route through the shared `membership_gate`
-        # helper).
+        # helper) + no-string-interpolation-sql (issue #1194: no `format!` or
+        # `+` in the SQL argument of `sqlx::query*`).
         PROD_FILES=$(echo "$STAGED_RS_FILES" | grep '^crates/.*/src/' \
             | grep -vE '_tests\.rs$|_test\.rs$|test_helpers\.rs$|(^|/)tests\.rs$|/tests/|/test_helpers/' || true)
         if [ -n "$PROD_FILES" ]; then
@@ -147,6 +148,7 @@ if [ -n "$STAGED_RS_FILES" ]; then
             echo "$PROD_FILES" | xargs -r ast-grep scan -r rules/allow-panic-lint-justification.yml
             echo "$PROD_FILES" | xargs -r ast-grep scan -r rules/openapi-value-type-nullable.yml
             echo "$PROD_FILES" | xargs -r ast-grep scan -r rules/membership-gate.yml
+            echo "$PROD_FILES" | xargs -r ast-grep scan -r rules/no-string-interpolation-sql.yml
             # Rust security rules (issue #262, vendored from
             # coderabbitai/ast-grep-essentials): no reqwest TLS bypasses, no
             # hardcoded HTTP auth credentials.

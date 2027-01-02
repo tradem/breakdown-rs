@@ -81,7 +81,7 @@ tasks:
     cmds:
       - "cargo test -p architecture_tests"
   no-string-interpolation-sql:
-    desc: "Forbid dynamic SQL string construction in repository adapters"
+    desc: "Forbid dynamic SQL string construction in production source"
     dir: '{{.ROOT_DIR}}'
     env:
       PYTHONPATH: '{{.ROOT_DIR}}/scripts'
