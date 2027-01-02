@@ -1,0 +1,43 @@
+id: schema-ownership
+snapshots:
+  "// A DELETE against the reporting job table.\nfn delete_job() -> &'static str {\n    \"DELETE FROM report_ops.report_job WHERE shooting_day_id = $1\"\n}\n":
+    labels:
+    - source: "\"DELETE FROM report_ops.report_job WHERE shooting_day_id = $1\""
+      style: primary
+      start: 83
+      end: 145
+  "// A multi-line raw SELECT over the event store.\nfn read_stream() -> &'static str {\n    r#\"\n    SELECT stream_id, current_version\n    FROM event_store.es_streams\n    WHERE stream_id = $1\n    \"#\n}\n":
+    labels:
+    - source: |-
+        r#"
+            SELECT stream_id, current_version
+            FROM event_store.es_streams
+            WHERE stream_id = $1
+            "#
+      style: primary
+      start: 88
+      end: 193
+  "// A plain schema-qualified SELECT.\nfn read_job() -> &'static str {\n    \"SELECT id FROM ai_import.ai_import_job WHERE id = $1\"\n}\n":
+    labels:
+    - source: "\"SELECT id FROM ai_import.ai_import_job WHERE id = $1\""
+      style: primary
+      start: 72
+      end: 126
+  "// An INSERT into an ai_import table.\nfn insert_health() -> &'static str {\n    \"INSERT INTO ai_import.provider_health (provider, model) VALUES ($1, $2)\"\n}\n":
+    labels:
+    - source: "\"INSERT INTO ai_import.provider_health (provider, model) VALUES ($1, $2)\""
+      style: primary
+      start: 79
+      end: 152
+  "// An UPDATE against an event_store table.\nfn update_stream() -> &'static str {\n    \"UPDATE event_store.es_streams SET current_version = $1 WHERE stream_id = $2\"\n}\n":
+    labels:
+    - source: "\"UPDATE event_store.es_streams SET current_version = $1 WHERE stream_id = $2\""
+      style: primary
+      start: 84
+      end: 161
+  "// The ops REVOKE bootstrap naming event_store.es_events.\nfn revoke_events() -> &'static str {\n    \"REVOKE UPDATE, DELETE ON event_store.es_events FROM breakdown_app\"\n}\n":
+    labels:
+    - source: "\"REVOKE UPDATE, DELETE ON event_store.es_events FROM breakdown_app\""
+      style: primary
+      start: 99
+      end: 166

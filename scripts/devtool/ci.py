@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 from typing import Callable, Sequence
 
-from . import ci_ai, ci_flutter, ignore_justification, release_notes
+from . import ci_ai, ci_flutter, ignore_justification, release_notes, schema_ownership
 from .ci_common import (
     append_github_output,
     append_github_output_block,
@@ -370,6 +370,17 @@ def ast_grep_projection_read_boundary(repo_root: Path) -> int:
             return rc
     print("OK: no projection_* reads outside crates/infra/src/queries")
     return 0
+
+
+def ast_grep_schema_ownership(repo_root: Path) -> int:
+    files = _crate_rs_files(repo_root, ["crates"], under_src=True)
+    files = [
+        f for f in files
+        if not f.startswith("crates/infra/src/queries/")
+        and not f.startswith("crates/infra/src/dev_reset/")
+        and not f.endswith("/tests.rs")
+    ]
+    return schema_ownership.check_files(repo_root / "backend", files)
 
 
 def ast_grep_test_shim_leak(repo_root: Path) -> int:
@@ -1032,6 +1043,7 @@ COMMANDS: dict[str, Callable[[Path], int]] = {
     "no-string-interpolation-sql": no_string_interpolation_sql,
     "ast-grep-cqrs": ast_grep_cqrs,
     "ast-grep-projection-read-boundary": ast_grep_projection_read_boundary,
+    "ast-grep-schema-ownership": ast_grep_schema_ownership,
     "ast-grep-test-shim-leak": ast_grep_test_shim_leak,
     "ast-grep-error-hygiene": ast_grep_error_hygiene,
     "ast-grep-ignore-justification": ast_grep_ignore_justification,

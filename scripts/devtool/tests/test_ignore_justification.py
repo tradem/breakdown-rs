@@ -488,13 +488,17 @@ class PreCommitBannerTest(unittest.TestCase):
         all_rules = {path.stem for path in rules_dir.glob("*.yml")}
         hook_rules = self._invoked_rules()
         # `problem-code-registry` runs through its own checker, not `ast-grep scan -r`.
+        # `schema-ownership` runs through `check-schema-ownership`, which applies the
+        # per-schema owner paths from the rule's metadata (ast-grep `ignores` is
+        # file-scoped and cannot express per-schema ownership).
         self.assertEqual(
             all_rules - hook_rules,
-            {"problem-code-registry"},
+            {"problem-code-registry", "schema-ownership"},
             "every ast-grep rule must be wired into the pre-commit hook",
         )
         self.assertIn("check-problem-code-registry", self._hook_text())
         self.assertIn("check-ignore-justification", self._hook_text())
+        self.assertIn("check-schema-ownership", self._hook_text())
 
 
 if __name__ == "__main__":

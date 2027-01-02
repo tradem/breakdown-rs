@@ -43,6 +43,7 @@ from . import (
     reindex_graph,
     release_notes,
     reset,
+    schema_ownership,
     seed_logto_dev,
     spdx,
     who_watches,
@@ -69,6 +70,7 @@ Commands
   model-value [options]  Rank provider models by reference-session cost
   check-problem-code-registry  Shared ProblemCode registry guardrail
   check-ignore-justification   Require a justification for ast-grep suppressions
+  check-schema-ownership       Forbid cross-owner schema table SQL access
   generate-dev-certs     Generate backend/dev-certs CA + leaf certificates
   provision-garage       Provision Garage S3 key/buckets for dev
   bootstrap-dev-credential-role  Grant dev user credential role via API
@@ -189,6 +191,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "ignore-justification",
     ):
         return ignore_justification.run(rest, repo_root)
+    if command in (
+        "check-schema-ownership",
+        "check_schema_ownership",
+        "schema-ownership",
+    ):
+        return schema_ownership.run(rest, repo_root)
     if command in ("generate-dev-certs", "generate_dev_certs", "dev-certs"):
         return generate_dev_certs.run(rest, repo_root)
     if command in ("provision-garage", "provision_garage"):

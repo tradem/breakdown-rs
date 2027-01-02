@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2026-2027 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# Schema ownership (issue #1195, ADR-044 §4).
+#
+# Every non-`projection_*` schema has one owner module that may name its tables
+# in SQL; a read goes through a query adapter in `crates/infra/src/queries/`
+# (behind a core Query Port where the consumer is not a read adapter itself).
+# `projection_*` tables are fenced separately by `projection-read-boundary`
+# (ADR-044 §4.1); this rule covers the `ai_import`, `event_store` and
+# `report_ops` schemas.
+#
+# | Schema          | Owner modules                                                          |
+# |-----------------|------------------------------------------------------------------------|
+# | `ai_import.*`   | `crates/infra/src/ai/`, `crates/infra/src/projectors/ai_config.rs`    |
+# | `report_ops.*`  | `crates/infra/src/reporting/`                                          |
+# | `event_store.*` | `crates/infra/src/pg_event_store/`, `crates/infra/src/pg_projectors/` |
+#
+# `crates/infra/src/queries/` (read adapters) and `crates/infra/src/dev_reset/`
+# (wipe) are allowed for every schema — see `ignores` below.
+#
+# The owner table is the one definition: it lives in `metadata.owner_paths` and
+# `devtool check-schema-ownership` (CI job `schema-ownership`, pre-commit hook)
+# reads it from ast-grep's `--json --include-metadata` output. The rule itself
+# only flags the SQL text; the per-schema path check happens in the checker
+# because ast-grep's `ignores` is file-scoped for one rule and cannot express
+# "`ai_import.*` is allowed in `ai/`, `event_store.*` is not".
+#
+# Documented exceptions (path allowlist):
+# - `crates/infra/src/projectors/shooting_day.rs` deletes
+#   `report_ops.report_job` (ADR-042 child delete, issue #1179).
+# - `crates/infra/src/photo/sagas/mod.rs` reads `event_store.es_events` inside
+#   the refcount transaction.
+# - `crates/api/src/composition.rs` runs the `REVOKE` bootstrap on
+#   `event_store.es_events` (ADR-044, issue #1143).
+# (`crates/infra/src/projectors/ai_config.rs` is an `ai_import` owner module:
+# it writes `ai_import.projection_ai_config`.)
+#
+# Scan scope (CI job `schema-ownership` and the pre-commit hook): production
+# Rust files under `crates/**/src/**`, test files excluded.
+# An inline suppression with a justification comment keeps any other exception
+# visible (issue #1185 enforces the justification):
+#   // ast-grep-ignore: schema-ownership
+id: schema-ownership
+message: >-
+  SQL in this string names a `<schema>.<table>` table outside its owner module
+  (`ai_import` is owned by `infra::ai` and `projectors::ai_config`,
+  `report_ops` by `infra::reporting`, `event_store` by `infra::pg_event_store`
+  and `infra::pg_projectors`). Route reads through a query adapter in
+  `infra::queries` (and a core Query Port when the consumer is a worker,
+  repository or saga) instead of naming another module's schema in SQL
+  (ADR-044 §4). A documented exception is suppressed on the line carrying the
+  literal with `// ast-grep-ignore: schema-ownership` and a justification
+  comment above it.
+severity: error
+language: Rust
+metadata:
+  owner_paths:
+    ai_import:
+      - "crates/infra/src/ai/**"
+      - "crates/infra/src/projectors/ai_config.rs"
+    report_ops:
+      - "crates/infra/src/reporting/**"
+    event_store:
+      - "crates/infra/src/pg_event_store/**"
+      - "crates/infra/src/pg_projectors/**"
+ignores:
+  - "crates/infra/src/queries/**"
+  - "crates/infra/src/dev_reset/**"
+  - "crates/infra/src/projectors/shooting_day.rs"
+  - "crates/infra/src/photo/sagas/mod.rs"
+  - "crates/api/src/composition.rs"
+rule:
+  any:
+    - kind: string_literal
+      regex: '\b(?:ai_import|event_store|report_ops)\.[A-Za-z_][A-Za-z0-9_]*'
+    - kind: raw_string_literal
+      regex: '\b(?:ai_import|event_store|report_ops)\.[A-Za-z_][A-Za-z0-9_]*'
