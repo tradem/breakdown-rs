@@ -691,10 +691,17 @@ impl AiImportQueue for PgAiImportQueue {
         Some(self.lease)
     }
 
-    /// Owner-fenced read of the job row (issue #1188).
+    /// Owner-fenced, lease-fenced read of the job row (issues #1188, #1202).
     ///
-    /// The predicate mirrors the write fence (`mark_running`): a row answers
-    /// "held" only while it is still `running` and still names this worker.
+    /// The predicate mirrors the write fence (`mark_running`) plus the
+    /// reclaimable predicate of `claim_next`: a row answers "held" only while
+    /// it is still `running`, still names this worker **and** its lease
+    /// deadline is still in the future. The deadline comparison uses the
+    /// database clock in the same statement, so it is one authoritative read
+    /// and not a cached client-side deadline. A row whose lease lapsed is
+    /// reclaimable and refuses its old owner at the guard (protocol model
+    /// P2, ADR-046).
+    ///
     /// The table is tiny and the lookup is by primary key, so the cost is one
     /// indexed read per paid request — far below the request it guards, and the
     /// only authoritative answer to "may this worker spend money right now?"
@@ -704,6 +711,7 @@ impl AiImportQueue for PgAiImportQueue {
             SELECT 1
             FROM ai_import.ai_import_job
             WHERE id = $1 AND status = 'running' AND worker_id = $2
+              AND lease_expires_at IS NOT NULL AND lease_expires_at > now()
             "#,
         )
         .bind(id.as_uuid())

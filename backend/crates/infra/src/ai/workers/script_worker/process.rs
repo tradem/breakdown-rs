@@ -805,17 +805,36 @@ where
                                     }
                                     Some(retried)
                                 }
-                                Err(failure) => {
+                                Err(mut failure) => {
                                     // Issue #1092: a lost claim ends the WHOLE
                                     // attempt, not just this repair. The repair
                                     // is best-effort only towards the provider;
-                                    // towards the claim it is not — the job now
-                                    // belongs to another worker, and every write
-                                    // of this one (the ledger append included)
-                                    // would be refused by the fence. Stopping
+                                    // towards the claim it is not — the job may
+                                    // already belong to another worker. Stopping
                                     // here is what keeps the next chunk from
                                     // being bought at all.
+                                    //
+                                    // Issue #1202 review: completed paid
+                                    // responses still reach accounting before the
+                                    // abandon. `record_attempt_usage` appends to
+                                    // the owner-fenced row (works while the row
+                                    // still names this worker) and parks the
+                                    // usage in the durable spool when another
+                                    // owner or a DB outage rejects the append.
                                     if failure.claim_lost {
+                                        record_attempt_usage(
+                                            self.queue.as_ref(),
+                                            self.previews.usage_spool(),
+                                            job.id,
+                                            worker_id,
+                                            attributed_billable(
+                                                self.provider,
+                                                &self.model,
+                                                failure.usage.take(),
+                                            ),
+                                            Uuid::now_v7(),
+                                        )
+                                        .await;
                                         return Err(failure.error);
                                     }
                                     // A best-effort repair never fails the job:
@@ -1572,10 +1591,24 @@ where
                     // both writes are refused by the fence anyway. Abandon the
                     // job with the claim's own (non-retryable, non-provider)
                     // error instead: the outer handler leaves a `Conflict` to the
-                    // new owner (issue #222). The in-flight requests' usage is
-                    // deliberately not persisted — see
-                    // [`CallFailure::claim_lost`].
+                    // new owner (issue #222).
+                    //
+                    // Issue #1202 review: the requests already billed still
+                    // reach accounting BEFORE the abandon. An expired lease that
+                    // still names this worker accepts the owner-fenced ledger
+                    // append; when another owner already holds the row the
+                    // append is fence-rejected and the usage spool keeps the
+                    // entry for the new owner's next attempt to drain.
                     if failure.claim_lost {
+                        record_attempt_usage(
+                            self.queue.as_ref(),
+                            self.previews.usage_spool(),
+                            job.id,
+                            worker_id,
+                            attributed_billable(self.provider, &self.model, failure.usage.take()),
+                            Uuid::now_v7(),
+                        )
+                        .await;
                         return Err(failure.error);
                     }
                     // Issue #871: the gate can refuse mid-attempt — from the top

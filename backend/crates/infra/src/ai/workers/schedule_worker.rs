@@ -351,9 +351,28 @@ where
                         // Issue #1092: a lost claim is neither a hold nor a
                         // failure — the pages this worker already bought stay on
                         // the ledger (that write needs the claim, and it already
-                        // happened per page), but nothing further may be spent or
-                        // written. Abandon with the claim's own error.
+                        // happened per page), and nothing further may be spent.
+                        // Abandon with the claim's own error.
+                        //
+                        // Issue #1202 review: the failing invocation's own
+                        // completed-but-unpersisted requests (e.g. the billed
+                        // response before a guard refusal) still reach accounting
+                        // before the abandon — owner-fenced append when the row
+                        // still names this worker, durable spool otherwise.
                         if failure.claim_lost {
+                            record_attempt_usage(
+                                self.queue.as_ref(),
+                                self.previews.usage_spool(),
+                                job.id,
+                                worker_id,
+                                attributed_billable(
+                                    extraction_provider,
+                                    extraction_model,
+                                    failure.usage.take(),
+                                ),
+                                Uuid::now_v7(),
+                            )
+                            .await;
                             return Err(failure.error);
                         }
                         // Issue #970 (CodeRabbit review PR #967 round 10): a
@@ -482,9 +501,27 @@ where
                     Err(mut failure) => {
                         // Issue #1092: a lost claim is not a failure. The new
                         // owner is already redoing the schedule extraction, so
-                        // nothing may be written (the fence would refuse it) and
-                        // nothing may be spent.
+                        // nothing may be spent and no lifecycle write may land
+                        // (the fence would refuse it).
+                        //
+                        // Issue #1202 review: the completed requests already
+                        // billed still reach accounting before the abandon —
+                        // owner-fenced append when the row still names this
+                        // worker, durable spool otherwise.
                         if failure.claim_lost {
+                            record_attempt_usage(
+                                self.queue.as_ref(),
+                                self.previews.usage_spool(),
+                                job.id,
+                                worker_id,
+                                attributed_billable(
+                                    self.provider,
+                                    &self.model,
+                                    failure.usage.take(),
+                                ),
+                                Uuid::now_v7(),
+                            )
+                            .await;
                             return Err(failure.error);
                         }
                         // Issue #970 (CodeRabbit review PR #967 round 10): see
