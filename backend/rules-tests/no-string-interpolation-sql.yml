@@ -55,6 +55,30 @@ valid:
         let _ = (a, b);
         Ok(())
     }
+  - |
+    // Dynamic values in .bind() inside a macro are not SQL text.
+    async fn bind_format_in_macro(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {
+        let _ = tokio::try_join!(
+            async {
+                sqlx::query("SELECT 1 WHERE x = $1")
+                    .bind(format!("{x}"))
+                    .bind(x + 1)
+                    .fetch_one(pool)
+                    .await
+            },
+            other()
+        );
+        Ok(())
+    }
+  - |
+    // A literal plus sign inside a macro-argument SQL string is not concatenation.
+    async fn static_plus_in_macro(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
+        let _ = tokio::try_join!(
+            async { sqlx::query("SELECT 1 + 1").fetch_one(pool).await },
+            other()
+        );
+        Ok(())
+    }
 invalid:
   - |
     // `format!` behind a reference.
@@ -147,6 +171,41 @@ invalid:
     async fn concat_in_macro(pool: &sqlx::PgPool, x: &str) -> Result<(), sqlx::Error> {
         let _ = tokio::try_join!(
             async { sqlx::query("SELECT 1 WHERE x = '" + x + "'").fetch_one(pool).await },
+            other()
+        );
+        Ok(())
+    }
+  - |
+    // Parenthesized format! inside macro arguments.
+    async fn paren_format_in_macro(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {
+        let _ = tokio::try_join!(
+            async { sqlx::query(&(format!("SELECT {x}"))).fetch_one(pool).await },
+            other()
+        );
+        Ok(())
+    }
+  - |
+    // Parenthesized .to_owned() concatenation inside macro arguments.
+    async fn owned_concat_in_macro(pool: &sqlx::PgPool, x: &str) -> Result<(), sqlx::Error> {
+        let _ = tokio::try_join!(
+            async {
+                sqlx::query(&("SELECT 1 WHERE x = ".to_owned() + x))
+                    .fetch_one(pool)
+                    .await
+            },
+            other()
+        );
+        Ok(())
+    }
+  - |
+    // Concatenation after a nested call inside macro arguments.
+    async fn nested_call_concat_in_macro(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {
+        let _ = tokio::try_join!(
+            async {
+                sqlx::query(&build(x).to_string() + "SELECT {x}")
+                    .fetch_one(pool)
+                    .await
+            },
             other()
         );
         Ok(())

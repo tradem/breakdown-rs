@@ -1,5 +1,19 @@
 id: no-string-interpolation-sql
 snapshots:
+  "// Concatenation after a nested call inside macro arguments.\nasync fn nested_call_concat_in_macro(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {\n    let _ = tokio::try_join!(\n        async {\n            sqlx::query(&build(x).to_string() + \"SELECT {x}\")\n                .fetch_one(pool)\n                .await\n        },\n        other()\n    );\n    Ok(())\n}\n":
+    labels:
+    - source: |-
+        tokio::try_join!(
+                async {
+                    sqlx::query(&build(x).to_string() + "SELECT {x}")
+                        .fetch_one(pool)
+                        .await
+                },
+                other()
+            )
+      style: primary
+      start: 168
+      end: 352
   "// Concatenation inside macro arguments (opaque token tree).\nasync fn concat_in_macro(pool: &sqlx::PgPool, x: &str) -> Result<(), sqlx::Error> {\n    let _ = tokio::try_join!(\n        async { sqlx::query(\"SELECT 1 WHERE x = '\" + x + \"'\").fetch_one(pool).await },\n        other()\n    );\n    Ok(())\n}\n":
     labels:
     - source: |-
@@ -64,6 +78,30 @@ snapshots:
       style: secondary
       start: 185
       end: 206
+  "// Parenthesized .to_owned() concatenation inside macro arguments.\nasync fn owned_concat_in_macro(pool: &sqlx::PgPool, x: &str) -> Result<(), sqlx::Error> {\n    let _ = tokio::try_join!(\n        async {\n            sqlx::query(&(\"SELECT 1 WHERE x = \".to_owned() + x))\n                .fetch_one(pool)\n                .await\n        },\n        other()\n    );\n    Ok(())\n}\n":
+    labels:
+    - source: |-
+        tokio::try_join!(
+                async {
+                    sqlx::query(&("SELECT 1 WHERE x = ".to_owned() + x))
+                        .fetch_one(pool)
+                        .await
+                },
+                other()
+            )
+      style: primary
+      start: 169
+      end: 356
+  "// Parenthesized format! inside macro arguments.\nasync fn paren_format_in_macro(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {\n    let _ = tokio::try_join!(\n        async { sqlx::query(&(format!(\"SELECT {x}\"))).fetch_one(pool).await },\n        other()\n    );\n    Ok(())\n}\n":
+    labels:
+    - source: |-
+        tokio::try_join!(
+                async { sqlx::query(&(format!("SELECT {x}"))).fetch_one(pool).await },
+                other()
+            )
+      style: primary
+      start: 150
+      end: 268
   "// Qualified `std::format!` inside the SQL argument.\nasync fn qualified_format(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {\n    sqlx::query(&std::format!(\"SELECT {x}\")).execute(pool).await?;\n    Ok(())\n}\n":
     labels:
     - source: sqlx::query(&std::format!("SELECT {x}"))

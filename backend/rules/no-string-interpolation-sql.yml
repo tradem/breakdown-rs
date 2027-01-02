@@ -50,4 +50,4 @@ rule:
     # selector above cannot see a `sqlx::query(...)` nested inside a macro such
     # as `tokio::try_join!(...)`. Inspect the macro invocation text instead.
     - kind: macro_invocation
-      regex: '(?s)sqlx::query(?:_as|_scalar)?(?:\s*::<[^>]*>)?\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*(?:format!\s*[\(\[\{]|\+)(?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)'
+      regex: '(?s)sqlx::query(?:_as|_scalar)?(?:\s*::<.*?>)?\s*\((?:"(?:[^"\\]|\\.)*"|\(|\((?:[^()"]|"(?:[^"\\]|\\.)*"|\((?:[^()"]|"(?:[^"\\]|\\.)*")*\))*\)|[^();{}"])*?(?:format!\s*[\(\[\{]|\+)'
