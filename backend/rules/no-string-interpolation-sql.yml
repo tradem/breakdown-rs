@@ -12,8 +12,9 @@
 #
 # Scan scope (CI job `no-string-interpolation-sql` and the pre-commit hook):
 # every production Rust file under `crates/**/src/**`, test files excluded.
-# The rule covers both plain and turbofish call shapes
-# (`sqlx::query_as::<_, T>(...)`).
+# The rule covers plain and turbofish call shapes (`sqlx::query_as::<_, T>(...)`,
+# including multiline generic arguments), `std::format!` and all `format!`
+# delimiters, and queries nested inside macro arguments (opaque token trees).
 #
 # A production call that is not SQL (or another legitimate exception) needs an
 # explicit suppression on the line carrying the call, with a justification:
@@ -30,14 +31,23 @@ message: >-
 severity: error
 language: Rust
 rule:
-  kind: call_expression
-  all:
-    - has:
-        field: function
-        regex: '^sqlx::query(?:_as|_scalar)?(::<.*>)?$'
-    - has:
-        field: arguments
-        stopBy: end
-        any:
-          - pattern: format!($$$ARGS)
-          - pattern: $LEFT + $RIGHT
+  any:
+    - kind: call_expression
+      all:
+        - has:
+            field: function
+            regex: '(?s)^sqlx::query(?:_as|_scalar)?(::<.*>)?$'
+        - has:
+            field: arguments
+            stopBy: end
+            any:
+              - kind: macro_invocation
+                has:
+                  field: macro
+                  regex: '^(?:::)?(?:std::)?format$'
+              - pattern: $LEFT + $RIGHT
+    # Rust parses macro arguments as opaque token trees, so the call_expression
+    # selector above cannot see a `sqlx::query(...)` nested inside a macro such
+    # as `tokio::try_join!(...)`. Inspect the macro invocation text instead.
+    - kind: macro_invocation
+      regex: '(?s)sqlx::query(?:_as|_scalar)?(?:\s*::<[^>]*>)?\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*(?:format!\s*[\(\[\{]|\+)(?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)'

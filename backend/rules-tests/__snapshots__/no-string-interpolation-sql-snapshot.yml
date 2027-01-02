@@ -1,5 +1,15 @@
 id: no-string-interpolation-sql
 snapshots:
+  "// Concatenation inside macro arguments (opaque token tree).\nasync fn concat_in_macro(pool: &sqlx::PgPool, x: &str) -> Result<(), sqlx::Error> {\n    let _ = tokio::try_join!(\n        async { sqlx::query(\"SELECT 1 WHERE x = '\" + x + \"'\").fetch_one(pool).await },\n        other()\n    );\n    Ok(())\n}\n":
+    labels:
+    - source: |-
+        tokio::try_join!(
+                async { sqlx::query("SELECT 1 WHERE x = '" + x + "'").fetch_one(pool).await },
+                other()
+            )
+      style: primary
+      start: 157
+      end: 283
   "// Concatenation nested inside a reference expression.\nasync fn concat_ref(pool: &sqlx::PgPool, x: &str) -> Result<(), sqlx::Error> {\n    sqlx::query(&(\"SELECT 1 WHERE x = \".to_owned() + x))\n        .execute(pool)\n        .await?;\n    Ok(())\n}\n":
     labels:
     - source: sqlx::query(&("SELECT 1 WHERE x = ".to_owned() + x))
@@ -28,6 +38,60 @@ snapshots:
       style: secondary
       start: 124
       end: 156
+  "// Multiline turbofish generic arguments.\nasync fn multiline_turbofish(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {\n    sqlx::query_as::<\n        _,\n        (i32,),\n    >(&format!(\"SELECT {x}\"))\n        .fetch_one(pool)\n        .await?;\n    Ok(())\n}\n":
+    labels:
+    - source: |-
+        sqlx::query_as::<
+                _,
+                (i32,),
+            >(&format!("SELECT {x}"))
+      style: primary
+      start: 133
+      end: 207
+    - source: |-
+        sqlx::query_as::<
+                _,
+                (i32,),
+            >
+      style: secondary
+      start: 133
+      end: 183
+    - source: format
+      style: secondary
+      start: 185
+      end: 191
+    - source: format!("SELECT {x}")
+      style: secondary
+      start: 185
+      end: 206
+  "// Qualified `std::format!` inside the SQL argument.\nasync fn qualified_format(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {\n    sqlx::query(&std::format!(\"SELECT {x}\")).execute(pool).await?;\n    Ok(())\n}\n":
+    labels:
+    - source: sqlx::query(&std::format!("SELECT {x}"))
+      style: primary
+      start: 141
+      end: 181
+    - source: sqlx::query
+      style: secondary
+      start: 141
+      end: 152
+    - source: std::format
+      style: secondary
+      start: 154
+      end: 165
+    - source: std::format!("SELECT {x}")
+      style: secondary
+      start: 154
+      end: 180
+  "// Query inside macro arguments (opaque token tree).\nasync fn query_in_macro(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {\n    let _ = tokio::try_join!(\n        async { sqlx::query(&format!(\"SELECT {x}\")).fetch_one(pool).await },\n        other()\n    );\n    Ok(())\n}\n":
+    labels:
+    - source: |-
+        tokio::try_join!(
+                async { sqlx::query(&format!("SELECT {x}")).fetch_one(pool).await },
+                other()
+            )
+      style: primary
+      start: 147
+      end: 263
   "// Turbofish `query_as` with `format!`.\nasync fn query_as_turbofish(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {\n    sqlx::query_as::<_, (i32,)>(&format!(\"SELECT {x}\"))\n        .fetch_one(pool)\n        .await?;\n    Ok(())\n}\n":
     labels:
     - source: sqlx::query_as::<_, (i32,)>(&format!("SELECT {x}"))
@@ -38,6 +102,10 @@ snapshots:
       style: secondary
       start: 130
       end: 157
+    - source: format
+      style: secondary
+      start: 159
+      end: 165
     - source: format!("SELECT {x}")
       style: secondary
       start: 159
@@ -52,6 +120,10 @@ snapshots:
       style: secondary
       start: 138
       end: 166
+    - source: format
+      style: secondary
+      start: 167
+      end: 173
     - source: format!("SELECT {x}")
       style: secondary
       start: 167
@@ -66,6 +138,10 @@ snapshots:
       style: secondary
       start: 115
       end: 126
+    - source: format
+      style: secondary
+      start: 128
+      end: 134
     - source: format!("SELECT 1 WHERE x = {x}")
       style: secondary
       start: 128
@@ -80,7 +156,65 @@ snapshots:
       style: secondary
       start: 115
       end: 126
+    - source: format
+      style: secondary
+      start: 127
+      end: 133
     - source: format!("SELECT 1 WHERE x = {x}")
       style: secondary
       start: 127
       end: 160
+  "// `format!` with brace and bracket delimiters.\nasync fn brace_and_bracket_format(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {\n    sqlx::query(&format!{\"SELECT {x}\"}).execute(pool).await?;\n    sqlx::query(&format![\"SELECT {x}\"]).execute(pool).await?;\n    Ok(())\n}\n":
+    labels:
+    - source: sqlx::query(&format!{"SELECT {x}"})
+      style: primary
+      start: 144
+      end: 179
+    - source: sqlx::query
+      style: secondary
+      start: 144
+      end: 155
+    - source: format
+      style: secondary
+      start: 157
+      end: 163
+    - source: format!{"SELECT {x}"}
+      style: secondary
+      start: 157
+      end: 178
+  "// `format!` with brace delimiters.\nasync fn brace_format(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {\n    sqlx::query(&format!{\"SELECT {x}\"}).execute(pool).await?;\n    Ok(())\n}\n":
+    labels:
+    - source: sqlx::query(&format!{"SELECT {x}"})
+      style: primary
+      start: 120
+      end: 155
+    - source: sqlx::query
+      style: secondary
+      start: 120
+      end: 131
+    - source: format
+      style: secondary
+      start: 133
+      end: 139
+    - source: format!{"SELECT {x}"}
+      style: secondary
+      start: 133
+      end: 154
+  "// `format!` with bracket delimiters.\nasync fn bracket_format(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {\n    sqlx::query(&format![\"SELECT {x}\"]).execute(pool).await?;\n    Ok(())\n}\n":
+    labels:
+    - source: sqlx::query(&format!["SELECT {x}"])
+      style: primary
+      start: 124
+      end: 159
+    - source: sqlx::query
+      style: secondary
+      start: 124
+      end: 135
+    - source: format
+      style: secondary
+      start: 137
+      end: 143
+    - source: format!["SELECT {x}"]
+      style: secondary
+      start: 137
+      end: 158

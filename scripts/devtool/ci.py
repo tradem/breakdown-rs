@@ -323,7 +323,10 @@ def _ast_grep(repo_root: Path, args: Sequence[str]) -> int:
 
 
 def no_string_interpolation_sql(repo_root: Path) -> int:
-    files = _crate_rs_files(repo_root, ["crates"], under_src=True)
+    files = [
+        f for f in _crate_rs_files(repo_root, ["crates"], under_src=True)
+        if not f.endswith("/tests.rs")
+    ]
     if files:
         rc = _ast_grep(
             repo_root,
