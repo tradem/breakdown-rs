@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2026-2027 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# Rule tests for `no-string-interpolation-sql` (issue #1194). Run via
+# `ast-grep test -c sgconfig.yml -t rules-tests`.
+#
+# `valid` cases must NOT match (static literals, turbofish static calls,
+# `format!` / `+` outside the SQL argument, and a non-sqlx call);
+# `invalid` cases MUST match (`format!` or `+` in the SQL argument of
+# `sqlx::query`, `sqlx::query_as` and `sqlx::query_scalar`, including
+# turbofish call shapes).
+id: no-string-interpolation-sql
+language: Rust
+valid:
+  - |
+    // A static plain string literal is the required pattern.
+    async fn static_plain(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
+        sqlx::query("SELECT id FROM projection_piece WHERE id = $1")
+            .bind(1)
+            .execute(pool)
+            .await?;
+        Ok(())
+    }
+  - |
+    // A static raw string literal with a turbofish call shape.
+    async fn static_raw(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
+        sqlx::query_scalar::<_, i64>(r#"SELECT count(*) FROM projection_piece"#)
+            .fetch_one(pool)
+            .await?;
+        Ok(())
+    }
+  - |
+    // Dynamic values belong in `.bind()`, not in the SQL text.
+    async fn bound_format(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {
+        sqlx::query("SELECT 1 WHERE x = $1")
+            .bind(format!("{x}"))
+            .bind(x + 1)
+            .execute(pool)
+            .await?;
+        Ok(())
+    }
+  - |
+    // A non-sqlx call taking a formatted argument is outside this rule.
+    fn build_message(x: i32) -> String {
+        other::run(&format!("SELECT {x}"))
+    }
+invalid:
+  - |
+    // `format!` behind a reference.
+    async fn format_ref(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {
+        sqlx::query(&format!("SELECT 1 WHERE x = {x}"))
+            .execute(pool)
+            .await?;
+        Ok(())
+    }
+  - |
+    // `format!` passed directly.
+    async fn format_direct(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {
+        sqlx::query(format!("SELECT 1 WHERE x = {x}"))
+            .execute(pool)
+            .await?;
+        Ok(())
+    }
+  - |
+    // Concatenation with `+`.
+    async fn concat_plain(pool: &sqlx::PgPool, x: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("SELECT 1 WHERE x = '" + x + "'")
+            .execute(pool)
+            .await?;
+        Ok(())
+    }
+  - |
+    // Concatenation nested inside a reference expression.
+    async fn concat_ref(pool: &sqlx::PgPool, x: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(&("SELECT 1 WHERE x = ".to_owned() + x))
+            .execute(pool)
+            .await?;
+        Ok(())
+    }
+  - |
+    // Turbofish `query_as` with `format!`.
+    async fn query_as_turbofish(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {
+        sqlx::query_as::<_, (i32,)>(&format!("SELECT {x}"))
+            .fetch_one(pool)
+            .await?;
+        Ok(())
+    }
+  - |
+    // Turbofish `query_scalar` with `format!`.
+    async fn query_scalar_turbofish(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {
+        sqlx::query_scalar::<_, i64>(format!("SELECT {x}"))
+            .fetch_one(pool)
+            .await?;
+        Ok(())
+    }

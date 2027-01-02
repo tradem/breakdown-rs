@@ -1,0 +1,86 @@
+id: no-string-interpolation-sql
+snapshots:
+  "// Concatenation nested inside a reference expression.\nasync fn concat_ref(pool: &sqlx::PgPool, x: &str) -> Result<(), sqlx::Error> {\n    sqlx::query(&(\"SELECT 1 WHERE x = \".to_owned() + x))\n        .execute(pool)\n        .await?;\n    Ok(())\n}\n":
+    labels:
+    - source: sqlx::query(&("SELECT 1 WHERE x = ".to_owned() + x))
+      style: primary
+      start: 138
+      end: 190
+    - source: sqlx::query
+      style: secondary
+      start: 138
+      end: 149
+    - source: "\"SELECT 1 WHERE x = \".to_owned() + x"
+      style: secondary
+      start: 152
+      end: 188
+  "// Concatenation with `+`.\nasync fn concat_plain(pool: &sqlx::PgPool, x: &str) -> Result<(), sqlx::Error> {\n    sqlx::query(\"SELECT 1 WHERE x = '\" + x + \"'\")\n        .execute(pool)\n        .await?;\n    Ok(())\n}\n":
+    labels:
+    - source: sqlx::query("SELECT 1 WHERE x = '" + x + "'")
+      style: primary
+      start: 112
+      end: 157
+    - source: sqlx::query
+      style: secondary
+      start: 112
+      end: 123
+    - source: "\"SELECT 1 WHERE x = '\" + x + \"'\""
+      style: secondary
+      start: 124
+      end: 156
+  "// Turbofish `query_as` with `format!`.\nasync fn query_as_turbofish(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {\n    sqlx::query_as::<_, (i32,)>(&format!(\"SELECT {x}\"))\n        .fetch_one(pool)\n        .await?;\n    Ok(())\n}\n":
+    labels:
+    - source: sqlx::query_as::<_, (i32,)>(&format!("SELECT {x}"))
+      style: primary
+      start: 130
+      end: 181
+    - source: sqlx::query_as::<_, (i32,)>
+      style: secondary
+      start: 130
+      end: 157
+    - source: format!("SELECT {x}")
+      style: secondary
+      start: 159
+      end: 180
+  "// Turbofish `query_scalar` with `format!`.\nasync fn query_scalar_turbofish(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {\n    sqlx::query_scalar::<_, i64>(format!(\"SELECT {x}\"))\n        .fetch_one(pool)\n        .await?;\n    Ok(())\n}\n":
+    labels:
+    - source: sqlx::query_scalar::<_, i64>(format!("SELECT {x}"))
+      style: primary
+      start: 138
+      end: 189
+    - source: sqlx::query_scalar::<_, i64>
+      style: secondary
+      start: 138
+      end: 166
+    - source: format!("SELECT {x}")
+      style: secondary
+      start: 167
+      end: 188
+  "// `format!` behind a reference.\nasync fn format_ref(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {\n    sqlx::query(&format!(\"SELECT 1 WHERE x = {x}\"))\n        .execute(pool)\n        .await?;\n    Ok(())\n}\n":
+    labels:
+    - source: sqlx::query(&format!("SELECT 1 WHERE x = {x}"))
+      style: primary
+      start: 115
+      end: 162
+    - source: sqlx::query
+      style: secondary
+      start: 115
+      end: 126
+    - source: format!("SELECT 1 WHERE x = {x}")
+      style: secondary
+      start: 128
+      end: 161
+  "// `format!` passed directly.\nasync fn format_direct(pool: &sqlx::PgPool, x: i32) -> Result<(), sqlx::Error> {\n    sqlx::query(format!(\"SELECT 1 WHERE x = {x}\"))\n        .execute(pool)\n        .await?;\n    Ok(())\n}\n":
+    labels:
+    - source: sqlx::query(format!("SELECT 1 WHERE x = {x}"))
+      style: primary
+      start: 115
+      end: 161
+    - source: sqlx::query
+      style: secondary
+      start: 115
+      end: 126
+    - source: format!("SELECT 1 WHERE x = {x}")
+      style: secondary
+      start: 127
+      end: 160

@@ -323,46 +323,15 @@ def _ast_grep(repo_root: Path, args: Sequence[str]) -> int:
 
 
 def no_string_interpolation_sql(repo_root: Path) -> int:
-    backend = repo_root / "backend"
-    target = backend / "crates" / "infra" / "src" / "queries"
-    pattern = re.compile(
-        r"sqlx::(query|query_as|query_scalar)\s*\(\s*format!"
-        r"|sqlx::(query|query_as|query_scalar)\s*\(&?format"
-        r"|sqlx::(query|query_as|query_scalar)\s*\([^)]*\+"
-    )
-    found = False
-    if target.exists():
-        for path in sorted(target.rglob("*")):
-            if not path.is_file():
-                continue
-            try:
-                for lineno, line in enumerate(
-                    path.read_text(encoding="utf-8", errors="replace").splitlines(), 1
-                ):
-                    if pattern.search(line):
-                        print(
-                            f"{path.relative_to(backend)}:{lineno}:{line}"
-                        )
-                        found = True
-            except OSError:
-                continue
-    if found:
-        print("", file=sys.stderr)
-        print(
-            "ERROR: dynamic SQL string construction detected in crates/infra/src/queries",
-            file=sys.stderr,
+    files = _crate_rs_files(repo_root, ["crates"], under_src=True)
+    if files:
+        rc = _ast_grep(
+            repo_root,
+            ["scan", "-r", "rules/no-string-interpolation-sql.yml", *files],
         )
-        print(
-            "All sqlx::query(...) / query_as(...) / query_scalar(...) calls must use a static",
-            file=sys.stderr,
-        )
-        print(
-            "&str literal with $1-style placeholders. Use .bind() for all dynamic values.",
-            file=sys.stderr,
-        )
-        print("See backend/AGENTS.md § Security for the complete rule.", file=sys.stderr)
-        return 1
-    print("OK: no string-interpolated SQL found in crates/infra/src/queries")
+        if rc != 0:
+            return rc
+    print("OK: no string-interpolated SQL found in production source files")
     return 0
 
 

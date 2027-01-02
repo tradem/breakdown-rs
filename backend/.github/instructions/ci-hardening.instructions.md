@@ -20,6 +20,10 @@ applyTo:
   reads) and blocks test-only helpers in production api code (`test-shim-leak` job:
   `test_profile`/`aggressive_*`/`spawn_*_with_config` without
   `ProjectorFlushConfig::default()`, via `backend/rules/test-shim-leak.yml`) — issue #148.
+  The `no-string-interpolation-sql` job runs the ast-grep rule
+  `backend/rules/no-string-interpolation-sql.yml` (issue #1194) over every production
+  `crates/**/src/**` file (test files excluded): no `format!` or `+` in the SQL argument of
+  `sqlx::query` / `sqlx::query_as` / `sqlx::query_scalar`, including turbofish call shapes.
   The `error-hygiene` job additionally enforces, on all production `crates/*/src` files
   (test modules excluded), that no fallible result is discarded with `let _ = <call>`
   (`backend/rules/discard-result.yml`) and that `*_for_test` helpers are gated behind

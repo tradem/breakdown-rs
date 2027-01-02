@@ -35,8 +35,11 @@ sqlx::query("SELECT * FROM projection_costume WHERE id = '" + id + "'")
 ```
 
 The CI job `no-string-interpolation-sql` in `.github/workflows/architecture-checks.yml`
-enforces this mechanically with a `grep` guard that blocks `format!` and `+`
-inside `sqlx::query(...)` / `query_as(...)` / `query_scalar(...)` calls.
+enforces this mechanically with the ast-grep rule
+`backend/rules/no-string-interpolation-sql.yml`, scanning every production file
+under `crates/**/src/**`. It blocks `format!` and `+` inside the SQL argument of
+`sqlx::query(...)` / `query_as(...)` / `query_scalar(...)` calls (plain and
+turbofish shapes).
 
 ### Safe patterns for dynamic filters
 

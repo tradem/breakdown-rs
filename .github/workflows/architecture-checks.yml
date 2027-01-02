@@ -10,7 +10,7 @@ permissions:
 # Six-layer enforcement:
 #   Layer 1: cargo-deny — checks advisories, bans, licenses, and sources
 #   Layer 2: rust_arkitect — inspects actual `use` statements for boundary violations
-#   Layer 3: no-string-interpolation-sql — forbids dynamic SQL construction in repository adapters
+#   Layer 3: no-string-interpolation-sql — forbids dynamic SQL construction in production Rust source
 #   Layer 4: cqrs-boundary — ast-grep: write-side code (adapters, sagas) must not query read-model projections
 #   Layer 5: test-shim-leak — ast-grep: production api code must not call test-only helpers
 #   Layer 6: error-hygiene — ast-grep: no discarded results (`let _ = <call>`), test helpers must be cfg-gated,
@@ -92,7 +92,7 @@ jobs:
       - name: Install Task (pinned, checksummed)
         run: bash scripts/ci/install-task.sh
         working-directory: .
-      - name: Forbid dynamic SQL string construction in repository adapters
+      - name: Forbid dynamic SQL string construction in production source
         run: task -x rust:no-string-interpolation-sql
         working-directory: .
 

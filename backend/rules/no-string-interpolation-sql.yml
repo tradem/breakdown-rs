@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: AGPL-3.0
+# Copyright (C) 2026-2027 Breakdown RS Contributors
+# Co-authored-by: deepseek-v4.1-flash (opencode-go)
+
+# Dynamic SQL construction (issue #1194).
+#
+# Every SQL statement passed to `sqlx::query(...)`, `sqlx::query_as(...)` or
+# `sqlx::query_scalar(...)` must be a static `&str` literal (or `r#"..."#`);
+# dynamic values go through `.bind()` (AGENTS.md §3, docs/security/README.md).
+# String interpolation (`format!`) or concatenation (`+`) in the SQL argument
+# builds query text from runtime data and is an injection vector.
+#
+# Scan scope (CI job `no-string-interpolation-sql` and the pre-commit hook):
+# every production Rust file under `crates/**/src/**`, test files excluded.
+# The rule covers both plain and turbofish call shapes
+# (`sqlx::query_as::<_, T>(...)`).
+#
+# A production call that is not SQL (or another legitimate exception) needs an
+# explicit suppression on the line carrying the call, with a justification:
+#   // ast-grep-ignore: no-string-interpolation-sql
+id: no-string-interpolation-sql
+message: >-
+  SQL text built with `format!` or `+` is passed to `sqlx::query`,
+  `sqlx::query_as` or `sqlx::query_scalar`. Every SQL string must be a static
+  `&str` / `r#"..."#` literal with `$1`-style placeholders; pass dynamic values
+  through `.bind()` and take identifiers only from a hardcoded allowlist
+  (AGENTS.md §3, docs/security/README.md). If this call is legitimately not
+  SQL, suppress it with `// ast-grep-ignore: no-string-interpolation-sql` and
+  a justification comment above the line.
+severity: error
+language: Rust
+rule:
+  kind: call_expression
+  all:
+    - has:
+        field: function
+        regex: '^sqlx::query(?:_as|_scalar)?(::<.*>)?$'
+    - has:
+        field: arguments
+        stopBy: end
+        any:
+          - pattern: format!($$$ARGS)
+          - pattern: $LEFT + $RIGHT
